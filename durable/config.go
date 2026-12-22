@@ -132,7 +132,8 @@ func payloadRowLimit(policy DurablePolicy) (Bytes, error) {
 	if err != nil {
 		return 0, err
 	}
-	// The four-column WITHOUT ROWID record needs at most 41 structural bytes.
+	// Both payload tables store the same four-column record, which needs at most 41
+	// structural bytes. The v2 rowid is outside the record.
 	// Keep conservative room for SQLite's serial types and integer encodings.
 	return checkedAdd(record, payloadRowOverhead)
 }

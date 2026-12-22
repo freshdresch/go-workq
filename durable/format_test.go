@@ -312,7 +312,7 @@ func TestFormatV2StreamingQueryPlans(t *testing.T) {
 			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
 			plans++
 			t.Log(detail)
-			assert.Contains(t, detail, "SEARCH payloads USING PRIMARY KEY")
+			assert.Contains(t, detail, "SEARCH payloads USING INDEX sqlite_autoindex_payloads_1")
 			assert.NotContains(t, detail, "TEMP")
 		}
 		require.NoError(t, rows.Err())

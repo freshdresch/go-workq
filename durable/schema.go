@@ -48,13 +48,16 @@ CREATE INDEX pending_producer ON receipts(id) WHERE state=0;
 CREATE INDEX cleanup_producers ON producers(producer) WHERE cleanup_needed=1;
 `
 
+// Unlike the other tables, the v2 payload table keeps its rowid, so an ID search uses the
+// small primary key index. WITHOUT ROWID would search whole records, and SQLite loads every
+// large record it compares, so one such record would slow each operation on its neighbors.
 const payloadDDLV2 = `CREATE TABLE payloads (
  id BLOB NOT NULL PRIMARY KEY CHECK(typeof(id)='blob' AND length(id)=24),
  codec BLOB NOT NULL CHECK(typeof(codec)='blob'),
  payload BLOB NOT NULL CHECK(typeof(payload)='blob'),
  payload_length INTEGER NOT NULL
   CHECK(typeof(payload_length)='integer' AND payload_length=length(payload))
-) WITHOUT ROWID;
+);
 `
 
 const schemaDDL = schemaPrefix + payloadDDLV1 + schemaSuffix

@@ -492,10 +492,10 @@ func (o validationRecordObserver) ObserveValidationChunk(
 
 const validationChunkBytes = 32 << 10
 
-// SQLite reloads the whole record for every chunk query, so fixed-size chunks would cost
-// quadratic time in the record length. Columns above 512 KiB instead use chunks of 1/16 of
-// their length, rounded up. That trades at most 16 reloads per column against buffering at
-// most 1/16 of the record per chunk.
+// SQLite reloads at least the whole column for every chunk query, even when an index finds
+// the record, so fixed-size chunks would cost quadratic time in the column length. Columns
+// above 512 KiB instead use chunks of 1/16 of their length, rounded up. That trades at most
+// 16 reloads per column against buffering at most 1/16 of the column per chunk.
 const validationMaxChunks = 16
 
 const codecChunkQuery = "SELECT substr(codec,?,?) FROM payloads WHERE id=?"

@@ -206,9 +206,10 @@ receipt remains, decreasing MaxPayload or MaxCodec returns ErrCapacity because i
 lengths are no longer available. Coordinate retirement and wait for cleanup before retrying.
 A lower main cap must fit both recovered page count and physical file length. Free pages still
 occupy the file. Run bounded `Maintain` calls separately if physical reclamation is needed.
-Migration temporarily keeps both payload tables and can need substantial main-file and WAL space.
-Live-session WALRefusal does not cap offline migration. A larger migration cap followed by
-Maintain and a separate shrink can provide headroom. Logical capacity never proves physical fit.
+Migration temporarily keeps both payload tables, plus the v2 index on IDs, and can need
+substantial main-file and WAL space. Live-session WALRefusal does not cap offline migration.
+A larger migration cap followed by Maintain and a separate shrink can provide headroom.
+Logical capacity never proves physical fit.
 
 After an Unknown Resize, keep the store quiescent and call Inspect. Check the same UUID and the
 complete policy. Expected means the change did not survive. Next establishes the desired state

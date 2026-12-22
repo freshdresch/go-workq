@@ -10,7 +10,9 @@ containment, or exactly-once external effects.
 ## Format, policy, and runtime limits
 
 `sqlite-wal-v1` retains its original schema and durable ceilings. `sqlite-wal-v2` removes literal
-payload and codec ceilings from the schema. Both preserve IDs, digests, tokens, and accounting.
+payload and codec ceilings from the schema. It also keeps payload records in a rowid table with a
+separate index on their IDs, so finding one record does not load its large neighbors. The index
+costs one small entry for each pending record. Both preserve IDs, digests, tokens, and accounting.
 Open requires an exact policy match. Offline Resize changes policy and can migrate v1 to v2.
 There is no automatic migration or downgrade. See the [usage guide](README.md) for shrink and
 Unknown reconciliation rules.
@@ -60,10 +62,11 @@ buffer with allocator rounding. Larger cleanup quotas reuse that buffer in bound
 
 Startup and offline validation run separately from live pools. They transfer codec and payload
 in chunks, independent of backlog. A column's chunk size is the larger of 32 KiB and 1/16 of the
-column length, rounded up, so validating a column takes at most 16 reads. One driver source and one
-Scan copy of a chunk can coexist, so allow two chunks of the largest column plus fixed record, hash,
-metadata, and schema scratch. Migration transfers at most 256 keys at a time and copies payload rows
-inside SQLite. The validation traversal can take time proportional to history.
+column length, rounded up, so validating a column takes at most 16 chunk queries. Each query
+reloads at least the whole column inside SQLite. One driver source and one Scan copy of a chunk can
+coexist, so allow two chunks of the largest column plus fixed record, hash, metadata, and schema
+scratch. Migration transfers at most 256 keys at a time and copies payload rows inside SQLite. The
+validation traversal can take time proportional to history.
 
 This ledger describes queue-owned algorithmic working storage. It excludes caller input and
 retained delivery storage, waiting caller lifetimes, diagnostic graphs/formatting, path-resolution
