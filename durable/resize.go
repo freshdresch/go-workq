@@ -118,6 +118,15 @@ func resizeObserved(
 	}
 	boundary := context.WithoutCancel(ctx)
 	rollback := func(cause error) (CommitResult, error) {
+		// SQLite can end the transaction itself, such as after an interrupted statement or
+		// a full disk. COMMIT has not been attempted when this helper runs, so an ended
+		// transaction can only have rolled back, and nothing was applied.
+		// An unreadable state proves nothing, so it falls through to ROLLBACK.
+		ended, stateErr := opened.storage.autoCommit()
+		if stateErr == nil && ended {
+			return result, cause
+		}
+
 		_, rollbackErr := opened.storage.conn.ExecContext(boundary, "ROLLBACK")
 		if rollbackErr != nil {
 			result.Decision = Unknown

@@ -449,11 +449,12 @@ func TestResizeClosureAndRollbackFailures(t *testing.T) {
 				return nil
 			}}
 			result, err := resizeObserved(t.Context(), directory, request, observer)
-			assert.Equal(t, Unknown, result.Decision)
 			assert.ErrorIs(t, err, ErrStorage)
 			if failure == "rollback" {
+				assert.Equal(t, NotApplied, result.Decision)
 				assert.ErrorIs(t, err, injected)
 			} else {
+				assert.Equal(t, Unknown, result.Decision)
 				assert.ErrorIs(t, err, os.ErrClosed)
 			}
 			inspection, err := Inspect(t.Context(), directory, nil)
