@@ -100,6 +100,9 @@ func closeOffline(opened *validatedStore, observer offlineObserver) error {
 	return nil
 }
 
+// Offline operations take no runtime configuration, so their cache size is fixed.
+const offlineCacheBytes Bytes = 64 << 20
+
 func openOffline(ctx context.Context, directory string) (result *validatedStore, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, offlineError(ctx, err)
@@ -135,7 +138,7 @@ func openOffline(ctx context.Context, directory string) (result *validatedStore,
 	if err != nil {
 		return nil, err
 	}
-	if err := opened.storage.bootstrap(ctx, false); err != nil {
+	if err := opened.storage.bootstrap(ctx, false, offlineCacheBytes); err != nil {
 		return nil, err
 	}
 	if err := verifyOwnedDescriptor(opened.main, path); err != nil {

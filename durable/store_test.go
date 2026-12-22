@@ -37,7 +37,7 @@ func connectStore(ctx context.Context, path string, config Config, create bool) 
 }
 
 func (s *store) configure(ctx context.Context, path string, config Config, create bool) error {
-	if err := s.bootstrap(ctx, create); err != nil {
+	if err := s.bootstrap(ctx, create, config.Runtime.SQLite.Cache); err != nil {
 		return err
 	}
 	if err := s.configureTuning(ctx, config.Runtime.SQLite); err != nil {

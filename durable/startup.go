@@ -123,7 +123,7 @@ func startStoreObserved(
 	if err := verifyOwnedDescriptor(opened.main, path); err != nil {
 		return nil, err
 	}
-	if err := opened.storage.bootstrap(ctx, create); err != nil {
+	if err := opened.storage.bootstrap(ctx, create, config.Runtime.SQLite.Cache); err != nil {
 		return nil, err
 	}
 	if create {

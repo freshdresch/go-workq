@@ -116,11 +116,11 @@ func TestValidationBootstrapDoesNotSetCap(t *testing.T) {
 		})
 		return nil
 	}))
-	require.NoError(t, storage.bootstrap(t.Context(), false))
+	require.NoError(t, storage.bootstrap(t.Context(), false, 8<<20))
 	assert.Zero(t, capWrites)
 	settings, err := storage.readSettings(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, int64(-65536), settings.CacheSize)
+	assert.Equal(t, int64(-8192), settings.CacheSize)
 	assert.Zero(t, settings.MmapSize)
 	assert.Equal(t, int64(2), settings.Synchronous)
 	metadata, err := storage.readMetadata(t.Context())

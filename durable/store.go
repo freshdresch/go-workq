@@ -80,7 +80,7 @@ func (s *store) configureExisting(
 	return s.configurePolicy(ctx, path, metadata.policy)
 }
 
-func (s *store) bootstrap(ctx context.Context, create bool) error {
+func (s *store) bootstrap(ctx context.Context, create bool, cache Bytes) error {
 	if create {
 		for _, statement := range []string{
 			"PRAGMA page_size=4096", "PRAGMA auto_vacuum=INCREMENTAL",
@@ -97,7 +97,7 @@ func (s *store) bootstrap(ctx context.Context, create bool) error {
 	if journal != "wal" {
 		return fmt.Errorf("journal mode %q: %w", journal, ErrUnsupported)
 	}
-	return s.configureTuning(ctx, SQLiteConfig{Cache: 64 << 20, BusyTimeout: 5 * time.Second})
+	return s.configureTuning(ctx, SQLiteConfig{Cache: cache, BusyTimeout: 5 * time.Second})
 }
 
 func (s *store) configureTuning(ctx context.Context, tuning SQLiteConfig) error {
