@@ -141,7 +141,7 @@ func TestRetainedBudgetBoundaries(t *testing.T) {
 						Payload: payloadBuffer[:int(payload)]}
 					remaining -= payload
 				}
-				allocation, err := queue.validateSubmit(entries)
+				allocation, err := queue.validateSubmit(t.Context(), entries)
 				require.NoError(t, err)
 				assert.LessOrEqual(t, allocation.charge, budget)
 			}

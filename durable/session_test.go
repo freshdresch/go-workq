@@ -156,6 +156,12 @@ func TestBeforeHandoffAndEmptySubmitGates(t *testing.T) {
 	assert.Equal(t, NotApplied, result.Decision)
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.ErrorIs(t, err, cause)
+	duplicates := []Entry{{ID: ID{Sequence: 1}}, {ID: ID{Sequence: 1}}}
+	result, err = queue.SubmitBatch(ctx, duplicates)
+	assert.Equal(t, NotApplied, result.Decision)
+	assert.ErrorIs(t, err, cause)
+	_, err = queue.validateSubmit(ctx, duplicates)
+	assert.ErrorIs(t, err, cause, "the scan itself stops")
 	queue.StopAdmission()
 	result, err = queue.SubmitBatch(t.Context(), nil)
 	assert.Equal(t, NotApplied, result.Decision)

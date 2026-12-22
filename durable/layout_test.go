@@ -99,7 +99,7 @@ func TestLayoutMaximumSubmitCopy(t *testing.T) {
 		remaining -= size
 	}
 	require.Zero(t, remaining)
-	allocation, err := queue.validateSubmit(entries)
+	allocation, err := queue.validateSubmit(t.Context(), entries)
 	require.NoError(t, err)
 	outputs := make([][]Entry, 64)
 	actual := allocationProbe(func(index int) {
