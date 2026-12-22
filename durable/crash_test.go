@@ -50,11 +50,12 @@ func (o *crashObserver) stop(phase string) {
 	if err := o.encoder.Encode(crashMessage{Phase: phase}); err != nil {
 		panic(err)
 	}
-	var release [1]byte
-	if _, err := io.ReadFull(o.reader, release[:]); err != nil {
+	// The request decoder can leave its trailing newline unread. Only the end of input, which
+	// means the parent is gone, may end the pause.
+	if _, err := io.Copy(io.Discard, o.reader); err != nil {
 		panic(err)
 	}
-	panic("parent resumed a crash boundary instead of killing the child")
+	panic("parent abandoned a crash boundary instead of killing the child")
 }
 
 func (o *crashObserver) BeforeExecute()                  { o.stop("before-begin") }
