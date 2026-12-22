@@ -364,8 +364,9 @@ func TestLayoutStartupValidationScratch(t *testing.T) {
 	// go-sqlite3 v1.14.52 sqlite3.go:2811 allocates each BLOB source with C.GoBytes.
 	// Go 1.27.3 database/sql/convert.go:299 clones it into a []byte Scan destination.
 	// sql.go:3086 and :3447 retain receipt sources in Rows.lastcols during payload reads.
-	// One source and one Scan clone coexist for either fixed-size chunk. Codec and
-	// payload hashing are sequential, so their chunk pairs do not accumulate.
+	// One source and one Scan clone coexist for either column's chunk, which is 32 KiB
+	// for columns up to 512 KiB. Codec and payload hashing are sequential, so their
+	// chunk pairs do not accumulate.
 	// TestFormatV2StreamingAndOfflineOperations checks each column's transfer cap and
 	// separately reports Scan-destination capacities. That observation omits sources.
 	// Small objects use the conservative A bound, including both fixed row layers.

@@ -59,10 +59,11 @@ buffer with allocator rounding. Larger cleanup quotas reuse that buffer in bound
 48 KiB group assertions apply only to the default configuration, not arbitrary runtime counts.
 
 Startup and offline validation run separately from live pools. They transfer codec and payload
-through fixed 32 KiB chunks, independent of backlog and maximum record size. One driver source
-and one Scan copy can coexist, so allow two chunks plus fixed record, hash, metadata, and schema
-scratch. Migration transfers at most 256 keys at a time and copies payload rows inside SQLite.
-The validation traversal can take time proportional to history.
+in chunks, independent of backlog. A column's chunk size is the larger of 32 KiB and 1/16 of the
+column length, rounded up, so validating a column takes at most 16 reads. One driver source and one
+Scan copy of a chunk can coexist, so allow two chunks of the largest column plus fixed record, hash,
+metadata, and schema scratch. Migration transfers at most 256 keys at a time and copies payload rows
+inside SQLite. The validation traversal can take time proportional to history.
 
 This ledger describes queue-owned algorithmic working storage. It excludes caller input and
 retained delivery storage, waiting caller lifetimes, diagnostic graphs/formatting, path-resolution

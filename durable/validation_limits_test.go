@@ -48,21 +48,28 @@ func TestValidationChunkHelperBoundaries(t *testing.T) {
 	key := encodeID(ID{Sequence: 1})
 	// The helper is exercised directly. These are not larger-record v1 fixtures.
 	for _, length := range []int{0, 1, validationChunkBytes - 1, validationChunkBytes,
-		validationChunkBytes + 1, 2*validationChunkBytes + 7} {
-		data := bytes.Repeat([]byte{0x5a}, length)
+		validationChunkBytes + 1, 2*validationChunkBytes + 7,
+		validationMaxChunks*validationChunkBytes + 1} {
+		data := make([]byte, length)
+		for i := range data {
+			data[i] = byte(i % 251) // A prime period makes every chunk differ.
+		}
 		digest := sha256.New()
 		_, err := storage.conn.ExecContext(t.Context(), "CREATE TEMP TABLE chunk_source(value BLOB)")
 		require.NoError(t, err)
 		_, err = storage.conn.ExecContext(t.Context(), "INSERT INTO chunk_source VALUES(?)", data)
 		require.NoError(t, err)
-		err = storage.hashPayloadColumn(
+		observer := &chunkTestObserver{}
+		err = storage.hashPayloadColumnObserved(
 			t.Context(),
 			key[:],
 			"SELECT substr(value,?,?) FROM chunk_source WHERE ? IS NOT NULL",
 			length,
 			digest,
+			observer,
 		)
 		require.NoError(t, err)
+		assert.LessOrEqual(t, len(observer.observations), 16, "length %d", length)
 		expected := sha256.Sum256(data)
 		assert.Equal(t, expected[:], digest.Sum(nil), "length %d", length)
 		_, err = storage.conn.ExecContext(t.Context(), "DROP TABLE chunk_source")

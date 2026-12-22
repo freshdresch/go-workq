@@ -492,6 +492,12 @@ func (o validationRecordObserver) ObserveValidationChunk(
 
 const validationChunkBytes = 32 << 10
 
+// SQLite reloads the whole record for every chunk query, so fixed-size chunks would cost
+// quadratic time in the record length. Columns above 512 KiB instead use chunks of 1/16 of
+// their length, rounded up. That trades at most 16 reloads per column against buffering at
+// most 1/16 of the record per chunk.
+const validationMaxChunks = 16
+
 const codecChunkQuery = "SELECT substr(codec,?,?) FROM payloads WHERE id=?"
 const payloadChunkQuery = "SELECT substr(payload,?,?) FROM payloads WHERE id=?"
 
@@ -520,11 +526,12 @@ func (s *store) hashPayloadColumnObserved(
 	digest hash.Hash,
 	observer validationObserver,
 ) error {
+	chunkBytes := max(validationChunkBytes, (length+validationMaxChunks-1)/validationMaxChunks)
 	for offset := 0; offset < length; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		size := min(validationChunkBytes, length-offset)
+		size := min(chunkBytes, length-offset)
 		var chunk []byte
 		if err := s.conn.QueryRowContext(ctx, query, offset+1, size, key).Scan(&chunk); err != nil {
 			return err
