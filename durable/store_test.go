@@ -342,11 +342,11 @@ func TestSetupSQLCancellationCategory(t *testing.T) {
 			}))
 			switch operation {
 			case "configure":
-				err = opened.storage.configure(
+				err = opened.storage.configureExisting(
 					ctx,
 					filepath.Join(directory, "queue.sqlite3"),
 					config,
-					false,
+					opened.metadata,
 				)
 			case "read-settings":
 				_, err = opened.storage.readSettings(ctx)

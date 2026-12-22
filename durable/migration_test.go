@@ -2,6 +2,7 @@ package durable
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -29,8 +30,13 @@ func migrationFixture(t *testing.T, config Config, count, payloadSize int) strin
 	for start := 0; start < count; start += 64 {
 		entries := make([]Entry, min(64, count-start))
 		for i := range entries {
-			entries[i] = Entry{ID: ID{Sequence: uint64(start + i)},
-				Codec: "raw", Payload: make([]byte, payloadSize)}
+			sequence := uint64(start + i)
+			payload := make([]byte, payloadSize)
+			if payloadSize >= 8 {
+				binary.BigEndian.PutUint64(payload, sequence)
+			}
+			entries[i] = Entry{ID: ID{Sequence: sequence},
+				Codec: fmt.Sprintf("raw%d", sequence), Payload: payload}
 		}
 		group := runGroup(t, queue, submitCommand(entries...))
 		require.NoError(t, group.commands[0].err)

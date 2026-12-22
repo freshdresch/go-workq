@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -222,9 +223,11 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 	for _, mode := range []string{"all", "rows", "encoded", "rollback"} {
 		t.Run(mode, func(t *testing.T) {
 			config := expandedRuntime(t)
-			expected := Count(0)
+			expected, aboveFloor := Count(0), Count(0)
 			switch mode {
 			case "all":
+				// The row quota leaves room to delete the receipt above the floor by mistake.
+				config.Runtime.Maintenance.CleanupRows = 514
 				config.Runtime.Maintenance.CleanupEncoded = math.MaxUint64
 			case "rows":
 				config.Runtime.Maintenance.CleanupRows = 300
@@ -254,8 +257,24 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 				assert.Equal(t, 513, count)
 				return
 			}
+			id := ID{Sequence: 513}
+			if mode == "all" {
+				metadata := queue.opened.metadata
+				token := encodeToken(metadata.uuid, metadata.epoch, id, 1)
+				queue.claims[0] = claim{used: true, acquired: true,
+					delivery: Delivery{ID: id, Token: token}}
+				group := runGroup(t, queue, submitCommand(Entry{ID: id}),
+					&command{kind: ackCommand, tokens: []Token{token}})
+				require.NoError(t, errors.Join(group.commands[0].err, group.commands[1].err))
+				aboveFloor = 1
+			}
 			require.NoError(t, queue.cleanupTurn(t.Context()))
-			assert.Equal(t, expected, queue.opened.metadata.counts.Receipts)
+			if mode == "all" {
+				status, err := queue.opened.storage.lookupID(t.Context(), id)
+				require.NoError(t, err)
+				assert.Equal(t, Acknowledged, status.Kind)
+			}
+			assert.Equal(t, expected+aboveFloor, queue.opened.metadata.counts.Receipts)
 			assert.Equal(t, Count(513)-expected, queue.Snapshot().Cleanup.Deleted)
 			assert.Equal(t, expected != 0, queue.opened.metadata.counts.CleanupMarkers != 0)
 		})
@@ -267,12 +286,14 @@ func TestRuntimeIndexedQueryPlans(t *testing.T) {
 	runGroup(t, queue, submitCommand(Entry{ID: ID{Producer: [16]byte{1}}}))
 	lower, upper := encodeID(ID{}), encodeID(ID{Sequence: 512})
 	cases := []struct {
-		name, query, index string
-		args               []any
+		name, query, want string
+		args              []any
 	}{
-		{"delivery", deliveryKeyQuery, "pending_order", []any{make([]byte, 8), lower[:]}},
+		{"delivery", deliveryKeyQuery, "SEARCH receipts USING COVERING INDEX pending_order",
+			[]any{make([]byte, 8), lower[:]}},
 		{"producer", cleanupProducerQuery, "cleanup_producers", nil},
-		{"receipts", cleanupReceiptQuery, "PRIMARY KEY", []any{lower[:], upper[:], 256}},
+		{"receipts", cleanupReceiptQuery, "SEARCH receipts USING PRIMARY KEY",
+			[]any{lower[:], upper[:], 256}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -295,7 +316,7 @@ func TestRuntimeIndexedQueryPlans(t *testing.T) {
 			require.NoError(t, rows.Close())
 			plan := strings.Join(plans, "\n")
 			t.Log(plan)
-			assert.Contains(t, plan, tc.index)
+			assert.Contains(t, plan, tc.want)
 			assert.NotContains(t, plan, "USE TEMP B-TREE")
 		})
 	}
