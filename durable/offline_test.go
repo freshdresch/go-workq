@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
@@ -363,6 +364,9 @@ func TestInspectSurvivingWAL(t *testing.T) {
 	if directory := os.Getenv("DURABLE_OFFLINE_WAL_CHILD"); directory != "" {
 		config := testConfig(t)
 		config.Durability = ProcessCrash
+		// Race builds pause for a second in os.Exit, long enough for an idle checkpoint to
+		// truncate the WAL.
+		config.Runtime.SQLite.CheckpointInterval = time.Hour
 		queue, err := Open(t.Context(), directory, config)
 		require.NoError(t, err)
 		entries := []Entry{{ID: ID{Sequence: 7}, Payload: []byte("wal")}}
