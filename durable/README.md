@@ -61,7 +61,9 @@ select `Profile: "sqlite-wal-v2"` explicitly. The format defines storage compati
 `DurablePolicy` defines persistent capacities, and `RuntimeConfig` defines per-open resources.
 Qualification describes measured workloads and does not set configuration ceilings.
 `DefaultRuntime` keeps default counts and raises only byte budgets needed for larger records.
-It is a sizing helper, not a deployment qualification.
+It is a sizing helper, not a deployment qualification. A record larger than about the WAL
+refusal threshold, 64 MiB by default, commits but then stops the session. If the application
+submits such records, raise `runtime.SQLite.WALRefusal` first.
 
 These numbers are logical ceilings. The [profile manifest](PROFILE.md) gives separate initial
 process-memory and disk provision recommendations. Zero `Config` is invalid.

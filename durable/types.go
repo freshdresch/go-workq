@@ -77,7 +77,9 @@ type DurablePolicy struct {
 // ResizeRequest identifies the store and complete expected and requested policies.
 // Obtain UUID and Expected from [Inspect]. Every UUID, including zero, is valid.
 // Next must be a complete valid policy. If Next is already stored, Expected need
-// not match. Otherwise the entire stored policy must equal Expected.
+// not match. Otherwise the entire stored policy must equal Expected. In both cases,
+// Expected must be a valid policy, and [Resize] must support the change of profile from
+// Expected to Next.
 type ResizeRequest struct {
 	UUID     UUID
 	Expected DurablePolicy

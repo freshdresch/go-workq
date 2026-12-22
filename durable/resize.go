@@ -10,7 +10,9 @@ import (
 // ownership. It preserves identity, epoch, acceptance order, records, and durability.
 // Stop and join workers before calling it. Resize never creates a missing store.
 // It uses FULL synchronization even for a store with ProcessCrash durability.
-// Migration from v1 to v2 needs temporary space for both payload tables.
+// Migration from v1 to v2 needs temporary space for both payload tables. If it runs out of
+// room under Next.DatabaseLimit, Resize returns NotApplied with ErrStorage, not ErrCapacity.
+// Retry with a larger DatabaseLimit.
 // Downgrading v2 to v1 is unsupported.
 //
 // A matching UUID and an already stored Next return Applied after validation,
