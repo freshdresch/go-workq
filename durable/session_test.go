@@ -272,6 +272,31 @@ func TestStorageFailureIsNotLogicalCapacity(t *testing.T) {
 	require.NoError(t, reopened.Close(t.Context()))
 }
 
+func TestSubmitAtDatabaseLimitIsNotApplied(t *testing.T) {
+	t.Parallel()
+	config := testConfig(t)
+	config.Policy.DatabaseLimit = 256 << 10
+	directory := filepath.Join(t.TempDir(), "queue")
+	queue, err := Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	t.Cleanup(func() { queue.Abort(nil); _ = queue.Wait() })
+
+	entry := Entry{Payload: make([]byte, 16<<10)}
+	result := CommitResult{Decision: Applied}
+	for err == nil {
+		require.Equal(t, Applied, result.Decision)
+		entry.ID.Sequence++
+		result, err = queue.SubmitBatch(t.Context(), []Entry{entry})
+	}
+	assert.Equal(t, NotApplied, result.Decision)
+	assert.ErrorIs(t, err, ErrStorage)
+	assert.ErrorIs(t, queue.Wait(), ErrStorage)
+
+	inspection, err := Inspect(t.Context(), directory, []ID{entry.ID})
+	require.NoError(t, err)
+	assert.Equal(t, Absent, inspection.Statuses[0].Kind)
+}
+
 type executionGate struct {
 	entered chan<- struct{}
 	release <-chan struct{}

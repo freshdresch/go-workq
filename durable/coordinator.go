@@ -196,16 +196,14 @@ func (q *Queue) coordinate() {
 }
 
 func (q *Queue) rollbackSubmit(ctx context.Context, cause error) (CommitResult, error) {
-	_, rollbackErr := q.opened.storage.conn.ExecContext(ctx, "ROLLBACK")
-	ended, stateErr := q.opened.storage.autoCommit()
-	err := errors.Join(cause, rollbackErr, stateErr)
-	if rollbackErr == nil && stateErr == nil && ended {
-		q.mu.Lock()
-		q.addCounterLocked(&q.snapshot.Outcomes.Rollbacks, 1)
-		q.mu.Unlock()
-		return CommitResult{Decision: NotApplied}, err
+	if err := q.opened.storage.rollbackBeforeCommit(ctx); err != nil {
+		return CommitResult{Decision: Unknown}, errors.Join(ErrStorage, cause, err)
 	}
-	return CommitResult{Decision: Unknown}, errors.Join(ErrStorage, err)
+
+	q.mu.Lock()
+	q.addCounterLocked(&q.snapshot.Outcomes.Rollbacks, 1)
+	q.mu.Unlock()
+	return CommitResult{Decision: NotApplied}, cause
 }
 
 func (q *Queue) faultLocked(err error, detail CauseInfo) {

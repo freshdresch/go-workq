@@ -213,6 +213,25 @@ func (s *store) autoCommit() (bool, error) {
 	return autoCommit, nil
 }
 
+// rollbackBeforeCommit ends the current transaction and returns nil once the rollback is
+// complete. Callers must not have attempted COMMIT, because the rule below holds only then.
+// ctx must not be cancelable, so that the ROLLBACK statement runs.
+//
+// SQLite can end the transaction itself, such as after an interrupted statement or a full
+// disk. Before COMMIT, an ended transaction can only have rolled back, so nothing was applied.
+// An unreadable state proves nothing, so it falls through to ROLLBACK.
+func (s *store) rollbackBeforeCommit(ctx context.Context) error {
+	ended, stateErr := s.autoCommit()
+	if stateErr == nil && ended {
+		return nil
+	}
+
+	if _, err := s.conn.ExecContext(ctx, "ROLLBACK"); err != nil {
+		return errors.Join(stateErr, err)
+	}
+	return nil
+}
+
 // classifySQLError classifies one fresh SQL failure before independent errors are joined.
 // The driver returns context sentinels for canceled calls. Never infer cancellation
 // from ctx.Err(), which could hide an independent storage failure.
