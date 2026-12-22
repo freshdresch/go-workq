@@ -139,14 +139,6 @@ func TestCheckedArithmeticLimits(t *testing.T) {
 	length, err = allocationLength(Bytes(math.MaxInt) + 1)
 	assert.ErrorIs(t, err, ErrInvalidInput)
 	assert.Zero(t, length)
-	count, err := checkedCountAdd(math.MaxUint32-1, 1, math.MaxUint32)
-	require.NoError(t, err)
-	assert.Equal(t, Count(math.MaxUint32), count)
-	for _, values := range [][3]Count{{math.MaxUint32, 1, math.MaxUint32}, {8, 3, 10}, {11, 0, 10}} {
-		count, err = checkedCountAdd(values[0], values[1], values[2])
-		assert.ErrorIs(t, err, ErrInvalidInput)
-		assert.Zero(t, count)
-	}
 	largest := min(Bytes(math.MaxInt), Bytes(math.MaxUint64/2)) &^ 7
 	charge, err := allocationCharge(largest)
 	require.NoError(t, err)

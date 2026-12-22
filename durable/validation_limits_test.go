@@ -77,9 +77,16 @@ func TestValidationChunkHelperBoundaries(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err := storage.hashPayloadColumn(ctx, key[:], payloadChunkQuery, 1, sha256.New())
+	err := storage.hashPayloadColumnObserved(ctx, key[:], payloadChunkQuery, 1, sha256.New(), nil)
 	assert.ErrorIs(t, err, context.Canceled)
-	err = storage.hashPayloadColumn(t.Context(), key[:], payloadChunkQuery, 1, sha256.New())
+	err = storage.hashPayloadColumnObserved(
+		t.Context(),
+		key[:],
+		payloadChunkQuery,
+		1,
+		sha256.New(),
+		nil,
+	)
 	assert.Error(t, err)
 }
 
@@ -260,12 +267,13 @@ func TestValidationCancellationBetweenChunks(t *testing.T) {
 		return nil
 	}))
 	digest := sha256.New()
-	err = storage.hashPayloadColumn(
+	err = storage.hashPayloadColumnObserved(
 		ctx,
 		[]byte{1},
 		"SELECT substr(value,?,?) FROM chunk_source WHERE ? IS NOT NULL",
 		2*validationChunkBytes+1,
 		digest,
+		nil,
 	)
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, 2, reads)

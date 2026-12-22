@@ -234,13 +234,6 @@ func (s *store) readMetadata(ctx context.Context) (_ storeMetadata, err error) {
 	return metadata, nil
 }
 
-func (s *store) validateRecords(
-	ctx context.Context,
-	metadata storeMetadata,
-) (StoreCounts, uint64, error) {
-	return s.validateRecordsObserved(ctx, metadata, nil)
-}
-
 func (s *store) validateRecordsObserved(
 	ctx context.Context,
 	metadata storeMetadata,
@@ -399,14 +392,6 @@ func (s *store) validateRecordsObserved(
 	return counts, records, nil
 }
 
-func (s *store) validatePayload(
-	ctx context.Context,
-	key, digest []byte,
-	policy DurablePolicy,
-) (int, error) {
-	return s.validatePayloadObserved(ctx, key, digest, policy, nil)
-}
-
 func (s *store) validatePayloadObserved(
 	ctx context.Context,
 	key, digest []byte,
@@ -506,16 +491,6 @@ func validationCount(current Count, additional uint64, limit Count) (Count, erro
 		return 0, corrupt("record count limit")
 	}
 	return Count(uint64(current) + additional), nil
-}
-
-func (s *store) hashPayloadColumn(
-	ctx context.Context,
-	key []byte,
-	query string,
-	length int,
-	digest hash.Hash,
-) error {
-	return s.hashPayloadColumnObserved(ctx, key, query, length, digest, nil)
 }
 
 func (s *store) hashPayloadColumnObserved(

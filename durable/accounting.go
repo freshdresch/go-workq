@@ -151,10 +151,3 @@ func allocationLength(size Bytes) (int, error) {
 	}
 	return int(size), nil
 }
-
-func checkedCountAdd(current, additional, limit Count) (Count, error) {
-	if current > limit || additional > limit-current {
-		return 0, ErrInvalidInput
-	}
-	return current + additional, nil
-}

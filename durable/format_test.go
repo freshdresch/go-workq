@@ -212,7 +212,13 @@ func TestFormatV2StreamingAndOfflineOperations(t *testing.T) {
 					)
 					key := encodeID(entry.ID)
 					digest := entryDigest(entry.Codec, entry.Payload)
-					actual, err := opened.storage.validatePayload(t.Context(), key[:], digest[:], config.Policy)
+					actual, err := opened.storage.validatePayloadObserved(
+						t.Context(),
+						key[:],
+						digest[:],
+						config.Policy,
+						nil,
+					)
 					require.NoError(t, err)
 					assert.Equal(t, length, actual)
 					require.NoError(t, opened.close())
@@ -279,7 +285,13 @@ func TestFormatV2CancellationAndLaterCorruption(t *testing.T) {
 					key[:],
 				)
 				require.NoError(t, err)
-				_, err = opened.storage.validatePayload(t.Context(), key[:], digest[:], config.Policy)
+				_, err = opened.storage.validatePayloadObserved(
+					t.Context(),
+					key[:],
+					digest[:],
+					config.Policy,
+					nil,
+				)
 				assert.ErrorIs(t, err, ErrStorage)
 				require.NoError(t, opened.close())
 				_, err = Inspect(t.Context(), directory, nil)
