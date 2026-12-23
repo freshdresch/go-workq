@@ -51,7 +51,8 @@
 // SQLite suppresses some native destructor errors. Cancellation can also hide a concurrent
 // SQL failure inside the driver, so cancellation alone does not establish storage health.
 //
-// Acknowledged receipts consume capacity until [Queue.RetireThrough] and bounded cleanup.
+// The receipts of acknowledged and dropped records consume capacity until
+// [Queue.RetireThrough] and bounded cleanup.
 // Retirement also retires holes and must be coordinated with source retries. Producers
 // consume lifetime capacity. [Maintain] reclaims available physical pages offline, without
 // removing logical obligations or promising future Ack capacity. Preserve the database and

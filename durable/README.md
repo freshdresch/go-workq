@@ -19,7 +19,7 @@ bazelisk run //examples/durable -- -directory /path/on/ext4/demo-queue
 
 Use a new directory, or one that this version of the example created. A directory from the earlier v1 example returns ErrConfigMismatch. To keep its history, migrate it with `Resize` to the policy in `exampleConfig`. A new directory has no history, so the records print again.
 
-The [runnable example](../examples/durable/main.go) selects v2 explicitly and submits three fixed source records, prints them, and acknowledges successful writes. A failed write is tried up to three times, and the command returns an error that describes up to 10 dead records. Repeating it uses identical IDs and bytes, so acknowledged records do not print again. A crash between printing and Ack can repeat output. Printing is a demonstration effect, not a durable destination receipt.
+The [runnable example](../examples/durable/main.go) selects v2 explicitly and submits three fixed source records, prints them, and acknowledges successful writes. A failed write is tried up to three times, and the command returns an error that describes up to 10 dead records. Repeating it uses identical IDs and bytes, so acknowledged records do not print again. A crash between printing and Ack can repeat output. Printing is a demonstration effect, not a durable destination receipt. The command cannot retry or drop a dead record. To start over, use a new directory.
 
 ## Configure explicitly
 
@@ -97,11 +97,11 @@ Resolve every attempt that you do not acknowledge:
 
 Stop using the delivery before either call, because another attempt can start. Retries need the `sqlite-wal-v2` format. On `sqlite-wal-v1`, `Fail` and the other retry methods return `ErrUnsupported`, and a nonzero `Config.Retry` or `Entry.MaxAttempts` returns `ErrInvalidInput`. Use [`Resize`](#retirement-and-offline-operations) to migrate.
 
-This function resolves one attempt after its worker returns `workErr`. Pass a context that the shutdown does not cancel. `errRejected` stands for an application error that no retry can fix.
+This function resolves one attempt after its worker returns `workErr`. `shutdown` is the context that stops the workers, and `ctx` must outlive it. Work that returns `context.Canceled` for any other reason failed. If it were released, it would be delivered again at once and never run out of attempts. `errRejected` stands for an application error that no retry can fix.
 
 ```go
 func resolve(
-    ctx context.Context,
+    ctx, shutdown context.Context,
     queue *durable.Queue,
     delivery durable.Delivery,
     workErr error,
@@ -110,7 +110,8 @@ func resolve(
         _, err := queue.AckBatch(ctx, []durable.Token{delivery.Token})
         return err
     }
-    if errors.Is(workErr, context.Canceled) {
+    abandoned := shutdown.Err() != nil && errors.Is(workErr, context.Canceled)
+    if abandoned {
         return queue.Release(delivery.Token)
     }
     _, err := queue.Fail(ctx, durable.FailRequest{
@@ -124,7 +125,7 @@ func resolve(
 
 After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead, which means that the queue does not deliver it again unless you ask. `Final` makes it dead at once.
 
-To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries. If you lower the session's maximum, the next `Open` makes dead every record that has used it up, unless the record has its own maximum.
+To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries. If you lower the session's maximum, the next `Open` makes dead every record that has used it up, unless the record has its own maximum. Raising the maximum again does not revive them. Call `RetryNow` for each one.
 
 An attempt that is still held when the session ends counts as failed, whether the session ended in a crash, a storage error, `Close`, or `Abort`. The next `Open` counts it, stores the error text `attempt interrupted`, and applies the default delay, not your policy. A record that crashes its process on every attempt therefore becomes dead. Release unfinished work before you close the queue.
 
@@ -132,12 +133,14 @@ Due times use the wall clock. If the clock moves back, records wait longer, and 
 
 ### Handle dead records
 
+A dead record does not prove that its work had no effect. If the session ends after the work succeeds but before its Ack commits, the attempt counts as failed, and the record is dead if that was its last one. Check the destination before you retry or drop it.
+
 Dead records keep their payloads and stay in the queue until you act. They count toward `MaxPendingItems` and `MaxPendingPayload`, so `SubmitBatch` returns `ErrCapacity` once they fill the queue. `RetireThrough` refuses to cross them.
 
 `Snapshot().Store.Retries` counts the scheduled and dead records. `ListFailures` returns either kind in pages, with the failed attempts and up to 900 bytes of the last error's text. `LookupAttempts` returns the same for one pending record. Then choose:
 
 - `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left gets one more.
-- `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing.
+- `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing. The receipt counts toward `MaxReceipts` until `RetireThrough` and cleanup remove it.
 
 ### Resolve an Unknown
 
@@ -154,7 +157,7 @@ Do not repeat `Fail` to find out. A second call returns `ErrStaleToken` even if 
 
 ## Retirement and offline operations
 
-Acknowledged receipts continue to consume receipt capacity. Coordinate `RetireThrough` with source retries. A floor retires holes as well as completed IDs and refuses to cross pending work, including scheduled and dead records. Bounded cleanup later removes eligible receipts. Producer records consume capacity for the store lifetime. Retirement does not immediately reclaim physical file space or make capacity available.
+The receipts of acknowledged and dropped records continue to consume receipt capacity. Coordinate `RetireThrough` with source retries. A floor retires holes as well as completed IDs and refuses to cross pending work, including scheduled and dead records. Bounded cleanup later removes eligible receipts. Producer records consume capacity for the store lifetime. Retirement does not immediately reclaim physical file space or make capacity available.
 
 When Stopping closes, stop sources and workers and preserve known external outcomes by ID. After joining and closing, address the reported storage condition. Offline calls reject a live owner with ErrInUse and retain the lock until their resources close.
 
@@ -166,7 +169,7 @@ For an offline MaintenanceError, check `WALValid` before reading WALBytes and `C
 
 `Resize(ctx, directory, request)` changes the complete durable policy offline. Obtain the UUID and Expected policy from `Inspect`, copy Expected to Next, then edit the requested limits. Set `Next.Profile = "sqlite-wal-v2"` to migrate v1 explicitly. `Open` never migrates or resizes. Resize supports v1 to v1, v1 to v2, and v2 to v2. It does not support downgrade to v1. Stop and join workers before closing the queue and performing offline operations.
 
-Resize always uses FULL and preserves store identity, records, floors, order, and epoch. A shrink must fit pending work, all retained receipts, and lifetime producers. If any acknowledged receipt remains, decreasing MaxPayload or MaxCodec returns ErrCapacity because its original lengths are no longer available. Coordinate retirement and wait for cleanup before retrying. A lower main cap must fit both recovered page count and physical file length. Free pages still occupy the file. Run bounded `Maintain` calls separately if physical reclamation is needed. Migration temporarily keeps both payload tables, plus the v2 index on IDs, and then both receipt tables. It can need substantial main-file and WAL space. Live-session WALRefusal does not cap offline migration. A larger migration cap followed by Maintain and a separate shrink can provide headroom. Logical capacity never proves physical fit.
+Resize always uses FULL and preserves store identity, records, floors, order, and epoch. A shrink must fit pending work, all retained receipts, and lifetime producers. If the receipt of any acknowledged or dropped record remains, decreasing MaxPayload or MaxCodec returns ErrCapacity because its original lengths are no longer available. Coordinate retirement and wait for cleanup before retrying. A lower main cap must fit both recovered page count and physical file length. Free pages still occupy the file. Run bounded `Maintain` calls separately if physical reclamation is needed. Migration temporarily keeps both payload tables, plus the v2 index on IDs, and then both receipt tables. It can need substantial main-file and WAL space. Live-session WALRefusal does not cap offline migration. A larger migration cap followed by Maintain and a separate shrink can provide headroom. Logical capacity never proves physical fit.
 
 After an Unknown Resize, keep the store quiescent and call Inspect. Check the same UUID and the complete policy. Expected means the change did not survive. Next establishes the desired state after Inspect's synchronization barrier. An error or other state requires diagnosis. Never infer success from an error or automatically perform an inverse resize. Retrying the identical request is safe: an already stored Next returns Applied after validation, synchronization, and closure. This establishes desired state, not invocation history. The runnable `ExampleResize` demonstrates this reconciliation and a subsequent Open with DefaultRuntime for the new policy.
 

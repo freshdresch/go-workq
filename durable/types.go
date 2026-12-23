@@ -55,8 +55,8 @@ type Entry struct {
 	ID      ID
 	Codec   string
 	Payload []byte
-	// MaxAttempts is stored with a sqlite-wal-v2 record. It must be zero on sqlite-wal-v1.
-	// A repeated submission keeps the first accepted value.
+	// MaxAttempts overrides RetryConfig.MaxAttempts for this record. Zero keeps the session's.
+	// A repeated submission keeps the first accepted value. It must be zero on sqlite-wal-v1.
 	MaxAttempts Count
 }
 
@@ -108,7 +108,8 @@ type RetryConfig struct {
 }
 
 // RetryPolicy chooses how long a failed record waits. It must support concurrent calls.
-// Zero retries at once, and a negative delay selects the default.
+// Zero retries at once, and a negative delay selects the default. It is not asked about an
+// attempt that Open found unresolved, or about a failure that makes the record dead.
 type RetryPolicy interface {
 	RetryDelay(attempt FailedAttempt) time.Duration
 }
@@ -321,7 +322,8 @@ const (
 	StatusUnknown StatusKind = iota
 	// Absent has no receipt and is above any retirement floor.
 	Absent
-	// Pending is accepted work that remains an obligation.
+	// Pending is accepted work that remains an obligation, including a scheduled retry.
+	// LookupAttempts tells them apart.
 	Pending
 	// Acknowledged is retained completed work.
 	Acknowledged

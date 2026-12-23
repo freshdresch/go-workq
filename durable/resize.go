@@ -19,8 +19,9 @@ import (
 // synchronization, and closure. Otherwise Expected must match the full policy.
 // Mismatches return NotApplied with ErrConfigMismatch. Limits that cannot contain
 // current usage or physical pages return NotApplied with ErrCapacity. Lower row
-// limits also require that no acknowledged receipts remain, because their original
-// lengths are unknown. Resize never deletes history or performs implicit maintenance.
+// limits also require that no receipts of acknowledged or dropped records remain, because
+// their original lengths are unknown. Resize never deletes history or performs implicit
+// maintenance.
 //
 // Cancellation before COMMIT rolls back without cancellation. Once COMMIT starts,
 // commit, synchronization, and closure finish before return. Uncertain commit or

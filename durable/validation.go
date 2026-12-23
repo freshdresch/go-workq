@@ -359,7 +359,7 @@ func (s *store) validateRecordsObserved(
 			if attempts.errorLength.Valid {
 				errorRows++
 			}
-			if state == receiptReady && attempts.any() {
+			if state == receiptReady && attempts.exist() {
 				counts.readyAttempts = true
 			}
 		}
@@ -464,8 +464,8 @@ func (a attemptColumns) scanDestinations() int {
 	return cap(a.failed) + cap(a.maximum) + cap(a.failedAt) + cap(a.dueAt)
 }
 
-// any requires a pending record's validated columns.
-func (a attemptColumns) any() bool {
+// exist requires a pending record's validated columns.
+func (a attemptColumns) exist() bool {
 	return a.started.Int64 == 1 || binary.BigEndian.Uint32(a.failed) != 0
 }
 
