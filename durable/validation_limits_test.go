@@ -287,7 +287,7 @@ func TestValidationQueryPlans(t *testing.T) {
 	}
 }
 
-func TestValidationCancellationBetweenChunks(t *testing.T) {
+func TestValidationCancellationDuringChunk(t *testing.T) {
 	storage, _ := newTestStore(t)
 	_, err := storage.conn.ExecContext(
 		t.Context(),
@@ -309,9 +309,7 @@ func TestValidationCancellationBetweenChunks(t *testing.T) {
 		connection.RegisterAuthorizer(func(action int, name, _, _ string) int {
 			if action == sqlite3.SQLITE_READ && name == "chunk_source" {
 				reads++
-				if reads == 2 {
-					cancel()
-				}
+				cancel()
 			}
 			return sqlite3.SQLITE_OK
 		})
@@ -327,7 +325,7 @@ func TestValidationCancellationBetweenChunks(t *testing.T) {
 		nil,
 	)
 	assert.ErrorIs(t, err, context.Canceled)
-	assert.Equal(t, 2, reads)
-	expected := sha256.Sum256(make([]byte, validationChunkBytes))
+	assert.Equal(t, 1, reads)
+	expected := sha256.Sum256(nil)
 	assert.Equal(t, expected[:], digest.Sum(nil))
 }

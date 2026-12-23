@@ -41,13 +41,20 @@ type sqliteSettings struct {
 	AutomaticIndex int64
 }
 
+// statementCacheSize exceeds the number of distinct statements in a session. With the cache on, a
+// write that returns rows must run in a transaction or be read to the end. Otherwise the driver
+// hides a failed commit.
+const statementCacheSize = "128"
+
 func openStoreConnection(ctx context.Context, path string, create bool) (*store, error) {
 	mode := "rw"
 	if create {
 		mode = "rwc"
 	}
 	location := url.URL{Scheme: "file", Path: path}
-	query := url.Values{"mode": {mode}, "_busy_timeout": {"0"}}
+	query := url.Values{
+		"mode": {mode}, "_busy_timeout": {"0"}, "_stmt_cache_size": {statementCacheSize},
+	}
 	if name := selectedFaultVFS(path); name != "" {
 		query.Set("vfs", name)
 	}

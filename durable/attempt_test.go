@@ -5,6 +5,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"path/filepath"
 	"strconv"
@@ -424,6 +425,27 @@ func TestAckNeedsAStartAndItsOwnDurability(t *testing.T) {
 	mixed := runGroup(t, queue, starts[2], acks[1])
 	require.NoError(t, errors.Join(mixed.commands[0].err, mixed.commands[1].err))
 	checkMode(synchronousFull)
+}
+
+func TestCachedStatementsKeepDurability(t *testing.T) {
+	storage := groupFixture(t, v2Config(t, Synchronized)).opened.storage
+	// The driver reuses statements, and SQLite applies this setting while it compiles one.
+	// Like the coordinator's context, this one cannot be canceled, which the driver treats apart.
+	ctx := context.WithoutCancel(t.Context())
+	for index, durability := range []Durability{
+		Synchronized, ProcessCrash, Synchronized, ProcessCrash, Synchronized,
+	} {
+		require.NoError(t, storage.selectDurability(ctx, durability))
+		want := synchronousFull
+		if durability == ProcessCrash {
+			want = synchronousNormal
+		}
+		var actual int64
+		// The comment makes the text unique, so this read is never a reused statement.
+		query := fmt.Sprintf("PRAGMA synchronous /* %d */", index)
+		require.NoError(t, storage.conn.QueryRowContext(ctx, query).Scan(&actual))
+		assert.Equal(t, want, actual)
+	}
 }
 
 func TestRetryDelayAndDueTime(t *testing.T) {
