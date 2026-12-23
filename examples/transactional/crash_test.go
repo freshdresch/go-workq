@@ -36,7 +36,7 @@ func TestWorkerCrashAfterDestinationCommit(t *testing.T) {
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 	inspection, err := durable.Inspect(t.Context(), directory, []durable.ID{entry.ID})
 	require.NoError(t, err)
-	assert.Equal(t, durable.Pending, inspection.Statuses[0].Kind)
+	assert.Equal(t, durable.StatusPending, inspection.Statuses[0].Kind)
 	queue = openRecoveryQueue(t, directory)
 	assertStaleRecoveryToken(t, queue, old.Token)
 	fresh := receiveRecoveryEntry(t, queue)
@@ -50,7 +50,7 @@ func TestWorkerCrashAfterDestinationCommit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, encoded, result.AdjustmentID)
 	require.NoError(t, acknowledge(t.Context(), queue, fresh))
-	assertQueueStatus(t, queue, entry.ID, durable.Acknowledged)
+	assertQueueStatus(t, queue, entry.ID, durable.StatusAcknowledged)
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 }
 

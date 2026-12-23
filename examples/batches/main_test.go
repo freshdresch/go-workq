@@ -26,11 +26,13 @@ func (retryAtOnce) RetryDelay(durable.FailedAttempt) time.Duration { return 0 }
 // openSource returns a queue that has loaded every source record, so the first batches are full.
 func openSource(t *testing.T) *durable.Queue {
 	t.Helper()
-	config, err := exampleConfig()
+	config := exampleConfig()
+	runtime, err := durable.DefaultRuntime(config.Policy)
 	require.NoError(t, err)
+	runtime.SQLite.CheckpointTrigger, runtime.SQLite.WALRefusal = 1, 1<<20
+	config.Runtime = runtime
 	config.Durability = durable.ProcessCrash
 	config.Retry.Policy = retryAtOnce{}
-	config.Runtime.SQLite.CheckpointTrigger, config.Runtime.SQLite.WALRefusal = 1, 1<<20
 	queue, err := durable.Open(t.Context(), filepath.Join(t.TempDir(), "queue"), config)
 	require.NoError(t, err)
 	// Some tests stop the queue with an error, which Close repeats.
@@ -84,7 +86,7 @@ func TestFailedBatchRetriesOrDies(t *testing.T) {
 	}
 	err := processSource(t.Context(), queue, handler)
 	assert.ErrorContains(t, err, "source sequence 1 is dead, not acknowledged")
-	record, err := queue.LookupAttempts(t.Context(), sourceEntries()[0].ID)
+	record, err := queue.LookupRecord(t.Context(), sourceEntries()[0].ID)
 	require.NoError(t, err)
 	assert.Equal(t, durable.RecordDead, record.State)
 	assert.Equal(t, "handler failed: refused", record.LastError)
@@ -134,7 +136,7 @@ func TestPanicFailsOnlyItsBatch(t *testing.T) {
 			case 1:
 				panic("broken handler")
 			case 2:
-				record, err := queue.LookupAttempts(ctx, sourceEntries()[0].ID)
+				record, err := queue.LookupRecord(ctx, sourceEntries()[0].ID)
 				assert.NoError(t, err)
 				stored = record.LastError
 				panic(nil)

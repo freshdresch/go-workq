@@ -10,7 +10,7 @@ import (
 )
 
 func v2Policy() DurablePolicy {
-	return DurablePolicy{Profile: profileSQLiteWALV2, MaxPayload: 128 << 10, MaxCodec: 128 << 10,
+	return DurablePolicy{Profile: FormatV2, MaxPayload: 128 << 10, MaxCodec: 128 << 10,
 		MaxPendingItems: 10000, MaxPendingPayload: 64 << 20, MaxReceipts: 20000,
 		MaxProducers: 512, DatabaseLimit: 2 << 30}
 }
@@ -89,7 +89,7 @@ func TestPolicyV1KeepsDurableCeilings(t *testing.T) {
 		policy := testPolicy()
 		change(&policy)
 		assert.ErrorIs(t, validatePolicy(policy), ErrInvalidInput)
-		policy.Profile = profileSQLiteWALV2
+		policy.Profile = FormatV2
 		assert.NoError(t, validatePolicy(policy))
 	}
 }
@@ -115,7 +115,7 @@ func TestPolicyDefaultRuntimePreservesCountsAndTuning(t *testing.T) {
 	original, err := DefaultRuntime(testPolicy())
 	require.NoError(t, err)
 	small := testPolicy()
-	small.Profile = profileSQLiteWALV2
+	small.Profile = FormatV2
 	same, err := DefaultRuntime(small)
 	require.NoError(t, err)
 	assert.Equal(t, original, same)

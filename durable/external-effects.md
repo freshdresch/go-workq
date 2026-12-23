@@ -106,12 +106,12 @@ Keep the logical key, queue ID, destination outcome, and queue decision separate
 | Destination success, Ack `NotApplied` | Resolve the refusal before another valid Ack. |
 | Success, Ack `Unknown` | Use healthy ordered Lookup or retry the exact current token. |
 | Destination unresolved | Resolve or retry the original key at the destination. Do not Ack yet. On `sqlite-wal-v2`, `Fail` schedules the retry. |
-| Queue `Pending` after reopen | Receive a current token, resolve or apply the same key, then Ack. |
-| Queue `Acknowledged` | Do not apply the effect again. |
-| Queue `Dead` | Resolve the original key at the destination, then call `RetryNow` to deliver the work again or `Drop` to give up on it. The record becomes `Expired` when its period ends, 7 days by default. |
-| Queue `Dropped` or `Expired` | Do not resubmit, because the queue ignores the entry while it keeps the receipt. Neither status proves that no effect happened. On `sqlite-wal-v2`, the status becomes `Absent` when the queue removes the receipt, after 7 days by default. A submission then runs the work again. |
-| Queue `Absent` | Resubmit original bytes if retained source intent says the operation is owed. On `sqlite-wal-v2`, the work can also have finished before the queue removed its receipt, after 7 days by default, so resolve the original key at the destination first. |
-| Queue `Retired` | Respect the replay barrier. A retired hole does not prove an effect happened. |
+| Queue `StatusPending` after reopen | Receive a current token, resolve or apply the same key, then Ack. |
+| Queue `StatusAcknowledged` | Do not apply the effect again. |
+| Queue `StatusDead` | Resolve the original key at the destination, then call `RetryNow` to deliver the work again or `Drop` to give up on it. The record becomes `StatusExpired` when its period ends, 7 days by default. |
+| Queue `StatusDropped` or `StatusExpired` | Do not resubmit, because the queue ignores the entry while it keeps the receipt. Neither status proves that no effect happened. On `sqlite-wal-v2`, the status becomes `StatusAbsent` when the queue removes the receipt, after 7 days by default. A submission then runs the work again. |
+| Queue `StatusAbsent` | Resubmit original bytes if retained source intent says the operation is owed. On `sqlite-wal-v2`, the work can also have finished before the queue removed its receipt, after 7 days by default, so resolve the original key at the destination first. |
+| Queue `StatusRetired` | Respect the replay barrier. A retired hole does not prove an effect happened. |
 | Lookup or inspection error | Preserve uncertainty and stop dependent progress. |
 
 `NotApplied` describes only that queue invocation. An earlier invocation can still exist. `Unknown` can mean a command is still executing. Healthy ordered `Queue.Lookup` settles earlier queue handoffs, but it does not query the destination. If the queue is no longer healthy, stop and join workers, close it, and use successful offline `durable.Inspect` before recovery. Keep the store quiescent across inspection calls. Inspect cannot restore lost NORMAL transactions.
@@ -162,9 +162,9 @@ Use `durable.Synchronized` and corresponding synchronized source storage for thi
 
 A crash before source commit leaves neither change nor intent. A crash after source commit leaves an undispatched row. A crash after queue acceptance but before the marker causes an identical resubmission. Concurrent dispatchers may also resubmit identical rows. They must never change the original ID, key, codec, or bytes.
 
-For an `Unknown` submission, use healthy ordered Lookup of the original IDs. `Pending`, `Dead`, `Dropped`, `Expired`, or `Acknowledged` establishes acceptance for the known immutable entry. `Absent` permits identical resubmission. On `sqlite-wal-v2`, it does so only while `Config.ReceiptRetention`, 7 days by default, cannot have ended since the submission. A lookup error does not advance a marker. If the queue stopped, join and close it, then reconcile through successful offline Inspect before restarting the dispatcher.
+For an `Unknown` submission, use healthy ordered Lookup of the original IDs. `StatusPending`, `StatusDead`, `StatusDropped`, `StatusExpired`, or `StatusAcknowledged` establishes acceptance for the known immutable entry. `StatusAbsent` permits identical resubmission. On `sqlite-wal-v2`, it does so only while `Config.ReceiptRetention`, 7 days by default, cannot have ended since the submission. A lookup error does not advance a marker. If the queue stopped, join and close it, then reconcile through successful offline Inspect before restarting the dispatcher.
 
-Do not mark a `Retired` row accepted from that status alone. Retirement includes holes that were never submitted. The fixture refuses Retired because it has no completion-frontier history. An application may advance only when its durable history independently establishes the row's completion or intentional exclusion. Otherwise stop for reconciliation.
+Do not mark a `StatusRetired` row accepted from that status alone. Retirement includes holes that were never submitted. The fixture refuses `StatusRetired` because it has no completion-frontier history. An application may advance only when its durable history independently establishes the row's completion or intentional exclusion. Otherwise stop for reconciliation.
 
 Do not use the largest observed sequence as a scan cursor. Sequence 12 can commit before 11, and a cursor advanced to 12 would skip the later row forever. Repeatedly scan undispatched rows or maintain explicit gap state. A handoff frontier records accepted intent. A completion frontier records established business and queue completion, plus durably excluded holes. Only a contiguous, proved completion frontier can inform retirement and source replay policy.
 

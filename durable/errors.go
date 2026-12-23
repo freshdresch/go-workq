@@ -16,7 +16,7 @@ var (
 	// caller holds the record.
 	ErrConflict = errors.New("conflict")
 	// ErrNotFound identifies an ID that RetryNow or Drop does not know, or that has no pending
-	// record for LookupAttempts.
+	// record for LookupRecord.
 	ErrNotFound = errors.New("not found")
 	// ErrStaleToken identifies a token that no longer owns its attempt.
 	ErrStaleToken = errors.New("stale token")

@@ -158,7 +158,7 @@ var receiptQueriesV2 = receiptQueries{
 }
 
 func receiptQueriesForProfile(profile ProfileID) *receiptQueries {
-	if profile == profileSQLiteWALV2 {
+	if profile == FormatV2 {
 		return &receiptQueriesV2
 	}
 	return &receiptQueriesV1
@@ -166,9 +166,9 @@ func receiptQueriesForProfile(profile ProfileID) *receiptQueries {
 
 func schemaForProfile(profile ProfileID) (string, error) {
 	switch profile {
-	case profileSQLiteWALV1:
+	case FormatV1:
 		return schemaDDL, nil
-	case profileSQLiteWALV2:
+	case FormatV2:
 		return schemaDDLV2, nil
 	default:
 		return "", ErrUnsupported

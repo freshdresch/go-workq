@@ -31,7 +31,7 @@ func TestRetirementFloorsCapacityAndCleanup(t *testing.T) {
 	profile := config.Policy.Profile
 	status, err := queue.opened.storage.lookupID(t.Context(), profile, ID{Producer: producer})
 	require.NoError(t, err)
-	assert.Equal(t, Retired, status.Kind)
+	assert.Equal(t, StatusRetired, status.Kind)
 	assert.True(t, status.HasRetirement)
 	assert.Zero(t, status.RetiredThrough)
 	group = runGroup(t, queue, &command{kind: retireCommand, retirement: id})
@@ -46,7 +46,7 @@ func TestRetirementFloorsCapacityAndCleanup(t *testing.T) {
 	require.NoError(t, group.commands[1].err)
 	status, err = queue.opened.storage.lookupID(t.Context(), profile, id)
 	require.NoError(t, err)
-	assert.Equal(t, Retired, status.Kind, "floor overrides retained receipt")
+	assert.Equal(t, StatusRetired, status.Kind, "floor overrides retained receipt")
 	assert.Equal(t, Count(2), queue.opened.metadata.counts.Receipts)
 	group = runGroup(t, queue, submitCommand(Entry{ID: id}),
 		&command{kind: retireCommand, retirement: ID{Producer: [16]byte{1}}})
@@ -158,13 +158,13 @@ func TestDeterministicReferenceHistoryAndReopen(t *testing.T) {
 				result, err := queue.SubmitBatch(t.Context(), []Entry{entry})
 				require.NoError(t, err)
 				assert.Equal(t, Applied, result.Decision)
-				expected[id] = Pending
+				expected[id] = StatusPending
 				deliveries, err := queue.Receive(t.Context(), 1)
 				require.NoError(t, err)
 				require.Len(t, deliveries, 1)
 				assert.Equal(t, id, deliveries[0].ID)
 				if cycle%2 == 0 {
-					require.NoError(t, queue.Release(deliveries[0].Token))
+					releaseHeld(t, queue, deliveries[0].Token)
 					previous := deliveries[0].Token
 					deliveries, err = queue.Receive(t.Context(), 1)
 					require.NoError(t, err)
@@ -174,24 +174,24 @@ func TestDeterministicReferenceHistoryAndReopen(t *testing.T) {
 				}
 				_, err = queue.AckBatch(t.Context(), []Token{deliveries[0].Token})
 				require.NoError(t, err)
-				expected[id] = Acknowledged
+				expected[id] = StatusAcknowledged
 				_, err = queue.SubmitBatch(t.Context(), []Entry{entry})
 				require.NoError(t, err)
 				_, err = queue.RetireThrough(t.Context(), producer, id.Sequence)
 				require.NoError(t, err)
 				for known := range expected {
 					if known.Producer == producer && known.Sequence <= id.Sequence {
-						expected[known] = Retired
+						expected[known] = StatusRetired
 					}
 				}
 				hole := ID{Producer: producer, Sequence: id.Sequence - 1}
-				expected[hole] = Retired
+				expected[hole] = StatusRetired
 				ids := []ID{id, hole, {Producer: producer, Sequence: id.Sequence + 1}}
 				statuses, err := queue.Lookup(t.Context(), ids)
 				require.NoError(t, err)
-				assert.Equal(t, Retired, statuses[0].Kind)
-				assert.Equal(t, Retired, statuses[1].Kind)
-				assert.Equal(t, Absent, statuses[2].Kind)
+				assert.Equal(t, StatusRetired, statuses[0].Kind)
+				assert.Equal(t, StatusRetired, statuses[1].Kind)
+				assert.Equal(t, StatusAbsent, statuses[2].Kind)
 			}
 			require.NoError(t, queue.Close(t.Context()))
 			reopened, err := Open(t.Context(), directory, config)
@@ -242,8 +242,8 @@ func TestFailedRecordsSurviveResizeAndRefuseRetirement(t *testing.T) {
 		kind            StatusKind
 		retries         RetryCounts
 	}{
-		{"scheduled", makeScheduled, Pending, RetryCounts{Scheduled: 1}},
-		{"dead", makeDead, Dead, RetryCounts{Dead: 1}},
+		{"scheduled", makeScheduled, StatusPending, RetryCounts{Scheduled: 1}},
+		{"dead", makeDead, StatusDead, RetryCounts{Dead: 1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory, config := failedRecordFixture(t,
@@ -275,7 +275,7 @@ func TestFailedRecordsSurviveResizeAndRefuseRetirement(t *testing.T) {
 			require.NoError(t, err)
 			statuses, err := queue.Lookup(t.Context(), []ID{{Sequence: 1}})
 			require.NoError(t, err)
-			assert.Equal(t, Retired, statuses[0].Kind)
+			assert.Equal(t, StatusRetired, statuses[0].Kind)
 			assert.Eventually(t, func() bool {
 				return queue.Snapshot().Store.Counts.Receipts == 0
 			}, 10*time.Second, time.Millisecond)
@@ -300,7 +300,9 @@ func TestDrainIgnoresDeadRecords(t *testing.T) {
 }
 
 func TestDroppedAndExpiredReceiptsAreCleanedUp(t *testing.T) {
-	for kind, statement := range map[StatusKind]string{Dropped: makeDropped, Expired: makeExpired} {
+	for kind, statement := range map[StatusKind]string{
+		StatusDropped: makeDropped, StatusExpired: makeExpired,
+	} {
 		t.Run(kind.String(), func(t *testing.T) {
 			directory, config := failedRecordFixture(t, statement+
 				"; INSERT INTO receipts SELECT zeroblob(24),digest,state,x'0000000000000002',"+
@@ -343,5 +345,5 @@ func TestAckClearsEarlierFailure(t *testing.T) {
 	// Validation refuses an acknowledged receipt that keeps an attempt or an error row.
 	inspection, err := Inspect(t.Context(), directory, []ID{{Sequence: 1}})
 	require.NoError(t, err)
-	assert.Equal(t, Acknowledged, inspection.Statuses[0].Kind)
+	assert.Equal(t, StatusAcknowledged, inspection.Statuses[0].Kind)
 }

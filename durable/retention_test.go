@@ -38,10 +38,10 @@ func TestLaterSessionAppliesStoredPeriods(t *testing.T) {
 		stored         time.Duration
 		receipt, death StatusKind
 	}{
-		{"default ended", 0, 8 * day, 7 * day, Absent, Expired},
-		{"default runs", 0, 6 * day, 7 * day, Acknowledged, Dead},
-		{"set ended", time.Hour, 2 * time.Hour, time.Hour, Absent, Expired},
-		{"forever", -5, 8 * day, -1, Acknowledged, Dead},
+		{"default ended", 0, 8 * day, 7 * day, StatusAbsent, StatusExpired},
+		{"default runs", 0, 6 * day, 7 * day, StatusAcknowledged, StatusDead},
+		{"set ended", time.Hour, 2 * time.Hour, time.Hour, StatusAbsent, StatusExpired},
+		{"forever", -5, 8 * day, -1, StatusAcknowledged, StatusDead},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			queue, directory := openTestQueue(t, periodsConfig(t, test.period, test.period))
@@ -60,7 +60,7 @@ func TestLaterSessionAppliesStoredPeriods(t *testing.T) {
 				config         Config
 				receipt, death StatusKind
 			}{
-				{paused, Acknowledged, Dead},
+				{paused, StatusAcknowledged, StatusDead},
 				{periodsConfig(t, 0, 0), test.receipt, test.death},
 			} {
 				queue, err = Open(t.Context(), directory, session.config)

@@ -8,7 +8,7 @@ import (
 )
 
 // Lookup returns owned statuses in input order, including duplicate IDs. Empty
-// input is an ordered barrier. An error returns nil and never implies Absent.
+// input is an ordered barrier. An error returns nil and never implies StatusAbsent.
 func (q *Queue) Lookup(ctx context.Context, ids []ID) ([]Status, error) {
 	if ctx == nil {
 		return nil, ErrInvalidInput
@@ -55,7 +55,7 @@ func (s *store) lookup(ctx context.Context, profile ProfileID, ids []ID) ([]Stat
 }
 
 func (s *store) lookupID(ctx context.Context, profile ProfileID, id ID) (Status, error) {
-	status := Status{ID: id, Kind: Absent}
+	status := Status{ID: id, Kind: StatusAbsent}
 	var hasRetirement int
 	var encodedFloor []byte
 	err := s.conn.QueryRowContext(ctx,
@@ -75,7 +75,7 @@ func (s *store) lookupID(ctx context.Context, profile ProfileID, id ID) (Status,
 	if status.HasRetirement {
 		status.RetiredThrough = floor
 		if id.Sequence <= floor {
-			status.Kind = Retired
+			status.Kind = StatusRetired
 			return status, nil
 		}
 	}
@@ -92,15 +92,15 @@ func (s *store) lookupID(ctx context.Context, profile ProfileID, id ID) (Status,
 	}
 	switch state {
 	case receiptAcknowledged:
-		status.Kind = Acknowledged
+		status.Kind = StatusAcknowledged
 	case receiptDead:
-		status.Kind = Dead
+		status.Kind = StatusDead
 	case receiptDropped:
-		status.Kind = Dropped
+		status.Kind = StatusDropped
 	case receiptExpired:
-		status.Kind = Expired
+		status.Kind = StatusExpired
 	default:
-		status.Kind = Pending
+		status.Kind = StatusPending
 	}
 
 	status.AcceptedAt, err = decodeTime(acceptedAt)

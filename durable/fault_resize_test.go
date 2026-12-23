@@ -73,7 +73,7 @@ func resizeFaultRequest(t *testing.T, directory, transition string) ResizeReques
 	request := resizeRequest(t, directory)
 	request.Next.MaxPendingItems--
 	if transition == "migration" {
-		request.Next.Profile = profileSQLiteWALV2
+		request.Next.Profile = FormatV2
 	}
 	return request
 }
@@ -83,7 +83,7 @@ func resizeFaultConfig(t *testing.T, transition string, mode Durability) Config 
 	config := testConfig(t)
 	config.Durability = mode
 	if transition == "v2" {
-		config.Policy.Profile = profileSQLiteWALV2
+		config.Policy.Profile = FormatV2
 	}
 	return config
 }

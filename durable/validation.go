@@ -323,7 +323,7 @@ func (s *store) validateRecordsObserved(
 	var counts recordCounts
 	profile := metadata.policy.Profile
 	lastState := receiptAcknowledged
-	if profile == profileSQLiteWALV2 {
+	if profile == FormatV2 {
 		lastState = receiptExpired
 	}
 	rows, err := s.conn.QueryContext(ctx, validationProducersQuery)
@@ -374,7 +374,7 @@ func (s *store) validateRecordsObserved(
 		var state int
 		var attempts attemptColumns
 		columns := []any{&key, &digest, &state, &order, &token}
-		if profile == profileSQLiteWALV2 {
+		if profile == FormatV2 {
 			columns = append(columns, &attempts.failed, &attempts.maximum, &attempts.failedAt,
 				&attempts.stateAt, &attempts.started, &attempts.acceptedAt, &attempts.errorLength)
 		}
@@ -415,7 +415,7 @@ func (s *store) validateRecordsObserved(
 				return counts, records, corrupt("retirement relationship")
 			}
 		}
-		if profile == profileSQLiteWALV2 {
+		if profile == FormatV2 {
 			if err := attempts.validate(state, pending); err != nil {
 				return counts, records, err
 			}
@@ -498,7 +498,7 @@ func (s *store) validateRecordsObserved(
 	if payloadCount != uint64(counts.PendingItems) {
 		return counts, records, corrupt("payload relationship")
 	}
-	if profile != profileSQLiteWALV2 {
+	if profile != FormatV2 {
 		return counts, records, nil
 	}
 	var storedErrors uint64
@@ -515,7 +515,7 @@ func (s *store) validateRecordsObserved(
 
 func (m storeMetadata) validateStoredToken(key, stored []byte) error {
 	length := 56
-	if m.policy.Profile == profileSQLiteWALV2 {
+	if m.policy.Profile == FormatV2 {
 		length = 16
 	}
 	if len(stored) != length {
@@ -523,7 +523,7 @@ func (m storeMetadata) validateStoredToken(key, stored []byte) error {
 	}
 
 	epochBytes, attemptBytes := stored[:8], stored[length-8:]
-	if m.policy.Profile != profileSQLiteWALV2 {
+	if m.policy.Profile != FormatV2 {
 		if !bytes.Equal(stored[:16], m.uuid[:]) || !bytes.Equal(stored[24:48], key) {
 			return corrupt("ack token identity")
 		}

@@ -507,7 +507,7 @@ func (s *store) initializeObserved(
 	if err := s.createSchemaForProfile(boundary, config.Policy.Profile); err != nil {
 		return err
 	}
-	if config.Policy.Profile == profileSQLiteWALV2 {
+	if config.Policy.Profile == FormatV2 {
 		if _, err := s.conn.ExecContext(boundary, insertRetentionQuery); err != nil {
 			return err
 		}

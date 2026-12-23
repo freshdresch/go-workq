@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"crypto/sha256"
 	"strconv"
 	"time"
 )
@@ -11,9 +12,15 @@ type Bytes uint64
 // Count is a bounded logical item count.
 type Count uint32
 
-// ProfileID identifies a storage and accounting format. The valid values are "sqlite-wal-v1" and
-// "sqlite-wal-v2". Use "sqlite-wal-v2" for a new store.
+// ProfileID identifies a storage and accounting format, [FormatV1] or [FormatV2].
 type ProfileID string
+
+const (
+	// FormatV1 is for stores that must keep that format. It has no retries or delayed work.
+	FormatV1 ProfileID = "sqlite-wal-v1"
+	// FormatV2 is the format for a new store.
+	FormatV2 ProfileID = "sqlite-wal-v2"
+)
 
 // Durability selects the persistence guarantee for ordinary transactions.
 type Durability uint8
@@ -41,13 +48,17 @@ func (d Durability) String() string {
 //
 // Do not copy a name longer than 16 bytes into Producer. Names with the same first 16 bytes are
 // then one producer, and an equal entry of the second is lost with Applied, as a repeated
-// submission. Use the first 16 bytes of a hash:
-//
-//	hash := sha256.Sum256([]byte(name))
-//	id := durable.ID{Producer: [16]byte(hash[:]), Sequence: sequence}
+// submission. Use [ProducerID].
 type ID struct {
 	Producer [16]byte
 	Sequence uint64
+}
+
+// ProducerID returns the first 16 bytes of the SHA-256 hash of name, for [ID]. The result for a
+// name never changes, so you can store it.
+func ProducerID(name string) [16]byte {
+	hash := sha256.Sum256([]byte(name))
+	return [16]byte(hash[:])
 }
 
 // UUID identifies one initialized store across sessions.
@@ -84,7 +95,7 @@ type DurablePolicy struct {
 	Profile    ProfileID
 	MaxPayload Bytes
 	MaxCodec   Bytes
-	// MaxPendingItems counts ready, claimed, scheduled, and dead records.
+	// MaxPendingItems counts ready, held, scheduled, and dead records.
 	MaxPendingItems Count
 	// MaxPendingPayload bounds the payloads of all pending records together.
 	MaxPendingPayload Bytes
@@ -111,15 +122,16 @@ type ResizeRequest struct {
 }
 
 // Config separates persistent policy from per-session resources.
-// The zero Config is invalid. Runtime zero fields do not request defaults, except
-// SQLiteConfig.WALRefusal and GroupConfig.MaxDelay. Policy and Durability must match the store. The
-// other fields can change with each Open. The store keeps only ReceiptRetention and
-// RetryConfig.DeadRetention of them.
+// The zero Config is invalid. Policy and Durability must match the store. The other fields can
+// change with each Open. The store keeps only ReceiptRetention and RetryConfig.DeadRetention of
+// them.
 type Config struct {
 	Policy     DurablePolicy
 	Durability Durability
-	Runtime    RuntimeConfig
-	Retry      RetryConfig
+	// Runtime means [DefaultRuntime] of Policy if all its fields are zero. Otherwise, a zero field
+	// does not request a default, except SQLiteConfig.WALRefusal and GroupConfig.MaxDelay.
+	Runtime RuntimeConfig
+	Retry   RetryConfig
 	// ReceiptRetention is how long the receipt of an acknowledged, dropped, or expired record
 	// stays. The queue then removes it, and the producer with its last receipt, unless
 	// RetireThrough gave the producer a floor. Zero keeps the period that the store holds, or 7 days
@@ -237,7 +249,7 @@ type MaintenanceConfig struct {
 }
 
 // SQLiteConfig requests finite pager resources and checkpoint scheduling.
-// Mmap and BusyTimeout accept explicit zero values.
+// A zero Mmap or BusyTimeout stays zero, unless all of RuntimeConfig is zero.
 // Cache rounds down to whole KiB and BusyTimeout to whole milliseconds in SQLite.
 // One group can grow the WAL past CheckpointTrigger.
 type SQLiteConfig struct {
@@ -300,6 +312,13 @@ func (d Decision) String() string {
 // CommitResult accompanies mutation errors to distinguish noncommit from uncertainty.
 type CommitResult struct{ Decision Decision }
 
+// SubmitResult says what one SubmitBatch did. Applied means that the queue has every entry, from
+// this call or an earlier one. After NotApplied, an earlier call can still have stored them.
+type SubmitResult struct{ Decision Decision }
+
+// ReleaseResult says whether this call gave the attempt back.
+type ReleaseResult struct{ Decision Decision }
+
 // FailRequest reports the failure of one current attempt.
 type FailRequest struct {
 	Token Token
@@ -337,7 +356,7 @@ type RecordState uint8
 const (
 	// RecordUnknown is never returned with a nil error.
 	RecordUnknown RecordState = iota
-	// RecordReady can be delivered or is claimed, whether or not it ever failed.
+	// RecordReady can be delivered or is held, whether or not it ever failed.
 	RecordReady
 	// RecordScheduled waits for its due time, after a failure or a snooze, or before its first
 	// delivery.
@@ -363,10 +382,13 @@ func (s RecordState) String() string {
 	}
 }
 
-// AttemptRecord describes the attempts of a pending record.
-type AttemptRecord struct {
-	ID             ID
-	State          RecordState
+// Record describes a pending record and its attempts.
+type Record struct {
+	ID    ID
+	State RecordState
+	// Held is true from the start of an attempt until its result is stored. State is then
+	// RecordReady.
+	Held           bool
 	FailedAttempts Count
 	// MaxAttempts is the effective maximum in this session. FailedAttempts can be larger.
 	MaxAttempts Count
@@ -386,10 +408,13 @@ type AttemptRecord struct {
 	LastError string
 }
 
-// FailureQuery selects one page of failed records.
-type FailureQuery struct {
+// RecordQuery selects one page of records.
+type RecordQuery struct {
 	// State is RecordScheduled or RecordDead.
 	State RecordState
+	// Failed selects only records with a failed attempt. RecordScheduled needs it. A dead record
+	// always has one, so it changes nothing for RecordDead.
+	Failed bool
 	// After is the last ID of the previous page. Nil starts at the first ID.
 	After *ID
 	Limit int
@@ -401,25 +426,25 @@ type StatusKind uint8
 const (
 	// StatusUnknown never appears in a successful Lookup.
 	StatusUnknown StatusKind = iota
-	// Absent has no receipt and is above any retirement floor. On sqlite-wal-v2, it can also be
-	// finished work whose receipt was removed after Config.ReceiptRetention, 7 days by default.
-	Absent
-	// Pending is accepted work that remains an obligation, including scheduled work.
-	// LookupAttempts tells them apart.
-	Pending
-	// Acknowledged is retained completed work. Acknowledged, Dropped, and Expired last until the
-	// ID is retired or Config.ReceiptRetention ends.
-	Acknowledged
-	// Retired is at or below the producer's retirement floor.
-	Retired
-	// Dead is failed work that is not delivered again unless RetryNow makes it ready. It stays
+	// StatusAbsent has no receipt and is above any retirement floor. On sqlite-wal-v2, it can also
+	// be finished work whose receipt was removed after Config.ReceiptRetention, 7 days by default.
+	StatusAbsent
+	// StatusPending is accepted work that remains an obligation, including scheduled work.
+	// LookupRecord tells them apart.
+	StatusPending
+	// StatusAcknowledged is retained completed work. It, StatusDropped, and StatusExpired last
+	// until the ID is retired or Config.ReceiptRetention ends.
+	StatusAcknowledged
+	// StatusRetired is at or below the producer's retirement floor.
+	StatusRetired
+	// StatusDead is failed work that is not delivered again unless RetryNow makes it ready. It stays
 	// pending until the caller acts or RetryConfig.DeadRetention ends.
-	Dead
-	// Dropped is work that the caller gave up on while nobody held it. Its payload is gone.
-	Dropped
-	// Expired is dead work that the queue gave up on after RetryConfig.DeadRetention. Its
+	StatusDead
+	// StatusDropped is work that the caller gave up on while nobody held it. Its payload is gone.
+	StatusDropped
+	// StatusExpired is dead work that the queue gave up on after RetryConfig.DeadRetention. Its
 	// payload is gone.
-	Expired
+	StatusExpired
 )
 
 // String returns the status name or StatusKind(n) for an undeclared value.
@@ -427,19 +452,19 @@ func (s StatusKind) String() string {
 	switch s {
 	case StatusUnknown:
 		return "unknown"
-	case Absent:
+	case StatusAbsent:
 		return "absent"
-	case Pending:
+	case StatusPending:
 		return "pending"
-	case Acknowledged:
+	case StatusAcknowledged:
 		return "acknowledged"
-	case Retired:
+	case StatusRetired:
 		return "retired"
-	case Dead:
+	case StatusDead:
 		return "dead"
-	case Dropped:
+	case StatusDropped:
 		return "dropped"
-	case Expired:
+	case StatusExpired:
 		return "expired"
 	default:
 		return "StatusKind(" + strconv.Itoa(int(s)) + ")"

@@ -22,8 +22,7 @@ import (
 
 func openRecoveryQueue(t *testing.T, directory string) *durable.Queue {
 	t.Helper()
-	config, err := exampleConfig()
-	require.NoError(t, err)
+	config := exampleConfig()
 	queue, err := durable.Open(t.Context(), directory, config)
 	if errors.Is(err, durable.ErrUnsupported) {
 		t.Skipf("queue storage profile unsupported: %v", err)
@@ -124,7 +123,7 @@ func assertRecoveryDestination(
 }
 
 func TestAckObservationRecovery(t *testing.T) {
-	for _, history := range []durable.StatusKind{durable.Pending, durable.Acknowledged} {
+	for _, history := range []durable.StatusKind{durable.StatusPending, durable.StatusAcknowledged} {
 		t.Run(history.String(), func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
@@ -139,8 +138,8 @@ func TestAckObservationRecovery(t *testing.T) {
 			_, err := store.Apply(t.Context(), request)
 			require.NoError(t, err)
 			// These are lost-observation histories, not injected native queue failures.
-			// Pending stops before Ack. Acknowledged performs real Ack but loses its reply.
-			if history == durable.Acknowledged {
+			// StatusPending stops before Ack. StatusAcknowledged performs real Ack but loses its reply.
+			if history == durable.StatusAcknowledged {
 				_, err := queue.AckBatch(t.Context(), []durable.Token{delivery.Token})
 				require.NoError(t, err)
 			}
@@ -154,7 +153,7 @@ func TestAckObservationRecovery(t *testing.T) {
 			queue = openRecoveryQueue(t, directory)
 			store = openRecoveryStore(t, destination)
 			queue.StopAdmission()
-			if history == durable.Pending {
+			if history == durable.StatusPending {
 				fresh := receiveRecoveryEntry(t, queue)
 				assert.NotEqual(t, delivery.Token, fresh.Token)
 				result, err := store.Apply(t.Context(), effectRequest(fresh))
@@ -165,7 +164,7 @@ func TestAckObservationRecovery(t *testing.T) {
 			}
 			_, err = queue.Receive(t.Context(), 1)
 			assert.ErrorIs(t, err, durable.ErrDrained)
-			assertQueueStatus(t, queue, entry.ID, durable.Acknowledged)
+			assertQueueStatus(t, queue, entry.ID, durable.StatusAcknowledged)
 			assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 		})
 	}
@@ -184,7 +183,8 @@ func TestStaleTokensPreserveDestinationSuccess(t *testing.T) {
 	request := effectRequest(first)
 	_, err := store.Apply(t.Context(), request)
 	require.NoError(t, err)
-	require.NoError(t, queue.Release(first.Token))
+	_, err = queue.Release(t.Context(), first.Token)
+	require.NoError(t, err)
 	second := receiveRecoveryEntry(t, queue)
 	assert.NotEqual(t, first.Token, second.Token)
 	assertStaleRecoveryToken(t, queue, first.Token)
@@ -198,13 +198,14 @@ func TestStaleTokensPreserveDestinationSuccess(t *testing.T) {
 	assert.True(t, result.Duplicate)
 	assert.Equal(t, int64(13), result.Quantity)
 	require.NoError(t, acknowledge(t.Context(), queue, fresh))
-	assertQueueStatus(t, queue, entry.ID, durable.Acknowledged)
+	assertQueueStatus(t, queue, entry.ID, durable.StatusAcknowledged)
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 }
 
 func assertStaleRecoveryToken(t *testing.T, queue *durable.Queue, token durable.Token) {
 	t.Helper()
-	assert.ErrorIs(t, queue.Release(token), durable.ErrStaleToken)
+	_, err := queue.Release(t.Context(), token)
+	assert.ErrorIs(t, err, durable.ErrStaleToken)
 	result, err := queue.AckBatch(t.Context(), []durable.Token{token})
 	assert.ErrorIs(t, err, durable.ErrStaleToken)
 	assert.Equal(t, durable.NotApplied, result.Decision)
@@ -234,7 +235,7 @@ func TestQueueRecreationPreservesEffectIdentity(t *testing.T) {
 	assert.Equal(t, result.AdjustmentID, duplicate.AdjustmentID)
 	assert.Equal(t, result.Quantity, duplicate.Quantity)
 	require.NoError(t, acknowledge(t.Context(), recreated, replay))
-	assertQueueStatus(t, recreated, entry.ID, durable.Acknowledged)
+	assertQueueStatus(t, recreated, entry.ID, durable.StatusAcknowledged)
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 
 	alteredQueue := openRecoveryQueue(t, filepath.Join(root, "altered"))
@@ -244,7 +245,7 @@ func TestQueueRecreationPreservesEffectIdentity(t *testing.T) {
 	alteredDelivery := receiveRecoveryEntry(t, alteredQueue)
 	_, err = store.Apply(t.Context(), effectRequest(alteredDelivery))
 	assert.ErrorIs(t, err, inventory.ErrConflict)
-	assertQueueStatus(t, alteredQueue, entry.ID, durable.Pending)
+	assertQueueStatus(t, alteredQueue, entry.ID, durable.StatusPending)
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 	// Conflict requires source correction. The altered entry remains pending.
 
@@ -258,7 +259,7 @@ func TestQueueRecreationPreservesEffectIdentity(t *testing.T) {
 	assert.False(t, newResult.Duplicate)
 	assert.NotEqual(t, result.AdjustmentID, newResult.AdjustmentID)
 	require.NoError(t, acknowledge(t.Context(), incarnation, newDelivery))
-	assertQueueStatus(t, incarnation, entry.ID, durable.Acknowledged)
+	assertQueueStatus(t, incarnation, entry.ID, durable.StatusAcknowledged)
 	assertRecoveryDestination(t, destination, 16,
 		expectedReceipt{request, 13}, expectedReceipt{newRequest, 16})
 }
@@ -286,7 +287,7 @@ func TestQueueCleanupRetainsDestinationReceipt(t *testing.T) {
 		_, err := queue.Lookup(ctx, []durable.ID{entry.ID})
 		require.NoError(t, err)
 	}
-	assertQueueStatus(t, queue, entry.ID, durable.Retired)
+	assertQueueStatus(t, queue, entry.ID, durable.StatusRetired)
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 	require.NoError(t, queue.Close(t.Context()))
 	replayQueue := openRecoveryQueue(t, filepath.Join(root, "recreated"))
@@ -296,7 +297,7 @@ func TestQueueCleanupRetainsDestinationReceipt(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, result.Duplicate)
 	require.NoError(t, acknowledge(t.Context(), replayQueue, replay))
-	assertQueueStatus(t, replayQueue, entry.ID, durable.Acknowledged)
+	assertQueueStatus(t, replayQueue, entry.ID, durable.StatusAcknowledged)
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 }
 
@@ -346,7 +347,7 @@ func TestCanceledWorkerAcknowledgesKnownSuccessAndJoins(t *testing.T) {
 		t.Fatal("worker did not commit")
 	}
 	cancel()
-	assertQueueStatus(t, queue, entries[0].ID, durable.Pending)
+	assertQueueStatus(t, queue, entries[0].ID, durable.StatusPending)
 	request := effectRequest(durable.Delivery{
 		ID: entries[0].ID, Codec: entries[0].Codec, Payload: entries[0].Payload,
 	})
@@ -359,8 +360,8 @@ func TestCanceledWorkerAcknowledgesKnownSuccessAndJoins(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("canceled worker did not join")
 	}
-	assertQueueStatus(t, queue, entries[0].ID, durable.Acknowledged)
-	assertQueueStatus(t, queue, entries[1].ID, durable.Pending)
+	assertQueueStatus(t, queue, entries[0].ID, durable.StatusAcknowledged)
+	assertQueueStatus(t, queue, entries[1].ID, durable.StatusPending)
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 	require.NoError(t, store.Close())
 	require.NoError(t, queue.Close(t.Context()))
@@ -372,7 +373,7 @@ func TestCanceledWorkerAcknowledgesKnownSuccessAndJoins(t *testing.T) {
 	secondRequest := effectRequest(durable.Delivery{
 		ID: entries[1].ID, Codec: entries[1].Codec, Payload: entries[1].Payload,
 	})
-	assertQueueStatus(t, queue, entries[1].ID, durable.Acknowledged)
+	assertQueueStatus(t, queue, entries[1].ID, durable.StatusAcknowledged)
 	assertRecoveryDestination(t, destination, 12,
 		expectedReceipt{request, 13}, expectedReceipt{secondRequest, 12})
 }

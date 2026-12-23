@@ -94,7 +94,7 @@ func encodeToken(uuid UUID, epoch uint64, id ID, attempt uint64) Token {
 
 // storedToken returns what a receipt keeps of token. v2 leaves out what the store already knows.
 func storedToken(profile ProfileID, token Token) []byte {
-	if profile != profileSQLiteWALV2 {
+	if profile != FormatV2 {
 		return token.bytes[:]
 	}
 	return slices.Concat(token.bytes[16:24], token.bytes[48:])
@@ -177,9 +177,9 @@ func decodePolicy(profile ProfileID, encoded []byte) (DurablePolicy, error) {
 
 func schemaVersionForProfile(profile ProfileID) (uint64, error) {
 	switch profile {
-	case profileSQLiteWALV1:
+	case FormatV1:
 		return schemaVersion, nil
-	case profileSQLiteWALV2:
+	case FormatV2:
 		return 2, nil
 	default:
 		return 0, fmt.Errorf("profile %q: %w", profile, ErrUnsupported)

@@ -226,7 +226,8 @@ func runFaultOutcome(t *testing.T, mode string) {
 	unstarted := make(chan faultOutcomeResult, 1)
 	if !shutdown {
 		go func() {
-			result, err := queue.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: 3}}})
+			third := []Entry{{ID: ID{Sequence: 3}}}
+			result, err := queue.submitBatchObserved(t.Context(), third, nil)
 			unstarted <- faultOutcomeResult{result: result, err: err}
 		}()
 		waitQueueSequence(t, queue, sequence+1)
@@ -320,7 +321,7 @@ func runFaultOutcome(t *testing.T, mode string) {
 		assert.Empty(t, deliveries)
 		assert.ErrorIs(t, err, ErrStorage)
 		if mode == "ack-sync" {
-			assert.ErrorIs(t, queue.Release(tokens[0]), ErrStorage)
+			assert.ErrorIs(t, errorOf(queue.Release(t.Context(), tokens[0])), ErrStorage)
 		}
 		assert.Zero(t, observer.checkpoints, "fault must not start a shutdown checkpoint")
 		if mode == "rollback" {
@@ -354,18 +355,18 @@ func runFaultOutcome(t *testing.T, mode string) {
 	require.Len(t, recovered.Statuses, 3)
 	assert.Equal(t, recovered.Statuses[0].Kind, recovered.Statuses[1].Kind,
 		"public batch is atomic after recovery")
-	assert.Equal(t, Absent, recovered.Statuses[2].Kind, "unstarted command never committed")
+	assert.Equal(t, StatusAbsent, recovered.Statuses[2].Kind, "unstarted command never committed")
 	if shutdown {
-		assert.Equal(t, Pending, recovered.Statuses[0].Kind)
+		assert.Equal(t, StatusPending, recovered.Statuses[0].Kind)
 	}
 	if mode == "statement" || mode == "rollback" || mode == "commit-full" || mode == "commit-short" {
-		assert.Equal(t, Absent, recovered.Statuses[0].Kind)
+		assert.Equal(t, StatusAbsent, recovered.Statuses[0].Kind)
 	}
 	if mode == "commit-sync-before" || mode == "commit-sync-after" {
-		assert.Contains(t, []StatusKind{Absent, Pending}, recovered.Statuses[0].Kind)
+		assert.Contains(t, []StatusKind{StatusAbsent, StatusPending}, recovered.Statuses[0].Kind)
 	}
 	if mode == "ack-sync" {
-		assert.Contains(t, []StatusKind{Pending, Acknowledged}, recovered.Statuses[0].Kind)
+		assert.Contains(t, []StatusKind{StatusPending, StatusAcknowledged}, recovered.Statuses[0].Kind)
 	}
 	record := faultOutcomeEvidence{Mode: mode, Decision: outcome.result.Decision,
 		AutoCommit: observer.autoCommit, RollbackDenied: observer.rollbackDenied,

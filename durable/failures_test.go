@@ -15,9 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func checkAttempts(t *testing.T, queue *Queue, want AttemptRecord) {
+func checkRecord(t *testing.T, queue *Queue, want Record) {
 	t.Helper()
-	record, err := queue.LookupAttempts(t.Context(), want.ID)
+	record, err := queue.LookupRecord(t.Context(), want.ID)
 	require.NoError(t, err)
 	if record.State == RecordReady {
 		assert.WithinRange(t, record.ReadyAt, time.Now().Add(-time.Minute), time.Now())
@@ -66,7 +66,7 @@ func arrangeRecord(t *testing.T, queue *Queue, name string) {
 func TestRetryNowAndDropByState(t *testing.T) {
 	type outcome struct {
 		err   error
-		state RecordState // RecordUnknown means that LookupAttempts finds nothing.
+		state RecordState // RecordUnknown means that LookupRecord finds nothing.
 		kind  StatusKind
 	}
 	for _, test := range []struct {
@@ -74,24 +74,28 @@ func TestRetryNowAndDropByState(t *testing.T) {
 		id          ID
 		retry, drop outcome
 	}{
-		{"dead", ID{}, outcome{nil, RecordReady, Pending}, outcome{nil, RecordUnknown, Dropped}},
-		{"scheduled", ID{}, outcome{nil, RecordReady, Pending},
-			outcome{nil, RecordUnknown, Dropped}},
-		{"delayed", ID{}, outcome{nil, RecordReady, Pending}, outcome{nil, RecordUnknown, Dropped}},
-		{"ready", ID{}, outcome{nil, RecordReady, Pending}, outcome{nil, RecordUnknown, Dropped}},
-		{"retried", ID{}, outcome{nil, RecordReady, Pending}, outcome{nil, RecordUnknown, Dropped}},
-		{"claimed", ID{}, outcome{nil, RecordReady, Pending},
-			outcome{ErrConflict, RecordReady, Pending}},
-		{"dropped", ID{}, outcome{ErrConflict, RecordUnknown, Dropped},
-			outcome{nil, RecordUnknown, Dropped}},
-		{"expired", ID{}, outcome{ErrConflict, RecordUnknown, Expired},
-			outcome{nil, RecordUnknown, Expired}},
-		{"acknowledged", ID{}, outcome{ErrConflict, RecordUnknown, Acknowledged},
-			outcome{ErrConflict, RecordUnknown, Acknowledged}},
-		{"retired", ID{}, outcome{ErrRetired, RecordUnknown, Retired},
-			outcome{ErrRetired, RecordUnknown, Retired}},
-		{"absent", ID{Sequence: 9}, outcome{ErrNotFound, RecordUnknown, Absent},
-			outcome{ErrNotFound, RecordUnknown, Absent}},
+		{"dead", ID{}, outcome{nil, RecordReady, StatusPending},
+			outcome{nil, RecordUnknown, StatusDropped}},
+		{"scheduled", ID{}, outcome{nil, RecordReady, StatusPending},
+			outcome{nil, RecordUnknown, StatusDropped}},
+		{"delayed", ID{}, outcome{nil, RecordReady, StatusPending},
+			outcome{nil, RecordUnknown, StatusDropped}},
+		{"ready", ID{}, outcome{nil, RecordReady, StatusPending},
+			outcome{nil, RecordUnknown, StatusDropped}},
+		{"retried", ID{}, outcome{nil, RecordReady, StatusPending},
+			outcome{nil, RecordUnknown, StatusDropped}},
+		{"claimed", ID{}, outcome{nil, RecordReady, StatusPending},
+			outcome{ErrConflict, RecordReady, StatusPending}},
+		{"dropped", ID{}, outcome{ErrConflict, RecordUnknown, StatusDropped},
+			outcome{nil, RecordUnknown, StatusDropped}},
+		{"expired", ID{}, outcome{ErrConflict, RecordUnknown, StatusExpired},
+			outcome{nil, RecordUnknown, StatusExpired}},
+		{"acknowledged", ID{}, outcome{ErrConflict, RecordUnknown, StatusAcknowledged},
+			outcome{ErrConflict, RecordUnknown, StatusAcknowledged}},
+		{"retired", ID{}, outcome{ErrRetired, RecordUnknown, StatusRetired},
+			outcome{ErrRetired, RecordUnknown, StatusRetired}},
+		{"absent", ID{Sequence: 9}, outcome{ErrNotFound, RecordUnknown, StatusAbsent},
+			outcome{ErrNotFound, RecordUnknown, StatusAbsent}},
 	} {
 		for command, want := range map[string]outcome{"retry": test.retry, "drop": test.drop} {
 			t.Run(test.name+"/"+command, func(t *testing.T) {
@@ -120,7 +124,7 @@ func TestRetryNowAndDropByState(t *testing.T) {
 				}
 				assert.ErrorIs(t, err, want.err)
 				assert.Equal(t, decision, result.Decision)
-				record, err := queue.LookupAttempts(t.Context(), test.id)
+				record, err := queue.LookupRecord(t.Context(), test.id)
 				if want.state == RecordUnknown {
 					assert.ErrorIs(t, err, ErrNotFound)
 				} else {
@@ -148,26 +152,26 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	config := retryConfig(t, 2, time.Hour)
 	queue, directory := openTestQueue(t, config)
 	submitSequences(t, queue, 1)
-	checkAttempts(t, queue, AttemptRecord{State: RecordReady, MaxAttempts: 2})
+	checkRecord(t, queue, Record{State: RecordReady, MaxAttempts: 2})
 
 	before := time.Now().Truncate(time.Millisecond)
 	first := failOne(t, queue, FailRequest{})
-	record, err := queue.LookupAttempts(t.Context(), ID{})
+	record, err := queue.LookupRecord(t.Context(), ID{})
 	require.NoError(t, err)
 	assert.WithinRange(t, record.FailedAt, before, time.Now())
-	want := AttemptRecord{State: RecordScheduled, FailedAttempts: 1, MaxAttempts: 2,
+	want := Record{State: RecordScheduled, FailedAttempts: 1, MaxAttempts: 2,
 		FailedAt: record.FailedAt, DueAt: first.RetryAt, LastError: errWork.Error(),
 		AcceptedAt: record.AcceptedAt}
 	assert.Equal(t, want, record)
 	_, err = queue.RetryNow(t.Context(), ID{})
 	require.NoError(t, err)
 	want.State, want.DueAt = RecordReady, time.Time{}
-	checkAttempts(t, queue, want)
+	checkRecord(t, queue, want)
 	assert.True(t, failOne(t, queue, FailRequest{}).Dead)
-	record, err = queue.LookupAttempts(t.Context(), ID{})
+	record, err = queue.LookupRecord(t.Context(), ID{})
 	require.NoError(t, err)
 	assert.WithinRange(t, record.DeadAt, record.FailedAt, record.FailedAt.Add(time.Millisecond))
-	want = AttemptRecord{State: RecordDead, FailedAttempts: 2, MaxAttempts: 2,
+	want = Record{State: RecordDead, FailedAttempts: 2, MaxAttempts: 2,
 		FailedAt: record.FailedAt, DeadAt: record.DeadAt, LastError: errWork.Error(),
 		AcceptedAt: want.AcceptedAt}
 	assert.Equal(t, want, record)
@@ -177,7 +181,7 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	_, err = queue.RetryNow(t.Context(), ID{})
 	require.NoError(t, err)
 	want.State, want.DeadAt = RecordReady, time.Time{}
-	checkAttempts(t, queue, want)
+	checkRecord(t, queue, want)
 	retried := receiveOne(t, queue)
 	assert.Equal(t, []Count{3, 2}, []Count{retried.Attempt, retried.MaxAttempts})
 	require.NoError(t, queue.Close(t.Context()))
@@ -185,10 +189,10 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	before = time.Now().Truncate(time.Millisecond)
 	queue, err = Open(t.Context(), directory, config)
 	require.NoError(t, err)
-	record, err = queue.LookupAttempts(t.Context(), ID{})
+	record, err = queue.LookupRecord(t.Context(), ID{})
 	require.NoError(t, err)
 	assert.WithinRange(t, record.FailedAt, before, time.Now())
-	want = AttemptRecord{State: RecordDead, FailedAttempts: 3, MaxAttempts: 2,
+	want = Record{State: RecordDead, FailedAttempts: 3, MaxAttempts: 2,
 		FailedAt: record.FailedAt, DeadAt: record.DeadAt, LastError: "attempt interrupted",
 		AcceptedAt: want.AcceptedAt}
 	assert.Equal(t, want, record)
@@ -207,7 +211,7 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	require.NoError(t, queue.Close(t.Context()))
 }
 
-func TestListFailuresPages(t *testing.T) {
+func TestListRecordsPages(t *testing.T) {
 	config := retryConfig(t, 0, time.Hour)
 	directory := filepath.Join(t.TempDir(), "queue")
 	queue, err := Open(t.Context(), directory, config)
@@ -225,33 +229,36 @@ func TestListFailuresPages(t *testing.T) {
 	queue.mu.Lock()
 	_ = queue.enterMaintenanceLocked(WALEnvelopeExceeded)
 	queue.mu.Unlock()
-	list := func(query FailureQuery) (sequences []uint64) {
+	list := func(query RecordQuery) (sequences []uint64) {
 		t.Helper()
-		records, err := queue.ListFailures(t.Context(), query)
+		records, err := queue.ListRecords(t.Context(), query)
 		require.NoError(t, err)
 		for _, record := range records {
 			assert.Equal(t, query.State, record.State)
-			checkAttempts(t, queue, record)
+			checkRecord(t, queue, record)
 			sequences = append(sequences, record.ID.Sequence)
 		}
 		return sequences
 	}
-	assert.Equal(t, []uint64{1, 3}, list(FailureQuery{State: RecordDead, Limit: 2}))
+	assert.Equal(t, []uint64{1, 3}, list(RecordQuery{State: RecordDead, Limit: 2}))
 	after := &ID{Sequence: 3}
-	assert.Equal(t, []uint64{5}, list(FailureQuery{State: RecordDead, After: after, Limit: 2}))
-	assert.Equal(t, []uint64{2, 4}, list(FailureQuery{State: RecordScheduled, Limit: 9}))
-	assert.Empty(t, list(FailureQuery{State: RecordScheduled, After: &ID{Sequence: 4}, Limit: 9}))
+	lastPage := RecordQuery{State: RecordDead, Failed: true, After: after, Limit: 2}
+	assert.Equal(t, []uint64{5}, list(lastPage))
+	assert.Equal(t, []uint64{2, 4}, list(RecordQuery{State: RecordScheduled, Failed: true, Limit: 9}))
+	lastPage = RecordQuery{State: RecordScheduled, Failed: true, After: &ID{Sequence: 4}, Limit: 9}
+	assert.Empty(t, list(lastPage))
 
 	tooMany := int((config.Runtime.Ordinary.Retained-256)/2048) + 1
-	for _, query := range []FailureQuery{
+	for _, query := range []RecordQuery{
 		{State: RecordDead},
 		{State: RecordDead, Limit: -1},
 		{State: RecordDead, Limit: tooMany},
 		{State: RecordDead, Limit: math.MaxInt},
 		{State: RecordReady, Limit: 1},
+		{State: RecordScheduled, Limit: 1},
 		{Limit: 1},
 	} {
-		records, err := queue.ListFailures(t.Context(), query)
+		records, err := queue.ListRecords(t.Context(), query)
 		assert.ErrorIs(t, err, ErrInvalidInput, "%+v", query)
 		assert.Nil(t, records)
 	}
@@ -350,7 +357,7 @@ func TestRetryNowKeepsRecordMaximum(t *testing.T) {
 		assert.Equal(t, failed == 3, failOne(t, queue, FailRequest{}).Dead)
 		_, err := queue.RetryNow(t.Context(), ID{})
 		require.NoError(t, err)
-		record, err := queue.LookupAttempts(t.Context(), ID{})
+		record, err := queue.LookupRecord(t.Context(), ID{})
 		require.NoError(t, err)
 		assert.Equal(t, RecordReady, record.State)
 		assert.Equal(t, []Count{failed, 3}, []Count{record.FailedAttempts, record.MaxAttempts})
@@ -366,11 +373,11 @@ func TestFailedReadStopsSession(t *testing.T) {
 	}
 	reads := map[string]func(*Queue) error{
 		"lookup": func(queue *Queue) error {
-			_, err := queue.LookupAttempts(t.Context(), ID{})
+			_, err := queue.LookupRecord(t.Context(), ID{})
 			return err
 		},
 		"list": func(queue *Queue) error {
-			_, err := queue.ListFailures(t.Context(), FailureQuery{State: RecordDead, Limit: 1})
+			_, err := queue.ListRecords(t.Context(), RecordQuery{State: RecordDead, Limit: 1})
 			return err
 		},
 	}

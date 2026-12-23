@@ -40,7 +40,7 @@ func (p retentionPeriods) updated(config Config) retentionPeriods {
 }
 
 func (m storeMetadata) effectiveRetention() retentionPeriods {
-	if m.policy.Profile != profileSQLiteWALV2 {
+	if m.policy.Profile != FormatV2 {
 		return retentionPeriods{receipts: keepForever, dead: keepForever}
 	}
 	return retentionPeriods{
@@ -54,7 +54,7 @@ func (s *store) readRetention(
 	ctx context.Context,
 	profile ProfileID,
 ) (_ retentionPeriods, err error) {
-	if profile != profileSQLiteWALV2 {
+	if profile != FormatV2 {
 		return retentionPeriods{}, nil
 	}
 	rows, err := s.conn.QueryContext(ctx, readRetentionQuery)

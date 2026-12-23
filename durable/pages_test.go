@@ -67,7 +67,7 @@ func TestFullDatabaseFinishesItsWork(t *testing.T) {
 			Token: delivery.Token, Err: long, Final: delivery.ID.Sequence%3 != 2,
 		})
 		require.NoError(t, err)
-		record, err := queue.LookupAttempts(t.Context(), delivery.ID)
+		record, err := queue.LookupRecord(t.Context(), delivery.ID)
 		require.NoError(t, err)
 		texts = append(texts, record.LastError)
 	}
@@ -185,9 +185,9 @@ func TestSubmissionThatDoesNotFitLeavesItsGroup(t *testing.T) {
 	ids := []ID{old[0].ID, old[1].ID, large[0].ID}
 	statuses, err := queue.opened.storage.lookup(t.Context(), config.Policy.Profile, ids)
 	require.NoError(t, err)
-	assert.Equal(t, Acknowledged, statuses[0].Kind)
-	assert.Equal(t, Acknowledged, statuses[1].Kind)
-	assert.Equal(t, Absent, statuses[2].Kind)
+	assert.Equal(t, StatusAcknowledged, statuses[0].Kind)
+	assert.Equal(t, StatusAcknowledged, statuses[1].Kind)
+	assert.Equal(t, StatusAbsent, statuses[2].Kind)
 
 	assert.Equal(t, StoreCounts{Receipts: 2, Producers: 1}, queue.opened.metadata.counts)
 	assert.Equal(t, lastOrder, queue.opened.metadata.lastOrder)

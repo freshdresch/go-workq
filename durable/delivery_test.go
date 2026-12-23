@@ -21,15 +21,22 @@ func receiveOne(t *testing.T, queue *Queue) Delivery {
 	return deliveries[0]
 }
 
+func releaseHeld(t *testing.T, queue *Queue, token Token) {
+	t.Helper()
+	result, err := queue.Release(t.Context(), token)
+	require.NoError(t, err)
+	assert.Equal(t, Applied, result.Decision)
+}
+
 func TestDeliveryRoundTrip(t *testing.T) {
 	for _, test := range []struct {
 		profile    ProfileID
 		durability Durability
 	}{
-		{profileSQLiteWALV1, Synchronized},
-		{profileSQLiteWALV1, ProcessCrash},
-		{profileSQLiteWALV2, Synchronized},
-		{profileSQLiteWALV2, ProcessCrash},
+		{FormatV1, Synchronized},
+		{FormatV1, ProcessCrash},
+		{FormatV2, Synchronized},
+		{FormatV2, ProcessCrash},
 	} {
 		t.Run(fmt.Sprintf("%s/%s", test.profile, test.durability), func(t *testing.T) {
 			t.Parallel()
@@ -38,20 +45,21 @@ func TestDeliveryRoundTrip(t *testing.T) {
 			config.Durability = test.durability
 			queue, directory := openTestQueue(t, config)
 			entry := Entry{ID: ID{Sequence: 1}, Codec: "raw", Payload: []byte("payload")}
-			result, err := queue.SubmitBatch(t.Context(), []Entry{entry})
+			submitted, err := queue.SubmitBatch(t.Context(), []Entry{entry})
 			require.NoError(t, err)
-			require.Equal(t, Applied, result.Decision)
+			require.Equal(t, Applied, submitted.Decision)
 			delivery := receiveOne(t, queue)
 			assert.Equal(t, entry.ID, delivery.ID)
 			assert.Equal(t, entry.Codec, delivery.Codec)
 			assert.Equal(t, entry.Payload, delivery.Payload)
 			delivery.Payload[0] = 'X'
-			require.NoError(t, queue.Release(delivery.Token))
-			assert.ErrorIs(t, queue.Release(delivery.Token), ErrStaleToken)
+			releaseHeld(t, queue, delivery.Token)
+			_, err = queue.Release(t.Context(), delivery.Token)
+			assert.ErrorIs(t, err, ErrStaleToken)
 			retry := receiveOne(t, queue)
 			assert.NotEqual(t, delivery.Token, retry.Token)
 			assert.Equal(t, entry.Payload, retry.Payload)
-			result, err = queue.AckBatch(t.Context(), []Token{retry.Token})
+			result, err := queue.AckBatch(t.Context(), []Token{retry.Token})
 			require.NoError(t, err)
 			assert.Equal(t, Applied, result.Decision)
 			result, err = queue.AckBatch(t.Context(), []Token{retry.Token})
@@ -60,7 +68,8 @@ func TestDeliveryRoundTrip(t *testing.T) {
 			result, err = queue.AckBatch(t.Context(), []Token{delivery.Token})
 			assert.ErrorIs(t, err, ErrStaleToken)
 			assert.Equal(t, NotApplied, result.Decision)
-			assert.ErrorIs(t, queue.Release(retry.Token), ErrStaleToken)
+			_, err = queue.Release(t.Context(), retry.Token)
+			assert.ErrorIs(t, err, ErrStaleToken)
 			queue.StopAdmission()
 			deliveries, err := queue.Receive(t.Context(), 1)
 			assert.Nil(t, deliveries)
@@ -74,7 +83,7 @@ func TestDeliveryRoundTrip(t *testing.T) {
 			assert.Equal(t, NotApplied, result.Decision)
 			statuses, err := reopened.Lookup(t.Context(), []ID{entry.ID})
 			require.NoError(t, err)
-			assert.Equal(t, Acknowledged, statuses[0].Kind)
+			assert.Equal(t, StatusAcknowledged, statuses[0].Kind)
 		})
 	}
 }
@@ -98,8 +107,8 @@ func TestAckAtomicValidation(t *testing.T) {
 	assert.Equal(t, NotApplied, result.Decision)
 	statuses, err := queue.Lookup(t.Context(), []ID{first.ID, second.ID})
 	require.NoError(t, err)
-	assert.Equal(t, Pending, statuses[0].Kind)
-	assert.Equal(t, Pending, statuses[1].Kind)
+	assert.Equal(t, StatusPending, statuses[0].Kind)
+	assert.Equal(t, StatusPending, statuses[1].Kind)
 	result, err = queue.AckBatch(t.Context(), []Token{first.Token, second.Token})
 	require.NoError(t, err)
 	assert.Equal(t, Applied, result.Decision)
@@ -258,7 +267,7 @@ func TestLargeRecordIsNotOvertaken(t *testing.T) {
 	_, err = queue.Lookup(t.Context(), []ID{small.ID})
 	require.NoError(t, err)
 
-	require.NoError(t, queue.Release(held.Token))
+	releaseHeld(t, queue, held.Token)
 	for _, expected := range []ID{large.ID, first.ID, small.ID} {
 		delivery := receiveOne(t, queue)
 		require.Equal(t, expected, delivery.ID)
@@ -283,7 +292,7 @@ func TestReleasedRecordSharesLoadsWithBacklog(t *testing.T) {
 	var attempts []int
 	for load := range 100 {
 		delivery := receiveOne(t, queue)
-		require.NoError(t, queue.Release(delivery.Token))
+		releaseHeld(t, queue, delivery.Token)
 		if delivery.ID == entries[0].ID {
 			attempts = append(attempts, load)
 		}
@@ -357,8 +366,8 @@ func TestStopAndCancellationBeforeAcquisition(t *testing.T) {
 	queue.mu.Unlock()
 	statuses, err := queue.Lookup(t.Context(), []ID{{}, {Sequence: 1}})
 	require.NoError(t, err)
-	assert.Equal(t, Pending, statuses[0].Kind)
-	assert.Equal(t, Pending, statuses[1].Kind)
+	assert.Equal(t, StatusPending, statuses[0].Kind)
+	assert.Equal(t, StatusPending, statuses[1].Kind)
 }
 
 func TestDeliveryScratchAndDescriptors(t *testing.T) {
@@ -474,7 +483,7 @@ func TestStopDeliveryDuringReadReclaimsWithoutCommandWake(t *testing.T) {
 	statuses, err := queue.Lookup(t.Context(), []ID{{}})
 	require.NoError(t, err)
 	require.Len(t, statuses, 1)
-	assert.Equal(t, Pending, statuses[0].Kind)
+	assert.Equal(t, StatusPending, statuses[0].Kind)
 }
 
 func TestAckAndReleaseFollowHandoffOrder(t *testing.T) {
@@ -498,7 +507,10 @@ func TestAckAndReleaseFollowHandoffOrder(t *testing.T) {
 				_, err := queue.AckBatch(t.Context(), []Token{delivery.Token})
 				ackDone <- err
 			}
-			release := func() { releaseDone <- queue.Release(delivery.Token) }
+			release := func() {
+				_, err := queue.Release(t.Context(), delivery.Token)
+				releaseDone <- err
+			}
 			if releaseFirst {
 				go release()
 			} else {

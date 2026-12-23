@@ -118,8 +118,7 @@ func TestRemoteDelayedPOSTAfterClientCancellation(t *testing.T) {
 
 func openRecoveryQueue(t *testing.T, directory string) *durable.Queue {
 	t.Helper()
-	config, err := exampleConfig()
-	require.NoError(t, err)
+	config := exampleConfig()
 	queue, err := durable.Open(t.Context(), directory, config)
 	if errors.Is(err, durable.ErrUnsupported) {
 		t.Skipf("queue storage profile unsupported: %v", err)
@@ -219,7 +218,7 @@ func TestRemoteRecoveryAcrossIndependentRestarts(t *testing.T) {
 			statuses, err := queue.Lookup(t.Context(), sourceIDs())
 			require.NoError(t, err)
 			for _, status := range statuses {
-				assert.Equal(t, durable.Pending, status.Kind)
+				assert.Equal(t, durable.StatusPending, status.Kind)
 			}
 			client.closeIdleConnections()
 			if restart == "server" {

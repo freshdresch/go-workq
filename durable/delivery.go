@@ -157,7 +157,7 @@ func (q *Queue) receiveObserved(
 			q.mu.Unlock()
 			return nil, ErrDrained
 		}
-		needsStart := q.config.Policy.Profile == profileSQLiteWALV2 && q.loadedLocked() > 0
+		needsStart := q.config.Policy.Profile == FormatV2 && q.loadedLocked() > 0
 		blocked = needsStart && q.progress.freeSlot(fixedCharge) == nil
 		if blocked {
 			q.blockedStarts++
@@ -190,7 +190,7 @@ func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command,
 	if available == 0 {
 		return nil, nil, nil
 	}
-	if q.config.Policy.Profile == profileSQLiteWALV2 {
+	if q.config.Policy.Profile == FormatV2 {
 		if q.lastSequence == math.MaxUint64 {
 			return nil, nil, ErrExhausted
 		}

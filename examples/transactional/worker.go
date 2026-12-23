@@ -46,8 +46,8 @@ func submitSource(ctx context.Context, queue *durable.Queue) error {
 		originals := sourceEntries()
 		for index, status := range statuses {
 			switch status.Kind {
-			case durable.Pending, durable.Acknowledged:
-			case durable.Absent:
+			case durable.StatusPending, durable.StatusAcknowledged:
+			case durable.StatusAbsent:
 				entries = append(entries, originals[index])
 			default:
 				return fmt.Errorf(
@@ -190,9 +190,9 @@ func acknowledge(ctx context.Context, queue *durable.Queue, delivery durable.Del
 			return fmt.Errorf("resolve Ack: %w", err)
 		}
 		switch statuses[0].Kind {
-		case durable.Acknowledged:
+		case durable.StatusAcknowledged:
 			return nil
-		case durable.Pending:
+		case durable.StatusPending:
 		default:
 			return fmt.Errorf("resolve Ack: unexpected %s, reconciliation required", statuses[0].Kind)
 		}

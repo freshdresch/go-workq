@@ -55,7 +55,9 @@ func transferEffectDeliveries(
 	accepted, err := workers.SubmitBatch(ctx, deliveries)
 	// Even on error the accepted prefix belongs to workers until their terminal callbacks finish.
 	for _, delivery := range deliveries[accepted:] {
-		err = errors.Join(err, queue.Release(delivery.Token))
+		// ctx can already have ended, and a canceled release would leave the record held.
+		_, releaseErr := queue.Release(context.WithoutCancel(ctx), delivery.Token)
+		err = errors.Join(err, releaseErr)
 	}
 	return accepted, err
 }
@@ -162,9 +164,9 @@ func TestRunnerSignalsTerminalFailureAndJoinsBeforeClose(t *testing.T) {
 	assert.Equal(t, runner.TerminalFailed, observed[entries[2].ID].State)
 	assert.ErrorIs(t, observed[entries[2].ID].Err, inventory.ErrRejected)
 	for index, entry := range entries {
-		expected := durable.Pending
+		expected := durable.StatusPending
 		if index == 0 {
-			expected = durable.Acknowledged
+			expected = durable.StatusAcknowledged
 		}
 		assertQueueStatus(t, queue, entry.ID, expected)
 	}
@@ -275,11 +277,11 @@ func TestRunnerTransferReleasesOnlyUnacceptedSuffix(t *testing.T) {
 	var expected []expectedReceipt
 	quantities := []int64{13, 12}
 	for index, delivery := range deliveries[:transfer.accepted] {
-		assertQueueStatus(t, queue, delivery.ID, durable.Acknowledged)
+		assertQueueStatus(t, queue, delivery.ID, durable.StatusAcknowledged)
 		expected = append(expected, expectedReceipt{effectRequest(delivery), quantities[index]})
 	}
 	for _, delivery := range deliveries[transfer.accepted:] {
-		assertQueueStatus(t, queue, delivery.ID, durable.Pending)
+		assertQueueStatus(t, queue, delivery.ID, durable.StatusPending)
 	}
 	assertRecoveryDestination(t, destination, quantities[transfer.accepted-1], expected...)
 	require.NoError(t, queue.Close(t.Context()))

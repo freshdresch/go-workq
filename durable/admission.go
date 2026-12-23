@@ -43,7 +43,7 @@ const (
 	retryNowCommand
 	dropCommand
 	snoozeCommand
-	readFailuresCommand
+	readRecordsCommand
 )
 
 type command struct {
@@ -61,7 +61,7 @@ type command struct {
 	deliveries []Delivery
 	failure    *failure
 	snooze     *snooze
-	read       *failureRead
+	read       *recordRead
 	// id is the record that RetryNow or Drop changes.
 	id ID
 	// order is the acceptance order of a record that RetryNow made ready or that Drop ended while
@@ -358,7 +358,7 @@ func (q *Queue) await(
 		}
 		if err := cancellation(ctx); err != nil {
 			slot.abandoned = true
-			if slot.mutation() {
+			if slot.reportsDecision() {
 				q.addCounterLocked(&q.snapshot.Outcomes.UnknownResponses, 1)
 			}
 			return CommitResult{Decision: Unknown}, nil, err

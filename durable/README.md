@@ -28,7 +28,7 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 | Receipt | What the queue keeps about an ID, also after the record has finished. Because of it, submitting the same record again changes nothing. By default, the receipt of a finished record goes after 7 days on `sqlite-wal-v2`. |
 | Retirement floor | A sequence that you set for a producer. No ID up to it is accepted again, so the queue can delete their receipts. |
 | Session | The time from `Open` to the end of `Close` or `Abort`. |
-| Format | The layout of the stored data, `sqlite-wal-v1` or `sqlite-wal-v2`. `DurablePolicy.Profile` selects it. |
+| Format | The layout of the stored data, `sqlite-wal-v1` or `sqlite-wal-v2`. `DurablePolicy.Profile` selects it, with the constant `FormatV1` or `FormatV2`. |
 | Limits | The other fields of `DurablePolicy`, such as `MaxReceipts`. |
 | WAL | The write-ahead log of SQLite, in the file `queue.sqlite3-wal`. It can hold the newest records. |
 
@@ -86,17 +86,12 @@ func run() (err error) {
     context.AfterFunc(ctx, stop)
 
     policy := durable.DurablePolicy{
-        Profile: "sqlite-wal-v2", MaxPayload: 16 << 10, MaxCodec: 64,
+        Profile: durable.FormatV2, MaxPayload: 16 << 10, MaxCodec: 64,
         MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
         MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
     }
-    runtime, err := durable.DefaultRuntime(policy)
-    if err != nil {
-        return err
-    }
-    queue, err := durable.Open(ctx, "demo-queue", durable.Config{
-        Policy: policy, Durability: durable.Synchronized, Runtime: runtime,
-    })
+    config := durable.Config{Policy: policy, Durability: durable.Synchronized}
+    queue, err := durable.Open(ctx, "demo-queue", config)
     if err != nil {
         return err
     }
@@ -118,7 +113,7 @@ func run() (err error) {
 }
 
 func submitOrders(ctx context.Context, queue *durable.Queue) error {
-    source := [16]byte{'o', 'r', 'd', 'e', 'r', 's'}
+    source := durable.ProducerID("orders")
     var entries []durable.Entry
     for number := uint64(1); number <= 3; number++ {
         entries = append(entries, durable.Entry{
@@ -159,7 +154,7 @@ The first start prints the three orders, in any order. A second start within 7 d
 
 **Watch for dead records.** A record is dead after 25 failed attempts, or at once if its handler returns `worker.Final`. After 7 days more, the queue deletes its payload for good. [Handle dead records](#handle-dead-records) shows how to notice them in time and how to keep them longer.
 
-The store keeps the limits and the durability, and every later `Open` must pass the same values. It also keeps the periods for receipts and dead records, which `Open` can change. The other settings belong to one session. The comments of `DurablePolicy` explain each limit. Choose `sqlite-wal-v1` only for a store that must keep that format. It does not allow higher limits than those above, and it supports neither retries, delayed work, automatic removal of receipts, nor `worker.Run`.
+The store keeps the limits and the durability, and every later `Open` must pass the same values. It also keeps the periods for receipts and dead records, which `Open` can change. The other settings belong to one session. The comments of `DurablePolicy` explain each limit. The program leaves out `Config.Runtime`, so the queue uses the defaults for its limits. **To change a runtime setting, start from the result of `DefaultRuntime(policy)`.** `Open` uses a `RuntimeConfig` with some fields set as it is, and refuses most fields that are still zero. Choose `sqlite-wal-v1` only for a store that must keep that format. It does not allow higher limits than those above, and it supports neither retries, delayed work, automatic removal of receipts, nor `worker.Run`.
 
 `Open` creates the queue directory with mode 0700 if it does not exist. It does not create the parent directory, and returns `ErrStorage` if that is missing. The resolved path of the directory can be at most 490 bytes. Only one owner at a time can have a directory open. Any other `Open` returns `ErrInUse`, also in the same process.
 
@@ -182,11 +177,10 @@ bazelisk run //examples/durable -- -directory /path/on/local/disk/demo-queue
 
 - Take each ID from a durable position in the source, or store it before you submit. A retry must use the same producer, sequence, codec, and payload. With other bytes, it returns `ErrConflict`. With a new ID, it is a new record, and the work runs again.
 - Every value of the producer and the sequence is valid. The codec and the payload can be empty.
-- **Do not copy a name longer than 16 bytes into the producer.** Two names with the same first 16 bytes are then the same producer. If both submit the same sequence, codec, and payload, the second submission looks like a repeat, so it returns `Applied` and its job never runs. Use the first 16 bytes of a hash of the name:
+- **Do not copy a name longer than 16 bytes into the producer.** Two names with the same first 16 bytes are then the same producer. If both submit the same sequence, codec, and payload, the second submission looks like a repeat, so it returns `Applied` and its job never runs. Use `ProducerID`, which returns the first 16 bytes of the SHA-256 hash of the name. The result for a name never changes, so you can store it:
 
   ```go
-  hash := sha256.Sum256([]byte(name))
-  id := durable.ID{Producer: [16]byte(hash[:]), Sequence: sequence}
+  id := durable.ID{Producer: durable.ProducerID(name), Sequence: sequence}
   ```
 - Do not change the entries during the call. After it returns, you can reuse them, even after `Unknown`.
 
@@ -200,7 +194,7 @@ If the queue is full, that is, if a submission would exceed `MaxPendingItems`, `
 
 Limit the number of concurrent callers, because no setting bounds the total memory. The profile lists [what the budgets leave out](PROFILE.md#memory-outside-the-budgets).
 
-A record larger than about 64 MiB can commit and then [stop the session](#when-a-session-stops). If you submit such records, raise `runtime.SQLite.WALRefusal` first.
+A record larger than about 64 MiB can commit and then [stop the session](#when-a-session-stops). If you submit such records, raise `SQLite.WALRefusal` in the [runtime settings](#quick-start) first.
 
 ### Withdraw a record
 
@@ -240,7 +234,7 @@ Return `worker.Snooze(retryAfter)` when the work cannot run yet, such as when a 
 
 After a panic, the process continues, so data that handlers share can be damaged. To stop instead, cancel `ctx` from `OnFailure`, let `Run` return, and exit. The queue stores the text of an error or a panic value, which can hold sensitive data. If a method of the error or the retry policy panics, the record is dead at once, and `HandlerErr` in the `*worker.PanicError` holds the original error.
 
-`OnFailure` does not see attempts that the end of a session interrupted. `ListFailures` finds those.
+`OnFailure` does not see attempts that the end of a session interrupted. `ListRecords` finds those.
 
 Several calls to `Run` can share a queue. Each gets any of its records, so every handler must accept every kind of record. If your handlers work on batches, [write your own loop](#write-your-own-loop).
 
@@ -281,7 +275,7 @@ Due times, the retention of dead records, the removal of receipts, and all repor
 
 In every other program that opens the store, such as an operator's tool, set `Config.PauseRetention`. The session then expires no dead records, removes no receipts because of their age, and leaves the stored periods as they are. Also set the `MaxAttempts` of the service, because the store does not keep it and `Open` applies it to attempts that were interrupted.
 
-To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero. `ListFailures` returns the failed records of one kind, scheduled or dead, in pages. `LookupAttempts` returns the same for one pending record. Each result has the failed attempts and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts.
+To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero. `ListRecords` returns the dead records in pages or, with `Failed` set in the query, the scheduled records that have failed. It cannot list scheduled records that never failed. `LookupRecord` returns the same for one pending record. Each result has the failed attempts and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts.
 
 List, retry, and drop records from the service itself, such as in an admin endpoint. While the service has the store open, no other program can open it.
 
@@ -290,7 +284,7 @@ Before you act on a dead record, check the destination, because a dead record do
 - `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left runs once more, and is dead again if that attempt fails.
 - `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing.
 
-An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `Expired`, and a record that you dropped as `Dropped`. No method lists expired records, so look them up by ID. `Snapshot().Outcomes.Expired` counts the records that have expired in this session, and `ListFailures` no longer has their error text. If you need them, save the count before the session ends and the text while the record is dead.
+An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `StatusExpired`, and a record that you dropped as `StatusDropped`. No method lists expired records, so look them up by ID. `Snapshot().Outcomes.Expired` counts the records that have expired in this session, and `ListRecords` no longer has their error text. If you need them, save the count before the session ends and the text while the record is dead.
 
 Expiry runs between commands or at the next `CheckpointInterval`, so it can come slightly late. It continues after `StopAdmission` and `StopDelivery`, and stops when the session needs maintenance. After `StopDelivery`, scheduled records stay scheduled even when they are due.
 
@@ -314,14 +308,14 @@ Every record keeps its receipt after it has finished, and the receipt counts tow
 With `RetireThrough(producer, n)`, you promise that the source will not submit any ID up to `n` again. This also covers IDs that were never submitted. The queue sets the retirement floor to `n`, refuses later submissions up to it with `ErrRetired`, and deletes the receipts in the background, so the capacity returns a little later. The database file does not become smaller.
 
 - It returns `ErrConflict` if a record up to `n` is still pending. Scheduled and dead records are pending too, so give work with long delays a producer of its own.
-- It covers expired records, and `Lookup` then reports `Retired` in place of `Expired`. If the source must know about them, retry or drop its dead records and look for `Expired` before you retire, because a dead record can expire in between.
+- It covers expired records, and `Lookup` then reports `StatusRetired` in place of `StatusExpired`. If the source must know about them, retry or drop its dead records and look for `StatusExpired` before you retire, because a dead record can expire in between.
 - A producer with a retirement floor counts toward `MaxProducers` for the life of the store.
 
 ### Remove receipts automatically
 
 On `sqlite-wal-v2`, the queue removes each receipt after its record has been acknowledged, dropped, or expired for 7 days. A producer without a retirement floor goes with its last receipt. Pending records always stay. To change the period, set `Config.ReceiptRetention`. A negative value keeps receipts until you retire their IDs, and without that, the queue ends up refusing all new work.
 
-**The period must be longer than the longest outage plus the longest time after which a source can repeat a submission. If it is shorter, finished work can run twice.** After the removal, `Lookup` reports `Absent`, and the queue accepts the same ID as new work. The period also runs while the store is closed. After an outage that was too long:
+**The period must be longer than the longest outage plus the longest time after which a source can repeat a submission. If it is shorter, finished work can run twice.** After the removal, `Lookup` reports `StatusAbsent`, and the queue accepts the same ID as new work. The period also runs while the store is closed. After an outage that was too long:
 
 1. Open the store with `Config.PauseRetention`, and keep the rest of the configuration the same.
 2. Reconcile the source with the queue.
@@ -415,24 +409,24 @@ A function that also submits missed runs needs a longer period than the default,
 
 ### Monitor the queue
 
-Three calls show the state of the queue. `Snapshot` returns cached counts for the whole queue, so use it to monitor the queue and not to reconcile an ID. `Lookup` returns the status of IDs that you know, with the times at which each record was accepted and finished. Both times are zero on `sqlite-wal-v1` and for a record that was accepted there. They come from the wall clock, so after a clock step their difference can be wrong or negative. `LookupAttempts` returns the attempts, the times, and the last error of one pending record.
+Three calls show the state of the queue. `Snapshot` returns cached counts for the whole queue, so use it to monitor the queue and not to reconcile an ID. `Lookup` returns the status of IDs that you know, with the times at which each record was accepted and finished. Both times are zero on `sqlite-wal-v1` and for a record that was accepted there. They come from the wall clock, so after a clock step their difference can be wrong or negative. `LookupRecord` returns the attempts, the times, and the last error of one pending record, and `Held` in its result shows whether a caller holds the record.
 
 | Value in `Snapshot()` | Meaning |
 | --- | --- |
 | `Store.Counts`, `Store.PageCount`, `Store.FreePages` | [What fills the store](#what-fills-the-store) |
 | `Store.Retries.Dead` | Dead records. Alert when it rises above zero, because they expire. |
 | `Store.Retries.Scheduled` | Scheduled records with a failed attempt |
-| `Store.Delayed` | Scheduled records that never failed. `ListFailures` leaves them out. |
+| `Store.Delayed` | Scheduled records that never failed. `ListRecords` leaves them out. |
 | `Store.ReceiptRetention`, `Store.DeadRetention` | [The stored periods](#how-the-store-keeps-the-periods), negative for forever |
 | `RetentionPaused` | The session applies neither period. A service should not run this way for long. |
 | `Outcomes.Expired`, `Outcomes.ReceiptsRemoved` | Expired records and removed receipts in this session |
 | `BacklogSince` | How far delivery is behind |
 
-`BacklogSince` is the time at which the next record that was not loaded yet became ready, or zero without one. It ignores the records that handlers hold. It also ignores records that became ready again behind the current position, through a release, a retry, or a due time. For one record, `LookupAttempts` returns the same time as `ReadyAt`.
+`BacklogSince` is the time at which the next record that was not loaded yet became ready, or zero without one. It ignores the records that handlers hold. It also ignores records that became ready again behind the current position, through a release, a retry, or a due time. For one record, `LookupRecord` returns the same time as `ReadyAt`.
 
 ### When a session stops
 
-If the WAL grows above `WALRefusal`, 64 MiB by default, or a checkpoint is blocked, the session needs maintenance. Until you open the queue again, it accepts and delivers no records, and it refuses every other change, including `AckBatch`, `Fail`, `Snooze`, `RetryNow`, `Drop`, and `RetireThrough`. **Work that finishes now cannot be acknowledged, so it can run again after you reopen the queue.** A commit that crosses the threshold still counts. `Lookup`, `LookupAttempts`, `ListFailures`, and `Release` still work. A storage error also ends the session. In both cases, the channel from `Stopping` closes:
+If the WAL grows above `WALRefusal`, 64 MiB by default, or a checkpoint is blocked, the session needs maintenance. Until you open the queue again, it accepts and delivers no records, and it refuses every other change, including `AckBatch`, `Fail`, `Snooze`, `RetryNow`, `Drop`, and `RetireThrough`. **Work that finishes now cannot be acknowledged, so it can run again after you reopen the queue.** A commit that crosses the threshold still counts. `Lookup`, `LookupRecord`, `ListRecords`, and `Release` still work. A storage error also ends the session. In both cases, the channel from `Stopping` closes:
 
 1. Stop the sources and the workers. Keep a note of the effects that you know succeeded, by ID.
 2. After the workers have returned, release the attempts that a loop of your own still holds, and close the queue. `worker.Run` releases its own.
@@ -499,9 +493,9 @@ If a `MaintenanceError` comes back, read `WALBytes` only if `WALValid` is set, a
 
 1. Stop and join the workers, and close the queue.
 2. Call `Inspect`. Use its `Store.UUID` as `UUID`, and its `Store.Policy` as `Expected`.
-3. Copy `Expected` to `Next`, and edit the limits. To migrate from v1, set `Next.Profile` to `sqlite-wal-v2`. A migration back to v1 is not supported.
+3. Copy `Expected` to `Next`, and edit the limits. To migrate from v1, set `Next.Profile` to `durable.FormatV2`. A migration back to v1 is not supported.
 4. Call `Resize`.
-5. Open the queue with the new limits and with the settings that `DefaultRuntime` returns for them.
+5. Open the queue with the new limits. If you set `Config.Runtime`, start again from what `DefaultRuntime` returns for them.
 
 If the new limits are lower, they must fit all pending records, all receipts, and all producers. `MaxPayload` and `MaxCodec` can become lower only if no finished record has a receipt left, because the store no longer knows the lengths of finished records. Otherwise, `Resize` returns `ErrCapacity`. In that case, open the queue with the old limits, retire the IDs or let their receipts reach the end of their period, wait until `Snapshot().Store.Counts` shows that their receipts are gone, close the queue, and call `Resize` again. A lower `DatabaseLimit` must fit the pages and the length of the file, and free pages still count. Call `Maintain` first, more than once if needed, to return them.
 
@@ -513,19 +507,21 @@ After `Unknown`, do not open the store. Call `Inspect`, and compare the UUID and
 
 `Unknown` means that the store may or may not have the change. An error never means that a record is absent.
 
-While the session runs, `Lookup` tells you. It runs after every earlier call, so its answer includes them. It shows the current state of a record, not which call caused it. If the session has stopped, stop and join the workers, close the queue, and call `Inspect` with the IDs, or reopen the queue.
+While the session runs, take the next step in the table. `Lookup`, `LookupRecord`, and a repeated call all run after every earlier call, so their answers include it. `Lookup` and `LookupRecord` show the current state of a record, not which call caused it. If the session has stopped, stop and join the workers, close the queue, and call `Inspect` with the IDs, or reopen the queue.
 
 | Call | Next step |
 | --- | --- |
 | `SubmitBatch` | Call `Lookup`, or repeat the submission with the same IDs and bytes. |
 | `AckBatch`, session still running | Call `Lookup`, or repeat the Ack with the same token. |
 | `AckBatch`, session stopped | Reopen the queue. If the record is still pending, receive it again, and check the destination before you repeat the effect. |
-| `Fail`, session still running | Call `LookupAttempts`. The failure was recorded if `FailedAttempts` is at least the delivery's `Attempt`. `ErrNotFound` means that the record is no longer pending. |
-| `Fail`, session stopped | Reopen the queue. The attempt counts either way. `LookupAttempts` shows whether the store kept `Final` and the error text. |
+| `Fail`, session still running | Call `LookupRecord`. The failure was recorded if `FailedAttempts` is at least the delivery's `Attempt`. `ErrNotFound` means that the record is no longer pending. |
+| `Fail`, session stopped | Reopen the queue. The attempt counts either way. `LookupRecord` shows whether the store kept `Final` and the error text. |
 | `Snooze`, session still running | Repeat it. `Applied` means that the first one changed nothing, and `ErrStaleToken` that it was applied. |
 | `Snooze`, session stopped | Reopen the queue. If the snooze was not stored, `Open` counted the attempt as failed. |
-| `RetryNow` | Call `LookupAttempts` before you repeat it, because a repeat can grant another attempt. |
-| `Drop` | Repeat it. |
+| `Release`, session still running | Repeat it. `Applied` means that the first one changed nothing, and `ErrStaleToken` that the attempt has ended. This also works while the session needs maintenance. |
+| `Release`, session stopped | Reopen the queue. If the release was not stored, `Open` counted the attempt as failed on `sqlite-wal-v2`. |
+| `RetryNow` | Call `LookupRecord` before you repeat it, because a repeat can grant another attempt. |
+| `Drop`, `RetireThrough` | Repeat it. |
 
 **A failed Ack does not allow you to repeat the effect.** The effect already succeeded. Do not repeat `Fail` to find out either, because a second call returns `ErrStaleToken` even if the first one was applied.
 
@@ -573,7 +569,8 @@ func resolve(
     }
     abandoned := shutdown.Err() != nil && errors.Is(workErr, context.Canceled)
     if abandoned {
-        return queue.Release(delivery.Token)
+        _, err := queue.Release(ctx, delivery.Token)
+        return err
     }
     _, err := queue.Fail(ctx, durable.FailRequest{
         Token: delivery.Token,
@@ -596,7 +593,7 @@ On v1, `Fail` and `Snooze` are unsupported, so a loop has two choices for a fail
 
 To drain the queue, stop the sources, call `StopAdmission`, and process records until `Receive` returns `ErrDrained`. The queue is then [drained](#stop-the-workers), as for `worker.Run`.
 
-To stop without waiting for the remaining work, call `StopDelivery`, cancel and join your workers, and release the unfinished attempts. The channel from `DeliveryStopped` closes once `Receive` takes no more records, for this or any other reason, so a goroutine that is not in `Receive` also notices the stop.
+To stop without waiting for the remaining work, call `StopDelivery`, cancel and join your workers, and release the unfinished attempts. **Pass `Release` a context that the stop does not cancel, or it releases nothing.** The channel from `DeliveryStopped` closes once `Receive` takes no more records, for this or any other reason, so a goroutine that is not in `Receive` also notices the stop.
 
 **Close the queue only after every worker and callback has finished.** Otherwise, the next `Open` counts the attempts that they still held. Also join old workers before you reopen the queue, because a token cannot stop the external effects of a worker that still runs. `Close` does not need an empty queue.
 
@@ -605,7 +602,7 @@ To stop without waiting for the remaining work, call `StopDelivery`, cancel and 
 You can also join the queue with [`runner`](../runner/README.md), but it holds more records than its handlers use:
 
 1. A feeder goroutine calls `Receive` and passes the records to the `SubmitBatch` of the runner.
-2. That call returns how many records the runner accepted, also with an error. The runner owns those until its terminal callbacks finish. Stop using the records that it did not accept, and release only them.
+2. That call returns how many records the runner accepted, also with an error. The runner owns those until its terminal callbacks finish. Stop using the records that it did not accept, and release only them, with a context that the stop does not cancel.
 3. In `OnTerminal`, acknowledge only records whose handler succeeded, call `Fail` for failed work, and call `Release` for abandoned work. If one of these calls fails, return the error, which aborts the runner.
 4. A second goroutine watches `Stopping` and aborts the runner, because the feeder does not notice that the queue stopped while it waits in `SubmitBatch`.
 

@@ -27,7 +27,7 @@ func TestFirstRunWaitsForRunAt(t *testing.T) {
 		submitAt(t, queue, 1, time.Now().Add(-time.Hour))
 		assert.Equal(t, uint64(1), receiveOne(t, queue).ID.Sequence, "a past time means now")
 		submitAt(t, queue, 0, time.Time{})
-		checkAttempts(t, queue, AttemptRecord{
+		checkRecord(t, queue, Record{
 			State: RecordScheduled, MaxAttempts: 25, DueAt: ceilMillis(near),
 		})
 		assert.Equal(t, Count(1), queue.Snapshot().Store.Delayed)
@@ -36,7 +36,7 @@ func TestFirstRunWaitsForRunAt(t *testing.T) {
 		assert.True(t, near.Equal(time.Now()))
 		assert.Zero(t, delivery.ID.Sequence)
 		assert.Equal(t, Count(1), delivery.Attempt)
-		record, err := queue.LookupAttempts(t.Context(), ID{})
+		record, err := queue.LookupRecord(t.Context(), ID{})
 		require.NoError(t, err)
 		assert.Equal(t, ceilMillis(near), record.ReadyAt, "a moved record keeps its due time")
 		assert.Zero(t, queue.Snapshot().Store.Delayed)
@@ -66,7 +66,7 @@ func TestRunAtRefusals(t *testing.T) {
 		assert.ErrorIs(t, err, ErrInvalidInput, "%d", seconds)
 	}
 	submitAt(t, queue, 0, time.Unix(math.MaxInt64/1000-1, 999_999_999))
-	record, err := queue.LookupAttempts(t.Context(), ID{})
+	record, err := queue.LookupRecord(t.Context(), ID{})
 	require.NoError(t, err)
 	assert.Equal(t, time.Unix(math.MaxInt64/1000, 0), record.DueAt)
 
@@ -82,8 +82,8 @@ func TestDelayedRecordIsNoFailureUntilItFails(t *testing.T) {
 		far := time.Now().Add(time.Hour)
 		submitAt(t, queue, 0, far)
 		submitAt(t, queue, 1, far)
-		query := FailureQuery{State: RecordScheduled, Limit: 9}
-		records, err := queue.ListFailures(t.Context(), query)
+		query := RecordQuery{State: RecordScheduled, Failed: true, Limit: 9}
+		records, err := queue.ListRecords(t.Context(), query)
 		require.NoError(t, err)
 		assert.Empty(t, records)
 
@@ -91,7 +91,7 @@ func TestDelayedRecordIsNoFailureUntilItFails(t *testing.T) {
 		require.NoError(t, err)
 		queue.StopAdmission()
 		retry := failOne(t, queue, FailRequest{})
-		records, err = queue.ListFailures(t.Context(), query)
+		records, err = queue.ListRecords(t.Context(), query)
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 		assert.Equal(t, uint64(1), records[0].ID.Sequence)
@@ -174,7 +174,7 @@ func TestAcceptedAtNeverChanges(t *testing.T) {
 
 		snoozeOne(t, queue, time.Hour)
 		failOne(t, queue, FailRequest{Final: true})
-		failures, err := queue.ListFailures(t.Context(), FailureQuery{State: RecordDead, Limit: 1})
+		failures, err := queue.ListRecords(t.Context(), RecordQuery{State: RecordDead, Limit: 1})
 		require.NoError(t, err)
 		require.Len(t, failures, 1)
 		assert.Equal(t, accepted, failures[0].AcceptedAt)
@@ -182,10 +182,10 @@ func TestAcceptedAtNeverChanges(t *testing.T) {
 		require.NoError(t, err)
 		ids := []ID{{}, {Sequence: 1}, {Sequence: 2}, {Sequence: 3}}
 		want := []Status{
-			{ID: ids[0], Kind: Pending, AcceptedAt: accepted},
-			{ID: ids[1], Kind: Dead, AcceptedAt: accepted},
-			{ID: ids[2], Kind: Dropped, AcceptedAt: accepted, FinishedAt: ceilMillis(time.Now())},
-			{ID: ids[3], Kind: Pending, AcceptedAt: accepted},
+			{ID: ids[0], Kind: StatusPending, AcceptedAt: accepted},
+			{ID: ids[1], Kind: StatusDead, AcceptedAt: accepted},
+			{ID: ids[2], Kind: StatusDropped, AcceptedAt: accepted, FinishedAt: ceilMillis(time.Now())},
+			{ID: ids[3], Kind: StatusPending, AcceptedAt: accepted},
 		}
 		// Without a close, these files are what a crash leaves.
 		files := readFiles(t, directory)
@@ -208,10 +208,10 @@ func TestAcceptedAtNeverChanges(t *testing.T) {
 		_, err = queue.AckBatch(t.Context(), []Token{receiveOne(t, queue).Token})
 		require.NoError(t, err)
 		passMaintenanceTurn(t, queue)
-		want[0].Kind, want[0].FinishedAt = Acknowledged, ceilMillis(time.Now())
-		want[1].Kind, want[1].FinishedAt = Expired, ceilMillis(time.Now())
+		want[0].Kind, want[0].FinishedAt = StatusAcknowledged, ceilMillis(time.Now())
+		want[1].Kind, want[1].FinishedAt = StatusExpired, ceilMillis(time.Now())
 		assert.Equal(t, ids[3], receiveOne(t, queue).ID, "due now")
-		record, err := queue.LookupAttempts(t.Context(), ids[3])
+		record, err := queue.LookupRecord(t.Context(), ids[3])
 		require.NoError(t, err)
 		assert.Equal(t, RecordReady, record.State)
 		assert.Equal(t, accepted, record.AcceptedAt)

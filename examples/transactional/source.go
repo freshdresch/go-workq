@@ -39,15 +39,11 @@ func sourceIDs() []durable.ID {
 	return ids
 }
 
-func exampleConfig() (durable.Config, error) {
+func exampleConfig() durable.Config {
 	policy := durable.DurablePolicy{
-		Profile: "sqlite-wal-v1", MaxPayload: 1024, MaxCodec: 64,
+		Profile: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
 		MaxPendingItems: 16, MaxPendingPayload: 16384,
 		MaxReceipts: 64, MaxProducers: 4, DatabaseLimit: 64 << 20,
 	}
-	runtime, err := durable.DefaultRuntime(policy)
-	if err != nil {
-		return durable.Config{}, err
-	}
-	return durable.Config{Policy: policy, Durability: durable.Synchronized, Runtime: runtime}, nil
+	return durable.Config{Policy: policy, Durability: durable.Synchronized}
 }

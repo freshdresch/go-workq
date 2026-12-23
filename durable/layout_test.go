@@ -212,9 +212,9 @@ func TestLayoutMaximumDeliveryWindow(t *testing.T) {
 	for index := range entries {
 		entries[index].ID.Sequence = uint64(index)
 	}
-	result, err := queue.SubmitBatch(t.Context(), entries)
+	submitted, err := queue.SubmitBatch(t.Context(), entries)
 	require.NoError(t, err)
-	require.Equal(t, Applied, result.Decision)
+	require.Equal(t, Applied, submitted.Decision)
 	var deliveries []Delivery
 	for len(deliveries) < 256 {
 		acquired, err := queue.Receive(t.Context(), 256-len(deliveries))
@@ -238,7 +238,7 @@ func TestLayoutMaximumDeliveryWindow(t *testing.T) {
 	for index, delivery := range deliveries {
 		tokens[index] = delivery.Token
 	}
-	result, err = queue.AckBatch(t.Context(), tokens)
+	result, err := queue.AckBatch(t.Context(), tokens)
 	require.NoError(t, err)
 	assert.Equal(t, Applied, result.Decision)
 	require.NoError(t, queue.Close(t.Context()))
@@ -277,7 +277,7 @@ func TestLayoutMaximumSubmitPublicOwnership(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	type answer struct {
-		result CommitResult
+		result SubmitResult
 		err    error
 	}
 	response := make(chan answer, 1)

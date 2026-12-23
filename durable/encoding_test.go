@@ -48,7 +48,7 @@ func TestGoldenEncodings(t *testing.T) {
 			"0000000001000000000000000000400000000000000001000000000040000000",
 		hex.EncodeToString(policyBytes[:]),
 	)
-	decodedPolicy, err := decodePolicy(profileSQLiteWALV1, policyBytes[:])
+	decodedPolicy, err := decodePolicy(FormatV1, policyBytes[:])
 	require.NoError(t, err)
 	assert.Equal(t, policy, decodedPolicy)
 	assert.Equal(t, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, []int{
@@ -83,10 +83,10 @@ func TestUnsignedBoundaries(t *testing.T) {
 	assert.ErrorIs(t, err, ErrStorage)
 	_, err = decodeToken(make([]byte, 55))
 	assert.ErrorIs(t, err, ErrStorage)
-	_, err = decodePolicy(profileSQLiteWALV1, make([]byte, 55))
+	_, err = decodePolicy(FormatV1, make([]byte, 55))
 	assert.ErrorIs(t, err, ErrStorage)
 	encodedPolicy := encodePolicy(testPolicy())
 	encodedPolicy[16] = 0xff
-	_, err = decodePolicy(profileSQLiteWALV1, encodedPolicy[:])
+	_, err = decodePolicy(FormatV1, encodedPolicy[:])
 	assert.ErrorIs(t, err, ErrStorage)
 }

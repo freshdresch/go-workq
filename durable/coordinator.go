@@ -145,9 +145,9 @@ func (q *Queue) coordinate() {
 			}
 			switch slot.kind {
 			case releaseCommand:
-				err = q.executeRelease(ctx, slot.token)
-			case readFailuresCommand:
-				slot.read.records, err = q.opened.storage.readAttempts(
+				result, err = q.executeRelease(ctx, slot.token)
+			case readRecordsCommand:
+				slot.read.records, err = q.opened.storage.readRecords(
 					ctx,
 					slot.read,
 					q.config.Retry.maximum(),
@@ -328,8 +328,7 @@ func (q *Queue) finishLocked(
 	if slot.kind == startCommand && err != nil {
 		q.releaseStartLocked(slot.deliveries)
 	}
-	// Receive never reports a decision, so a Start leaves no caller with an Unknown.
-	unknown := result.Decision == Unknown && slot.mutation() && slot.kind != startCommand
+	unknown := result.Decision == Unknown && slot.reportsDecision()
 	if unknown && !slot.abandoned {
 		q.addCounterLocked(&q.snapshot.Outcomes.UnknownResponses, 1)
 	}

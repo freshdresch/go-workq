@@ -13,7 +13,7 @@ import (
 
 func testPolicy() DurablePolicy {
 	return DurablePolicy{
-		Profile: profileSQLiteWALV1, MaxPayload: 16 << 10, MaxCodec: 64,
+		Profile: FormatV1, MaxPayload: 16 << 10, MaxCodec: 64,
 		MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
 		MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 	}
@@ -235,4 +235,28 @@ func TestCheckedArithmeticExactLimits(t *testing.T) {
 func TestProfileWALEnvelope(t *testing.T) {
 	assert.Equal(t, Bytes(67108864), walEnvelopeBytes)
 	assert.Greater(t, walEnvelopeBytes, maxCheckpointTrigger)
+}
+
+func TestZeroRuntimeMeansDefaults(t *testing.T) {
+	for _, format := range []ProfileID{FormatV1, FormatV2} {
+		policy := testPolicy()
+		policy.Profile = format
+		runtime, err := DefaultRuntime(policy)
+		require.NoError(t, err)
+		queue, _ := openTestQueue(t, Config{Policy: policy})
+		assert.Equal(t, runtime, queue.config.Runtime)
+		assert.Equal(t, runtime.SQLite.WALRefusal, queue.Snapshot().Disk.WALRefusal)
+	}
+
+	directory := filepath.Join(t.TempDir(), "queue")
+	partial := RuntimeConfig{SQLite: SQLiteConfig{WALRefusal: walEnvelopeBytes}}
+	_, err := Open(t.Context(), directory, Config{Policy: testPolicy(), Runtime: partial})
+	assert.ErrorIs(t, err, ErrInvalidInput)
+	assert.ErrorContains(t, err, "DefaultRuntime")
+	refused := testPolicy()
+	refused.MaxReceipts = 1
+	_, want := DefaultRuntime(refused)
+	_, err = Open(t.Context(), directory, Config{Policy: refused})
+	require.ErrorIs(t, err, ErrInvalidInput)
+	assert.Equal(t, want.Error(), err.Error())
 }

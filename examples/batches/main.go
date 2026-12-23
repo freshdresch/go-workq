@@ -39,10 +39,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 	defer stop()
 	// After the first signal, a second one ends the program at once.
 	context.AfterFunc(ctx, stop)
-	config, err := exampleConfig()
-	if err != nil {
-		return err
-	}
+	config := exampleConfig()
 	queue, err := durable.Open(ctx, *directory, config)
 	if err != nil {
 		return err
@@ -72,7 +69,7 @@ func processSource(ctx context.Context, queue *durable.Queue, handler batchHandl
 	}
 	var problems []error
 	for _, status := range statuses {
-		if status.Kind != durable.Acknowledged {
+		if status.Kind != durable.StatusAcknowledged {
 			problems = append(problems, fmt.Errorf(
 				"source sequence %d is %s, not acknowledged", status.ID.Sequence, status.Kind,
 			))
@@ -81,26 +78,22 @@ func processSource(ctx context.Context, queue *durable.Queue, handler batchHandl
 	return errors.Join(problems...)
 }
 
-func exampleConfig() (durable.Config, error) {
+func exampleConfig() durable.Config {
 	policy := durable.DurablePolicy{
-		Profile: "sqlite-wal-v2", MaxPayload: 64 << 10, MaxCodec: 256,
+		Profile: durable.FormatV2, MaxPayload: 64 << 10, MaxCodec: 256,
 		MaxPendingItems: 10000, MaxPendingPayload: 64 << 20,
 		MaxReceipts: 20000, MaxProducers: 512, DatabaseLimit: 2 << 30,
 	}
-	runtime, err := durable.DefaultRuntime(policy)
-	if err != nil {
-		return durable.Config{}, err
-	}
 	return durable.Config{
-		Policy: policy, Durability: durable.Synchronized, Runtime: runtime,
+		Policy: policy, Durability: durable.Synchronized,
 		// The default delays before the two retries are about 1 and 16 seconds.
 		Retry: durable.RetryConfig{MaxAttempts: 3},
-	}, nil
+	}
 }
 
 func sourceEntries() []durable.Entry {
 	// The producer identifies this fixed source. Repeated runs keep IDs and bytes identical.
-	producer := [16]byte{'b', 'a', 't', 'c', 'h', 'e', 's'}
+	producer := durable.ProducerID("batches")
 	entries := make([]durable.Entry, 20)
 	for index := range entries {
 		entries[index] = durable.Entry{
@@ -216,7 +209,7 @@ func settle(
 		report := handlerErr != nil && refused == nil
 		switch {
 		case report && interrupted:
-			refused = queue.Release(delivery.Token)
+			_, refused = queue.Release(ctx, delivery.Token)
 		case report:
 			_, refused = queue.Fail(ctx, durable.FailRequest{Token: delivery.Token, Err: handlerErr})
 		}
@@ -224,7 +217,7 @@ func settle(
 			unconfirmed = append(unconfirmed, delivery.ID.Sequence)
 			// Maintenance still accepts a release, which keeps the attempt from counting. After
 			// any other stop, this is refused too, and the next Open counts the attempt.
-			_ = queue.Release(delivery.Token)
+			_, _ = queue.Release(ctx, delivery.Token)
 		}
 	}
 	if refused == nil {

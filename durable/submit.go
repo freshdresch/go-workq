@@ -19,8 +19,9 @@ import (
 // again once work has finished. A batch too large for an empty store fails every time. While
 // MaxReceipts is reached, finishing work is not enough, because receipts must be removed. A
 // payload, codec, or batch above its own limit returns [ErrInvalidInput].
-func (q *Queue) SubmitBatch(ctx context.Context, entries []Entry) (CommitResult, error) {
-	return q.submitBatchObserved(ctx, entries, nil)
+func (q *Queue) SubmitBatch(ctx context.Context, entries []Entry) (SubmitResult, error) {
+	result, err := q.submitBatchObserved(ctx, entries, nil)
+	return SubmitResult(result), err
 }
 
 func (q *Queue) submitBatchObserved(
@@ -92,7 +93,7 @@ func (q *Queue) validateSubmit(
 			)
 		}
 		needsV2 := entry.MaxAttempts != 0 || !entry.RunAt.IsZero()
-		if needsV2 && q.config.Policy.Profile != profileSQLiteWALV2 {
+		if needsV2 && q.config.Policy.Profile != FormatV2 {
 			return submitAllocation{}, fmt.Errorf(
 				"entry %d: MaxAttempts or RunAt on %s: %w",
 				index, q.config.Policy.Profile, ErrInvalidInput,
@@ -343,7 +344,7 @@ func (s *store) insertEntry(
 	digest := entryDigest(entry.Codec, entry.Payload)
 	encodedOrder := encodeUint64(order)
 	receipt := []any{encoded[:], digest[:], encodedOrder[:]}
-	if profile == profileSQLiteWALV2 {
+	if profile == FormatV2 {
 		acceptedAt := storedMillis(now)
 		state, stateAt := receiptReady, acceptedAt
 		if due := entry.firstDue(now); !due.IsZero() {

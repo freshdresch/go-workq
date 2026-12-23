@@ -313,7 +313,7 @@ func checkResizeSnapshot(
 	metadata[metaSchema] = schema[:]
 	metadata[metaProfile] = []byte(expected.Profile)
 	receipts := slices.Clone(before.receipts)
-	if expected.Profile == profileSQLiteWALV2 {
+	if expected.Profile == FormatV2 {
 		for i, receipt := range receipts {
 			receipts[i] = quotedFullToken.ReplaceAllString(receipt, "X'$1$2'")
 		}

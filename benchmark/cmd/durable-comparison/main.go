@@ -107,7 +107,7 @@ func validateOptions(opts options) error {
 
 func queueConfig(opts options) (durable.Config, error) {
 	policy := durable.DurablePolicy{
-		Profile: "sqlite-wal-v1", MaxPayload: 4096, MaxCodec: 16,
+		Profile: durable.FormatV1, MaxPayload: 4096, MaxCodec: 16,
 		MaxPendingItems: 1024, MaxPendingPayload: 4 << 20,
 		MaxReceipts: 8192, MaxProducers: 4, DatabaseLimit: 1 << 30,
 	}
@@ -269,7 +269,7 @@ func checkInspection(
 		return errors.New("inspection status count mismatch")
 	}
 	for index, status := range inspection.Statuses {
-		if status.ID != ids[index] || status.Kind != durable.Retired || !status.HasRetirement ||
+		if status.ID != ids[index] || status.Kind != durable.StatusRetired || !status.HasRetirement ||
 			status.RetiredThrough != ids[index].Sequence {
 			return fmt.Errorf("retirement frontier mismatch for producer %d: %+v", index, status)
 		}

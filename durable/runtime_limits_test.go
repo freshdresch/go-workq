@@ -108,9 +108,9 @@ func TestRuntimeAboveHistoricalLimits(t *testing.T) {
 		ids[index] = ID{Sequence: uint64(index)}
 		entries[index] = Entry{ID: ids[index], Payload: []byte{1}}
 	}
-	result, err := queue.SubmitBatch(t.Context(), entries)
+	submitted, err := queue.SubmitBatch(t.Context(), entries)
 	require.NoError(t, err)
-	assert.Equal(t, Applied, result.Decision)
+	assert.Equal(t, Applied, submitted.Decision)
 	statuses, err := queue.Lookup(t.Context(), ids)
 	require.NoError(t, err)
 	assert.Len(t, statuses, len(ids))
@@ -128,7 +128,7 @@ func TestRuntimeAboveHistoricalLimits(t *testing.T) {
 	for index, delivery := range deliveries {
 		tokens[index] = delivery.Token
 	}
-	result, err = queue.AckBatch(t.Context(), tokens)
+	result, err := queue.AckBatch(t.Context(), tokens)
 	require.NoError(t, err)
 	assert.Equal(t, Applied, result.Decision)
 	assert.Zero(t, queue.Snapshot().Store.Counts.PendingItems)
@@ -283,7 +283,7 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 			if mode == "all" {
 				status, err := queue.opened.storage.lookupID(t.Context(), queue.config.Policy.Profile, id)
 				require.NoError(t, err)
-				assert.Equal(t, Acknowledged, status.Kind)
+				assert.Equal(t, StatusAcknowledged, status.Kind)
 			}
 			assert.Equal(t, expected+aboveFloor, queue.opened.metadata.counts.Receipts)
 			assert.Equal(t, Count(513)-expected, queue.Snapshot().Cleanup.Deleted)
@@ -293,7 +293,7 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 }
 
 func TestRuntimeIndexedQueryPlans(t *testing.T) {
-	for _, profile := range []ProfileID{profileSQLiteWALV1, profileSQLiteWALV2} {
+	for _, profile := range []ProfileID{FormatV1, FormatV2} {
 		t.Run(string(profile), func(t *testing.T) { checkRuntimeQueryPlans(t, profile) })
 	}
 }
@@ -327,7 +327,7 @@ func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
 		{"retirement", queries.findPending, "INDEX pending_producer",
 			[]any{lower[:], upper[:]}},
 	}
-	if profile == profileSQLiteWALV2 {
+	if profile == FormatV2 {
 		cases = append(cases, []queryPlanCase{
 			{"recovery", recoverQuery, "SEARCH receipts USING INDEX pending_order",
 				[]any{make([]byte, 8), lower[:], recoveryBatch}},
@@ -355,8 +355,8 @@ func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
 			{"idle producer", deleteProducerQuery,
 				"SEARCH receipts USING PRIMARY KEY (id>? AND id<?)",
 				[]any{producer, lower[:], upper[:]}},
-			{"attempts", lookupAttemptsQuery, "SEARCH r USING PRIMARY KEY (id=?)", []any{lower[:]}},
-			{"failures", listFailuresQuery,
+			{"attempts", lookupRecordQuery, "SEARCH r USING PRIMARY KEY (id=?)", []any{lower[:]}},
+			{"failures", listRecordsQuery,
 				"SEARCH r USING INDEX failure_order (state=? AND id>?)",
 				[]any{receiptDead, lower[:], 256}},
 		}...)

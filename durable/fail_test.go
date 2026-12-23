@@ -134,10 +134,12 @@ func TestFailRefusals(t *testing.T) {
 	queue, _ := openTestQueue(t, testConfig(t))
 	_, err := queue.Fail(t.Context(), FailRequest{Err: errWork})
 	assert.ErrorIs(t, err, ErrUnsupported)
-	_, err = queue.LookupAttempts(t.Context(), ID{})
+	_, err = queue.LookupRecord(t.Context(), ID{})
 	assert.ErrorIs(t, err, ErrUnsupported)
-	_, err = queue.ListFailures(t.Context(), FailureQuery{State: RecordDead, Limit: 1})
-	assert.ErrorIs(t, err, ErrUnsupported)
+	for _, state := range []RecordState{RecordDead, RecordScheduled} {
+		_, err = queue.ListRecords(t.Context(), RecordQuery{State: state, Limit: 1})
+		assert.ErrorIs(t, err, ErrUnsupported)
+	}
 	_, err = queue.RetryNow(t.Context(), ID{})
 	assert.ErrorIs(t, err, ErrUnsupported)
 	_, err = queue.Drop(t.Context(), ID{})
@@ -221,7 +223,7 @@ func TestFailureSurvivesReopen(t *testing.T) {
 			queue, err = Open(t.Context(), directory, config)
 			require.NoError(t, err)
 			assert.Equal(t, RetryCounts{Scheduled: 1}, queue.Snapshot().Store.Retries)
-			record, err := queue.LookupAttempts(t.Context(), ID{})
+			record, err := queue.LookupRecord(t.Context(), ID{})
 			require.NoError(t, err)
 			assert.Equal(t, test.want, record.LastError)
 			require.NoError(t, queue.Close(t.Context()))
@@ -488,7 +490,8 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 	}
 	token := deliveries[0].Token
 	if operation == "release" {
-		return queue.Release(token)
+		_, err := queue.Release(t.Context(), token)
+		return err
 	}
 	if operation == "snooze" {
 		_, err := queue.Snooze(t.Context(), SnoozeRequest{Token: token, Delay: time.Hour})

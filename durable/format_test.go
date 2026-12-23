@@ -23,7 +23,7 @@ func v2Config(t *testing.T, durability Durability) Config {
 }
 
 func TestFormatCreationAndReopen(t *testing.T) {
-	for _, profile := range []ProfileID{profileSQLiteWALV1, profileSQLiteWALV2} {
+	for _, profile := range []ProfileID{FormatV1, FormatV2} {
 		t.Run(string(profile), func(t *testing.T) {
 			config := testConfig(t)
 			config.Policy.Profile = profile
@@ -41,8 +41,8 @@ func TestFormatCreationAndReopen(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, version, binary.BigEndian.Uint64(encoded))
 			require.NoError(t, opened.storage.validateSchemaForProfile(t.Context(), profile))
-			if profile == profileSQLiteWALV2 {
-				err = opened.storage.validateSchemaForProfile(t.Context(), profileSQLiteWALV1)
+			if profile == FormatV2 {
+				err = opened.storage.validateSchemaForProfile(t.Context(), FormatV1)
 				assert.ErrorIs(t, err, ErrUnsupported)
 			}
 			require.NoError(t, opened.close())
@@ -68,7 +68,7 @@ func TestFormatRejectsUnknownAndInconsistentTuples(t *testing.T) {
 		{"unknown schema", metaSchema, []byte{0, 0, 0, 0, 0, 0, 0, 9}},
 		{"profile version", metaProfileVersion, []byte{0, 0, 0, 0, 0, 0, 0, 2}},
 		{"accounting version", metaAccountingVersion, []byte{0, 0, 0, 0, 0, 0, 0, 2}},
-		{"v2 schema one", metaProfile, []byte(profileSQLiteWALV2)},
+		{"v2 schema one", metaProfile, []byte(FormatV2)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory := offlineFixture(t, testConfig(t))

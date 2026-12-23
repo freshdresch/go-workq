@@ -22,7 +22,7 @@ V2 requires positive payload, pending item/byte, receipt, producer, and main-fil
 
 Runtime counts and byte budgets are caller-selected, subject to checked arithmetic, allocation representability, and minimum relationships. Delivery.Items can be at most 2^30. DefaultRuntime preserves default counts and raises byte budgets for larger records. SQLite cache rounds down to KiB, with a positive signed-32-bit KiB setting. BusyTimeout rounds down to signed-32-bit milliseconds. Mmap requires exact readback. On Linux and macOS, the pinned backend refuses requests above 2,147,418,112 bytes instead of silently clamping.
 
-The default WALRefusal is 67,108,864 bytes (64 MiB), including when its field is explicitly zero. Require `0 < CheckpointTrigger < WALRefusal <= MaxInt64`. The default trigger is 16 MiB. Cached and current observations prevent a later low sample from bypassing refusal. An observation strictly above the threshold irreversibly stops new delivery and unstarted mutations for that session. Equality is allowed. A crossing commit remains Applied. Healthy Lookup, LookupAttempts, ListFailures, and Release remain available. On v2, each Release still appends about one page to the WAL. The threshold reserves no disk and is not a hard file-size or allocated-block cap. The main database cap excludes the WAL and filesystem overhead, and the checkpoint trigger permits one group's overshoot, so it is not a hard WAL cap either. `WALRefusal` does not apply to offline migration.
+The default WALRefusal is 67,108,864 bytes (64 MiB), including when its field is explicitly zero. Require `0 < CheckpointTrigger < WALRefusal <= MaxInt64`. The default trigger is 16 MiB. Cached and current observations prevent a later low sample from bypassing refusal. An observation strictly above the threshold irreversibly stops new delivery and unstarted mutations for that session. Equality is allowed. A crossing commit remains Applied. Healthy Lookup, LookupRecord, ListRecords, and Release remain available. On v2, each Release still appends about one page to the WAL. The threshold reserves no disk and is not a hard file-size or allocated-block cap. The main database cap excludes the WAL and filesystem overhead, and the checkpoint trigger permits one group's overshoot, so it is not a hard WAL cap either. `WALRefusal` does not apply to offline migration.
 
 Both formats keep available pages for finishing work. The available pages are `DatabaseLimit / 4096`, minus `page_count`, plus `freelist_count`. The reserve is 32 pages, plus 448 bytes for each pending record, plus 64 bytes for each producer, with the sum of the bytes rounded up to a page. The text room is 1,024 bytes for each pending record, rounded up to a page, but at most 1/16 of the limit. A submission that stores a new record, or a RetireThrough that stores a new producer, returns ErrCapacity if it leaves fewer pages than both together. Before inserting, a submission counts the full pages in the payload and codec bytes of each new record, rounded down, and returns ErrCapacity if those pages do not fit. Fail replaces its text if fewer than 8 pages above the reserve are available. The sizes are margins from measurements, not proofs. Resize and Maintain do not check them, and they reserve no disk space.
 
@@ -42,7 +42,7 @@ If an existing store is not valid, or if its limits or durability do not match, 
 
 | State | Meaning | Payload row | Attempt columns | `state_at` |
 | --- | --- | --- | --- | --- |
-| 0 | ready or claimed | yes | set | when the record was accepted, was due, or was made ready by RetryNow |
+| 0 | ready or held | yes | set | when the record was accepted, was due, or was made ready by RetryNow |
 | 1 | acknowledged | no | NULL | when it finished |
 | 2 | scheduled | yes | set | when it is due |
 | 3 | dead | yes | set | when it became dead |
@@ -82,10 +82,10 @@ Commands for retries reserve these amounts before they run. The group columns co
 | Fail | Progress | 384 + 2 for each kept byte of error text | 1 | 56 + the kept text |
 | Snooze | Progress | 384 | 1 | 56 |
 | RetryNow, Drop | Ordinary | 384 | 1 | 24 |
-| LookupAttempts | Ordinary | 2,304 | none | none |
-| ListFailures | Ordinary | 256 + 2,048 for each record of the limit | none | none |
+| LookupRecord | Ordinary | 2,304 | none | none |
+| ListRecords | Ordinary | 256 + 2,048 for each record of the limit | none | none |
 
-If `Progress.Retained` cannot hold 900 bytes of error text, Fail keeps `(Progress.Retained - 384) / 2` bytes. Callers that find no room in a budget are served in the order in which they came, so a small command can wait behind a large one. The next Start has priority over that line in `Progress`. A start that exceeds a group limit runs in a group of its own. LookupAttempts and ListFailures return ErrInvalidInput if their reservation exceeds `Ordinary.Retained`.
+If `Progress.Retained` cannot hold 900 bytes of error text, Fail keeps `(Progress.Retained - 384) / 2` bytes. Callers that find no room in a budget are served in the order in which they came, so a small command can wait behind a large one. The next Start has priority over that line in `Progress`. A start that exceeds a group limit runs in a group of its own. LookupRecord and ListRecords return ErrInvalidInput if their reservation exceeds `Ordinary.Retained`.
 
 One transaction makes at most 256 due records ready, and recovery in Open changes at most 256 records in each transaction. Recovery covers the attempts that the last session left unresolved, at most its `Delivery.Items`. It checkpoints when the WAL reaches `CheckpointTrigger`. If a reader blocks that checkpoint, the WAL can grow by the rest of the recovery, and a WAL above `WALRefusal` starts the session in maintenance.
 

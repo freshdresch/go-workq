@@ -55,7 +55,9 @@ func TestSubmitRetriesAtomicityAndReopen(t *testing.T) {
 			statuses, err := queue.Lookup(t.Context(), ids)
 			require.NoError(t, err)
 			require.Len(t, statuses, 4)
-			for index, expected := range []StatusKind{Pending, Absent, Pending, Pending} {
+			for index, expected := range []StatusKind{
+				StatusPending, StatusAbsent, StatusPending, StatusPending,
+			} {
 				assert.Equal(t, ids[index], statuses[index].ID)
 				assert.Equal(t, expected, statuses[index].Kind)
 			}
@@ -65,8 +67,8 @@ func TestSubmitRetriesAtomicityAndReopen(t *testing.T) {
 			defer func() { assert.NoError(t, reopened.Close(context.Background())) }()
 			statuses, err = reopened.Lookup(t.Context(), ids)
 			require.NoError(t, err)
-			assert.Equal(t, Pending, statuses[0].Kind)
-			assert.Equal(t, Absent, statuses[1].Kind)
+			assert.Equal(t, StatusPending, statuses[0].Kind)
+			assert.Equal(t, StatusAbsent, statuses[1].Kind)
 		})
 	}
 }
@@ -191,7 +193,7 @@ func TestBeforeHandoffAndEmptySubmitGates(t *testing.T) {
 	assert.ErrorIs(t, err, ErrStopped)
 	statuses, err := queue.Lookup(t.Context(), []ID{{Sequence: 1}})
 	require.NoError(t, err)
-	assert.Equal(t, Absent, statuses[0].Kind)
+	assert.Equal(t, StatusAbsent, statuses[0].Kind)
 	require.NoError(t, queue.Close(t.Context()))
 	result, err = queue.SubmitBatch(t.Context(), nil)
 	assert.Equal(t, NotApplied, result.Decision)
@@ -220,8 +222,8 @@ func TestLogicalCapacityKeepsSessionHealthy(t *testing.T) {
 	assert.NotErrorIs(t, err, ErrStorage)
 	statuses, err := queue.Lookup(t.Context(), []ID{{Sequence: 1}, {Sequence: 2}})
 	require.NoError(t, err)
-	assert.Equal(t, Pending, statuses[0].Kind)
-	assert.Equal(t, Absent, statuses[1].Kind)
+	assert.Equal(t, StatusPending, statuses[0].Kind)
+	assert.Equal(t, StatusAbsent, statuses[1].Kind)
 	result, err = queue.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: 1}}})
 	require.NoError(t, err)
 	assert.Equal(t, Applied, result.Decision)
@@ -286,7 +288,7 @@ func TestStorageFailureIsNotLogicalCapacity(t *testing.T) {
 	assert.ErrorIs(t, err, ErrStopped)
 	inspection, err := Inspect(t.Context(), directory, []ID{{Sequence: 1}})
 	require.NoError(t, err)
-	assert.Equal(t, Absent, inspection.Statuses[0].Kind)
+	assert.Equal(t, StatusAbsent, inspection.Statuses[0].Kind)
 	reopened, err := Open(t.Context(), directory, config)
 	require.NoError(t, err)
 	require.NoError(t, reopened.Close(t.Context()))
@@ -341,7 +343,7 @@ func TestSharedOrderAcrossReservationClasses(t *testing.T) {
 	_, statuses, err := queue.await(t.Context(), &queue.progress, slot)
 	require.NoError(t, err)
 	require.Len(t, statuses, 1)
-	assert.Equal(t, Pending, statuses[0].Kind)
+	assert.Equal(t, StatusPending, statuses[0].Kind)
 	require.NoError(t, <-submitted)
 }
 
@@ -374,8 +376,8 @@ func TestCloseSettlesQueuedCommands(t *testing.T) {
 	defer func() { assert.NoError(t, reopened.Close(context.Background())) }()
 	statuses, err := reopened.Lookup(t.Context(), []ID{{Sequence: 1}, {Sequence: 2}})
 	require.NoError(t, err)
-	assert.Equal(t, Pending, statuses[0].Kind)
-	assert.Equal(t, Pending, statuses[1].Kind)
+	assert.Equal(t, StatusPending, statuses[0].Kind)
+	assert.Equal(t, StatusPending, statuses[1].Kind)
 }
 
 func TestCanceledCloseJoinsAndRejectsUnstartedCommands(t *testing.T) {
@@ -393,7 +395,7 @@ func TestCanceledCloseJoinsAndRejectsUnstartedCommands(t *testing.T) {
 	}()
 	<-entered
 	type answer struct {
-		result CommitResult
+		result SubmitResult
 		err    error
 	}
 	second := make(chan answer, 1)
@@ -546,7 +548,7 @@ func TestStorageFaultRejectsQueuedCommandsWithoutErrorGrowth(t *testing.T) {
 					result, err := queue.SubmitBatch(t.Context(), []Entry{
 						{ID: ID{Sequence: uint64(index + 1)}},
 					})
-					responses[index] <- answer{result: result, err: err}
+					responses[index] <- answer{result: CommitResult(result), err: err}
 				}()
 				waitForHandoff(t, queue, uint64(index+2))
 			}

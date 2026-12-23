@@ -72,7 +72,7 @@ func openQueue(t *testing.T, config durable.Config, count int) *durable.Queue {
 // openRetryQueue returns a queue whose failed records wait for an hour.
 func openRetryQueue(t *testing.T, count int) *durable.Queue {
 	t.Helper()
-	config := queueConfig(t, "sqlite-wal-v2")
+	config := queueConfig(t, durable.FormatV2)
 	config.Retry.Policy = retryAfter(time.Hour)
 	return openQueue(t, config, count)
 }
@@ -86,9 +86,9 @@ func statusOf(t *testing.T, queue *durable.Queue, sequence int) durable.StatusKi
 	return statuses[0].Kind
 }
 
-func attemptsOf(t *testing.T, queue *durable.Queue, sequence int) durable.AttemptRecord {
+func recordOf(t *testing.T, queue *durable.Queue, sequence int) durable.Record {
 	t.Helper()
-	record, err := queue.LookupAttempts(t.Context(), recordID(sequence))
+	record, err := queue.LookupRecord(t.Context(), recordID(sequence))
 	require.NoError(t, err)
 	return record
 }
@@ -140,14 +140,14 @@ func TestFirstMatchingResultDecides(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := attemptsOf(t, runStopped(t, tc.handler), 1)
+			got := recordOf(t, runStopped(t, tc.handler), 1)
 			assert.Equal(t, tc.want, attempts{got.State, got.FailedAttempts, got.LastError})
 		})
 	}
 	t.Run("nil", func(t *testing.T) {
 		t.Parallel()
 		queue := runStopped(t, func() error { return nil })
-		assert.Equal(t, durable.Acknowledged, statusOf(t, queue, 1))
+		assert.Equal(t, durable.StatusAcknowledged, statusOf(t, queue, 1))
 	})
 }
 
@@ -169,7 +169,7 @@ func TestTimeoutCountsAttempt(t *testing.T) {
 	}))
 	assert.ErrorIs(t, failure.Err, context.DeadlineExceeded)
 	assert.Equal(t, recordID(1), failure.Delivery.ID)
-	record := attemptsOf(t, queue, 1)
+	record := recordOf(t, queue, 1)
 	assert.Equal(t, durable.Count(1), record.FailedAttempts)
 	assert.True(t, record.DueAt.Equal(failure.Result.RetryAt))
 }
@@ -206,7 +206,7 @@ func TestStopWaitsThenCancelsHandler(t *testing.T) {
 			assert.ErrorContains(t, failures[0].Err, "value")
 			assert.True(t, failures[0].Released)
 			assert.Zero(t, failures[0].Result)
-			assert.Zero(t, attemptsOf(t, queue, 1).FailedAttempts)
+			assert.Zero(t, recordOf(t, queue, 1).FailedAttempts)
 			assert.Zero(t, queue.Snapshot().Outcomes.Failures)
 		})
 	}
@@ -234,7 +234,7 @@ func TestStopWithoutTimeoutLetsHandlerFinish(t *testing.T) {
 	assert.Empty(t, finished)
 	close(finish)
 	require.NoError(t, <-finished)
-	assert.Equal(t, durable.Acknowledged, statusOf(t, queue, 1))
+	assert.Equal(t, durable.StatusAcknowledged, statusOf(t, queue, 1))
 }
 
 func TestEveryWorkerIsUsed(t *testing.T) {
@@ -353,12 +353,13 @@ func TestAbortCancelsHandler(t *testing.T) {
 	require.ErrorAs(t, err, &result)
 	assert.Equal(t, recordID(1), result.ID)
 	assert.Equal(t, errRefused, result.HandlerErr)
+	assert.Equal(t, durable.NotApplied, result.Decision, "the queue refused the release")
 	assert.ErrorIs(t, worker.Run(t.Context(), queue, config), errAborted, "without a result")
 }
 
 func TestMaintenanceReleasesSucceededRecord(t *testing.T) {
 	t.Parallel()
-	config := queueConfig(t, "sqlite-wal-v2")
+	config := queueConfig(t, durable.FormatV2)
 	config.Retry.MaxAttempts = 1
 	config.Runtime.SQLite.CheckpointTrigger, config.Runtime.SQLite.WALRefusal = 1, 512<<10
 	queue := openQueue(t, config, 1)
@@ -382,7 +383,7 @@ func TestMaintenanceReleasesSucceededRecord(t *testing.T) {
 	assert.Equal(t, recordID(1), result.ID)
 	assert.Equal(t, durable.NotApplied, result.Decision)
 	assert.NoError(t, result.HandlerErr)
-	assert.Zero(t, attemptsOf(t, queue, 1).FailedAttempts)
+	assert.Zero(t, recordOf(t, queue, 1).FailedAttempts)
 	held := queue.Snapshot().Delivery
 	assert.Equal(t, held.Unpublished, held.Claims, "the record was released")
 }
@@ -396,7 +397,7 @@ func TestBadRecordsDoNotStopRun(t *testing.T) {
 		Workers: 1,
 		Handler: func(_ context.Context, delivery durable.Delivery) error {
 			if delivery.ID == recordID(1) {
-				err := queue.Release(delivery.Token)
+				_, err := queue.Release(ctx, delivery.Token)
 				assert.ErrorIs(t, err, durable.ErrStaleToken, "a second handler would run at once")
 				return worker.Snooze(time.Hour)
 			}
@@ -408,8 +409,8 @@ func TestBadRecordsDoNotStopRun(t *testing.T) {
 			return nil
 		},
 	}))
-	assert.Equal(t, durable.RecordScheduled, attemptsOf(t, queue, 1).State)
-	assert.Equal(t, durable.Acknowledged, statusOf(t, queue, 2))
+	assert.Equal(t, durable.RecordScheduled, recordOf(t, queue, 1).State)
+	assert.Equal(t, durable.StatusAcknowledged, statusOf(t, queue, 2))
 }
 
 type panickingError struct{}
@@ -418,7 +419,7 @@ func (panickingError) Error() string { panic("broken Error method") }
 
 func TestPanicsFailOnlyTheirRecord(t *testing.T) {
 	t.Parallel()
-	config := queueConfig(t, "sqlite-wal-v2")
+	config := queueConfig(t, durable.FormatV2)
 	config.Retry.Policy = retryPolicy(func() time.Duration { panic("broken policy") })
 	queue := openQueue(t, config, 4)
 	queue.StopAdmission()
@@ -440,13 +441,13 @@ func TestPanicsFailOnlyTheirRecord(t *testing.T) {
 			failures[failure.Delivery.ID] = failure
 		},
 	}))
-	assert.Equal(t, durable.Acknowledged, statusOf(t, queue, 4))
+	assert.Equal(t, durable.StatusAcknowledged, statusOf(t, queue, 4))
 	handlerErrs := make(map[int]error)
 	for sequence, text := range map[int]string{
 		// The policy also panics for the first record, so its second report is final.
 		1: "panic: broken policy", 2: "panic: broken Error method", 3: "panic: broken policy",
 	} {
-		record := attemptsOf(t, queue, sequence)
+		record := recordOf(t, queue, sequence)
 		assert.Equal(t, durable.RecordDead, record.State)
 		assert.Equal(t, text, record.LastError)
 		assert.True(t, failures[recordID(sequence)].Result.Dead)
@@ -467,7 +468,7 @@ func panicInHandler() { panic("broken handler") }
 // TestPanicNilIsFailure cannot run in parallel, because it changes the environment.
 func TestPanicNilIsFailure(t *testing.T) {
 	t.Setenv("GODEBUG", "panicnil=1")
-	config := queueConfig(t, "sqlite-wal-v2")
+	config := queueConfig(t, durable.FormatV2)
 	config.Retry.Policy = retryPolicy(func() time.Duration { panic(nil) })
 	queue := openQueue(t, config, 2)
 	queue.StopAdmission()
@@ -481,7 +482,7 @@ func TestPanicNilIsFailure(t *testing.T) {
 		},
 	}))
 	for sequence := 1; sequence <= 2; sequence++ {
-		record := attemptsOf(t, queue, sequence)
+		record := recordOf(t, queue, sequence)
 		assert.Equal(t, durable.RecordDead, record.State, "the policy panicked too")
 		assert.Equal(t, "panic: <nil>", record.LastError)
 	}
@@ -489,7 +490,7 @@ func TestPanicNilIsFailure(t *testing.T) {
 
 func TestDrainWaitsForRetryAfterPanic(t *testing.T) {
 	t.Parallel()
-	config := queueConfig(t, "sqlite-wal-v2")
+	config := queueConfig(t, durable.FormatV2)
 	config.Retry.Policy = retryAfter(0)
 	queue := openQueue(t, config, 1)
 	queue.StopAdmission()
@@ -509,7 +510,7 @@ func TestDrainWaitsForRetryAfterPanic(t *testing.T) {
 			assert.ErrorIs(t, handlerCtx.Err(), context.Canceled, "the context ends with the handler")
 		},
 	}))
-	assert.Equal(t, durable.Acknowledged, statusOf(t, queue, 1))
+	assert.Equal(t, durable.StatusAcknowledged, statusOf(t, queue, 1))
 	require.NotNil(t, panicked)
 	assert.Equal(t, "broken handler", panicked.Value)
 	assert.Contains(t, string(panicked.Stack), "panicInHandler")
@@ -525,8 +526,8 @@ func TestGoexitFailsAttemptAndStops(t *testing.T) {
 			return nil
 		},
 	}), "Goexit")
-	assert.Equal(t, durable.Count(1), attemptsOf(t, queue, 1).FailedAttempts)
-	assert.Zero(t, attemptsOf(t, queue, 2).FailedAttempts)
+	assert.Equal(t, durable.Count(1), recordOf(t, queue, 1).FailedAttempts)
+	assert.Zero(t, recordOf(t, queue, 2).FailedAttempts)
 }
 
 func TestRunRefusesInvalidInput(t *testing.T) {
@@ -545,6 +546,6 @@ func TestRunRefusesInvalidInput(t *testing.T) {
 	assert.ErrorIs(t, worker.Run(t.Context(), nil, valid), durable.ErrInvalidInput)
 	var missing context.Context
 	assert.ErrorIs(t, worker.Run(missing, queue, valid), durable.ErrInvalidInput)
-	unsupported := openQueue(t, queueConfig(t, "sqlite-wal-v1"), 0)
+	unsupported := openQueue(t, queueConfig(t, durable.FormatV1), 0)
 	assert.ErrorIs(t, worker.Run(t.Context(), unsupported, valid), durable.ErrUnsupported)
 }

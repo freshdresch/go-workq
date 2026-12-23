@@ -162,7 +162,7 @@ func (h *harness) fill(ctx context.Context, sizes []int) ([]expectedRecord, erro
 		}
 		start = end
 	}
-	if err := h.check(ctx, expected, durable.Pending); err != nil {
+	if err := h.check(ctx, expected, durable.StatusPending); err != nil {
 		return nil, err
 	}
 	var total int
@@ -256,7 +256,7 @@ func (h *harness) drain(ctx context.Context, expected []expectedRecord) error {
 			return boundaryErr
 		}
 	}
-	if err := h.check(ctx, expected, durable.Acknowledged); err != nil {
+	if err := h.check(ctx, expected, durable.StatusAcknowledged); err != nil {
 		return err
 	}
 	return h.counts(0, 0, h.receipts)
@@ -307,7 +307,7 @@ func (h *harness) retire(ctx context.Context) error {
 	if err := h.counts(0, 0, 0); err != nil {
 		return err
 	}
-	expected := h.frontierStatuses(durable.Retired)
+	expected := h.frontierStatuses(durable.StatusRetired)
 	statuses, err := h.queue.Lookup(ctx, statusIDs(expected))
 	if err != nil {
 		return err
@@ -346,7 +346,7 @@ func (h *harness) capacity(ctx context.Context, waves, count int) error {
 		return err
 	}
 	refused := []expectedRecord{{id: entries[0].ID, size: len(entries[0].Payload)}}
-	if err := h.check(ctx, refused, durable.Absent); err != nil {
+	if err := h.check(ctx, refused, durable.StatusAbsent); err != nil {
 		return err
 	}
 	return h.retire(ctx)
@@ -454,7 +454,7 @@ func (h *harness) lifecycle(ctx context.Context) error {
 	if err := h.close(ctx); err != nil {
 		return err
 	}
-	expectedStatuses := h.frontierStatuses(durable.Retired)
+	expectedStatuses := h.frontierStatuses(durable.StatusRetired)
 	initial, err := h.inspect(ctx, expectedStatuses)
 	if err != nil {
 		return err
@@ -536,7 +536,7 @@ func (h *harness) smallMain(ctx context.Context) error {
 	if err := h.close(ctx); err != nil {
 		return fmt.Errorf("close after refusal: %w", err)
 	}
-	inspection, err := h.inspect(ctx, h.frontierStatuses(durable.Absent))
+	inspection, err := h.inspect(ctx, h.frontierStatuses(durable.StatusAbsent))
 	if err != nil {
 		return err
 	}

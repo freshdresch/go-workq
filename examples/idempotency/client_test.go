@@ -344,16 +344,14 @@ func TestClientMalformedReceiptLeavesQueuePending(t *testing.T) {
 	request := adjustmentRequest(1, 3)
 	_, body := splitResultReceipt(t, request)
 	policy := durable.DurablePolicy{
-		Profile: "sqlite-wal-v1", MaxPayload: 1024, MaxCodec: 64,
+		Profile: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
 		MaxPendingItems: 16, MaxPendingPayload: 16384,
 		MaxReceipts: 64, MaxProducers: 4, DatabaseLimit: 64 << 20,
 	}
-	runtime, err := durable.DefaultRuntime(policy)
-	require.NoError(t, err)
 	queue, err := durable.Open(
 		t.Context(),
 		filepath.Join(t.TempDir(), "queue"),
-		durable.Config{Policy: policy, Durability: durable.Synchronized, Runtime: runtime},
+		durable.Config{Policy: policy, Durability: durable.Synchronized},
 	)
 	if errors.Is(err, durable.ErrUnsupported) {
 		t.Skipf("queue storage profile unsupported: %v", err)
@@ -364,9 +362,9 @@ func TestClientMalformedReceiptLeavesQueuePending(t *testing.T) {
 		ID:    durable.ID{Producer: request.Key.Producer, Sequence: request.Key.Sequence},
 		Codec: request.Codec, Payload: request.Payload,
 	}
-	commit, err := queue.SubmitBatch(t.Context(), []durable.Entry{entry})
+	submitted, err := queue.SubmitBatch(t.Context(), []durable.Entry{entry})
 	require.NoError(t, err)
-	require.Equal(t, durable.Applied, commit.Decision)
+	require.Equal(t, durable.Applied, submitted.Decision)
 	ctx, cancel := context.WithTimeout(t.Context(), operationTimeout)
 	defer cancel()
 	deliveries, err := queue.Receive(ctx, 1)
@@ -386,7 +384,7 @@ func TestClientMalformedReceiptLeavesQueuePending(t *testing.T) {
 	result, applyErr := client.apply(ctx, request)
 	// This is the success-only Ack boundary. A malformed receipt must never cross it.
 	if applyErr == nil {
-		commit, err = queue.AckBatch(ctx, []durable.Token{deliveries[0].Token})
+		commit, err := queue.AckBatch(ctx, []durable.Token{deliveries[0].Token})
 		require.NoError(t, err)
 		require.Equal(t, durable.Applied, commit.Decision)
 	}
@@ -396,7 +394,7 @@ func TestClientMalformedReceiptLeavesQueuePending(t *testing.T) {
 	statuses, err := queue.Lookup(ctx, []durable.ID{entry.ID})
 	require.NoError(t, err)
 	require.Len(t, statuses, 1)
-	assert.Equal(t, durable.Pending, statuses[0].Kind)
+	assert.Equal(t, durable.StatusPending, statuses[0].Kind)
 }
 
 func TestClientRejectsWrongWireTypes(t *testing.T) {

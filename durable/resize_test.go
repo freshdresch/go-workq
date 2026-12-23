@@ -35,7 +35,7 @@ func resizeRecords(t *testing.T, directory string) []string {
 }
 
 func TestResizeGrowthPreservesStateAndRetries(t *testing.T) {
-	for _, profile := range []ProfileID{profileSQLiteWALV1, profileSQLiteWALV2} {
+	for _, profile := range []ProfileID{FormatV1, FormatV2} {
 		for _, durability := range []Durability{Synchronized, ProcessCrash} {
 			t.Run(fmt.Sprintf("%s/%s", profile, durability), func(t *testing.T) {
 				t.Parallel()
@@ -59,7 +59,7 @@ func TestResizeGrowthPreservesStateAndRetries(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, request.Next, inspection.Store.Policy)
 				assert.Equal(t, durability, inspection.Store.Durability)
-				assert.Equal(t, Pending, inspection.Statuses[0].Kind)
+				assert.Equal(t, StatusPending, inspection.Statuses[0].Kind)
 				result, err = Resize(t.Context(), directory, request)
 				require.NoError(t, err)
 				assert.Equal(t, Applied, result.Decision)
@@ -129,7 +129,7 @@ func TestResizeValidationAndActiveOwner(t *testing.T) {
 			case "next":
 				request.Next.MaxReceipts = 0
 			case "transition":
-				request.Expected.Profile = profileSQLiteWALV2
+				request.Expected.Profile = FormatV2
 				category = ErrUnsupported
 			}
 			path := filepath.Join(t.TempDir(), "absent")

@@ -33,6 +33,7 @@ type commandGroup struct {
 	encoded    Bytes
 }
 
+// mutation reports whether the command joins a group commit, which maintenance refuses.
 func (c *command) mutation() bool {
 	switch c.kind {
 	case ackCommand, retireCommand, startCommand, failCommand, retryNowCommand, dropCommand,
@@ -40,6 +41,14 @@ func (c *command) mutation() bool {
 		return true
 	}
 	return c.submit
+}
+
+// reportsDecision reports whether an Unknown can reach the caller. Receive reports no decision.
+func (c *command) reportsDecision() bool {
+	if c.kind == releaseCommand {
+		return true
+	}
+	return c.mutation() && c.kind != startCommand
 }
 
 func (c *command) work() (Count, Bytes) {

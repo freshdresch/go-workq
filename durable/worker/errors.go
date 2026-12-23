@@ -30,8 +30,7 @@ func (e *PanicError) Error() string { return fmt.Sprintf("panic: %v", e.Value) }
 // Reconcile the record before you repeat its effect.
 type ResultError struct {
 	ID durable.ID
-	// Decision is NotApplied if the queue refused the result. It is Unknown if the result may
-	// be stored, or if the queue did not confirm a release.
+	// Decision is NotApplied if the queue refused the result, and Unknown if it may be stored.
 	Decision durable.Decision
 	// HandlerErr is nil if the handler succeeded, and a *PanicError if reporting its error panicked.
 	HandlerErr error

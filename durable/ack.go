@@ -72,25 +72,21 @@ func (q *Queue) ackBatchObserved(
 }
 
 // Release gives back a current attempt, so it does not count and the record is ready at once.
-// It runs in global handoff order and has no cancellation ambiguity. Stop processing before
-// calling it. Release after Release, Ack, Fail, or Snooze is stale. A cutoff before handoff
-// leaves the claim intact. On sqlite-wal-v2 it writes to the store, and a failed write returns
-// [ErrStorage] and stops the session.
-func (q *Queue) Release(token Token) error {
-	ctx := context.Background()
+// It runs in global handoff order, also while the session needs maintenance. Stop processing before
+// calling it. Release after Release, Ack, Fail, or Snooze returns [ErrStaleToken]. A cancellation
+// or cutoff before handoff leaves the record held, so a ctx that has already ended releases
+// nothing. Cancellation after handoff can return Unknown. Repeat the call then, with a ctx that has
+// not ended, because Applied and ErrStaleToken both mean that the attempt has ended.
+// On sqlite-wal-v2 it writes to the store, and a failed write returns [ErrStorage] and stops the
+// session.
+func (q *Queue) Release(ctx context.Context, token Token) (ReleaseResult, error) {
 	slot, err := q.reserve(ctx, &q.progress, fixedCharge, false)
 	if err != nil {
-		return err
+		return ReleaseResult{Decision: NotApplied}, err
 	}
 	slot.kind, slot.token = releaseCommand, token
-	if err := q.handoff(ctx, slot); err != nil {
-		q.mu.Lock()
-		q.clearLocked(&q.progress, slot)
-		q.mu.Unlock()
-		return err
-	}
-	_, _, err = q.await(ctx, &q.progress, slot)
-	return err
+	result, err := q.run(ctx, &q.progress, slot)
+	return ReleaseResult(result), err
 }
 
 func (q *Queue) tokenID(token Token) (ID, error) {
@@ -115,27 +111,28 @@ func (q *Queue) currentClaimLocked(id ID, token Token) int {
 	return index
 }
 
-func (q *Queue) executeRelease(ctx context.Context, token Token) error {
+func (q *Queue) executeRelease(ctx context.Context, token Token) (CommitResult, error) {
+	refused := CommitResult{Decision: NotApplied}
 	id, err := q.tokenID(token)
 	if err != nil {
-		return err
+		return refused, err
 	}
 	q.mu.Lock()
 	index := q.currentClaimLocked(id, token)
 	q.mu.Unlock()
 	if index < 0 {
-		return ErrStaleToken
+		return refused, ErrStaleToken
 	}
 
-	if q.config.Policy.Profile == profileSQLiteWALV2 {
-		if err := q.commitRelease(ctx, id); err != nil {
-			return err
+	if q.config.Policy.Profile == FormatV2 {
+		if result, err := q.commitRelease(ctx, id); err != nil {
+			return result, err
 		}
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.releaseClaimLocked(index)
-	return nil
+	return CommitResult{Decision: Applied}, nil
 }
 
 func (q *Queue) releaseClaimLocked(index int) {
@@ -257,7 +254,7 @@ func (q *Queue) applyAck(ctx context.Context, tokens []Token, work []ackWork) er
 			continue
 		}
 		arguments := []any{storedToken(profile, token), token.bytes[24:48]}
-		if profile == profileSQLiteWALV2 {
+		if profile == FormatV2 {
 			arguments = append(arguments, finishedAt[:])
 		}
 		err := q.opened.storage.changeOne(ctx, queries.acknowledge, arguments...)

@@ -57,8 +57,8 @@ func resizeObserved(
 	if err = validatePolicy(request.Next); err != nil {
 		return result, err
 	}
-	if request.Expected.Profile == profileSQLiteWALV2 &&
-		request.Next.Profile == profileSQLiteWALV1 {
+	if request.Expected.Profile == FormatV2 &&
+		request.Next.Profile == FormatV1 {
 		return result, ErrUnsupported
 	}
 	opened, err := openOffline(ctx, directory)
