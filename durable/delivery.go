@@ -144,7 +144,7 @@ func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command,
 		if q.lastSequence == math.MaxUint64 {
 			return nil, nil, ErrExhausted
 		}
-		start = q.progress.freeSlot(startCharge)
+		start = q.progress.freeSlot(fixedCharge)
 		if start == nil {
 			return nil, nil, nil
 		}
@@ -170,9 +170,9 @@ func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command,
 	q.cacheStateLocked()
 	if start != nil {
 		*start = command{
-			used: true, charge: startCharge, kind: startCommand, deliveries: deliveries,
+			used: true, charge: fixedCharge, kind: startCommand, deliveries: deliveries,
 		}
-		q.progress.retained += startCharge
+		q.progress.retained += fixedCharge
 		q.handoffLocked(start)
 	}
 	return deliveries, start, nil

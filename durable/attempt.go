@@ -10,11 +10,7 @@ import (
 	"time"
 )
 
-const (
-	startCharge Bytes = 384
-
-	defaultMaxAttempts Count = 25
-)
+const defaultMaxAttempts Count = 25
 
 func (c RetryConfig) maximum() Count {
 	return cmp.Or(c.MaxAttempts, defaultMaxAttempts)

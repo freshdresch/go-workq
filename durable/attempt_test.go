@@ -4,8 +4,10 @@ package durable
 
 import (
 	"context"
+	"errors"
 	"math"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -13,6 +15,22 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type beforeExecute func()
+
+func (f beforeExecute) BeforeExecute() { f() }
+
+// hookCommits runs hook in each later COMMIT, which fails if hook does not return zero.
+func hookCommits(opened *validatedStore, hook func() int) error {
+	return opened.storage.conn.Raw(func(raw any) error {
+		connection, ok := raw.(*sqlite3.SQLiteConn)
+		if !ok {
+			return ErrUnsupported
+		}
+		connection.RegisterCommitHook(hook)
+		return nil
+	})
+}
 
 func submitSequences(t *testing.T, queue *Queue, count int) {
 	t.Helper()
@@ -108,7 +126,9 @@ func TestPoisonRecordDies(t *testing.T) {
 		assert.Equal(t, RetryCounts{Scheduled: 1}, queue.Snapshot().Store.Retries)
 		require.NoError(t, queue.Close(t.Context()))
 		// Nothing moves due records yet, so this edit stands in for the end of the delay.
-		editStore(t, directory, "UPDATE receipts SET state=0,due_at=zeroblob(8) WHERE state=2")
+		// The insert fails if the last recovery kept the older error.
+		editStore(t, directory, `INSERT INTO failures SELECT id,x'21' FROM receipts WHERE state=2;
+ UPDATE receipts SET state=0,due_at=zeroblob(8) WHERE state=2`)
 		reopen()
 	}
 	assert.Equal(t, RetryCounts{Dead: 1}, queue.Snapshot().Store.Retries)
@@ -141,6 +161,61 @@ func TestLoweredMaximumKillsUsedUpRecords(t *testing.T) {
 	require.NoError(t, queue.Close(t.Context()))
 }
 
+func TestRecoveryUsesTheRecordMaximum(t *testing.T) {
+	config := v2Config(t, Synchronized)
+	queue, directory := openTestQueue(t, config)
+	_, err := queue.SubmitBatch(t.Context(), []Entry{{MaxAttempts: 1}})
+	require.NoError(t, err)
+	receiveOne(t, queue)
+	require.NoError(t, queue.Close(t.Context()))
+	queue, err = Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	assert.Equal(t, RetryCounts{Dead: 1}, queue.Snapshot().Store.Retries)
+	require.NoError(t, queue.Close(t.Context()))
+}
+
+func TestRecoveryCheckpoints(t *testing.T) {
+	config := v2Config(t, Synchronized)
+	config.Runtime.SQLite.CheckpointTrigger = 1
+	for _, blocked := range []bool{false, true} {
+		t.Run(strconv.FormatBool(blocked), func(t *testing.T) {
+			queue, directory := openTestQueue(t, config)
+			submitSequences(t, queue, 2*recoveryBatch)
+			require.NoError(t, queue.Close(t.Context()))
+			editStore(t, directory, "UPDATE receipts SET started=1")
+			opened, err := openOffline(t.Context(), directory)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, opened.close()) }()
+			_, err = opened.storage.conn.ExecContext(t.Context(), "PRAGMA busy_timeout=0")
+			require.NoError(t, err)
+
+			if blocked {
+				path := filepath.Join(directory, "queue.sqlite3")
+				reader, err := connectStore(t.Context(), path, config, false)
+				require.NoError(t, err)
+				defer func() { assert.NoError(t, reader.close()) }()
+				_, err = reader.conn.ExecContext(t.Context(), "BEGIN; SELECT count(*) FROM receipts")
+				require.NoError(t, err)
+				commits := 0
+				require.NoError(t, hookCommits(opened, func() int {
+					commits++
+					if commits == 2 {
+						_, err := reader.conn.ExecContext(t.Context(), "ROLLBACK")
+						assert.NoError(t, err)
+					}
+					return 0
+				}))
+			}
+
+			require.NoError(t, opened.recoverAttempts(t.Context(), config, true))
+			assert.Equal(t, RetryCounts{Scheduled: 2 * recoveryBatch}, opened.metadata.retries)
+			wal, err := opened.offlineWALBytes()
+			require.NoError(t, err)
+			assert.Equal(t, blocked, wal > 0, "recovery stops trying after a blocked checkpoint")
+		})
+	}
+}
+
 func TestCanceledRecoveryCountsNothingTwice(t *testing.T) {
 	// After the canceled batch, the next Open still needs two.
 	const total = 2*recoveryBatch + 44
@@ -154,14 +229,9 @@ func TestCanceledRecoveryCountsNothingTwice(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	require.NoError(t, opened.storage.conn.Raw(func(raw any) error {
-		connection, ok := raw.(*sqlite3.SQLiteConn)
-		require.True(t, ok)
-		connection.RegisterCommitHook(func() int {
-			cancel()
-			return 0
-		})
-		return nil
+	require.NoError(t, hookCommits(opened, func() int {
+		cancel()
+		return 0
 	}))
 	require.ErrorIs(t, opened.recoverAttempts(ctx, config, true), context.Canceled)
 	require.NoError(t, opened.close())
@@ -182,20 +252,60 @@ func TestCanceledRecoveryCountsNothingTwice(t *testing.T) {
 	assert.Equal(t, total, once)
 }
 
-func TestStartLargerThanGroupLimit(t *testing.T) {
-	config := v2Config(t, Synchronized)
-	config.Runtime.Batches.SubmitItems, config.Runtime.Batches.AckItems = 2, 2
-	config.Runtime.Group.Operations = 2
-	queue, _ := openTestQueue(t, config)
-	submitSequences(t, queue, 4)
-	// The coordinator loads every record before it answers this later command.
-	_, err := queue.Lookup(t.Context(), nil)
-	require.NoError(t, err)
-	deliveries, err := queue.Receive(t.Context(), 4)
-	require.NoError(t, err)
-	require.Len(t, deliveries, 4)
-	_, err = queue.AckBatch(t.Context(), []Token{deliveries[0].Token, deliveries[3].Token})
-	require.NoError(t, err)
+func TestFailedStartAndRelease(t *testing.T) {
+	failNextCommit := func(opened *validatedStore) error {
+		commits := 0
+		return hookCommits(opened, func() int {
+			commits++
+			// The command that installs the hook commits first.
+			return commits - 1
+		})
+	}
+	for _, test := range []struct {
+		name      string
+		release   bool
+		setup     func(*validatedStore) error
+		scheduled Count
+	}{
+		{"start commit", false, failNextCommit, 1},
+		{"release commit", true, failNextCommit, 1},
+		{"start changes no row", false, func(opened *validatedStore) error {
+			_, err := opened.storage.conn.ExecContext(context.Background(),
+				"UPDATE receipts SET started=1")
+			return err
+		}, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := v2Config(t, Synchronized)
+			directory := filepath.Join(t.TempDir(), "queue")
+			queue, err := Open(t.Context(), directory, config)
+			require.NoError(t, err)
+			submitSequences(t, queue, 2)
+			held := receiveOne(t, queue)
+			var setupErr error
+			_, err = queue.submitBatchObserved(t.Context(), nil, beforeExecute(func() {
+				setupErr = test.setup(queue.opened)
+			}))
+			require.NoError(t, errors.Join(err, setupErr))
+
+			if test.release {
+				err = queue.Release(held.Token)
+			} else {
+				var deliveries []Delivery
+				deliveries, err = queue.Receive(t.Context(), 1)
+				assert.Nil(t, deliveries)
+				assert.ErrorIs(t, err, ErrStopped)
+			}
+			require.ErrorIs(t, err, ErrStorage)
+			assert.ErrorIs(t, queue.Wait(), ErrStorage)
+			assert.Zero(t, queue.Snapshot().Outcomes.UnknownResponses)
+
+			queue, err = Open(t.Context(), directory, config)
+			require.NoError(t, err)
+			assert.Equal(t, RetryCounts{Scheduled: test.scheduled}, queue.Snapshot().Store.Retries)
+			require.NoError(t, queue.Close(t.Context()))
+		})
+	}
 }
 
 func TestCutoffWhileStartWaits(t *testing.T) {
@@ -278,11 +388,15 @@ func TestCutoffWhileStartWaits(t *testing.T) {
 
 func TestAckNeedsAStartAndItsOwnDurability(t *testing.T) {
 	queue := groupFixture(t, v2Config(t, Synchronized))
-	runGroup(t, queue, submitCommand(Entry{}))
-	delivery := Delivery{Token: encodeToken(queue.opened.metadata.uuid, 1, ID{}, 1)}
-	queue.claims[0] = claim{used: true, acquired: true, delivery: delivery}
-	ack := &command{kind: ackCommand, tokens: []Token{delivery.Token}}
-	start := &command{kind: startCommand, deliveries: []Delivery{delivery}}
+	var starts, acks [3]*command
+	for index := range starts {
+		id := ID{Sequence: uint64(index)}
+		runGroup(t, queue, submitCommand(Entry{ID: id}))
+		delivery := Delivery{ID: id, Token: encodeToken(queue.opened.metadata.uuid, 1, id, 1)}
+		queue.claims[index] = claim{used: true, acquired: true, delivery: delivery}
+		starts[index] = &command{kind: startCommand, deliveries: []Delivery{delivery}}
+		acks[index] = &command{kind: ackCommand, tokens: []Token{delivery.Token}}
+	}
 	checkMode := func(want int64) {
 		t.Helper()
 		settings, err := queue.opened.storage.readSettings(t.Context())
@@ -290,10 +404,16 @@ func TestAckNeedsAStartAndItsOwnDurability(t *testing.T) {
 		assert.Equal(t, want, settings.Synchronous)
 	}
 
-	assert.ErrorIs(t, runGroup(t, queue, ack).commands[0].err, ErrStaleToken)
-	require.NoError(t, runGroup(t, queue, start).commands[0].err)
+	assert.ErrorIs(t, runGroup(t, queue, acks[0]).commands[0].err, ErrStaleToken)
+	require.NoError(t, runGroup(t, queue, starts[0]).commands[0].err)
 	checkMode(synchronousNormal)
-	require.NoError(t, runGroup(t, queue, ack).commands[0].err)
+	require.NoError(t, runGroup(t, queue, acks[0]).commands[0].err)
+	checkMode(synchronousFull)
+
+	runGroup(t, queue, starts[1])
+	checkMode(synchronousNormal)
+	mixed := runGroup(t, queue, starts[2], acks[1])
+	require.NoError(t, errors.Join(mixed.commands[0].err, mixed.commands[1].err))
 	checkMode(synchronousFull)
 }
 

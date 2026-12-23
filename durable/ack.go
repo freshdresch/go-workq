@@ -66,7 +66,7 @@ func (q *Queue) ackBatchObserved(
 // and Release after Ack are stale. A cutoff before handoff leaves the claim intact.
 func (q *Queue) Release(token Token) error {
 	ctx := context.Background()
-	slot, err := q.reserve(ctx, &q.progress, 384, false)
+	slot, err := q.reserve(ctx, &q.progress, fixedCharge, false)
 	if err != nil {
 		return err
 	}

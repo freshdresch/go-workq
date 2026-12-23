@@ -233,7 +233,9 @@ func (q *Queue) finishLocked(
 	if slot.kind == startCommand && err != nil {
 		q.releaseStartLocked(slot.deliveries)
 	}
-	if !slot.abandoned && slot.mutation() && result.Decision == Unknown {
+	// Receive never reports a decision, so a Start leaves no caller with an Unknown.
+	unknown := result.Decision == Unknown && slot.mutation() && slot.kind != startCommand
+	if unknown && !slot.abandoned {
 		q.addCounterLocked(&q.snapshot.Outcomes.UnknownResponses, 1)
 	}
 	if slot.kind == ackCommand && !slot.submit {

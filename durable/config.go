@@ -205,7 +205,7 @@ func validateConfig(config Config) error {
 		runtime.Ordinary.Retained >= submitRetained &&
 		runtime.Ordinary.Retained >= lookupRetained &&
 		runtime.Progress.Retained >= 256+128*Bytes(runtime.Batches.AckItems) &&
-		runtime.Progress.Retained >= 384 &&
+		runtime.Progress.Retained >= fixedCharge &&
 		runtime.Group.Operations >= max(runtime.Batches.SubmitItems, runtime.Batches.AckItems) &&
 		runtime.Group.Encoded >= maximumSubmit &&
 		runtime.Group.Encoded >= 56*Bytes(runtime.Batches.AckItems) &&

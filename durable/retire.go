@@ -25,7 +25,7 @@ func (q *Queue) retireThroughObserved(
 	observer commandObserver,
 ) (CommitResult, error) {
 	refused := CommitResult{Decision: NotApplied}
-	slot, err := q.reserve(ctx, &q.progress, 384, false)
+	slot, err := q.reserve(ctx, &q.progress, fixedCharge, false)
 	if err != nil {
 		return refused, err
 	}

@@ -149,6 +149,10 @@ func TestCollectionBoundsAndBarriers(t *testing.T) {
 			command{submit: true, entries: make([]Entry, 2)}, 1},
 		{"firstMeetsLimit", GroupConfig{Commands: 8, Operations: 1, Encoded: 1000},
 			command{submit: true}, 1},
+		{"firstExceedsOperations", GroupConfig{Commands: 8, Operations: 0, Encoded: 1000},
+			command{submit: true}, 1},
+		{"firstExceedsEncoded", GroupConfig{Commands: 8, Operations: 8, Encoded: 87},
+			command{submit: true}, 1},
 		{"lookup", GroupConfig{Commands: 8, Operations: 8, Encoded: 1000}, command{}, 1},
 		{"release", GroupConfig{Commands: 8, Operations: 8, Encoded: 1000},
 			command{kind: releaseCommand}, 1},
@@ -168,8 +172,9 @@ func TestCollectionBoundsAndBarriers(t *testing.T) {
 			group := queue.collectGroupLocked(&queue.ordinary, &queue.ordinary.slots[0])
 			queue.mu.Unlock()
 			assert.Equal(t, tc.want, group.count)
-			assert.LessOrEqual(t, group.operations, tc.limits.Operations)
-			assert.LessOrEqual(t, group.encoded, tc.limits.Encoded)
+			// A group always accepts its first command, here one operation of 88 bytes.
+			assert.LessOrEqual(t, group.operations, max(tc.limits.Operations, 1))
+			assert.LessOrEqual(t, group.encoded, max(tc.limits.Encoded, 88))
 		})
 	}
 }

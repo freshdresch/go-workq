@@ -2,7 +2,11 @@ package durable
 
 import "math"
 
-const commandBase Bytes = 256
+const (
+	commandBase Bytes = 256
+	// fixedCharge covers a command that retains no caller storage of variable size.
+	fixedCharge Bytes = 384
+)
 
 // allocationCharge bounds allocator rounding on the supported Go builds. Recheck
 // this assumption when qualifying a toolchain. It is not an allocation length.
