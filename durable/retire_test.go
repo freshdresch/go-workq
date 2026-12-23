@@ -207,12 +207,15 @@ func TestDeterministicReferenceHistoryAndReopen(t *testing.T) {
 
 // Each statement moves the only ready record of a v2 offlineFixture to another state.
 const (
+	// The far time keeps the dead record from expiring.
 	makeDead = "UPDATE receipts SET state=3,failed_attempts=x'00000001'," +
-		"failed_at=x'0000000000000001'"
+		"failed_at=x'0000000000000001',state_at=x'00000fffffffffff'"
 	makeScheduled = "UPDATE receipts SET state=2,failed_attempts=x'00000001'," +
-		"failed_at=x'0000000000000001',due_at=x'0000000000000001'"
-	makeDropped = "DELETE FROM payloads; UPDATE receipts SET state=4,failed_attempts=NULL," +
-		"max_attempts=NULL,failed_at=NULL,due_at=NULL,started=NULL"
+		"failed_at=x'0000000000000001',state_at=x'0000000000000001'"
+	makeFinished = "DELETE FROM payloads; UPDATE receipts SET failed_attempts=NULL," +
+		"max_attempts=NULL,failed_at=NULL,state_at=NULL,started=NULL"
+	makeDropped = makeFinished + ",state=4"
+	makeExpired = makeFinished + ",state=5"
 )
 
 func failedRecordFixture(t *testing.T, statement string) (string, Config) {
@@ -244,7 +247,7 @@ func TestFailedRecordsSurviveResizeAndRefuseRetirement(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			directory, config := failedRecordFixture(t,
 				test.statement+"; INSERT INTO failures SELECT id,x'21' FROM receipts"+
-					"; UPDATE receipts SET due_at=x'00000fffffffffff' WHERE state=2")
+					"; UPDATE receipts SET state_at=x'00000fffffffffff' WHERE state=2")
 			before := resizeRecords(t, directory)
 			request := resizeRequest(t, directory)
 			request.Next.MaxPendingItems--
@@ -295,31 +298,35 @@ func TestDrainIgnoresDeadRecords(t *testing.T) {
 	require.NoError(t, queue.Close(t.Context()))
 }
 
-func TestDroppedReceiptIsCleanedUp(t *testing.T) {
-	directory, config := failedRecordFixture(t, makeDropped+
-		"; INSERT INTO receipts SELECT zeroblob(24),digest,4,x'0000000000000002',"+
-		"NULL,NULL,NULL,NULL,NULL,NULL FROM receipts"+
-		"; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)"+
-		"; UPDATE meta SET value=x'0000000000000002' WHERE key IN (9,12)")
-	config.Runtime.Maintenance.CleanupRows = 1
-	inspection, err := Inspect(t.Context(), directory, []ID{{Sequence: 1}})
-	require.NoError(t, err)
-	assert.Equal(t, Dropped, inspection.Statuses[0].Kind)
+func TestDroppedAndExpiredReceiptsAreCleanedUp(t *testing.T) {
+	for kind, statement := range map[StatusKind]string{Dropped: makeDropped, Expired: makeExpired} {
+		t.Run(kind.String(), func(t *testing.T) {
+			directory, config := failedRecordFixture(t, statement+
+				"; INSERT INTO receipts SELECT zeroblob(24),digest,state,x'0000000000000002',"+
+				"NULL,NULL,NULL,NULL,NULL,NULL FROM receipts"+
+				"; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)"+
+				"; UPDATE meta SET value=x'0000000000000002' WHERE key IN (9,12)")
+			config.Runtime.Maintenance.CleanupRows = 1
+			inspection, err := Inspect(t.Context(), directory, []ID{{Sequence: 1}})
+			require.NoError(t, err)
+			assert.Equal(t, kind, inspection.Statuses[0].Kind)
 
-	queue, err := Open(t.Context(), directory, config)
-	require.NoError(t, err)
-	_, err = queue.RetireThrough(t.Context(), [16]byte{}, 1)
-	require.NoError(t, err)
-	// Ordered Lookups give the coordinator the turns that cleanup needs.
-	for range 3 * config.Runtime.Maintenance.MaxCommandTurns {
-		_, err := queue.Lookup(t.Context(), nil)
-		require.NoError(t, err)
+			queue, err := Open(t.Context(), directory, config)
+			require.NoError(t, err)
+			_, err = queue.RetireThrough(t.Context(), [16]byte{}, 1)
+			require.NoError(t, err)
+			// Ordered Lookups give the coordinator the turns that cleanup needs.
+			for range 3 * config.Runtime.Maintenance.MaxCommandTurns {
+				_, err := queue.Lookup(t.Context(), nil)
+				require.NoError(t, err)
+			}
+			assert.Zero(t, queue.Snapshot().Store.Counts.Receipts)
+			require.NoError(t, queue.Close(t.Context()))
+			queue, err = Open(t.Context(), directory, config)
+			require.NoError(t, err)
+			require.NoError(t, queue.Close(t.Context()))
+		})
 	}
-	assert.Zero(t, queue.Snapshot().Store.Counts.Receipts)
-	require.NoError(t, queue.Close(t.Context()))
-	queue, err = Open(t.Context(), directory, config)
-	require.NoError(t, err)
-	require.NoError(t, queue.Close(t.Context()))
 }
 
 func TestAckClearsEarlierFailure(t *testing.T) {

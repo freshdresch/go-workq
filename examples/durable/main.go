@@ -69,10 +69,10 @@ func run(
 	if err := supervise(ctx, queue, printRecords(stdout)); err != nil {
 		return err
 	}
-	if err := checkDead(ctx, queue); err != nil {
+	if err := checkAcknowledged(ctx, queue, entries); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(stdout, "no source records remain")
+	_, err = fmt.Fprintln(stdout, "all source records acknowledged")
 	return err
 }
 
@@ -95,22 +95,45 @@ func exampleConfig() (durable.Config, error) {
 	}, nil
 }
 
-// checkDead returns an error that describes at most 10 dead records.
-func checkDead(ctx context.Context, queue *durable.Queue) error {
-	query := durable.FailureQuery{State: durable.RecordDead, Limit: 10}
-	records, err := queue.ListFailures(ctx, query)
+// checkAcknowledged returns an error that describes each entry that was not acknowledged.
+func checkAcknowledged(
+	ctx context.Context,
+	queue *durable.Queue,
+	entries []durable.Entry,
+) error {
+	ids := make([]durable.ID, len(entries))
+	for index, entry := range entries {
+		ids[index] = entry.ID
+	}
+	statuses, err := queue.Lookup(ctx, ids)
 	if err != nil {
-		return fmt.Errorf("list dead records: %w", err)
+		return fmt.Errorf("look up source records: %w", err)
 	}
-	var dead []error
-	for _, record := range records {
-		dead = append(dead, fmt.Errorf(
-			"source sequence %d is dead after %d failed attempts (last error %q), "+
-				"fix the cause, then call RetryNow or Drop",
-			record.ID.Sequence, record.FailedAttempts, record.LastError,
-		))
+	var problems []error
+	for _, status := range statuses {
+		switch status.Kind {
+		case durable.Acknowledged:
+		case durable.Dead:
+			problems = append(problems, describeDead(ctx, queue, status.ID))
+		default:
+			problems = append(problems, fmt.Errorf(
+				"source sequence %d is %s, not acknowledged", status.ID.Sequence, status.Kind,
+			))
+		}
 	}
-	return errors.Join(dead...)
+	return errors.Join(problems...)
+}
+
+func describeDead(ctx context.Context, queue *durable.Queue, id durable.ID) error {
+	record, err := queue.LookupAttempts(ctx, id)
+	if err != nil {
+		return fmt.Errorf("look up attempts of source sequence %d: %w", id.Sequence, err)
+	}
+	return fmt.Errorf(
+		"source sequence %d died at %s after %d failed attempts (last error %q), "+
+			"fix the cause, then call RetryNow or Drop before the record expires",
+		id.Sequence, record.DeadAt.Format(time.RFC3339), record.FailedAttempts, record.LastError,
+	)
 }
 
 func sourceEntries() []durable.Entry {

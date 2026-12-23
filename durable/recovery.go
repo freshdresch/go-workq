@@ -162,22 +162,24 @@ func (s *validatedStore) settleBatch(ctx context.Context, records []recoveredRec
 }
 
 func (s *store) settleRecord(ctx context.Context, record recoveredRecord) (state int, err error) {
+	now := time.Now()
 	if !record.started {
+		deadAt := storedMillis(ceilMillis(now))
 		return receiptDead, s.changeOne(
 			ctx,
-			"UPDATE receipts SET state=3,due_at=zeroblob(8) WHERE id=? AND state=?",
+			"UPDATE receipts SET state=3,state_at=? WHERE id=? AND state=?",
+			deadAt[:],
 			record.id,
 			record.state,
 		)
 	}
 
 	failed := record.failed + 1
-	now := time.Now()
 	var dueAt time.Time
 	state = receiptDead
 	if failed < record.maximum {
 		state = receiptScheduled
-		dueAt = dueTime(now, defaultRetryDelay(failed))
+		dueAt = ceilMillis(now.Add(defaultRetryDelay(failed)))
 	}
 	if err := s.failAttempt(ctx, record.id, failed, now, dueAt); err != nil {
 		return 0, err

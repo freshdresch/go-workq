@@ -15,7 +15,7 @@ const attemptRecordCharge Bytes = 2048
 const interruptedText = "attempt interrupted"
 
 const attemptRecordColumns = `SELECT r.id,r.state,r.failed_attempts,r.max_attempts,r.failed_at,
- r.due_at,f.error FROM receipts r LEFT JOIN failures f ON f.id=r.id`
+ r.state_at,f.error FROM receipts r LEFT JOIN failures f ON f.id=r.id`
 
 const lookupAttemptsQuery = attemptRecordColumns + ` WHERE r.id=? AND r.state IN (0,2,3) LIMIT 1`
 
@@ -99,9 +99,9 @@ func (q *Queue) readFailures(
 
 // RetryNow makes a scheduled or dead record ready and keeps its failed attempts and last error.
 // A record with no attempts left gets one more, or [ErrCapacity] at the largest count. A ready
-// or claimed record is Applied without a change. An acknowledged or dropped record returns
-// [ErrConflict], a retired one [ErrRetired], and an absent one [ErrNotFound]. It works after
-// StopAdmission. Cancellation after handoff can return Unknown. Check that with
+// or claimed record is Applied without a change. An acknowledged, dropped, or expired record
+// returns [ErrConflict], a retired one [ErrRetired], and an absent one [ErrNotFound]. It works
+// after StopAdmission. Cancellation after handoff can return Unknown. Check that with
 // [Queue.LookupAttempts], because repeating RetryNow can grant another attempt.
 // It returns [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) RetryNow(ctx context.Context, id ID) (CommitResult, error) {
@@ -109,10 +109,10 @@ func (q *Queue) RetryNow(ctx context.Context, id ID) (CommitResult, error) {
 }
 
 // Drop gives up on a scheduled or dead record. It deletes the payload and the error, and keeps
-// the receipt, so submitting the same entry again changes nothing. A dropped record is Applied
-// without a change. A ready, claimed, or acknowledged record returns [ErrConflict], a retired
-// one [ErrRetired], and an absent one [ErrNotFound]. Cancellation after handoff can return
-// Unknown, and Drop is safe to repeat. It returns [ErrUnsupported] on sqlite-wal-v1.
+// the receipt, so submitting the same entry again changes nothing. A dropped or expired record
+// is Applied without a change. A ready, claimed, or acknowledged record returns [ErrConflict], a
+// retired one [ErrRetired], and an absent one [ErrNotFound]. Cancellation after handoff can
+// return Unknown, and Drop is safe to repeat. It returns [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) Drop(ctx context.Context, id ID) (CommitResult, error) {
 	return q.changeRecord(ctx, dropCommand, id)
 }
@@ -162,10 +162,10 @@ func (s *store) readAttempts(
 }
 
 func scanAttempts(rows *sql.Rows, sessionMaximum Count) (AttemptRecord, error) {
-	var id, failed, maximum, failedAt, dueAt []byte
+	var id, failed, maximum, failedAt, stateAt []byte
 	var state int
 	var text sql.NullString
-	err := rows.Scan(&id, &state, &failed, &maximum, &failedAt, &dueAt, &text)
+	err := rows.Scan(&id, &state, &failed, &maximum, &failedAt, &stateAt, &text)
 	if err != nil {
 		return AttemptRecord{}, err
 	}
@@ -179,8 +179,16 @@ func scanAttempts(rows *sql.Rows, sessionMaximum Count) (AttemptRecord, error) {
 	switch state {
 	case receiptScheduled:
 		record.State = RecordScheduled
+		record.RetryAt, err = decodeTime(stateAt)
+		if err != nil {
+			return AttemptRecord{}, err
+		}
 	case receiptDead:
 		record.State = RecordDead
+		record.DeadAt, err = decodeTime(stateAt)
+		if err != nil {
+			return AttemptRecord{}, err
+		}
 	}
 	if record.FailedAttempts > 0 && !text.Valid {
 		record.LastError = interruptedText
@@ -190,10 +198,6 @@ func scanAttempts(rows *sql.Rows, sessionMaximum Count) (AttemptRecord, error) {
 		return AttemptRecord{}, err
 	}
 	record.FailedAt, err = decodeTime(failedAt)
-	if err != nil {
-		return AttemptRecord{}, err
-	}
-	record.RetryAt, err = decodeTime(dueAt)
 	if err != nil {
 		return AttemptRecord{}, err
 	}
@@ -236,7 +240,7 @@ func (q *Queue) applyRetryNow(
 	switch state {
 	case receiptReady:
 		return metadata, nil
-	case receiptAcknowledged, receiptDropped:
+	case receiptAcknowledged, receiptDropped, receiptExpired:
 		return storeMetadata{}, ErrConflict
 	}
 
@@ -258,7 +262,7 @@ func (q *Queue) applyRetryNow(
 	}
 	err = storage.changeOne(
 		ctx,
-		"UPDATE receipts SET state=0,due_at=zeroblob(8),max_attempts=? WHERE id=? AND state=?",
+		"UPDATE receipts SET state=0,state_at=zeroblob(8),max_attempts=? WHERE id=? AND state=?",
 		maximum,
 		id[:],
 		state,
@@ -282,30 +286,42 @@ func (q *Queue) applyDrop(
 		return storeMetadata{}, err
 	}
 	switch state {
-	case receiptDropped:
+	case receiptDropped, receiptExpired:
 		return metadata, nil
 	case receiptReady, receiptAcknowledged:
 		return storeMetadata{}, ErrConflict
 	}
 
 	id := encodeID(slot.id)
-	metadata.counts, err = storage.countsWithout(ctx, id[:], metadata.counts)
+	return storage.endRecord(ctx, id[:], state, receiptDropped, metadata)
+}
+
+// endRecord drops or expires a scheduled or dead record and keeps its receipt.
+func (s *store) endRecord(
+	ctx context.Context,
+	id []byte,
+	state, end int,
+	metadata storeMetadata,
+) (storeMetadata, error) {
+	counts, err := s.countsWithout(ctx, id, metadata.counts)
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	err = storage.changeOne(
+	err = s.changeOne(
 		ctx,
-		`UPDATE receipts SET state=4,failed_attempts=NULL,max_attempts=NULL,failed_at=NULL,
- due_at=NULL,started=NULL WHERE id=? AND state=?`,
-		id[:],
+		`UPDATE receipts SET state=?,failed_attempts=NULL,max_attempts=NULL,failed_at=NULL,
+ state_at=NULL,started=NULL WHERE id=? AND state=?`,
+		end,
+		id,
 		state,
 	)
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	if err := storage.deleteWork(ctx, metadata.policy.Profile, id[:]); err != nil {
+	if err := s.deleteWork(ctx, metadata.policy.Profile, id); err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
+	metadata.counts = counts
 	metadata.retries = metadata.retries.without(state)
 	return metadata, nil
 }

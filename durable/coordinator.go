@@ -33,7 +33,7 @@ func (q *Queue) coordinate() {
 	ticker := time.NewTicker(q.config.Runtime.SQLite.CheckpointInterval)
 	defer ticker.Stop()
 	q.sampleOrFault(ctx)
-	if err := q.refreshNextDue(ctx); err != nil {
+	if err := errors.Join(q.refreshNextDue(ctx), q.refreshOldestDead(ctx)); err != nil {
 		detail := describeCause(err)
 		q.mu.Lock()
 		q.faultLocked(err, detail)
@@ -65,18 +65,15 @@ func (q *Queue) coordinate() {
 			q.closeDeliveryLocked()
 		}
 		pool, slot := q.nextLocked()
-		cleanupDue := q.opened.metadata.counts.CleanupMarkers > 0 &&
-			(slot == nil || commandTurns >= q.config.Runtime.Maintenance.MaxCommandTurns)
-		if cleanupDue && !q.aborting && !q.closing && !q.maintenance {
-			q.mu.Unlock()
-			err := q.cleanupTurn(ctx)
-			detail := describeCause(err)
-			q.mu.Lock()
-			commandTurns = 0
-			if err != nil && !detail.Maintenance {
-				q.faultLocked(err, detail)
+		if slot == nil || commandTurns >= q.config.Runtime.Maintenance.MaxCommandTurns {
+			// One batch of each in a turn starves neither, nor the commands.
+			expired := q.maintainLocked(ctx, q.expiryDue(time.Now()), q.expireDeadRecords)
+			cleanupDue := q.opened.metadata.counts.CleanupMarkers > 0
+			cleaned := q.maintainLocked(ctx, cleanupDue, q.cleanupTurn)
+			if expired || cleaned {
+				commandTurns = 0
+				continue
 			}
-			continue
 		}
 		if slot == nil {
 			if q.closing {
@@ -208,6 +205,25 @@ func (q *Queue) coordinate() {
 	close(q.done)
 	q.signalLocked()
 	q.mu.Unlock()
+}
+
+// maintainLocked runs work without the mutex if it is due and the session is healthy.
+func (q *Queue) maintainLocked(
+	ctx context.Context,
+	due bool,
+	work func(context.Context) error,
+) (ran bool) {
+	if !due || q.aborting || q.closing || q.maintenance {
+		return false
+	}
+	q.mu.Unlock()
+	err := work(ctx)
+	detail := describeCause(err)
+	q.mu.Lock()
+	if err != nil && !detail.Maintenance {
+		q.faultLocked(err, detail)
+	}
+	return true
 }
 
 func (q *Queue) rollbackSubmit(ctx context.Context, cause error) (CommitResult, error) {

@@ -42,7 +42,7 @@ func TestRunGracefulAndIdenticalSourceRetry(t *testing.T) {
 	assert.Contains(t, output.String(), "3: three\n")
 	output.Reset()
 	require.NoError(t, run(t.Context(), []string{"durable"}, getenv, nil, &output, &diagnostics))
-	assert.Equal(t, "no source records remain\n", output.String())
+	assert.Equal(t, "all source records acknowledged\n", output.String())
 	inspection, err := durable.Inspect(t.Context(), directory, []durable.ID{sourceEntries()[0].ID})
 	require.NoError(t, err)
 	assert.Equal(t, durable.Acknowledged, inspection.Statuses[0].Kind)
@@ -188,7 +188,21 @@ func TestFailedRecordRetriesOrDies(t *testing.T) {
 
 	var output bytes.Buffer
 	getenv := func(string) string { return directory }
-	assert.Error(t, run(t.Context(), []string{"durable"}, getenv, nil, &output, io.Discard))
+	runAgain := func() error {
+		return run(t.Context(), []string{"durable"}, getenv, nil, &output, io.Discard)
+	}
+	assert.ErrorContains(t, runAgain(), "sequence 2 died")
+
+	config, err := exampleConfig()
+	require.NoError(t, err)
+	config.Retry.DeadRetention = time.Millisecond
+	queue, err = durable.Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	assert.Eventually(t, func() bool {
+		return queue.Snapshot().Outcomes.Expired == 1
+	}, 10*time.Second, time.Millisecond)
+	require.NoError(t, queue.Close(t.Context()))
+	assert.ErrorContains(t, runAgain(), "sequence 2 is expired")
 	assert.Equal(t, "3: three\n", output.String(), "no claim that every record was acknowledged")
 }
 

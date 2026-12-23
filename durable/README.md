@@ -19,7 +19,7 @@ bazelisk run //examples/durable -- -directory /path/on/ext4/demo-queue
 
 Use a new directory, or one that this version of the example created. A directory from the earlier v1 example returns ErrConfigMismatch. To keep its history, migrate it with `Resize` to the policy in `exampleConfig`. A new directory has no history, so the records print again.
 
-The [runnable example](../examples/durable/main.go) selects v2 explicitly and submits three fixed source records, prints them, and acknowledges successful writes. A failed write is tried up to three times, and the command returns an error that describes up to 10 dead records. Repeating it uses identical IDs and bytes, so acknowledged records do not print again. A crash between printing and Ack can repeat output. Printing is a demonstration effect, not a durable destination receipt. The command cannot retry or drop a dead record. To start over, use a new directory.
+The [runnable example](../examples/durable/main.go) selects v2 explicitly and submits three fixed source records, prints them, and acknowledges successful writes. A failed write is tried up to three times, and when no more work remains, the command returns an error that describes each record that was not acknowledged. Repeating it uses identical IDs and bytes, so acknowledged records do not print again. A crash between printing and Ack can repeat output. Printing is a demonstration effect, not a durable destination receipt. The command cannot retry or drop a dead record, which expires after 7 days. To start over, use a new directory.
 
 ## Configure explicitly
 
@@ -50,7 +50,7 @@ These numbers are logical ceilings. The [profile manifest](PROFILE.md) gives sep
 
 The main database cap excludes WAL and filesystem overhead. The checkpoint trigger permits one group's overshoot and is not a hard WAL cap. An observed WAL length above the effective `WALRefusal` irreversibly stops new delivery and unstarted mutations for the session. A crossing commit remains Applied, and healthy Lookup, LookupAttempts, ListFailures, and Release remain available. SQLite cache and mmap settings are not total-memory limits. Caller inputs, worker allocations, retained delivery bytes, native SQLite allocations, and runtime overhead require separate provision. There is no perpetual Ack reserve or hard RSS promise.
 
-When the main database is full, a mutation that needs another page returns NotApplied with ErrStorage, not ErrCapacity, and the session stops. On v2, the session also stops if a scheduled record cannot become ready, and Open returns ErrStorage if it has no room to reschedule interrupted attempts. To recover, close the queue, call `Resize` with a larger `DatabaseLimit`, and reopen with the new policy.
+When the main database is full, a mutation that needs another page returns NotApplied with ErrStorage, not ErrCapacity, and the session stops. On v2, the session also stops if a scheduled record cannot become ready or a dead one cannot expire, because deleting a row can need a page, and Open returns ErrStorage if it has no room to reschedule interrupted attempts. To recover, close the queue, call `Resize` with a larger `DatabaseLimit`, and reopen with the new policy.
 
 Concurrent callers need an application limit. Waiting calls can retain old queue-created change notification channels, plus caller stacks, contexts, and runtime wait state. A caller waiting in Fail can also hold up to 900 bytes of error text. The queue roots one current notification generation, but paused callers can keep distinct closed generations live. These live caller-lifetime objects are outside the fixed queue-retained budgets. A channel measured 112 bytes on Go 1.27.3 linux/amd64. That measurement is build-specific. Queue counters do not bound this overhead, caller-retained deliveries, backend allocations, GC garbage, or total process memory.
 
@@ -125,22 +125,37 @@ func resolve(
 
 After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead, which means that the queue does not deliver it again unless you ask. `Final` makes it dead at once.
 
-To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries. If you lower the session's maximum, the next `Open` makes dead every record that has used it up, unless the record has its own maximum. Raising the maximum again does not revive them. Call `RetryNow` for each one.
+To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries. If you lower the session's maximum, the next `Open` makes dead every record that has used it up, unless the record has its own maximum. Raising the maximum again does not revive them. Call `RetryNow` for each one before it [expires](#handle-dead-records).
 
 An attempt that is still held when the session ends counts as failed, whether the session ended in a crash, a storage error, `Close`, or `Abort`. The next `Open` counts it, stores the error text `attempt interrupted`, and applies the default delay, not your policy. A record that crashes its process on every attempt therefore becomes dead. Release unfinished work before you close the queue.
 
-Due times use the wall clock. If the clock moves back, records wait longer, and `RetryNow` makes them ready.
+Due times and the retention of dead records use the wall clock. If the clock moves back, records wait longer, and `RetryNow` makes them ready. If it moves forward, retries come early, and dead records expire early. **If it jumps forward by more than the retention period, every dead record expires at once, and nothing can undo that.**
 
 ### Handle dead records
 
 A dead record does not prove that its work had no effect. If the session ends after the work succeeds but before its Ack commits, the attempt counts as failed, and the record is dead if that was its last one. Check the destination before you retry or drop it.
 
-Dead records keep their payloads and stay in the queue until you act. They count toward `MaxPendingItems` and `MaxPendingPayload`, so `SubmitBatch` returns `ErrCapacity` once they fill the queue. `RetireThrough` refuses to cross them.
+A dead record expires 7 days after it became dead. **The queue then deletes the payload and the error text, and neither can be recovered.** To change the period, set `Config.Retry.DeadRetention`. To keep dead records until you act, set it to a negative value. `LookupAttempts` and `ListFailures` return `DeadAt`, the time at which a record became dead. The record expires once `DeadAt` plus the period has passed. If you lower the maximum by mistake, the records that `Open` made dead still get the whole period.
+
+The store does not keep the setting. Set the same `DeadRetention` in every program that opens the store, because a program that leaves it zero applies 7 days to every dead record.
+
+The period also runs while the store is closed, and records that passed it expire as soon as the store opens. To rescue them after a long outage:
+
+1. Before you open the store, call `Inspect`. It changes no records, and `Store.Retries.Dead` counts the dead ones.
+2. Open the store with a negative `DeadRetention`, and keep the rest of the configuration the same. With a different `Retry.MaxAttempts`, a record that you retry can be dead again after the next `Open`.
+3. Retry or drop the records.
+4. Close the store, and reopen it with the normal setting.
+
+To act in time, watch `Snapshot().Store.Retries.Dead` and alert when it rises above zero. `Snapshot().Outcomes.Expired` counts the records that have expired in this session. The count is lost when the session ends, and an expired record keeps no error text. If you need them, save the count before the session ends and the text while the record is dead. Expiry runs between commands or at the next `CheckpointInterval`, so it can come slightly late. It continues after `StopAdmission` and `StopDelivery`, and stops when the session needs maintenance.
+
+Until they are retried, dropped, or expired, dead records keep their payloads. They count toward `MaxPendingItems` and `MaxPendingPayload`, so `SubmitBatch` returns `ErrCapacity` once they fill the queue. `RetireThrough` refuses to cross them. It does cross expired records, and their status is then `Retired`. If the source must know about them, retry or drop its dead records and look for `Expired` before you retire, because a dead record can expire in between.
 
 `Snapshot().Store.Retries` counts the scheduled and dead records. `ListFailures` returns either kind in pages, with the failed attempts and up to 900 bytes of the last error's text. `LookupAttempts` returns the same for one pending record. Then choose:
 
 - `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left gets one more.
 - `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing. The receipt counts toward `MaxReceipts` until `RetireThrough` and cleanup remove it.
+
+An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `Expired`, and a record that you dropped as `Dropped`. No method lists expired records, so look them up by ID.
 
 ### Resolve an Unknown
 
@@ -157,7 +172,7 @@ Do not repeat `Fail` to find out. A second call returns `ErrStaleToken` even if 
 
 ## Retirement and offline operations
 
-The receipts of acknowledged and dropped records continue to consume receipt capacity. Coordinate `RetireThrough` with source retries. A floor retires holes as well as completed IDs and refuses to cross pending work, including scheduled and dead records. Bounded cleanup later removes eligible receipts. Producer records consume capacity for the store lifetime. Retirement does not immediately reclaim physical file space or make capacity available.
+The receipts of acknowledged, dropped, and expired records continue to consume receipt capacity. Coordinate `RetireThrough` with source retries. A floor retires holes as well as completed IDs and refuses to cross pending work, including scheduled and dead records. Bounded cleanup later removes eligible receipts. Producer records consume capacity for the store lifetime. Retirement does not immediately reclaim physical file space or make capacity available.
 
 When Stopping closes, stop sources and workers and preserve known external outcomes by ID. After joining and closing, address the reported storage condition. Offline calls reject a live owner with ErrInUse and retain the lock until their resources close.
 
@@ -169,7 +184,7 @@ For an offline MaintenanceError, check `WALValid` before reading WALBytes and `C
 
 `Resize(ctx, directory, request)` changes the complete durable policy offline. Obtain the UUID and Expected policy from `Inspect`, copy Expected to Next, then edit the requested limits. Set `Next.Profile = "sqlite-wal-v2"` to migrate v1 explicitly. `Open` never migrates or resizes. Resize supports v1 to v1, v1 to v2, and v2 to v2. It does not support downgrade to v1. Stop and join workers before closing the queue and performing offline operations.
 
-Resize always uses FULL and preserves store identity, records, floors, order, and epoch. A shrink must fit pending work, all retained receipts, and lifetime producers. If the receipt of any acknowledged or dropped record remains, decreasing MaxPayload or MaxCodec returns ErrCapacity because its original lengths are no longer available. Coordinate retirement and wait for cleanup before retrying. A lower main cap must fit both recovered page count and physical file length. Free pages still occupy the file. Run bounded `Maintain` calls separately if physical reclamation is needed. Migration temporarily keeps both payload tables, plus the v2 index on IDs, and then both receipt tables. It can need substantial main-file and WAL space. Live-session WALRefusal does not cap offline migration. A larger migration cap followed by Maintain and a separate shrink can provide headroom. Logical capacity never proves physical fit.
+Resize always uses FULL and preserves store identity, records, floors, order, and epoch. A shrink must fit pending work, all retained receipts, and lifetime producers. If the receipt of any acknowledged, dropped, or expired record remains, decreasing MaxPayload or MaxCodec returns ErrCapacity because its original lengths are no longer available. Coordinate retirement and wait for cleanup before retrying. A lower main cap must fit both recovered page count and physical file length. Free pages still occupy the file. Run bounded `Maintain` calls separately if physical reclamation is needed. Migration temporarily keeps both payload tables, plus the v2 index on IDs, and then both receipt tables. It can need substantial main-file and WAL space. Live-session WALRefusal does not cap offline migration. A larger migration cap followed by Maintain and a separate shrink can provide headroom. Logical capacity never proves physical fit.
 
 After an Unknown Resize, keep the store quiescent and call Inspect. Check the same UUID and the complete policy. Expected means the change did not survive. Next establishes the desired state after Inspect's synchronization barrier. An error or other state requires diagnosis. Never infer success from an error or automatically perform an inverse resize. Retrying the identical request is safe: an already stored Next returns Applied after validation, synchronization, and closure. This establishes desired state, not invocation history. The runnable `ExampleResize` demonstrates this reconciliation and a subsequent Open with DefaultRuntime for the new policy.
 

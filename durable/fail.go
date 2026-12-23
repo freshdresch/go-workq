@@ -14,6 +14,8 @@ type failure struct {
 	final  bool
 	delay  time.Duration
 	result FailResult
+	// deadAt is zero unless the failure made the record dead.
+	deadAt time.Time
 }
 
 // Fail reports that a current attempt failed. The record waits for the delay that
@@ -121,9 +123,10 @@ func (q *Queue) applyFail(
 	result := FailResult{Attempt: attempt.Attempt}
 	if reported.final || attempt.Attempt >= attempt.MaxAttempts {
 		result.Dead = true
+		reported.deadAt = ceilMillis(now)
 		metadata.retries.Dead++
 	} else {
-		result.RetryAt = dueTime(now, reported.delay)
+		result.RetryAt = ceilMillis(now.Add(reported.delay))
 		metadata.retries.Scheduled++
 	}
 	storage, id := q.opened.storage, slot.token.bytes[24:48]

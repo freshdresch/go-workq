@@ -154,6 +154,8 @@ type OutcomeStats struct {
 	Interrupted uint64
 	// Dead counts the records that Fail or Open made dead.
 	Dead uint64
+	// Expired counts the dead records that expired after RetryConfig.DeadRetention.
+	Expired uint64
 }
 
 // DiskStats describes the last completed physical observation. Unknown allocated

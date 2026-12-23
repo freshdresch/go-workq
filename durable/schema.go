@@ -39,23 +39,24 @@ const receiptsDDLV1 = `CREATE TABLE receipts (
 const receiptsDDLV2 = `CREATE TABLE receipts (
  id BLOB NOT NULL PRIMARY KEY CHECK(typeof(id)='blob' AND length(id)=24),
  digest BLOB NOT NULL CHECK(typeof(digest)='blob' AND length(digest)=32),
- state INTEGER NOT NULL CHECK(typeof(state)='integer' AND state IN (0,1,2,3,4)),
+ state INTEGER NOT NULL CHECK(typeof(state)='integer' AND state IN (0,1,2,3,4,5)),
  accept_order BLOB NOT NULL UNIQUE CHECK(typeof(accept_order)='blob' AND length(accept_order)=8),
  ack_token BLOB,
  failed_attempts BLOB,
  max_attempts BLOB,
  failed_at BLOB,
- due_at BLOB,
+ state_at BLOB,
  started INTEGER,
  CHECK((state<>1 AND ack_token IS NULL) OR
   (state=1 AND typeof(ack_token)='blob' AND length(ack_token)=56)),
- CHECK((state IN (1,4) AND failed_attempts IS NULL AND max_attempts IS NULL AND
-   failed_at IS NULL AND due_at IS NULL AND started IS NULL) OR
+ CHECK((state IN (1,4,5) AND failed_attempts IS NULL AND max_attempts IS NULL AND
+   failed_at IS NULL AND state_at IS NULL AND started IS NULL) OR
   (state IN (0,2,3) AND
    typeof(failed_attempts)='blob' AND length(failed_attempts)=4 AND
    typeof(max_attempts)='blob' AND length(max_attempts)=4 AND
    typeof(failed_at)='blob' AND length(failed_at)=8 AND
-   typeof(due_at)='blob' AND length(due_at)=8 AND (due_at<>zeroblob(8))=(state=2) AND
+   typeof(state_at)='blob' AND length(state_at)=8 AND
+   (state_at<>zeroblob(8))=(state IN (2,3)) AND
    typeof(started)='integer' AND (started=0 OR (started=1 AND state=0))))
 ) WITHOUT ROWID;
 `
@@ -80,7 +81,7 @@ CREATE INDEX pending_producer ON receipts(id) WHERE state=0;
 `
 
 const receiptIndexDDLV2 = `CREATE INDEX pending_order ON receipts(accept_order,id) WHERE state=0;
-CREATE INDEX due_order ON receipts(due_at,id) WHERE state=2;
+CREATE INDEX state_order ON receipts(state,state_at,id) WHERE state IN (2,3);
 CREATE INDEX failure_order ON receipts(state,id) WHERE state IN (2,3);
 CREATE INDEX pending_producer ON receipts(id) WHERE state IN (0,2,3);
 `
@@ -133,12 +134,12 @@ var receiptQueriesV2 = receiptQueries{
  FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
 	claimed: "SELECT state,ack_token,coalesce(started,0) FROM receipts WHERE id=?",
 	acknowledge: `UPDATE receipts SET state=1,ack_token=?,failed_attempts=NULL,max_attempts=NULL,
- failed_at=NULL,due_at=NULL,started=NULL WHERE id=? AND state=0`,
+ failed_at=NULL,state_at=NULL,started=NULL WHERE id=? AND state=0`,
 	// SQLite uses pending_producer only when the query repeats the index's own condition.
 	findPending: "SELECT 1 FROM receipts WHERE state IN (0,2,3) AND id>=? AND id<=? LIMIT 1",
 	findCleanup: `SELECT id FROM receipts
- WHERE id>=? AND id<=? AND state IN (1,4) ORDER BY id LIMIT ?`,
-	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state IN (1,4) LIMIT 1",
+ WHERE id>=? AND id<=? AND state IN (1,4,5) ORDER BY id LIMIT ?`,
+	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state IN (1,4,5) LIMIT 1",
 }
 
 func receiptQueriesForProfile(profile ProfileID) *receiptQueries {

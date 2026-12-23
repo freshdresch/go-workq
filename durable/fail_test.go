@@ -223,7 +223,7 @@ func TestFailureSurvivesReopen(t *testing.T) {
 			defer func() { assert.NoError(t, opened.close()) }()
 			var failed, due, text []byte
 			require.NoError(t, opened.storage.conn.QueryRowContext(t.Context(),
-				"SELECT failed_attempts,due_at,error FROM receipts JOIN failures USING(id)").
+				"SELECT failed_attempts,state_at,error FROM receipts JOIN failures USING(id)").
 				Scan(&failed, &due, &text))
 			assert.Equal(t, []byte{0, 0, 0, 1}, failed)
 			want := storedMillis(result.RetryAt)
@@ -353,7 +353,7 @@ func TestFullDatabaseKeepsEveryAttempt(t *testing.T) {
 	assert.Equal(t, RetryCounts{Scheduled: total}, queue.Snapshot().Store.Retries)
 	require.NoError(t, queue.Close(t.Context()))
 
-	editStore(t, directory, "UPDATE receipts SET due_at=x'0000000000000001'")
+	editStore(t, directory, "UPDATE receipts SET state_at=x'0000000000000001'")
 	fill()
 	queue, err = Open(t.Context(), directory, config)
 	require.NoError(t, err)
@@ -384,6 +384,7 @@ var attemptOperations = map[string]struct{ before, after string }{
 	"due":     {"state=2 failed=1 started=0 errors=1", "state=0 failed=1 started=0 errors=1"},
 	"retry":   {"state=2 failed=1 started=0 errors=1", "state=0 failed=1 started=0 errors=1"},
 	"drop":    {"state=2 failed=1 started=0 errors=1", "state=4 failed=0 started=0 errors=0"},
+	"expire":  {"state=3 failed=1 started=0 errors=1", "state=5 failed=0 started=0 errors=0"},
 	"recover": {"state=0 failed=0 started=1 errors=0", "state=2 failed=1 started=0 errors=0"},
 }
 
@@ -406,6 +407,9 @@ func attemptConfig(t *testing.T, operation string, durability Durability) Config
 	config.Durability = durability
 	if operation == "due" {
 		config.Retry.Policy = retryAfter(time.Millisecond)
+	}
+	if operation == "expire" {
+		config.Retry.DeadRetention = time.Millisecond
 	}
 	return config
 }
@@ -449,7 +453,7 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 	t.Helper()
 	// The command that installs the hook commits first, and each step below commits once.
 	target := map[string]int{
-		"start": 2, "release": 3, "fail": 3, "due": 4, "retry": 4, "drop": 4,
+		"start": 2, "release": 3, "fail": 3, "due": 4, "retry": 4, "drop": 4, "expire": 4,
 	}[operation]
 	var setupErr error
 	_, err := queue.submitBatchObserved(t.Context(), nil, beforeExecute(func() {
@@ -472,14 +476,16 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 	if operation == "release" {
 		return queue.Release(token)
 	}
-	result, err := queue.Fail(t.Context(), FailRequest{Token: token, Err: errWork})
+	result, err := queue.Fail(t.Context(), FailRequest{
+		Token: token, Err: errWork, Final: operation == "expire",
+	})
 	if err != nil {
 		assert.Equal(t, FailResult{Decision: Unknown}, result, "only COMMIT can fail here")
 	}
 	if operation == "fail" || err != nil {
 		return err
 	}
-	if operation != "due" {
+	if operation == "retry" || operation == "drop" {
 		change := queue.RetryNow
 		if operation == "drop" {
 			change = queue.Drop
@@ -490,9 +496,12 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 		}
 		return err
 	}
-	waitDeliveryState(t, queue, func(q *Queue) bool {
-		return q.snapshot.Store.Retries.Scheduled == 0 || q.closing
-	})
+	require.Eventually(t, func() bool {
+		// Expiry adds no timer, so a command must wake the coordinator.
+		_, _ = queue.Lookup(t.Context(), nil)
+		snapshot := queue.Snapshot()
+		return snapshot.Store.Retries == RetryCounts{} || snapshot.State != Active
+	}, 10*time.Second, time.Millisecond)
 	queue.mu.Lock()
 	defer queue.mu.Unlock()
 	return queue.terminal

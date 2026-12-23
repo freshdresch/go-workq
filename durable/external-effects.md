@@ -110,8 +110,8 @@ Keep the logical key, queue ID, destination outcome, and queue decision separate
 | Destination unresolved | Resolve or retry the original key at the destination. Do not Ack yet. On `sqlite-wal-v2`, `Fail` schedules the retry. |
 | Queue `Pending` after reopen | Receive a current token, resolve or apply the same key, then Ack. |
 | Queue `Acknowledged` | Do not apply the effect again. |
-| Queue `Dead` | Resolve the original key at the destination, then call `RetryNow` to deliver the work again or `Drop` to give up on it. |
-| Queue `Dropped` | Do not resubmit, because the queue keeps the receipt and ignores the entry. Dropping does not prove that no effect happened. |
+| Queue `Dead` | Resolve the original key at the destination, then call `RetryNow` to deliver the work again or `Drop` to give up on it. The record becomes `Expired` when `Config.Retry.DeadRetention` ends, 7 days by default. |
+| Queue `Dropped` or `Expired` | Do not resubmit, because the queue keeps the receipt and ignores the entry. Neither status proves that no effect happened. |
 | Queue `Absent` | Resubmit original bytes if retained source intent says the operation is owed. |
 | Queue `Retired` | Respect the replay barrier. A retired hole does not prove an effect happened. |
 | Lookup or inspection error | Preserve uncertainty and stop dependent progress. |
@@ -122,7 +122,7 @@ Never fabricate a token after a stale-token refusal. Fail, Release, and reopen i
 
 ## Preserve per-item outcomes in batches and runners
 
-A batch groups transport work. It does not create one business transaction or one identity. For independently committed items A, B, and C, if A succeeds, B is unresolved, and C is rejected, only A is eligible for Ack. Resolve B by its original key. Leave C pending for an explicit application decision, or on `sqlite-wal-v2`, call `Queue.Fail` with `Final`, which keeps C as a dead record. Replaying the source batch preserves every original key.
+A batch groups transport work. It does not create one business transaction or one identity. For independently committed items A, B, and C, if A succeeds, B is unresolved, and C is rejected, only A is eligible for Ack. Resolve B by its original key. Leave C pending for an explicit application decision, or on `sqlite-wal-v2`, call `Queue.Fail` with `Final`, which keeps C as a dead record until you act or `Config.Retry.DeadRetention` ends. Replaying the source batch preserves every original key.
 
 `AckBatch` is atomic within the queue. A stale member can refuse the whole Ack batch even though several destination effects already succeeded. Recover their receipts and use current tokens. The [batch fixtures](../examples/transactional/batch_test.go) exercise both histories. If an application needs an atomic business batch, its destination must commit all mutations and receipts together, and an uncertain commit requires reconciling every member.
 
@@ -164,7 +164,7 @@ Use `durable.Synchronized` and corresponding synchronized source storage for thi
 
 A crash before source commit leaves neither change nor intent. A crash after source commit leaves an undispatched row. A crash after queue acceptance but before the marker causes an identical resubmission. Concurrent dispatchers may also resubmit identical rows. They must never change the original ID, key, codec, or bytes.
 
-For an `Unknown` submission, use healthy ordered Lookup of the original IDs. `Pending`, `Dead`, `Dropped`, or `Acknowledged` establishes acceptance for the known immutable entry. `Absent` permits identical resubmission. A lookup error does not advance a marker. If the queue stopped, join and close it, then reconcile through successful offline Inspect before restarting the dispatcher.
+For an `Unknown` submission, use healthy ordered Lookup of the original IDs. `Pending`, `Dead`, `Dropped`, `Expired`, or `Acknowledged` establishes acceptance for the known immutable entry. `Absent` permits identical resubmission. A lookup error does not advance a marker. If the queue stopped, join and close it, then reconcile through successful offline Inspect before restarting the dispatcher.
 
 Do not mark a `Retired` row accepted from that status alone. Retirement includes holes that were never submitted. The fixture refuses Retired because it has no completion-frontier history. An application may advance only when its durable history independently establishes the row's completion or intentional exclusion. Otherwise stop for reconciliation.
 

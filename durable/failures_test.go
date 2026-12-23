@@ -26,6 +26,7 @@ func checkOutcomes(t *testing.T, want, got OutcomeStats) {
 	assert.Equal(t, want.Failures, got.Failures)
 	assert.Equal(t, want.Interrupted, got.Interrupted)
 	assert.Equal(t, want.Dead, got.Dead)
+	assert.Equal(t, want.Expired, got.Expired)
 }
 
 // arrangeRecord moves the submitted record 0 to the named state.
@@ -35,6 +36,9 @@ func arrangeRecord(t *testing.T, queue *Queue, name string) {
 	switch name {
 	case "dead", "scheduled":
 		failOne(t, queue, FailRequest{Final: name == "dead"})
+	case "expired":
+		failOne(t, queue, FailRequest{Final: true})
+		waitExpired(t, queue, 1)
 	case "dropped":
 		failOne(t, queue, FailRequest{Final: true})
 		_, err = queue.Drop(t.Context(), ID{})
@@ -70,6 +74,8 @@ func TestRetryNowAndDropByState(t *testing.T) {
 			outcome{ErrConflict, RecordReady, Pending}},
 		{"dropped", ID{}, outcome{ErrConflict, RecordUnknown, Dropped},
 			outcome{nil, RecordUnknown, Dropped}},
+		{"expired", ID{}, outcome{ErrConflict, RecordUnknown, Expired},
+			outcome{nil, RecordUnknown, Expired}},
 		{"acknowledged", ID{}, outcome{ErrConflict, RecordUnknown, Acknowledged},
 			outcome{ErrConflict, RecordUnknown, Acknowledged}},
 		{"retired", ID{}, outcome{ErrRetired, RecordUnknown, Retired},
@@ -79,7 +85,12 @@ func TestRetryNowAndDropByState(t *testing.T) {
 	} {
 		for command, want := range map[string]outcome{"retry": test.retry, "drop": test.drop} {
 			t.Run(test.name+"/"+command, func(t *testing.T) {
-				queue, directory := openTestQueue(t, retryConfig(t, 0, time.Hour))
+				config := retryConfig(t, 0, time.Hour)
+				if test.name == "expired" {
+					config.Retry.DeadRetention = time.Millisecond
+					config.Runtime.SQLite.CheckpointInterval = time.Millisecond
+				}
+				queue, directory := openTestQueue(t, config)
 				_, err := queue.SubmitBatch(t.Context(), []Entry{{Payload: []byte("work")}})
 				require.NoError(t, err)
 				arrangeRecord(t, queue, test.name)
@@ -140,15 +151,16 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	assert.True(t, failOne(t, queue, FailRequest{}).Dead)
 	record, err = queue.LookupAttempts(t.Context(), ID{})
 	require.NoError(t, err)
+	assert.WithinRange(t, record.DeadAt, record.FailedAt, record.FailedAt.Add(time.Millisecond))
 	want = AttemptRecord{State: RecordDead, FailedAttempts: 2, MaxAttempts: 2,
-		FailedAt: record.FailedAt, LastError: errWork.Error()}
+		FailedAt: record.FailedAt, DeadAt: record.DeadAt, LastError: errWork.Error()}
 	assert.Equal(t, want, record)
 	checkOutcomes(t, OutcomeStats{Failures: 2, Dead: 1}, queue.Snapshot().Outcomes)
 
 	queue.StopAdmission()
 	_, err = queue.RetryNow(t.Context(), ID{})
 	require.NoError(t, err)
-	want.State, want.MaxAttempts = RecordReady, 3
+	want.State, want.MaxAttempts, want.DeadAt = RecordReady, 3, time.Time{}
 	checkAttempts(t, queue, want)
 	retried := receiveOne(t, queue)
 	assert.Equal(t, []Count{3, 3}, []Count{retried.Attempt, retried.MaxAttempts})
@@ -161,7 +173,7 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	require.NoError(t, err)
 	assert.WithinRange(t, record.FailedAt, before, time.Now())
 	want = AttemptRecord{State: RecordDead, FailedAttempts: 3, MaxAttempts: 3,
-		FailedAt: record.FailedAt, LastError: "attempt interrupted"}
+		FailedAt: record.FailedAt, DeadAt: record.DeadAt, LastError: "attempt interrupted"}
 	assert.Equal(t, want, record)
 	_, err = queue.RetryNow(t.Context(), ID{})
 	require.NoError(t, err)

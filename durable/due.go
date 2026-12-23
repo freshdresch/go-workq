@@ -12,24 +12,32 @@ const (
 	maxDueWait = 5 * time.Second
 )
 
-const nextDueQuery = "SELECT due_at FROM receipts WHERE state=2 ORDER BY due_at,id LIMIT 1"
+// Queries that need state_order repeat its condition, or SQLite does not use that index.
+const earliestStateAtQuery = `SELECT state_at FROM receipts
+ WHERE state=? AND state IN (2,3) ORDER BY state_at,id LIMIT 1`
 
-const moveDueQuery = `UPDATE receipts SET state=0,due_at=zeroblob(8) WHERE id IN (
- SELECT id FROM receipts WHERE state=2 AND due_at<=? ORDER BY due_at,id LIMIT ?)
+const moveDueQuery = `UPDATE receipts SET state=0,state_at=zeroblob(8) WHERE id IN (
+ SELECT id FROM receipts
+ WHERE state=2 AND state IN (2,3) AND state_at<=? ORDER BY state_at,id LIMIT ?)
  RETURNING accept_order`
 
-func (q *Queue) refreshNextDue(ctx context.Context) error {
+func (q *Queue) refreshNextDue(ctx context.Context) (err error) {
 	q.nextDue = time.Time{}
 	if q.opened.metadata.retries.Scheduled == 0 {
 		return nil
 	}
-	var stored []byte
-	err := q.opened.storage.conn.QueryRowContext(ctx, nextDueQuery).Scan(&stored)
-	if err != nil {
-		return errors.Join(ErrStorage, err)
-	}
-	q.nextDue, err = decodeTime(stored)
+	q.nextDue, err = q.opened.storage.earliestStateAt(ctx, receiptScheduled)
 	return err
+}
+
+// earliestStateAt requires at least one record in state, which is scheduled or dead.
+func (s *store) earliestStateAt(ctx context.Context, state int) (time.Time, error) {
+	var stored []byte
+	err := s.conn.QueryRowContext(ctx, earliestStateAtQuery, state).Scan(&stored)
+	if err != nil {
+		return time.Time{}, errors.Join(ErrStorage, err)
+	}
+	return decodeTime(stored)
 }
 
 // expectDue ignores a zero time, which a dead record has.

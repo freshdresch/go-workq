@@ -261,7 +261,7 @@ func (s *store) validateRecordsObserved(
 	profile := metadata.policy.Profile
 	lastState := receiptAcknowledged
 	if profile == profileSQLiteWALV2 {
-		lastState = receiptDropped
+		lastState = receiptExpired
 	}
 	rows, err := s.conn.QueryContext(ctx, validationProducersQuery)
 	if err != nil {
@@ -313,7 +313,7 @@ func (s *store) validateRecordsObserved(
 		columns := []any{&key, &digest, &state, &order, &token}
 		if profile == profileSQLiteWALV2 {
 			columns = append(columns, &attempts.failed, &attempts.maximum, &attempts.failedAt,
-				&attempts.dueAt, &attempts.started, &attempts.errorLength)
+				&attempts.stateAt, &attempts.started, &attempts.errorLength)
 		}
 		if err := rows.Scan(columns...); err != nil {
 			return counts, records, err
@@ -346,7 +346,7 @@ func (s *store) validateRecordsObserved(
 		if len(floor) != 8 {
 			return counts, records, corrupt("producer floor")
 		}
-		pending := state != receiptAcknowledged && state != receiptDropped
+		pending := state == receiptReady || state == receiptScheduled || state == receiptDead
 		if retired == 1 && bytes.Compare(key[16:], floor) <= 0 {
 			if pending || cleanup == 0 {
 				return counts, records, corrupt("retirement relationship")
@@ -456,12 +456,12 @@ func (s *store) validateRecordsObserved(
 
 // attemptColumns holds what only a v2 receipt has, including the length of its error row.
 type attemptColumns struct {
-	failed, maximum, failedAt, dueAt []byte
-	started, errorLength             sql.NullInt64
+	failed, maximum, failedAt, stateAt []byte
+	started, errorLength               sql.NullInt64
 }
 
 func (a attemptColumns) scanDestinations() int {
-	return cap(a.failed) + cap(a.maximum) + cap(a.failedAt) + cap(a.dueAt)
+	return cap(a.failed) + cap(a.maximum) + cap(a.failedAt) + cap(a.stateAt)
 }
 
 // exist requires a pending record's validated columns.
@@ -471,7 +471,7 @@ func (a attemptColumns) exist() bool {
 
 func (a attemptColumns) validate(state int, pending bool) error {
 	if !pending {
-		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil && a.dueAt == nil &&
+		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil && a.stateAt == nil &&
 			!a.started.Valid && !a.errorLength.Valid
 		if !empty {
 			return corrupt("attempts of a finished record")
@@ -480,17 +480,17 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	}
 
 	validStarted := a.started.Valid && (a.started.Int64 == 0 || a.started.Int64 == 1)
-	if len(a.failed) != 4 || len(a.maximum) != 4 || len(a.failedAt) != 8 || len(a.dueAt) != 8 ||
+	if len(a.failed) != 4 || len(a.maximum) != 4 || len(a.failedAt) != 8 || len(a.stateAt) != 8 ||
 		!validStarted {
 		return corrupt("attempt shape")
 	}
 	failed := binary.BigEndian.Uint32(a.failed)
-	failedAt, dueAt := binary.BigEndian.Uint64(a.failedAt), binary.BigEndian.Uint64(a.dueAt)
-	if failedAt > math.MaxInt64 || dueAt > math.MaxInt64 {
+	failedAt, stateAt := binary.BigEndian.Uint64(a.failedAt), binary.BigEndian.Uint64(a.stateAt)
+	if failedAt > math.MaxInt64 || stateAt > math.MaxInt64 {
 		return corrupt("attempt time")
 	}
-	if (dueAt != 0) != (state == receiptScheduled) {
-		return corrupt("due time")
+	if (stateAt != 0) != (state != receiptReady) {
+		return corrupt("state time")
 	}
 	if (failedAt != 0) != (failed != 0) {
 		return corrupt("failure time")
@@ -666,8 +666,8 @@ const validationAttemptColumns = `
  WHEN typeof(max_attempts)='blob' AND length(max_attempts)=4 THEN max_attempts ELSE x'00' END,
  CASE WHEN failed_at IS NULL THEN NULL
  WHEN typeof(failed_at)='blob' AND length(failed_at)=8 THEN failed_at ELSE x'00' END,
- CASE WHEN due_at IS NULL THEN NULL
- WHEN typeof(due_at)='blob' AND length(due_at)=8 THEN due_at ELSE x'00' END,
+ CASE WHEN state_at IS NULL THEN NULL
+ WHEN typeof(state_at)='blob' AND length(state_at)=8 THEN state_at ELSE x'00' END,
  CASE WHEN started IS NULL THEN NULL WHEN typeof(started)='integer' THEN started ELSE -1 END,
  (SELECT CASE WHEN typeof(error)='blob' THEN length(error) ELSE -1 END
  FROM failures WHERE failures.id=receipts.id)`

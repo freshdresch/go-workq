@@ -92,7 +92,7 @@ func TestOnlyHeldDeliveryCostsAnAttempt(t *testing.T) {
 			defer func() { assert.NoError(t, opened.close()) }()
 			var failed, due []byte
 			require.NoError(t, opened.storage.conn.QueryRowContext(t.Context(),
-				"SELECT failed_attempts,due_at FROM receipts WHERE state=2").Scan(&failed, &due))
+				"SELECT failed_attempts,state_at FROM receipts WHERE state=2").Scan(&failed, &due))
 			assert.Equal(t, []byte{0, 0, 0, 1}, failed)
 			millis, err := decodeUint64(due)
 			require.NoError(t, err)
@@ -129,7 +129,7 @@ func TestPoisonRecordDies(t *testing.T) {
 		// Making the record due already stands in for the delay.
 		// The insert fails if the last recovery kept the older error.
 		editStore(t, directory, `INSERT INTO failures SELECT id,x'21' FROM receipts WHERE state=2;
- UPDATE receipts SET due_at=x'0000000000000001' WHERE state=2`)
+ UPDATE receipts SET state_at=x'0000000000000001' WHERE state=2`)
 		reopen()
 	}
 	assert.Equal(t, RetryCounts{Dead: 1}, queue.Snapshot().Store.Retries)
@@ -143,13 +143,17 @@ func TestLoweredMaximumKillsUsedUpRecords(t *testing.T) {
 	require.NoError(t, queue.Close(t.Context()))
 	editStore(t, directory, `UPDATE receipts
  SET failed_attempts=x'00000003',failed_at=x'0000000000000001';
- UPDATE receipts SET state=2,due_at=x'0000000000000001' WHERE id=(SELECT min(id) FROM receipts);
+ UPDATE receipts SET state=2,state_at=x'0000000000000001' WHERE id=(SELECT min(id) FROM receipts);
  UPDATE receipts SET max_attempts=x'00000009' WHERE id=(SELECT max(id) FROM receipts)`)
 
 	config.Retry.MaxAttempts = 3
+	before := time.Now()
 	queue, err := Open(t.Context(), directory, config)
 	require.NoError(t, err)
 	assert.Equal(t, RetryCounts{Dead: 2}, queue.Snapshot().Store.Retries)
+	record, err := queue.LookupAttempts(t.Context(), ID{Sequence: 1})
+	require.NoError(t, err)
+	assert.WithinRange(t, record.DeadAt, before, time.Now().Add(time.Millisecond))
 	delivery := receiveOne(t, queue)
 	assert.Equal(t, uint64(2), delivery.ID.Sequence, "its own maximum still allows attempts")
 	assert.Equal(t, Count(4), delivery.Attempt)
@@ -159,6 +163,9 @@ func TestLoweredMaximumKillsUsedUpRecords(t *testing.T) {
 	queue.StopAdmission()
 	_, err = queue.Receive(t.Context(), 1)
 	assert.ErrorIs(t, err, ErrDrained)
+	passMaintenanceTurn(t, queue)
+	assert.Equal(t, RetryCounts{Dead: 2}, queue.Snapshot().Store.Retries,
+		"the retention period starts now, not at the failure in 1970")
 	require.NoError(t, queue.Close(t.Context()))
 }
 
@@ -245,7 +252,7 @@ func TestCanceledRecoveryCountsNothingTwice(t *testing.T) {
 	assert.Equal(t, RetryCounts{Scheduled: total}, queue.Snapshot().Store.Retries)
 	require.NoError(t, queue.Close(t.Context()))
 
-	editStore(t, directory, "UPDATE receipts SET due_at=x'0000000000000001'")
+	editStore(t, directory, "UPDATE receipts SET state_at=x'0000000000000001'")
 	queue, err = Open(t.Context(), directory, config)
 	require.NoError(t, err)
 	assert.Eventually(t, func() bool {
@@ -448,10 +455,10 @@ func TestCachedStatementsKeepDurability(t *testing.T) {
 	}
 }
 
-func TestRetryDelayAndDueTime(t *testing.T) {
+func TestRetryDelayAndRounding(t *testing.T) {
 	assert.InDelta(t, 625*time.Second, defaultRetryDelay(5), float64(63*time.Second))
 	assert.Equal(t, time.Duration(math.MaxInt64), defaultRetryDelay(math.MaxUint32))
 	now := time.UnixMilli(5).Add(time.Nanosecond)
-	assert.Equal(t, time.UnixMilli(6), dueTime(now, 0))
-	assert.True(t, dueTime(now, math.MaxInt64).After(now))
+	assert.Equal(t, time.UnixMilli(6), ceilMillis(now))
+	assert.True(t, ceilMillis(now.Add(math.MaxInt64)).After(now))
 }

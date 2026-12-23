@@ -40,7 +40,9 @@
 // that [RetryConfig] chooses, or becomes dead if no attempts remain. [Queue.Release] gives an
 // attempt back without counting it. The next [Open] counts an attempt that was still held when
 // the session ended. Dead records keep using capacity. Find them with [Queue.ListFailures], then
-// call [Queue.RetryNow] or [Queue.Drop]. sqlite-wal-v1 counts no attempts and has no delays.
+// call [Queue.RetryNow] or [Queue.Drop]. After 7 days, or RetryConfig.DeadRetention, a dead
+// record becomes [Expired], and its payload cannot be recovered. A negative period keeps dead
+// records. sqlite-wal-v1 counts no attempts and has no delays.
 //
 // Stop sources and admission to drain. A drain waits for scheduled retries, but not for dead
 // records. Keep Ack service alive until workers and their terminal callbacks finish, then close
@@ -51,7 +53,7 @@
 // SQLite suppresses some native destructor errors. Cancellation can also hide a concurrent
 // SQL failure inside the driver, so cancellation alone does not establish storage health.
 //
-// The receipts of acknowledged and dropped records consume capacity until
+// The receipts of acknowledged, dropped, and expired records consume capacity until
 // [Queue.RetireThrough] and bounded cleanup.
 // Retirement also retires holes and must be coordinated with source retries. Producers
 // consume lifetime capacity. [Maintain] reclaims available physical pages offline, without

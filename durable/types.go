@@ -105,6 +105,11 @@ type RetryConfig struct {
 	MaxAttempts Count
 	// Policy chooses each delay. Nil means DefaultRetryPolicy.
 	Policy RetryPolicy
+	// DeadRetention is how long a dead record stays before it expires and the queue deletes its
+	// payload, which cannot be recovered. Zero means 7 days, and a negative value keeps dead
+	// records until the caller acts. A positive value must be at least 1 millisecond. It also
+	// applies to records that are already dead. The store does not keep this setting.
+	DeadRetention time.Duration
 }
 
 // RetryPolicy chooses how long a failed record waits. It must support concurrent calls.
@@ -197,7 +202,8 @@ type SQLiteConfig struct {
 }
 
 // StoreCounts contains the six transactionally maintained logical counts.
-// PendingItems and PendingPayload include scheduled and dead records.
+// PendingItems and PendingPayload include scheduled and dead records. Dropped and expired
+// records count only in Receipts.
 type StoreCounts struct {
 	PendingItems     Count
 	PendingPayload   Bytes
@@ -270,7 +276,8 @@ const (
 	RecordReady
 	// RecordScheduled failed and waits for its due time.
 	RecordScheduled
-	// RecordDead is not delivered again unless RetryNow makes it ready.
+	// RecordDead is not delivered again unless RetryNow makes it ready. It expires
+	// after RetryConfig.DeadRetention.
 	RecordDead
 )
 
@@ -301,6 +308,8 @@ type AttemptRecord struct {
 	FailedAt time.Time
 	// RetryAt is zero unless the record is scheduled.
 	RetryAt time.Time
+	// DeadAt is zero unless the record is dead. RetryConfig.DeadRetention starts then.
+	DeadAt time.Time
 	// LastError is "attempt interrupted" if the session ended before the attempt did.
 	LastError string
 }
@@ -329,10 +338,14 @@ const (
 	Acknowledged
 	// Retired is at or below the producer's retirement floor.
 	Retired
-	// Dead is failed work that stays pending but is not delivered again.
+	// Dead is failed work that is not delivered again unless RetryNow makes it ready. It stays
+	// pending until the caller acts or RetryConfig.DeadRetention ends.
 	Dead
 	// Dropped is dead or scheduled work that the caller gave up on. Its payload is gone.
 	Dropped
+	// Expired is dead work that the queue gave up on after RetryConfig.DeadRetention. Its
+	// payload is gone. The status lasts until the ID is retired.
+	Expired
 )
 
 // String returns the status name or StatusKind(n) for an undeclared value.
@@ -352,6 +365,8 @@ func (s StatusKind) String() string {
 		return "dead"
 	case Dropped:
 		return "dropped"
+	case Expired:
+		return "expired"
 	default:
 		return "StatusKind(" + strconv.Itoa(int(s)) + ")"
 	}

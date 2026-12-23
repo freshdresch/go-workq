@@ -16,24 +16,25 @@ The default WALRefusal is 67,108,864 bytes (64 MiB), including when its field is
 
 `sqlite-wal-v1` stores no attempts. In `sqlite-wal-v2`, the `receipts` table has these states:
 
-| State | Meaning | Payload row | Attempt columns | `due_at` |
+| State | Meaning | Payload row | Attempt columns | `state_at` |
 | --- | --- | --- | --- | --- |
 | 0 | ready or claimed | yes | set | zero |
 | 1 | acknowledged | no | NULL | NULL |
 | 2 | scheduled | yes | set | nonzero |
-| 3 | dead | yes | set | zero |
+| 3 | dead | yes | set | nonzero |
 | 4 | dropped | no | NULL | NULL |
+| 5 | expired | no | NULL | NULL |
 
-`failed_attempts` and `max_attempts` are 4-byte big-endian BLOBs. A `max_attempts` of zero selects the session's maximum. `failed_at` and `due_at` are 8-byte big-endian BLOBs in Unix milliseconds. `started` is the integer 1 while an attempt that Receive returned is unresolved, and 0 otherwise. The columns keep their size while a record is pending. A start or a release changes only `started`, so it needs no new page in the main database, but it still appends to the WAL.
+`failed_attempts` and `max_attempts` are 4-byte big-endian BLOBs. A `max_attempts` of zero selects the session's maximum. `failed_at` and `state_at` are 8-byte big-endian BLOBs in Unix milliseconds. `state_at` is when a scheduled record is due, or when a dead one became dead. `started` is the integer 1 while an attempt that Receive returned is unresolved, and 0 otherwise. The columns keep their size while a record is pending. A start or a release changes only `started`, so it needs no new page in the main database, but it still appends to the WAL.
 
-The `failures` table maps an ID to the text of its last error, at most 900 bytes. Only a pending record with a failed attempt can have a row there. A failed attempt without a row was interrupted by the end of its session. The partial index `due_order` finds due records, and `failure_order` lists scheduled and dead records by ID. The metadata table does not store the counts of scheduled and dead records. Each Open counts them while it validates the receipts.
+The `failures` table maps an ID to the text of its last error, at most 900 bytes. Only a pending record with a failed attempt can have a row there. A failed attempt without a row was interrupted by the end of its session. The partial index `state_order` finds due records and the records that have been dead the longest, and `failure_order` lists scheduled and dead records by ID. The metadata table does not store the counts of scheduled and dead records. Each Open counts them while it validates the receipts.
 
 | Transaction | Synchronous mode |
 | --- | --- |
 | A group that holds only starts | NORMAL |
 | Release | NORMAL |
 | Recovery of interrupted attempts in Open | FULL |
-| Other session transactions, including Fail, RetryNow, Drop, and making due records ready | the store's durability |
+| Other session transactions, including Fail, RetryNow, Drop, making due records ready, and expiring dead ones | the store's durability |
 
 A start or a release survives an application crash, but a power loss can undo it. A lost start leaves its attempt uncounted, and a lost release counts its attempt once.
 
@@ -50,6 +51,8 @@ Commands for retries reserve these amounts before they run. The group columns co
 If `Progress.Retained` cannot hold 900 bytes of error text, Fail keeps `(Progress.Retained - 384) / 2` bytes. A start that exceeds a group limit runs in a group of its own. LookupAttempts and ListFailures return ErrInvalidInput if their reservation exceeds `Ordinary.Retained`.
 
 One transaction makes at most 256 due records ready, and recovery in Open changes at most 256 records in each transaction. Recovery covers the attempts that the last session left unresolved, at most its `Delivery.Items`, and any records that a lower maximum used up. It checkpoints when the WAL reaches `CheckpointTrigger`. If a reader blocks that checkpoint, the WAL can grow by the rest of the recovery, and a WAL above `WALRefusal` starts the session in maintenance.
+
+One transaction expires up to 256 records, starting with the one that has been dead the longest, and stops after the first one that brings their payloads to `Group.Encoded`. That limit does not count codec bytes. In one measurement on x86, a transaction that expired 256 records with 900-byte error texts wrote 360 to 460 KiB to the WAL when their IDs were adjacent, and about 5 MiB when their IDs were spread over 8,000 records with 3,000-byte payloads. A very small `WALRefusal` can therefore put a session with many expired records into maintenance. Expiry shares its turns with receipt cleanup, one batch of each, when no command waits or after `Maintenance.MaxCommandTurns` turns of commands.
 
 ## Parameterized working-memory ledger
 

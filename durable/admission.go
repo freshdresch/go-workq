@@ -95,7 +95,10 @@ type Queue struct {
 	scan             deliveryScan
 	// nextDue is when the first scheduled record is due, or zero without one. Only the
 	// coordinator uses it.
-	nextDue          time.Time
+	nextDue time.Time
+	// oldestDead is when the longest-dead record died, or earlier if that record is no longer
+	// dead. It is zero only without a dead record. Only the coordinator uses it.
+	oldestDead       time.Time
 	deliverable      Count
 	receiveSlot      [1]int
 	deliveryObserver deliveryReadObserver

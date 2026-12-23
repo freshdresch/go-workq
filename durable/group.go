@@ -296,6 +296,7 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			q.clearAttemptLocked(command.slot.token)
 			result := command.slot.failure.result
 			q.expectDue(result.RetryAt)
+			q.expectDead(command.slot.failure.deadAt)
 			q.addCounterLocked(&q.snapshot.Outcomes.Failures, 1)
 			if result.Dead {
 				q.addCounterLocked(&q.snapshot.Outcomes.Dead, 1)

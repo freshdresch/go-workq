@@ -66,6 +66,7 @@ func TestConfigRelationsBeforeOpening(t *testing.T) {
 		{"busy timeout", func(cfg *Config) { cfg.Runtime.SQLite.BusyTimeout = -1 }},
 		{"v1 retry", func(cfg *Config) { cfg.Retry.MaxAttempts = 1 }},
 		{"v1 policy", func(cfg *Config) { cfg.Retry.Policy = DefaultRetryPolicy{} }},
+		{"v1 retention", func(cfg *Config) { cfg.Retry.DeadRetention = -1 }},
 		{"group delay", func(cfg *Config) { cfg.Runtime.Group.MaxDelay = -time.Millisecond }},
 	}
 	for _, tc := range cases {
@@ -91,6 +92,9 @@ func TestRuntimeDefaultsAndExplicitZeros(t *testing.T) {
 	cfg.Runtime.Group.MaxDelay = 0
 	assert.NoError(t, validateConfig(cfg))
 	assert.ErrorIs(t, validateConfig(Config{}), ErrUnsupported)
+	retrying := v2Config(t, Synchronized)
+	retrying.Retry.DeadRetention = time.Millisecond - 1
+	assert.ErrorIs(t, validateConfig(retrying), ErrInvalidInput)
 	runtime, err := DefaultRuntime(DurablePolicy{})
 	assert.ErrorIs(t, err, ErrUnsupported)
 	assert.Equal(t, RuntimeConfig{}, runtime)
