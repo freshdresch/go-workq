@@ -16,16 +16,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  portable:
-    name: macos arm64, workq and runner
+  arm64:
+    name: macos arm64
     # The push event already covers a branch in this repository.
     if: >-
       github.event_name == 'push' ||
       github.event.pull_request.head.repo.full_name != github.repository
     runs-on: macos-15
-    timeout-minutes: 15
-    env:
-      CGO_ENABLED: "0"
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,5 +31,18 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go vet ./workq/... ./runner/...
-      - run: go test -count=1 ./workq/... ./runner/...
+      - run: |
+          go vet ./...
+          go vet -tags=durable_faulttest ./durable/...
+          go test -count=1 ./...
+          go test -count=1 -tags=durable_faulttest ./durable/...
+          CGO_ENABLED=0 go test -count=1 ./workq/... ./runner/...
+        env:
+          TMPDIR: ${{ runner.temp }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash files, macos arm64
+          path: ${{ runner.temp }}/durable-crash-*
+          if-no-files-found: ignore
+          retention-days: 7

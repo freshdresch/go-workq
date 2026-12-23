@@ -58,4 +58,6 @@ The script limits Go concurrency to two processes and one build package at a tim
 
 Migration acceptance also requires source/hash accounting, copied historical v1/v2 fixture checks, and separate external consumers for default runner, both explicit configuration styles, direct queue use, and durable persistence. These checks use migration evidence outside the repository and are not part of the reusable script. Run verification commands sequentially and keep their combined active execution within 15 minutes during migration.
 
-Full suites, broad race runs, crash/fault stress matrices, resource qualification, fuzzing, and performance campaigns remain separate release qualification. No hosted CI was migrated or run.
+Crash and fault stress matrices, resource qualification, fuzzing, and performance campaigns remain separate release qualification.
+
+GitHub runs the workflows for [Linux](.github/workflows/test.yml) and [macOS](.github/workflows/macos.yml) on every push and on pull requests from forks. It sometimes has no free Mac and then cancels that run. Linux x64, Linux arm64, and macOS arm64 run vet, all tests, and the durable fault tests, and the arm64 jobs also test `workq` and `runner` without cgo. Linux x64 also runs lint and the race detector, and it builds the benchmark module. These jobs use the oldest supported Go version, and one more job runs all tests with the newest.
