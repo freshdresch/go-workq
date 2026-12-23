@@ -293,6 +293,8 @@ func TestOnlyRefusalThatReceiptsCauseHurriesTheSweep(t *testing.T) {
 			assert.ErrorIs(t, group.commands[2].err, ErrCapacity)
 			assert.False(t, queue.sweepDue(time.Now()), "less than a CheckpointInterval")
 			assert.Equal(t, test.hurry, queue.sweepDue(time.Now().Add(time.Minute)))
+			queue.config.PauseRetention = true
+			assert.False(t, queue.sweepDue(time.Now().Add(time.Minute)))
 		})
 	}
 }

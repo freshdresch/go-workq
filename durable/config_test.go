@@ -68,6 +68,7 @@ func TestConfigRelationsBeforeOpening(t *testing.T) {
 		{"v1 policy", func(cfg *Config) { cfg.Retry.Policy = DefaultRetryPolicy{} }},
 		{"v1 retention", func(cfg *Config) { cfg.Retry.DeadRetention = -1 }},
 		{"v1 receipt retention", func(cfg *Config) { cfg.ReceiptRetention = time.Hour }},
+		{"v1 pause", func(cfg *Config) { cfg.PauseRetention = true }},
 		{"group delay", func(cfg *Config) { cfg.Runtime.Group.MaxDelay = -time.Millisecond }},
 	}
 	for _, tc := range cases {
@@ -96,11 +97,9 @@ func TestRuntimeDefaultsAndExplicitZeros(t *testing.T) {
 	retrying := v2Config(t, Synchronized)
 	retrying.Retry.DeadRetention = time.Millisecond - 1
 	assert.ErrorIs(t, validateConfig(retrying), ErrInvalidInput)
-	for _, retention := range []time.Duration{-1, time.Millisecond - 1} {
-		retaining := v2Config(t, Synchronized)
-		retaining.ReceiptRetention = retention
-		assert.ErrorIs(t, validateConfig(retaining), ErrInvalidInput, "%v", retention)
-	}
+	retaining := v2Config(t, Synchronized)
+	retaining.ReceiptRetention = time.Millisecond - 1
+	assert.ErrorIs(t, validateConfig(retaining), ErrInvalidInput)
 	runtime, err := DefaultRuntime(DurablePolicy{})
 	assert.ErrorIs(t, err, ErrUnsupported)
 	assert.Equal(t, RuntimeConfig{}, runtime)

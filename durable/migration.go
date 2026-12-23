@@ -117,6 +117,8 @@ func (s *store) migrateReceipts(ctx context.Context) error {
 		{migrationReceiptsQuery, []any{migratedAt[:]}},
 		{"DROP TABLE migration_receipts", nil},
 		{failuresDDL, nil},
+		{retentionDDL, nil},
+		{insertRetentionQuery, nil},
 		{receiptIndexDDLV2, nil},
 	} {
 		if _, err := s.conn.ExecContext(ctx, statement.text, statement.arguments...); err != nil {

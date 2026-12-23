@@ -1,25 +1,16 @@
 package durable
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"time"
 )
 
-const (
-	defaultDeadRetention = 7 * 24 * time.Hour
-	expiryBatch          = 256
-)
+const expiryBatch = 256
 
 const findExpiredQuery = `SELECT id FROM receipts
  WHERE state=3 AND state IN (2,3) AND state_at<=? ORDER BY state_at,id LIMIT ?`
-
-// deadRetention is negative when dead records never expire.
-func (c RetryConfig) deadRetention() time.Duration {
-	return cmp.Or(c.DeadRetention, defaultDeadRetention)
-}
 
 func (q *Queue) refreshOldestDead(ctx context.Context) (err error) {
 	q.oldestDead = time.Time{}
@@ -41,8 +32,8 @@ func (q *Queue) expectDead(deadAt time.Time) {
 }
 
 func (q *Queue) expiryDue(now time.Time) bool {
-	retention := q.config.Retry.deadRetention()
-	if retention < 0 || q.oldestDead.IsZero() {
+	retention := q.opened.metadata.effectiveRetention().dead
+	if q.config.PauseRetention || retention < 0 || q.oldestDead.IsZero() {
 		return false
 	}
 	return !now.Before(q.oldestDead.Add(retention))
@@ -62,7 +53,7 @@ func (q *Queue) expireDeadRecords(ctx context.Context) error {
 	return q.commitMaintenance(
 		ctx,
 		func() (storeMetadata, error) {
-			return q.expireThrough(ctx, now.Add(-q.config.Retry.deadRetention()))
+			return q.expireThrough(ctx, now.Add(-q.opened.metadata.effectiveRetention().dead))
 		},
 		func(previous storeMetadata) {
 			expired := previous.retries.Dead - q.opened.metadata.retries.Dead

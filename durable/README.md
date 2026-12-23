@@ -25,7 +25,7 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 | Scheduled | The record waits for a due time, before its first attempt, after a failure, or after a snooze. |
 | Dead | An attempt failed and none are left, or its error was final. The queue does not deliver it again unless you ask, and by default it deletes the payload after 7 days. |
 | Pending | Not finished. Ready, scheduled, and dead records are pending, and so is a record that a handler holds. A record is finished when it is acknowledged, dropped, or expired. |
-| Receipt | What the queue keeps about an ID, also after the record has finished. Because of it, submitting the same record again changes nothing. |
+| Receipt | What the queue keeps about an ID, also after the record has finished. Because of it, submitting the same record again changes nothing. By default, the receipt of a finished record goes after 7 days on `sqlite-wal-v2`. |
 | Retirement floor | A sequence that you set for a producer. No ID up to it is accepted again, so the queue can delete their receipts. |
 | Session | The time from `Open` to the end of `Close` or `Abort`. |
 | Format | The layout of the stored data, `sqlite-wal-v1` or `sqlite-wal-v2`. `DurablePolicy.Profile` selects it. |
@@ -151,13 +151,15 @@ func logFailure(ctx context.Context, failure worker.Failure) {
 }
 ```
 
-The first start prints the three orders, in any order. A second start submits the same IDs, which changes nothing, so it prints no order that was acknowledged before. After the first signal, the program gives running handlers 20 seconds, then cancels their contexts, and waits until they return. A second signal ends it at once, and the next start counts the attempts that were running as failed.
+The first start prints the three orders, in any order. A second start within 7 days submits the same IDs, which changes nothing, so it prints no order that was acknowledged before. After the first signal, the program gives running handlers 20 seconds, then cancels their contexts, and waits until they return. A second signal ends it at once, and the next start counts the attempts that were running as failed.
 
-**Decide how receipts end before you use the queue in production.** `MaxReceipts` counts the receipts of pending and finished records together. If nothing removes them, this queue refuses all new work after 16,384 records. [Receipts and capacity](#receipts-and-capacity) gives the two ways to remove them.
+**Do not submit an ID again more than 7 days after its record finished, or the work runs again.** By then, the queue has removed the receipt. If your source can repeat a submission later than that, [set a longer period](#remove-receipts-automatically).
 
-**Watch for dead records.** A record is dead after 25 failed attempts, or at once if its handler returns `worker.Final`. After 7 days, the queue deletes its payload for good. [Handle dead records](#handle-dead-records) shows how to notice them in time and how to keep them longer.
+**Set `MaxReceipts` high enough for all pending records, plus those that finish within 7 days, or shorten the period.** This queue holds 16,384 receipts, enough for about 2,300 records a day if they finish quickly, and refuses new work while it is full. A record that waits for retries or is dead counts until it has finished, and the 7 days start only then.
 
-The store keeps the limits and the durability, and every later `Open` must pass the same values. The other settings can change. The comments of `DurablePolicy` explain each limit. Choose `sqlite-wal-v1` only for a store that must keep that format. It does not allow higher limits than those above, and it supports neither retries, delayed work, automatic removal of receipts, nor `worker.Run`.
+**Watch for dead records.** A record is dead after 25 failed attempts, or at once if its handler returns `worker.Final`. After 7 days more, the queue deletes its payload for good. [Handle dead records](#handle-dead-records) shows how to notice them in time and how to keep them longer.
+
+The store keeps the limits and the durability, and every later `Open` must pass the same values. It also keeps the periods for receipts and dead records, which `Open` can change. The other settings belong to one session. The comments of `DurablePolicy` explain each limit. Choose `sqlite-wal-v1` only for a store that must keep that format. It does not allow higher limits than those above, and it supports neither retries, delayed work, automatic removal of receipts, nor `worker.Run`.
 
 `Open` creates the queue directory with mode 0700 if it does not exist. It does not create the parent directory, and returns `ErrStorage` if that is missing. The resolved path of the directory can be at most 490 bytes. Only one owner at a time can have a directory open. Any other `Open` returns `ErrInUse`, also in the same process.
 
@@ -261,7 +263,7 @@ If the queue itself stops, because of `Close`, `Abort`, a fault, or [maintenance
 
 ## Retry failed work
 
-Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, or `Entry.RunAt` returns `ErrInvalidInput`. To migrate, use [`Resize`](#change-the-limits-or-the-format).
+Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, or `Entry.RunAt` returns `ErrInvalidInput`, and so does `Config.PauseRetention`. To migrate, use [`Resize`](#change-the-limits-or-the-format).
 
 After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead. `worker.Final` makes it dead at once.
 
@@ -271,13 +273,13 @@ If you lower the maximum of the session, a ready or scheduled record that has al
 
 An attempt that is still held when the session ends counts as failed, whether the session ended in a crash, a storage error, `Close`, or `Abort`. The next `Open` counts it, stores the error text `attempt interrupted`, and applies the default delay, not your policy. A record that crashes its process on every attempt therefore becomes dead.
 
-Due times, the retention of dead records, and the removal of receipts use the wall clock. If the clock moves back, records wait longer, and `RetryNow` makes them ready. If it moves forward, retries come early, and dead records and receipts go early. **If it jumps forward by more than the retention period, every dead record expires at once, and nothing can undo that.**
+Due times, the retention of dead records, and the removal of receipts use the wall clock. If the clock moves back, records wait longer, and `RetryNow` makes them ready. If it moves forward, retries come early, and dead records and receipts go early. **If it jumps forward by more than a retention period, every dead record expires or every receipt of a finished record goes at once, and nothing can undo that.**
 
 ### Handle dead records
 
-**A dead record expires 7 days after it became dead. The queue then deletes the payload and the error text, and neither can be recovered.** To change the period, set `Config.Retry.DeadRetention`. To keep dead records until you act, set it to a negative value.
+**A dead record expires 7 days after it became dead. The queue then deletes the payload and the error text, and neither can be recovered.** To change the period, set `Config.Retry.DeadRetention`. To keep dead records until you act, set it to a negative value. `Open` [stores the period](#how-the-store-keeps-the-periods), and it applies to records that are already dead.
 
-The store does not keep the settings in `Config.Retry`. **In every other program that opens the store, such as an operator's tool, set `DeadRetention` to the value of the service or to a negative one.** Zero applies 7 days to every dead record of the store. Also set the `MaxAttempts` of the service, because `Open` applies it to attempts that were interrupted.
+In every other program that opens the store, such as an operator's tool, set `Config.PauseRetention`. The session then expires no dead records, removes no receipts because of their age, and leaves the stored periods as they are. Also set the `MaxAttempts` of the service, because the store does not keep it and `Open` applies it to attempts that were interrupted.
 
 To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero. `ListFailures` returns the failed records of one kind, scheduled or dead, in pages. `LookupAttempts` returns the same for one pending record. Each result has the failed attempts and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts.
 
@@ -295,16 +297,17 @@ Expiry runs between commands or at the next `CheckpointInterval`, so it can come
 The period also runs while the store is closed, and records that passed it expire as soon as the store opens. To rescue them after a long outage:
 
 1. Before you open the store, call `Inspect`. It changes no records, and `Store.Retries.Dead` counts the dead ones. It refuses a [restored backup](#back-up-and-restore) without `LOCK`, so skip this step for one.
-2. Open the store with a negative `DeadRetention`, and keep the rest of the configuration the same.
+2. Open the store with `Config.PauseRetention`, and keep the rest of the configuration the same.
 3. Retry or drop the records.
-4. Close the store, and reopen it with the normal setting.
+4. **Before you end the pause, make sure that every dead record you need is retried or dropped, or set a longer `DeadRetention`.** The period also ran during the pause, so the others expire at once.
+5. Close the store, and reopen it without `PauseRetention`.
 
 ## Receipts and capacity
 
-Every record keeps its receipt after it has finished, and the receipt counts toward `MaxReceipts`. Once that limit is reached, the queue refuses all new work with `ErrCapacity`, even if no record is pending. Remove receipts in one of two ways:
+Every record keeps its receipt after it has finished, and the receipt counts toward `MaxReceipts`. While that limit is reached, the queue refuses all new work with `ErrCapacity`, even if no record is pending. Receipts go in two ways:
 
-- [Retire IDs](#retire-ids), if you know which IDs the source will never submit again.
-- [Remove receipts automatically](#remove-receipts-automatically) after a period, if you do not.
+- [Automatically](#remove-receipts-automatically) on `sqlite-wal-v2`, 7 days after the record has finished by default. `MaxReceipts` must hold the receipts of that period, plus those of the pending records.
+- When you [retire IDs](#retire-ids), if you know which IDs the source will never submit again. On `sqlite-wal-v1`, this is the only way.
 
 ### Retire IDs
 
@@ -316,15 +319,29 @@ With `RetireThrough(producer, n)`, you promise that the source will not submit a
 
 ### Remove receipts automatically
 
-On `sqlite-wal-v2`, set `Config.ReceiptRetention` to remove each receipt after its record has been acknowledged, dropped, or expired for that long. A producer without a retirement floor goes with its last receipt. Pending records always stay. The default, zero, removes nothing.
+On `sqlite-wal-v2`, the queue removes each receipt after its record has been acknowledged, dropped, or expired for 7 days. A producer without a retirement floor goes with its last receipt. Pending records always stay. To change the period, set `Config.ReceiptRetention`. A negative value keeps receipts until you retire their IDs, and without that, the queue ends up refusing all new work.
 
-**Choose a period longer than the longest outage plus the longest time after which a source can repeat a submission. If it is shorter, finished work can run twice.** After the removal, `Lookup` reports `Absent`, and the queue accepts the same ID as new work. The period also runs while the store is closed. After an outage that was too long:
+**The period must be longer than the longest outage plus the longest time after which a source can repeat a submission. If it is shorter, finished work can run twice.** After the removal, `Lookup` reports `Absent`, and the queue accepts the same ID as new work. The period also runs while the store is closed. After an outage that was too long:
 
-1. Open the store with a `ReceiptRetention` of zero.
+1. Open the store with `Config.PauseRetention`, and keep the rest of the configuration the same.
 2. Reconcile the source with the queue.
-3. Close the store, and reopen it with the normal setting.
+3. Close the store, and reopen it without `PauseRetention`. The queue then removes the receipts whose period has ended, because it also ran during the pause.
 
-The store does not keep the setting, and it applies to receipts that already exist. The queue looks for old receipts at intervals of one tenth of the period, but at least `CheckpointInterval` and at most 1 hour. A receipt can stay longer by that interval and by the length of one search, which grows with the number of receipts and with the load, so leave room for both in `MaxReceipts`. If `MaxReceipts`, `MaxProducers`, or a full database refuses a submission, the queue starts a search early, at most once for each `CheckpointInterval`, so try it again later. `Snapshot().Outcomes.ReceiptsRemoved` counts the receipts removed in this session.
+The period applies to receipts that already exist. The queue looks for old receipts at intervals of one tenth of the period, but at least `CheckpointInterval` and at most 1 hour. A receipt can stay longer by that interval and by the length of one search, which grows with the number of receipts and with the load, so leave room for both in `MaxReceipts`. If `MaxReceipts`, `MaxProducers`, or a full database refuses a submission, the queue starts a search early, at most once for each `CheckpointInterval`, so try it again later. `Snapshot().Outcomes.ReceiptsRemoved` counts the receipts removed in this session.
+
+### How the store keeps the periods
+
+`Config.ReceiptRetention` and `Config.Retry.DeadRetention` work in the same way, each on its own:
+
+| Value | Meaning |
+| --- | --- |
+| zero | the stored period, or 7 days if no session has set one |
+| positive, at least 1 millisecond | this period, and `Open` stores it |
+| negative | keep forever, and `Open` stores that |
+
+**Removing a period from your code does not bring back the default.** The store keeps the last one. To return to the default, set 7 days. An `Open` that returns an error can also have stored new periods, so check them with `Inspect` if you set a wrong one.
+
+With `Config.PauseRetention`, a session removes no receipts because of their age and expires no dead records, and `Open` stores neither period, even if the configuration sets them. Receipts of retired IDs still go. **A pause does not stop the clock.** The next session without it removes at once whatever came due. Do not leave the pause on in a service, because receipts still count toward `MaxReceipts`. `RetentionPaused` in `Snapshot()` shows it. `ReceiptRetention` and `DeadRetention` in `Snapshot().Store` and in the result of `Inspect` show the stored periods, or the default. A negative value there means forever, which is always so on `sqlite-wal-v1`.
 
 ### What fills the store
 
@@ -332,7 +349,7 @@ The text of an `ErrCapacity` names the limit that you reached, and `Snapshot().S
 
 - `MaxPendingItems` and `MaxPendingPayload` count all pending records. Scheduled and dead records keep their payloads, so they can fill the queue.
 - `MaxReceipts` counts pending and finished records.
-- `MaxProducers` counts every producer that has a receipt or a retirement floor. Without `Config.ReceiptRetention`, every producer is permanent.
+- `MaxProducers` counts every producer that has a receipt or a retirement floor. A producer with a floor is permanent, and so is every producer if receipts stay forever or the format is `sqlite-wal-v1`.
 - `DatabaseLimit` bounds the database file. The WAL and the overhead of the filesystem come on top.
 
 The queue keeps part of `DatabaseLimit` in reserve to finish the work that it has: 32 pages of 4,096 bytes, plus 448 bytes for each pending record, plus 64 bytes for each producer. New records must also leave room for error texts, 1,024 bytes for each pending record, but at most 1/16 of the limit. A submission that does not fit returns `ErrCapacity`, and so does `RetireThrough` for an unknown producer. Submissions succeed again once finished work has freed enough pages. A submission that is too large for an empty store fails every time, and a limit below about 200 KiB accepts no records.
@@ -390,9 +407,9 @@ After any other error, the run does not start its work and waits for a short tim
 
 If the application was down or the run was snoozed, the run does its work late. It has submitted the first run after the current time, so the runs that were missed are skipped.
 
-`submitNextRun` never submits a run whose time has passed, so a late retry cannot repeat a finished run. With `Config.ReceiptRetention`, a finished run can still be submitted again if its receipt is removed before the time of the run. That needs a run that ended early, through `RetryNow` or `Drop`, or a clock that moved back. **Choose a period longer than the time between two runs plus the longest step by which the clock can move back.** If you use `RetryNow` on several future runs in a row, add the time between two runs for each one.
+`submitNextRun` never submits a run whose time has passed, so a late retry cannot repeat a finished run. A finished run can still be submitted again if its receipt is removed before the time of the run. That needs a run that ended early, through `RetryNow` or `Drop`, or a clock that moved back. **`Config.ReceiptRetention`, 7 days by default, must be longer than the time between two runs plus the longest step by which the clock can move back.** Set a longer period for a weekly or a monthly schedule. If you use `RetryNow` on several future runs in a row, add the time between two runs for each one.
 
-A function that also submits missed runs needs a longer period, because a late retry can then submit a run that finished long ago. The period must exceed the longest time from the first to the last attempt of one run, about 20 days with the default retries, plus the longest outage.
+A function that also submits missed runs needs a longer period than the default, because a late retry can then submit a run that finished long ago. The period must exceed the longest time from the first to the last attempt of one run, about 20 days with the default retries, plus the longest outage.
 
 ## Operate a store
 
@@ -406,6 +423,8 @@ Three calls show the state of the queue. `Snapshot` returns cached counts for th
 | `Store.Retries.Dead` | Dead records. Alert when it rises above zero, because they expire. |
 | `Store.Retries.Scheduled` | Scheduled records with a failed attempt |
 | `Store.Delayed` | Scheduled records that never failed. `ListFailures` leaves them out. |
+| `Store.ReceiptRetention`, `Store.DeadRetention` | [The stored periods](#how-the-store-keeps-the-periods), negative for forever |
+| `RetentionPaused` | The session applies neither period. A service should not run this way for long. |
 | `Outcomes.Expired`, `Outcomes.ReceiptsRemoved` | Expired records and removed receipts in this session |
 | `BacklogSince` | How far delivery is behind |
 
@@ -441,16 +460,16 @@ To back up, close the queue, and then copy `queue.sqlite3` and, if it exists, `q
 
 A restore also brings back the past. Records submitted after the backup are missing, and work that finished after it runs again, so its effects must be safe to repeat.
 
-**Do not open a restored store with your normal `DeadRetention` and `ReceiptRetention` first.** Both periods also ran while the backup lay on disk. The queue can then expire dead records at once, which deletes their payloads for good. It can also remove the receipts of finished work, which can then run twice. This can happen even with a recent backup, because each period starts when a record died or finished, not when you made the backup.
+**Open a restored store with `Config.PauseRetention` first.** The periods for receipts and dead records also ran while the backup lay on disk. Without the pause, the queue can lose records and repeat work. It can expire dead records at once, which deletes their payloads for good. It can also remove the receipts of finished work, which can then run twice. This can happen even with a recent backup, because each period starts when a record died or finished, not when you made the backup.
 
 To restore a backup:
 
 1. Stop every process that opens the queue.
 2. Use an empty directory, or remove all old files from it, including `LOCK`. If a WAL from another moment or another store stays beside the database, SQLite applies it and can replace the records in the database, and `Open` cannot notice this.
 3. Copy `queue.sqlite3` and, if the backup has one, `queue.sqlite3-wal` into the directory. Both must come from the same moment. The backup does not need `LOCK`.
-4. Open the store with a negative `Config.Retry.DeadRetention` and a `Config.ReceiptRetention` of zero, and keep the rest of the configuration the same. For a `sqlite-wal-v1` store, leave both at zero, because that format has neither period. Call `Open` before any offline operation, because those refuse a directory without `LOCK`. `Inspect` therefore cannot show the stored limits and durability, so take them from the code of the service.
+4. Open the store with `Config.PauseRetention`, and keep the rest of the configuration the same. For a `sqlite-wal-v1` store, leave it out, because that format removes nothing. Call `Open` before any offline operation, because those refuse a directory without `LOCK`. `Inspect` therefore cannot show the stored limits and durability, so take them from the code of the service.
 5. Retry or drop the dead records, and reconcile the source with the queue.
-6. Close the store, and reopen it with the normal settings.
+6. Close the store, and reopen it without `PauseRetention`. **Everything whose period has ended goes then, so retry or drop the dead records that you need first.** The backup also holds the periods of its time, so set yours if they have changed since.
 
 ### Offline operations
 
@@ -466,7 +485,9 @@ If a `MaintenanceError` comes back, read `WALBytes` only if `WALValid` is set, a
 
 ### Change the limits or the format
 
-`Resize(ctx, directory, request)` changes all limits, the format, or both. `Open` never does. It keeps the UUID, the records, the retirement floors, and their order.
+`Resize(ctx, directory, request)` changes all limits, the format, or both. `Open` never does. It keeps the UUID, the records, the retirement floors, their order, and the periods for receipts and dead records.
+
+**A migration from v1 also starts the removal of receipts.** On v1, receipts stayed until you retired their IDs. After the migration, the receipts of finished records go after 7 days, counted from the migration. If a source submits its old work again later than that, such as at each start, all of it runs again. To prevent that, set a longer or a negative `ReceiptRetention` at the first `Open` after the migration.
 
 1. Stop and join the workers, and close the queue.
 2. Call `Inspect`. Use its `Store.UUID` as `UUID`, and its `Store.Policy` as `Expected`.
@@ -474,7 +495,7 @@ If a `MaintenanceError` comes back, read `WALBytes` only if `WALValid` is set, a
 4. Call `Resize`.
 5. Open the queue with the new limits and with the settings that `DefaultRuntime` returns for them.
 
-If the new limits are lower, they must fit all pending records, all receipts, and all producers. `MaxPayload` and `MaxCodec` can become lower only if no finished record has a receipt left, because the store no longer knows the lengths of finished records. Otherwise, `Resize` returns `ErrCapacity`. In that case, open the queue with the old limits, retire the IDs, wait until `Snapshot().Store.Counts` shows that their receipts are gone, close the queue, and call `Resize` again. A lower `DatabaseLimit` must fit the pages and the length of the file, and free pages still count. Call `Maintain` first, more than once if needed, to return them.
+If the new limits are lower, they must fit all pending records, all receipts, and all producers. `MaxPayload` and `MaxCodec` can become lower only if no finished record has a receipt left, because the store no longer knows the lengths of finished records. Otherwise, `Resize` returns `ErrCapacity`. In that case, open the queue with the old limits, retire the IDs or let their receipts reach the end of their period, wait until `Snapshot().Store.Counts` shows that their receipts are gone, close the queue, and call `Resize` again. A lower `DatabaseLimit` must fit the pages and the length of the file, and free pages still count. Call `Maintain` first, more than once if needed, to return them.
 
 A migration needs disk space for a second copy of the payloads, plus the v2 index on IDs, and then for one of the receipts, in the database and in the WAL. `WALRefusal` does not limit it. If `DatabaseLimit` leaves too little room, migrate with a higher one, call `Maintain`, and lower the limit in a second `Resize`. Limits that `Resize` accepts do not promise that the disk has the space.
 

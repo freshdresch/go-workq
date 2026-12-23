@@ -24,6 +24,9 @@ import (
 // because their original lengths are unknown. Resize never deletes history or performs implicit
 // maintenance.
 //
+// A migration from v1 starts the default periods of 7 days, also for receipts that v1 kept until
+// RetireThrough. To keep them longer, set Config.ReceiptRetention at the first Open after it.
+//
 // Cancellation before COMMIT rolls back without cancellation. Once COMMIT starts,
 // commit, synchronization, and closure finish before return. Uncertain commit or
 // rollback and postcommit failures return Unknown. Reconcile through Inspect while
@@ -173,8 +176,9 @@ func resizeObserved(
 	}
 	expected := opened.metadata
 	expected.policy = request.Next
-	// The metadata table does not hold these counts, so a fresh read has none.
+	// The metadata table does not hold these, so a fresh read has none.
 	expected.retries, expected.delayed = RetryCounts{}, 0
+	expected.retention = retentionPeriods{}
 	if metadata != expected {
 		return result, ErrStorage
 	}

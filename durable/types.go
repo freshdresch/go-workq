@@ -89,6 +89,8 @@ type DurablePolicy struct {
 	// MaxPendingPayload bounds the payloads of all pending records together.
 	MaxPendingPayload Bytes
 	// MaxReceipts counts finished records too. When full, no new work until receipts are removed.
+	// On sqlite-wal-v2, it must hold all pending records, plus those that finish within
+	// Config.ReceiptRetention, 7 days by default.
 	MaxReceipts Count
 	// MaxProducers counts each producer that has a receipt or a retirement floor.
 	MaxProducers Count
@@ -111,7 +113,8 @@ type ResizeRequest struct {
 // Config separates persistent policy from per-session resources.
 // The zero Config is invalid. Runtime zero fields do not request defaults, except
 // SQLiteConfig.WALRefusal and GroupConfig.MaxDelay. Policy and Durability must match the store. The
-// other fields can change with each Open.
+// other fields can change with each Open. The store keeps only ReceiptRetention and
+// RetryConfig.DeadRetention of them.
 type Config struct {
 	Policy     DurablePolicy
 	Durability Durability
@@ -119,12 +122,20 @@ type Config struct {
 	Retry      RetryConfig
 	// ReceiptRetention is how long the receipt of an acknowledged, dropped, or expired record
 	// stays. The queue then removes it, and the producer with its last receipt, unless
-	// RetireThrough gave the producer a floor. Zero keeps receipts until RetireThrough. A
-	// repeated submission after the removal is new work and runs again, so the period must exceed
-	// the longest outage plus the longest time after which a source can repeat a submission. It
-	// also applies to receipts that already exist. The store does not keep this setting. It must
-	// be at least 1 millisecond, or zero, and zero on sqlite-wal-v1.
+	// RetireThrough gave the producer a floor. Zero keeps the period that the store holds, or 7 days
+	// if no session has set one. A positive value must be at least 1 millisecond, and a negative one
+	// keeps receipts until RetireThrough. Open stores either, and it applies to receipts that already
+	// exist. It must be zero on sqlite-wal-v1.
+	//
+	// A repeated submission after the removal is new work and runs again, so the period must exceed
+	// the longest outage plus the longest time after which a source can repeat a submission.
 	ReceiptRetention time.Duration
+	// PauseRetention keeps the session from removing receipts because of their age and from expiring
+	// dead records. Open then stores neither period, even if this Config sets them. Use it in tools,
+	// to rescue records after a long outage, and for the first Open of a restored backup. The periods
+	// still run, so the next session without a pause removes at once whatever came due. It must be
+	// false on sqlite-wal-v1.
+	PauseRetention bool
 }
 
 // RetryConfig controls retries on sqlite-wal-v2. It must be zero on sqlite-wal-v1.
@@ -135,10 +146,10 @@ type RetryConfig struct {
 	// Policy chooses each delay. Nil means DefaultRetryPolicy.
 	Policy RetryPolicy
 	// DeadRetention is how long a dead record stays before it expires and the queue deletes its
-	// payload, which cannot be recovered. Zero means 7 days, and a negative value keeps dead
-	// records until the caller acts. A positive value must be at least 1 millisecond. It also
-	// applies to records that are already dead. The store does not keep this setting, so a tool that
-	// opens the store must set the value of the service or a negative one.
+	// payload, which cannot be recovered. Zero keeps the period that the store holds, or 7 days if no
+	// session has set one. A positive value must be at least 1 millisecond, and a negative one keeps
+	// dead records until the caller acts. Open stores either, and it applies to records that are
+	// already dead.
 	DeadRetention time.Duration
 }
 
@@ -387,8 +398,8 @@ type StatusKind uint8
 const (
 	// StatusUnknown never appears in a successful Lookup.
 	StatusUnknown StatusKind = iota
-	// Absent has no receipt and is above any retirement floor. With Config.ReceiptRetention, it
-	// can also be finished work whose receipt was removed.
+	// Absent has no receipt and is above any retirement floor. On sqlite-wal-v2, it can also be
+	// finished work whose receipt was removed after Config.ReceiptRetention, 7 days by default.
 	Absent
 	// Pending is accepted work that remains an obligation, including scheduled work.
 	// LookupAttempts tells them apart.

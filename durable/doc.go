@@ -27,8 +27,8 @@
 // was still held when the session ended. sqlite-wal-v1 counts no attempts and has no delays.
 //
 // A dead record keeps using capacity until [Queue.RetryNow] or [Queue.Drop], or until it expires
-// after 7 days or RetryConfig.DeadRetention. Its payload is then gone for good. Drop also withdraws
-// a ready or scheduled record that no caller holds.
+// after RetryConfig.DeadRetention, 7 days by default. Its payload is then gone for good. Drop also
+// withdraws a ready or scheduled record that no caller holds.
 //
 // # Shutdown
 //
@@ -42,9 +42,15 @@
 // # Capacity and receipts
 //
 // Each record keeps a receipt after it has finished, so that a repeated submission changes nothing.
-// Receipts count toward MaxReceipts until [Queue.RetireThrough] or Config.ReceiptRetention removes
-// them. The period of ReceiptRetention must exceed the longest outage plus the time after which a
-// source can repeat a submission, or finished work can run twice.
+// On sqlite-wal-v2, the queue removes it after Config.ReceiptRetention, 7 days by default. An ID
+// that is submitted again after that runs again, so the period must exceed the longest outage plus
+// the time after which a source can repeat a submission. Until then, or until
+// [Queue.RetireThrough], receipts count toward MaxReceipts, which must therefore hold those of the
+// whole period.
+//
+// The store keeps both periods, and a Config that leaves one at zero does not change it. Set
+// Config.PauseRetention in tools, so that nothing goes because of its age. The periods still run
+// during a pause.
 //
 // Submissions that do not fit return [ErrCapacity], and the session continues. A WAL above
 // SQLiteConfig.WALRefusal or a blocked checkpoint stops delivery and all changes except Release, so
@@ -60,9 +66,9 @@
 // Never delete the WAL to recover from an error. For a backup, copy the database and its WAL only
 // while the queue is closed. To restore, stop every process that uses the queue, remove all old
 // files, including LOCK, and copy the database and, if the backup has one, its WAL, both from the
-// same moment. On sqlite-wal-v2, open the restored store first with a negative
-// RetryConfig.DeadRetention and a Config.ReceiptRetention of zero. Otherwise, dead records can
-// expire and receipts can disappear at once, and finished work can run twice.
+// same moment. On sqlite-wal-v2, open the restored store first with Config.PauseRetention.
+// Otherwise, dead records can expire and receipts can disappear at once, and finished work can run
+// twice.
 //
 // [Maintain], [Resize], and [ChangeDurability] change a store while the queue is closed.
 //

@@ -199,10 +199,7 @@ func (s *validatedStore) offlineWALBytes() (Bytes, error) {
 }
 
 func (s *validatedStore) offlineInfo(ctx context.Context) (StoreInfo, error) {
-	metadata := s.metadata
-	info := StoreInfo{UUID: metadata.uuid, Epoch: metadata.epoch, Policy: metadata.policy,
-		Durability: metadata.durability, Counts: metadata.counts, Retries: metadata.retries,
-		Delayed: metadata.delayed}
+	info := s.metadata.info()
 	if err := verifyOwnedDescriptor(s.main, filepath.Join(s.owner.path, databaseName)); err != nil {
 		return StoreInfo{}, err
 	}

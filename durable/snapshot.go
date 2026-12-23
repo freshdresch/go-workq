@@ -19,11 +19,16 @@ type StoreInfo struct {
 	Retries    RetryCounts
 	// Delayed counts the scheduled records without a failed attempt. Counts.PendingItems includes
 	// them.
-	Delayed       Count
-	DatabaseBytes Bytes
-	WALBytes      Bytes
-	PageCount     uint64
-	FreePages     uint64
+	Delayed Count
+	// ReceiptRetention and DeadRetention are the stored periods, or 7 days for one that no session
+	// has set. They are negative if receipts or dead records stay forever, which is always so on
+	// sqlite-wal-v1. A session with Config.PauseRetention shows them but does not apply them.
+	ReceiptRetention time.Duration
+	DeadRetention    time.Duration
+	DatabaseBytes    Bytes
+	WALBytes         Bytes
+	PageCount        uint64
+	FreePages        uint64
 }
 
 // OperationalState describes the session's current service and ownership phase.
@@ -161,7 +166,7 @@ type OutcomeStats struct {
 	Dead uint64
 	// Expired counts the dead records that expired after RetryConfig.DeadRetention.
 	Expired uint64
-	// ReceiptsRemoved counts the receipts that Config.ReceiptRetention removed.
+	// ReceiptsRemoved counts the receipts that went after Config.ReceiptRetention.
 	ReceiptsRemoved uint64
 }
 
@@ -243,20 +248,22 @@ type Snapshot struct {
 	Cause            CauseInfo
 	AdmissionStopped bool
 	DeliveryStopped  bool
-	Ordinary         AdmissionStats
-	Progress         AdmissionStats
-	Delivery         DeliveryStats
-	CurrentGroup     GroupStats
-	LastGroup        GroupStats
-	Outcomes         OutcomeStats
-	CommitLatency    LatencyStats
-	AckLatency       LatencyStats
-	Disk             DiskStats
-	Checkpoint       CheckpointStats
-	Validation       ValidationStats
-	Maintenance      MaintenanceDiagnostic
-	Cleanup          CleanupStats
-	Overflow         bool
+	// RetentionPaused is Config.PauseRetention. The periods in Store then do not apply.
+	RetentionPaused bool
+	Ordinary        AdmissionStats
+	Progress        AdmissionStats
+	Delivery        DeliveryStats
+	CurrentGroup    GroupStats
+	LastGroup       GroupStats
+	Outcomes        OutcomeStats
+	CommitLatency   LatencyStats
+	AckLatency      LatencyStats
+	Disk            DiskStats
+	Checkpoint      CheckpointStats
+	Validation      ValidationStats
+	Maintenance     MaintenanceDiagnostic
+	Cleanup         CleanupStats
+	Overflow        bool
 	// BacklogSince is when the next record that delivery has not loaded became ready, or zero
 	// without one. Its age is how far delivery is behind. Claimed records do not count, and neither
 	// do those that delivery must go back to, because they were released, retried, or came due
