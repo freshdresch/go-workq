@@ -162,8 +162,7 @@ func (q *Queue) applyCommand(
 		}
 		storesNew := next.counts.Receipts > metadata.counts.Receipts
 		if nearLimit && storesNew {
-			payload := next.counts.PendingPayload - metadata.counts.PendingPayload
-			err = storage.insertNew(ctx, next, payload, insert)
+			err = storage.insertNew(ctx, next, filledPages(slot.entries, fresh), insert)
 		} else {
 			err = insert()
 		}

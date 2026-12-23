@@ -10,7 +10,9 @@ const (
 	basePages = 32
 	// Finishing a record needed up to 114 bytes in measurements.
 	reservedPerRecord Bytes = 256
-	textRoomPerRecord Bytes = 1024
+	// A first RetireThrough adds an index entry of about 20 bytes, which stays until cleanup.
+	reservedPerProducer Bytes = 64
+	textRoomPerRecord   Bytes = 1024
 	// textRoomShare is the part of the limit that the text room can take at most.
 	textRoomShare = 16
 	// textMargin exceeds what one error text and its failure can need.
@@ -43,14 +45,27 @@ func pagesFor(size, perPage Bytes) uint64 {
 }
 
 // reservePages is what only finishing work may use.
-func reservePages(pending uint64) uint64 {
-	return basePages + pagesFor(reservedPerRecord*Bytes(pending), pageSize)
+func reservePages(pending, producers uint64) uint64 {
+	size := reservedPerRecord*Bytes(pending) + reservedPerProducer*Bytes(producers)
+	return basePages + pagesFor(size, pageSize)
 }
 
 // newRecordFloor is what new records and producers must leave, the reserve and the text room.
-func newRecordFloor(pending uint64, limit Bytes) uint64 {
+func newRecordFloor(pending, producers uint64, limit Bytes) uint64 {
 	textRoom := pagesFor(textRoomPerRecord*Bytes(pending), pageSize)
-	return reservePages(pending) + min(textRoom, uint64(limit/pageSize)/textRoomShare)
+	return reservePages(pending, producers) + min(textRoom, uint64(limit/pageSize)/textRoomShare)
+}
+
+// filledPages counts only the full pages of each fresh entry, because the rest can go into free
+// space in existing pages.
+func filledPages(entries []Entry, fresh []bool) uint64 {
+	var pages uint64
+	for index, entry := range entries {
+		if fresh[index] {
+			pages += uint64(len(entry.Codec)+len(entry.Payload)) / uint64(pageSize)
+		}
+	}
+	return pages
 }
 
 // nearLimit is false only if the group cannot reach the text room, whatever its commands do.
@@ -69,7 +84,9 @@ func (g *commandGroup) nearLimit(use pageUse, metadata storeMetadata) bool {
 	}
 
 	limit := metadata.policy.DatabaseLimit
-	needed := newRecordFloor(uint64(metadata.counts.PendingItems)+entries, limit) +
+	pending := uint64(metadata.counts.PendingItems) + entries
+	producers := uint64(metadata.counts.Producers) + entries
+	needed := newRecordFloor(pending, producers, limit) +
 		pagesFor(encoded, encodedPerPage) + pagesPerEntry*entries + pagesPerOperation*others
 	return !use.leaves(needed, limit)
 }
@@ -93,20 +110,21 @@ func (s *store) setMaxPages(ctx context.Context, requested int64) (actual int64,
 }
 
 // insertNew undoes insert and returns ErrCapacity if too few pages would remain. metadata has
-// the counts after insert. Any other error leaves the page limit raised, so the session must stop.
+// the counts after insert. If filled pages do not fit, insert does not run and writes no WAL.
+// Any other error leaves the page limit raised, so the session must stop.
 func (s *store) insertNew(
 	ctx context.Context,
 	metadata storeMetadata,
-	payload Bytes,
+	filled uint64,
 	insert func() error,
 ) error {
-	limit := metadata.policy.DatabaseLimit
-	floor := newRecordFloor(uint64(metadata.counts.PendingItems), limit)
+	limit, counts := metadata.policy.DatabaseLimit, metadata.counts
+	floor := newRecordFloor(uint64(counts.PendingItems), uint64(counts.Producers), limit)
 	use, err := s.readPages(ctx)
 	if err != nil {
 		return errors.Join(ErrStorage, err)
 	}
-	if !use.leaves(floor+pagesFor(payload, pageSize), limit) {
+	if !use.leaves(floor+filled, limit) {
 		return ErrCapacity
 	}
 
@@ -164,7 +182,8 @@ func (s *store) textToStore(
 	if err != nil {
 		return nil, errors.Join(ErrStorage, err)
 	}
-	reserve := reservePages(uint64(metadata.counts.PendingItems))
+	counts := metadata.counts
+	reserve := reservePages(uint64(counts.PendingItems), uint64(counts.Producers))
 	if !use.leaves(reserve+textMargin, metadata.policy.DatabaseLimit) {
 		return []byte(textNotStored), nil
 	}

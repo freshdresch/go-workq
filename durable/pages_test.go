@@ -3,9 +3,11 @@
 package durable
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,12 +80,13 @@ func TestFullDatabaseFinishesItsWork(t *testing.T) {
 
 	for sequence := range total {
 		id := ID{Sequence: sequence}
-		if sequence%3 == 2 {
+		switch sequence % 3 {
+		case 0:
+			_, err = queue.Drop(t.Context(), id)
+		case 2:
 			_, err = queue.RetryNow(t.Context(), id)
 			require.NoError(t, err)
 			_, err = queue.AckBatch(t.Context(), []Token{receiveOne(t, queue).Token})
-		} else if sequence%3 == 0 {
-			_, err = queue.Drop(t.Context(), id)
 		}
 		require.NoError(t, err)
 	}
@@ -106,7 +109,7 @@ func TestFullDatabaseFinishesItsWork(t *testing.T) {
 
 func TestSubmissionThatDoesNotFitLeavesItsGroup(t *testing.T) {
 	config := testConfig(t)
-	config.Policy.DatabaseLimit = 64 * pageSize
+	config.Policy.DatabaseLimit = 128 * pageSize
 	queue := groupFixture(t, config)
 	old := []Entry{{ID: ID{Sequence: 1}}, {ID: ID{Sequence: 2}}}
 	runGroup(t, queue, submitCommand(old...))
@@ -118,12 +121,14 @@ func TestSubmissionThatDoesNotFitLeavesItsGroup(t *testing.T) {
 		}
 		acks[index] = &command{kind: ackCommand, tokens: []Token{token}}
 	}
-	// Without payloads, only the check after the inserts can refuse these. They need more pages
-	// than the limit has.
-	large := make([]Entry, 2000)
+	// Below a page each, these pass the early check, but their rows need more pages than the limit.
+	large := make([]Entry, 200)
 	for index := range large {
-		large[index].ID = ID{Producer: [16]byte{1}, Sequence: uint64(index)}
+		large[index] = Entry{
+			ID: ID{Producer: [16]byte{1}, Sequence: uint64(index)}, Payload: make([]byte, 4000),
+		}
 	}
+	lastOrder := queue.opened.metadata.lastOrder
 
 	group := runGroup(t, queue, acks[0], submitCommand(large...), acks[1])
 	assert.NoError(t, group.commands[0].err)
@@ -137,10 +142,131 @@ func TestSubmissionThatDoesNotFitLeavesItsGroup(t *testing.T) {
 	assert.Equal(t, Absent, statuses[2].Kind)
 
 	assert.Equal(t, StoreCounts{Receipts: 2, Producers: 1}, queue.opened.metadata.counts)
+	assert.Equal(t, lastOrder, queue.opened.metadata.lastOrder)
 	stored, err := queue.opened.storage.readMetadata(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, queue.opened.metadata, stored)
 	settings, err := queue.opened.storage.readSettings(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, int64(64), settings.MaxPageCount)
+	assert.Equal(t, int64(128), settings.MaxPageCount)
+}
+
+func TestPageRequirements(t *testing.T) {
+	submission := submitCommand(Entry{Payload: make([]byte, 400_000-88)})
+	retirement := &command{kind: retireCommand}
+	for _, test := range []struct {
+		pending, producers Count
+		limitPages         uint64
+		command            *command
+		reserve, floor     uint64
+		skip               uint64
+	}{
+		// skip = floor for one more record and producer + 100 pages of data + 64
+		{0, 0, 1 << 18, submission, 32, 32, 34 + 100 + 64},
+		{15, 0, 1 << 18, submission, 33, 37, 38 + 100 + 64},
+		// skip = floor + 1 page of data + 8
+		{4096, 256, 1 << 18, retirement, 292, 1316, 1316 + 1 + 8},
+		{4096, 256, 1024, retirement, 292, 356, 356 + 1 + 8},
+	} {
+		limit := Bytes(test.limitPages) * pageSize
+		pending, producers := uint64(test.pending), uint64(test.producers)
+		assert.Equal(t, test.reserve, reservePages(pending, producers), "%+v", test)
+		assert.Equal(t, test.floor, newRecordFloor(pending, producers, limit), "%+v", test)
+
+		group := commandGroup{commands: []groupedCommand{{slot: test.command}}, count: 1}
+		metadata := storeMetadata{
+			policy: DurablePolicy{DatabaseLimit: limit},
+			counts: StoreCounts{PendingItems: test.pending, Producers: test.producers},
+		}
+		enough := pageUse{total: test.limitPages - test.skip}
+		assert.False(t, group.nearLimit(enough, metadata), "%+v", test)
+		assert.True(t, group.nearLimit(pageUse{total: enough.total + 1}, metadata), "%+v", test)
+	}
+
+	entries := []Entry{
+		{Codec: "c", Payload: make([]byte, 2*pageSize-2)},
+		{Payload: make([]byte, pageSize)},
+	}
+	assert.Equal(t, uint64(1), filledPages(entries, []bool{true, false}))
+}
+
+func TestErrorTextNeedsRoomAboveTheReserve(t *testing.T) {
+	storage := groupFixture(t, v2Config(t, ProcessCrash)).opened.storage
+	use, err := storage.readPages(t.Context())
+	require.NoError(t, err)
+	for available, want := range map[uint64]string{32 + 8: "failed", 32 + 7: textNotStored} {
+		limit := Bytes(use.total-use.free+available) * pageSize
+		metadata := storeMetadata{policy: DurablePolicy{DatabaseLimit: limit}}
+		text, err := storage.textToStore(t.Context(), []byte("failed"), metadata)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(text), "%d pages available", available)
+	}
+}
+
+func TestFullDatabaseRetiresManyProducers(t *testing.T) {
+	const producers = 4500
+	config := v2Config(t, ProcessCrash)
+	config.Policy.MaxProducers = 2 * producers
+	config.Policy.DatabaseLimit = 2 << 20
+	queue := groupFixture(t, config)
+	entries := make([]Entry, producers)
+	retirements := make([]*command, producers)
+	for index := range producers {
+		// Falling keys leave the pages of the index partly empty.
+		var producer [16]byte
+		binary.BigEndian.PutUint32(producer[:], uint32(producers-index))
+		entries[index].ID.Producer = producer
+		retirements[index] = &command{kind: retireCommand, retirement: entries[index].ID}
+	}
+	for batch := range slices.Chunk(entries, len(queue.claims)) {
+		runGroup(t, queue, submitCommand(batch...))
+		ack := &command{kind: ackCommand}
+		for index, entry := range batch {
+			token := encodeToken(queue.opened.metadata.uuid, queue.opened.metadata.epoch, entry.ID, 1)
+			queue.claims[index] = claim{
+				used: true, acquired: true, delivery: Delivery{ID: entry.ID, Token: token, Attempt: 1},
+			}
+			ack.tokens = append(ack.tokens, token)
+		}
+		startClaims(t, queue)
+		require.NoError(t, runGroup(t, queue, ack).commands[0].err)
+	}
+	filler := Entry{ID: ID{Producer: entries[0].ID.Producer}}
+	for _, size := range []int{64 << 10, 4000} {
+		filler.Payload = make([]byte, size)
+		var err error
+		for err == nil {
+			filler.ID.Sequence++
+			err = runGroup(t, queue, submitCommand(filler)).commands[0].err
+		}
+		require.ErrorIs(t, err, ErrCapacity)
+	}
+
+	// No cleanup runs between these groups, as when many callers keep the queue busy.
+	for commands := range slices.Chunk(retirements, 64) {
+		for _, retired := range runGroup(t, queue, commands...).commands {
+			require.NoError(t, retired.err)
+		}
+	}
+	assert.Equal(t, Count(producers), queue.opened.metadata.counts.CleanupMarkers)
+}
+
+func TestRefusedCodecLeavesTheSessionActive(t *testing.T) {
+	config := v2Config(t, ProcessCrash)
+	config.Policy.MaxCodec = 16 << 20
+	config.Policy.DatabaseLimit = 4 << 20
+	var err error
+	config.Runtime, err = DefaultRuntime(config.Policy)
+	require.NoError(t, err)
+	// SQLite writes changes that exceed the cache to the WAL before the submission is undone.
+	config.Runtime.SQLite.Cache = 1 << 20
+	config.Runtime.SQLite.CheckpointTrigger = 2 << 20
+	config.Runtime.SQLite.WALRefusal = 8 << 20
+	queue, _ := openTestQueue(t, config)
+
+	large := Entry{Codec: strings.Repeat("c", 16<<20)}
+	_, err = queue.SubmitBatch(t.Context(), []Entry{large})
+	require.ErrorIs(t, err, ErrCapacity)
+	_, err = queue.SubmitBatch(t.Context(), []Entry{{}})
+	assert.NoError(t, err)
 }
