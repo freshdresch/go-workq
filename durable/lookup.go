@@ -39,13 +39,13 @@ func (q *Queue) Lookup(ctx context.Context, ids []ID) ([]Status, error) {
 	return statuses, err
 }
 
-func (s *store) lookup(ctx context.Context, ids []ID) ([]Status, error) {
+func (s *store) lookup(ctx context.Context, profile ProfileID, ids []ID) ([]Status, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	statuses := make([]Status, len(ids))
 	for index, id := range ids {
-		status, err := s.lookupID(ctx, id)
+		status, err := s.lookupID(ctx, profile, id)
 		if err != nil {
 			return nil, classifySQLError(err)
 		}
@@ -54,7 +54,7 @@ func (s *store) lookup(ctx context.Context, ids []ID) ([]Status, error) {
 	return statuses, nil
 }
 
-func (s *store) lookupID(ctx context.Context, id ID) (Status, error) {
+func (s *store) lookupID(ctx context.Context, profile ProfileID, id ID) (Status, error) {
 	status := Status{ID: id, Kind: Absent}
 	var hasRetirement int
 	var encodedFloor []byte
@@ -81,8 +81,9 @@ func (s *store) lookupID(ctx context.Context, id ID) (Status, error) {
 	}
 	encoded := encodeID(id)
 	var state int
-	err = s.conn.QueryRowContext(ctx,
-		"SELECT state FROM receipts WHERE id=?", encoded[:]).Scan(&state)
+	var acceptedAt, stateAt []byte
+	err = s.conn.QueryRowContext(ctx, receiptQueriesForProfile(profile).status, encoded[:]).
+		Scan(&state, &acceptedAt, &stateAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return status, nil
 	}
@@ -100,6 +101,20 @@ func (s *store) lookupID(ctx context.Context, id ID) (Status, error) {
 		status.Kind = Expired
 	default:
 		status.Kind = Pending
+	}
+
+	status.AcceptedAt, err = decodeTime(acceptedAt)
+	if err != nil {
+		return Status{}, err
+	}
+	finished := state == receiptAcknowledged || state == receiptDropped || state == receiptExpired
+	// Without an acceptance time, state_at can be the time of the migration from v1.
+	if !finished || status.AcceptedAt.IsZero() {
+		return status, nil
+	}
+	status.FinishedAt, err = decodeTime(stateAt)
+	if err != nil {
+		return Status{}, err
 	}
 	return status, nil
 }

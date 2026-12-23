@@ -160,7 +160,10 @@ func (s *store) validateSchemaForProfile(ctx context.Context, profile ProfileID)
 		if err := rows.Scan(&name, &statement); err != nil {
 			return err
 		}
-		unknown := fmt.Errorf("unknown table or index %q: %w", name, ErrUnsupported)
+		unknown := fmt.Errorf(
+			"unknown layout of the table or index %q, which another release may have written: %w",
+			name, ErrUnsupported,
+		)
 		if !statement.Valid || count == len(expected) {
 			return unknown
 		}
@@ -373,7 +376,7 @@ func (s *store) validateRecordsObserved(
 		columns := []any{&key, &digest, &state, &order, &token}
 		if profile == profileSQLiteWALV2 {
 			columns = append(columns, &attempts.failed, &attempts.maximum, &attempts.failedAt,
-				&attempts.stateAt, &attempts.started, &attempts.errorLength)
+				&attempts.stateAt, &attempts.started, &attempts.acceptedAt, &attempts.errorLength)
 		}
 		if err := rows.Scan(columns...); err != nil {
 			return counts, records, err
@@ -535,12 +538,12 @@ func (m storeMetadata) validateStoredToken(key, stored []byte) error {
 
 // attemptColumns holds what only a v2 receipt has, including the length of its error row.
 type attemptColumns struct {
-	failed, maximum, failedAt, stateAt []byte
-	started, errorLength               sql.NullInt64
+	failed, maximum, failedAt, stateAt, acceptedAt []byte
+	started, errorLength                           sql.NullInt64
 }
 
 func (a attemptColumns) scanDestinations() int {
-	return cap(a.failed) + cap(a.maximum) + cap(a.failedAt) + cap(a.stateAt)
+	return cap(a.failed) + cap(a.maximum) + cap(a.failedAt) + cap(a.stateAt) + cap(a.acceptedAt)
 }
 
 // anyFailed requires a pending record's validated columns.
@@ -555,6 +558,12 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	stateAt := binary.BigEndian.Uint64(a.stateAt)
 	if stateAt == 0 || stateAt > math.MaxInt64 {
 		return corrupt("state time")
+	}
+	if len(a.acceptedAt) != 8 {
+		return corrupt("acceptance time shape")
+	}
+	if binary.BigEndian.Uint64(a.acceptedAt) > math.MaxInt64 {
+		return corrupt("acceptance time")
 	}
 	if !pending {
 		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil &&
@@ -754,5 +763,6 @@ const validationAttemptColumns = `
  CASE WHEN state_at IS NULL THEN NULL
  WHEN typeof(state_at)='blob' AND length(state_at)=8 THEN state_at ELSE x'00' END,
  CASE WHEN started IS NULL THEN NULL WHEN typeof(started)='integer' THEN started ELSE -1 END,
+ CASE WHEN typeof(accepted_at)='blob' AND length(accepted_at)=8 THEN accepted_at END,
  (SELECT CASE WHEN typeof(error)='blob' THEN length(error) ELSE -1 END
  FROM failures WHERE failures.id=receipts.id)`

@@ -69,7 +69,7 @@ func TestCommandAllocationLayouts(t *testing.T) {
 	t.Parallel()
 	assert.LessOrEqual(t, unsafe.Sizeof(Entry{}), uintptr(96))
 	assert.LessOrEqual(t, unsafe.Sizeof(ID{}), uintptr(24))
-	assert.LessOrEqual(t, unsafe.Sizeof(Status{}), uintptr(40))
+	assert.LessOrEqual(t, unsafe.Sizeof(Status{}), uintptr(88))
 	assert.Equal(t, uintptr(1), unsafe.Sizeof(false))
 	assert.Equal(t, uintptr(16), unsafe.Sizeof([16]byte{}))
 	assert.Less(t, unsafe.Sizeof(Queue{})+128*unsafe.Sizeof(command{}), uintptr(1<<20))
@@ -106,7 +106,7 @@ func TestCommandAllocationLayouts(t *testing.T) {
 	for _, count := range []int{0, 1, 7, 8, 9, 255, 256} {
 		charge, err := lookupCharge(Bytes(count))
 		require.NoError(t, err)
-		assert.Equal(t, Bytes(256)+expectedAllocation(24*count)+expectedAllocation(40*count), charge)
+		assert.Equal(t, Bytes(256)+expectedAllocation(24*count)+expectedAllocation(88*count), charge)
 	}
 }
 

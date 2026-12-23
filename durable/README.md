@@ -9,7 +9,7 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 - [Retry failed work](#retry-failed-work) and handle dead records
 - [Receipts and capacity](#receipts-and-capacity), before you use the queue in production
 - [Run work later](#run-work-later) or on a schedule
-- [Operate a store](#operate-a-store): monitoring, backup and restore, and offline changes
+- [Operate a store](#operate-a-store): monitoring, backup and restore, upgrades, and offline changes
 - [Write your own loop](#write-your-own-loop) in place of `worker.Run`
 
 ## Terms
@@ -273,7 +273,7 @@ If you lower the maximum of the session, a ready or scheduled record that has al
 
 An attempt that is still held when the session ends counts as failed, whether the session ended in a crash, a storage error, `Close`, or `Abort`. The next `Open` counts it, stores the error text `attempt interrupted`, and applies the default delay, not your policy. A record that crashes its process on every attempt therefore becomes dead.
 
-Due times, the retention of dead records, and the removal of receipts use the wall clock. If the clock moves back, records wait longer, and `RetryNow` makes them ready. If it moves forward, retries come early, and dead records and receipts go early. **If it jumps forward by more than a retention period, every dead record expires or every receipt of a finished record goes at once, and nothing can undo that.**
+Due times, the retention of dead records, the removal of receipts, and all reported times use the wall clock. If the clock moves back, records wait longer, and `RetryNow` makes them ready. If it moves forward, retries come early, and dead records and receipts go early. **If it jumps forward by more than a retention period, every dead record expires or every receipt of a finished record goes at once, and nothing can undo that.**
 
 ### Handle dead records
 
@@ -415,7 +415,7 @@ A function that also submits missed runs needs a longer period than the default,
 
 ### Monitor the queue
 
-Three calls show the state of the queue. `Snapshot` returns cached counts for the whole queue, so use it to monitor the queue and not to reconcile an ID. `Lookup` returns the status of IDs that you know. `LookupAttempts` returns the attempts, the times, and the last error of one pending record.
+Three calls show the state of the queue. `Snapshot` returns cached counts for the whole queue, so use it to monitor the queue and not to reconcile an ID. `Lookup` returns the status of IDs that you know, with the times at which each record was accepted and finished. Both times are zero on `sqlite-wal-v1` and for a record that was accepted there. They come from the wall clock, so after a clock step their difference can be wrong or negative. `LookupAttempts` returns the attempts, the times, and the last error of one pending record.
 
 | Value in `Snapshot()` | Meaning |
 | --- | --- |
@@ -471,6 +471,14 @@ To restore a backup:
 5. Retry or drop the dead records, and reconcile the source with the queue.
 6. Close the store, and reopen it without `PauseRetention`. **Everything whose period has ended goes then, so retry or drop the dead records that you need first.** The backup also holds the periods of its time, so set yours if they have changed since.
 
+### Upgrade to a later release
+
+**[Back up](#back-up-and-restore) the store before you open it with a later release, because there is no way back.** A later release may add to a `sqlite-wal-v2` store when it opens it, such as a column, a table, or an index. A program with an older release then gets `ErrUnsupported` and changes nothing, so upgrade every program that opens the store together.
+
+Such an addition can need free pages. If the store is nearly full, raise its `DatabaseLimit` with [`Resize`](#change-the-limits-or-the-format) before the upgrade.
+
+`Inspect` never changes the format of a store, and neither does `Open` in this release. Only `Resize` does, from v1 to v2.
+
 ### Offline operations
 
 `Inspect`, `Maintain`, `ChangeDurability`, and `Resize` work on a closed queue. Stop and join the workers, and close the queue first. While another owner has the directory open, they return `ErrInUse`, and while they run, no other owner can open it. They never create a store or finish a creation. For a directory without `queue.sqlite3` or without `LOCK`, they return `ErrStorage` and name the missing file.
@@ -485,7 +493,7 @@ If a `MaintenanceError` comes back, read `WALBytes` only if `WALValid` is set, a
 
 ### Change the limits or the format
 
-`Resize(ctx, directory, request)` changes all limits, the format, or both. `Open` never does. It keeps the UUID, the records, the retirement floors, their order, and the periods for receipts and dead records.
+`Resize(ctx, directory, request)` changes all limits, the format, or both. `Open` in this release never does. `Resize` keeps the UUID, the records, the retirement floors, their order, and the periods for receipts and dead records.
 
 **A migration from v1 also starts the removal of receipts.** On v1, receipts stayed until you retired their IDs. After the migration, the receipts of finished records go after 7 days, counted from the migration. If a source submits its old work again later than that, such as at each start, all of it runs again. To prevent that, set a longer or a negative `ReceiptRetention` at the first `Open` after the migration.
 

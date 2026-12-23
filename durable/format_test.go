@@ -194,7 +194,7 @@ func TestFormatV2StreamingAndOfflineOperations(t *testing.T) {
 							observation.transferred,
 						)
 						assert.LessOrEqual(t, observation.transferred, validationChunkBytes)
-						assert.LessOrEqual(t, observation.scanDestinations, validationChunkBytes+104)
+						assert.LessOrEqual(t, observation.scanDestinations, validationChunkBytes+112)
 						maxScanDestinations = max(maxScanDestinations, observation.scanDestinations)
 						switch observation.query {
 						case codecChunkQuery:
@@ -206,7 +206,7 @@ func TestFormatV2StreamingAndOfflineOperations(t *testing.T) {
 					assert.Equal(t, validationChunkBytes, maxCodecTransfer)
 					assert.Equal(t, validationChunkBytes, maxPayloadTransfer)
 					// TestLayoutStartupValidationScratch accounts for driver copies and hash state.
-					assert.Equal(t, validationChunkBytes+104, maxScanDestinations)
+					assert.Equal(t, validationChunkBytes+112, maxScanDestinations)
 					t.Logf(
 						"length=%d backlog=%d max Scan-destination BLOB capacity=%d",
 						length, backlog, maxScanDestinations,

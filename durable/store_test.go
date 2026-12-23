@@ -269,14 +269,14 @@ func TestStoreLookupCancellationAndStorageCategories(t *testing.T) {
 	expired, cancelDeadline := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancelDeadline()
 	for _, ctx := range []context.Context{canceled, expired} {
-		statuses, err := storage.lookup(ctx, []ID{{Sequence: 1}})
+		statuses, err := storage.lookup(ctx, profileSQLiteWALV1, []ID{{Sequence: 1}})
 		assert.Nil(t, statuses)
 		assert.ErrorIs(t, err, ctx.Err())
 		assert.NotErrorIs(t, err, ErrStorage)
 	}
 	_, err := storage.conn.ExecContext(t.Context(), "DROP TABLE producers")
 	require.NoError(t, err)
-	statuses, err := storage.lookup(t.Context(), []ID{{Sequence: 1}})
+	statuses, err := storage.lookup(t.Context(), profileSQLiteWALV1, []ID{{Sequence: 1}})
 	assert.Nil(t, statuses)
 	assert.ErrorIs(t, err, ErrStorage)
 	var sqliteErr sqlite3.Error

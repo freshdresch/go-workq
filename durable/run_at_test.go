@@ -161,3 +161,63 @@ func TestDrainEndsAfterDueTimeOfDroppedRecord(t *testing.T) {
 		assert.ErrorIs(t, <-received, ErrDrained)
 	})
 }
+
+func TestAcceptedAtNeverChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := retryConfig(t, 0, time.Hour)
+		queue, directory := openTestQueue(t, config)
+		accepted := ceilMillis(time.Now())
+		submitSequences(t, queue, 3)
+		submitAt(t, queue, 3, accepted.Add(3*time.Hour))
+		time.Sleep(time.Hour)
+		submitSequences(t, queue, 3)
+
+		snoozeOne(t, queue, time.Hour)
+		failOne(t, queue, FailRequest{Final: true})
+		failures, err := queue.ListFailures(t.Context(), FailureQuery{State: RecordDead, Limit: 1})
+		require.NoError(t, err)
+		require.Len(t, failures, 1)
+		assert.Equal(t, accepted, failures[0].AcceptedAt)
+		_, err = queue.Drop(t.Context(), ID{Sequence: 2})
+		require.NoError(t, err)
+		ids := []ID{{}, {Sequence: 1}, {Sequence: 2}, {Sequence: 3}}
+		want := []Status{
+			{ID: ids[0], Kind: Pending, AcceptedAt: accepted},
+			{ID: ids[1], Kind: Dead, AcceptedAt: accepted},
+			{ID: ids[2], Kind: Dropped, AcceptedAt: accepted, FinishedAt: ceilMillis(time.Now())},
+			{ID: ids[3], Kind: Pending, AcceptedAt: accepted},
+		}
+		// Without a close, these files are what a crash leaves.
+		files := readFiles(t, directory)
+		delete(files, databaseName+"-shm")
+		crashed := t.TempDir()
+		writeFiles(t, crashed, files)
+		inspection, err := Inspect(t.Context(), crashed, ids)
+		require.NoError(t, err)
+		assert.Equal(t, want, inspection.Statuses)
+		require.NoError(t, queue.Close(t.Context()))
+
+		request := resizeRequest(t, directory)
+		request.Next.MaxReceipts++
+		_, err = Resize(t.Context(), directory, request)
+		require.NoError(t, err)
+		time.Sleep(time.Hour)
+		config.Policy, config.Retry.DeadRetention = request.Next, time.Minute
+		queue, err = Open(t.Context(), directory, config)
+		require.NoError(t, err)
+		_, err = queue.AckBatch(t.Context(), []Token{receiveOne(t, queue).Token})
+		require.NoError(t, err)
+		passMaintenanceTurn(t, queue)
+		want[0].Kind, want[0].FinishedAt = Acknowledged, ceilMillis(time.Now())
+		want[1].Kind, want[1].FinishedAt = Expired, ceilMillis(time.Now())
+		assert.Equal(t, ids[3], receiveOne(t, queue).ID, "due now")
+		record, err := queue.LookupAttempts(t.Context(), ids[3])
+		require.NoError(t, err)
+		assert.Equal(t, RecordReady, record.State)
+		assert.Equal(t, accepted, record.AcceptedAt)
+		statuses, err := queue.Lookup(t.Context(), ids)
+		require.NoError(t, err)
+		assert.Equal(t, want, statuses)
+		require.NoError(t, queue.Close(t.Context()))
+	})
+}

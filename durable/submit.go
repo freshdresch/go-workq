@@ -344,12 +344,13 @@ func (s *store) insertEntry(
 	encodedOrder := encodeUint64(order)
 	receipt := []any{encoded[:], digest[:], encodedOrder[:]}
 	if profile == profileSQLiteWALV2 {
-		state, stateAt := receiptReady, storedMillis(now)
+		acceptedAt := storedMillis(now)
+		state, stateAt := receiptReady, acceptedAt
 		if due := entry.firstDue(now); !due.IsZero() {
 			state, stateAt = receiptScheduled, storedMillis(due)
 		}
 		maximum := binary.BigEndian.AppendUint32(nil, uint32(entry.MaxAttempts))
-		receipt = append(receipt, maximum, state, stateAt[:])
+		receipt = append(receipt, maximum, state, stateAt[:], acceptedAt[:])
 	}
 	insert := receiptQueriesForProfile(profile).insert
 	if _, err := s.conn.ExecContext(ctx, insert, receipt...); err != nil {

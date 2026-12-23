@@ -281,7 +281,7 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 			}
 			require.NoError(t, queue.cleanupTurn(t.Context()))
 			if mode == "all" {
-				status, err := queue.opened.storage.lookupID(t.Context(), id)
+				status, err := queue.opened.storage.lookupID(t.Context(), queue.config.Policy.Profile, id)
 				require.NoError(t, err)
 				assert.Equal(t, Acknowledged, status.Kind)
 			}

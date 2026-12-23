@@ -153,7 +153,7 @@ func (q *Queue) coordinate() {
 					q.config.Retry.maximum(),
 				)
 			default:
-				statuses, err = q.opened.storage.lookup(ctx, slot.ids)
+				statuses, err = q.opened.storage.lookup(ctx, q.config.Policy.Profile, slot.ids)
 			}
 		}
 		detail := describeCause(err)

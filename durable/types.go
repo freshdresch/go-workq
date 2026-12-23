@@ -370,6 +370,9 @@ type AttemptRecord struct {
 	FailedAttempts Count
 	// MaxAttempts is the effective maximum in this session. FailedAttempts can be larger.
 	MaxAttempts Count
+	// AcceptedAt is when the queue first accepted the record. It is zero if that was on
+	// sqlite-wal-v1, which stores no time.
+	AcceptedAt time.Time
 	// FailedAt is zero if no attempt failed.
 	FailedAt time.Time
 	// ReadyAt is when the record became ready. It is zero unless the record is ready.
@@ -449,6 +452,13 @@ type Status struct {
 	Kind           StatusKind
 	HasRetirement  bool
 	RetiredThrough uint64
+	// AcceptedAt is when the queue first accepted the record. It is zero for an absent or retired
+	// ID, and for a record that was accepted on sqlite-wal-v1, which stores no time.
+	AcceptedAt time.Time
+	// FinishedAt is when the record was acknowledged, dropped, or expired. It is zero for any
+	// other Kind and whenever AcceptedAt is. Both times come from the wall clock, so after a clock
+	// step their difference can be wrong or negative.
+	FinishedAt time.Time
 }
 
 // Delivery owns detached application bytes and one attempt. Ack only established
