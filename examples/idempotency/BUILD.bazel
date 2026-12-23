@@ -15,7 +15,11 @@ go_library(
     ],
     importpath = "github.com/freshdresch/go-workq/examples/idempotency",
     visibility = ["//visibility:private"],
-    deps = ["//durable", "//examples/internal/inventory"],
+    deps = [
+        "//durable",
+        "//examples/internal/inventory",
+        "//examples/internal/localpath",
+    ],
 )
 
 go_binary(

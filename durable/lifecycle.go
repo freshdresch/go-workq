@@ -13,7 +13,7 @@ import (
 // and makes records with no attempts left dead. The queue keeps database pages in
 // reserve for that. If a store has used them up, such as one that an earlier build filled, Open
 // returns [ErrStorage]. Call [Resize] with a larger DatabaseLimit, then open the store again.
-// Directory input, absolute form, and resolved form must each fit 4095 bytes.
+// Directory input and its absolute form must each fit 4095 bytes, and its resolved form 490.
 // Longer paths return [ErrInvalidInput]. See the package path-resolution memory boundary.
 func Open(ctx context.Context, directory string, config Config) (*Queue, error) {
 	config = normalizeConfig(config)

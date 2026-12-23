@@ -8,9 +8,11 @@ The implementation recognizes `sqlite-wal-v1` and `sqlite-wal-v2` storage format
 
 ## Build and run
 
-Use the module's Go toolchain, cgo, and a C compiler. Go and Bazel use pinned `github.com/mattn/go-sqlite3` v1.14.52 with bundled SQLite 3.53.4. The support scope is Linux on local ext4 and macOS on local APFS, on amd64 or arm64, with a private queue directory, working locks, and storage that honors sync. On other platforms, `Open` returns ErrUnsupported. Network filesystems, Windows-mounted WSL paths, and unqualified overlay/FUSE filesystems are outside that scope. The memory and software qualification covered only Linux amd64. Physical power-loss qualification has not run on any platform.
+Use the module's Go toolchain, cgo, and a C compiler. Go and Bazel use pinned `github.com/mattn/go-sqlite3` v1.14.52 with bundled SQLite 3.53.4. The support scope is Linux on local ext4 and macOS on local APFS, on amd64 or arm64, with a private queue directory, working locks, and storage that honors sync. On other platforms, `Open` returns ErrUnsupported. Without cgo, the package does not compile. Network filesystems, Windows-mounted WSL paths, and unqualified overlay/FUSE filesystems are outside that scope. The memory and software qualification covered only Linux amd64. Physical power-loss qualification has not run on any platform.
 
 On macOS, a plain `fsync` leaves data in the drive's cache, so the queue uses `F_FULLFSYNC` for `Synchronized` commits and for checkpoints. This makes those commits slower. The [profile](PROFILE.md#dependency-build-and-deployment-scope) gives a measurement.
+
+The queue directory must contain only the queue's own files, except that the queue ignores a regular file named `.DS_Store`, which the macOS Finder writes into folders that a person opens.
 
 From the repository root, choose a new private directory on local ext4 or APFS:
 
@@ -64,7 +66,7 @@ Caller-created input, configuration, and error graphs can remain live through qu
 
 Working-storage budgets do not bound application Error/Is/As methods, backend diagnostics, or error-reporting graphs and formatting. Formatted wrappers can retain a queue-created copy of a diagnostic message as well as its original graph. Fault and Abort reporting can therefore exceed the working-storage allowances. Applications need process headroom for that cost. Snapshot copies at most 256 detail bytes, but preparing that copy can allocate more. This preserves full returned causes and errors.Is/errors.As behavior.
 
-Open, Inspect, Maintain, Resize, and ChangeDurability limit directory input, absolute form, and resolved form to 4095 bytes each. Longer paths return ErrInvalidInput. Relative and symlink aliases remain supported. Filesystem normalization and resolution need separate startup/backend memory provision, including temporary allocations made by queue-invoked library calls. This phase precedes logical validation and active pools. Symlink traversal scratch can exceed the input limit. Retained canonical paths and DSNs remain charged to fixed storage.
+Open, Inspect, Maintain, Resize, and ChangeDurability limit directory input and its absolute form to 4095 bytes each, and its resolved form to 490 bytes, because SQLite limits the length of the database path. Longer paths return ErrInvalidInput. Relative and symlink aliases remain supported. Filesystem normalization and resolution need separate startup/backend memory provision, including temporary allocations made by queue-invoked library calls. This phase precedes logical validation and active pools. Symlink traversal scratch can exceed the input limit. Retained canonical paths and DSNs remain charged to fixed storage.
 
 ## Submit and reconcile
 

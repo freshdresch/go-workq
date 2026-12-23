@@ -305,6 +305,33 @@ func TestStartupRejectsUnexpectedArtifact(t *testing.T) {
 	contents, err := os.ReadFile(filepath.Join(directory, "unrelated"))
 	require.NoError(t, err)
 	assert.Equal(t, "retain", string(contents))
+	require.NoError(t, os.Remove(filepath.Join(directory, "unrelated")))
+	opened, err = startStore(t.Context(), directory, testConfig(t))
+	require.NoError(t, err, "removing the file must be enough")
+	require.NoError(t, opened.close())
+	for _, name := range []string{"queue.sqlite3-wal", "queue.sqlite3-shm", ".DS_Store", "extra"} {
+		require.NoError(t, os.WriteFile(filepath.Join(directory, name), nil, 0600))
+	}
+	opened, err = startStore(t.Context(), directory, testConfig(t))
+	assert.Nil(t, opened)
+	assert.ErrorContains(t, err, `"extra"`)
+	assert.FileExists(t, filepath.Join(directory, "LOCK"))
+}
+
+func TestStartupIgnoresFinderFile(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	finderFile := filepath.Join(directory, ".DS_Store")
+	require.NoError(t, os.WriteFile(finderFile, nil, 0600))
+	opened, err := startStore(t.Context(), directory, testConfig(t))
+	require.NoError(t, err)
+	require.NoError(t, opened.close())
+	_, err = Inspect(t.Context(), directory, nil)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(finderFile))
+	require.NoError(t, os.Mkdir(finderFile, 0700))
+	_, err = Inspect(t.Context(), directory, nil)
+	assert.ErrorContains(t, err, `".DS_Store"`)
 }
 
 func TestStartupSmallerDatabasePolicyMismatch(t *testing.T) {
@@ -598,5 +625,24 @@ func TestDirectoryAbsoluteLimit(t *testing.T) {
 		require.NoError(t, owner.close())
 	}
 	assert.Nil(t, owner)
+	assert.ErrorIs(t, err, ErrInvalidInput)
+}
+
+func TestDirectoryCanonicalLimit(t *testing.T) {
+	t.Parallel()
+	parent := filepath.Join(t.TempDir(), strings.Repeat("p", 240))
+	require.NoError(t, os.Mkdir(parent, 0700))
+	directory := parent + "/" + strings.Repeat("q", 490-len(parent)-1)
+	queue, err := Open(t.Context(), directory, testConfig(t))
+	require.NoError(t, err)
+	require.NoError(t, queue.Close(t.Context()))
+	longer := directory + "q"
+	_, err = Open(t.Context(), longer, testConfig(t))
+	assert.ErrorIs(t, err, ErrInvalidInput)
+	assert.NoDirExists(t, longer)
+	require.NoError(t, os.Symlink(directory, longer))
+	_, err = Inspect(t.Context(), longer, nil)
+	assert.NoError(t, err, "only the resolved form has the shorter limit")
+	_, err = Open(t.Context(), parent+strings.Repeat("c", 300)+"/queue", testConfig(t))
 	assert.ErrorIs(t, err, ErrInvalidInput)
 }

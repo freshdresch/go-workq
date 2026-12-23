@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net/url"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -117,22 +116,6 @@ func assertCompleted(t *testing.T, directory string) {
 	for _, status := range inspection.Statuses {
 		assert.Equal(t, durable.Acknowledged, status.Kind)
 	}
-}
-
-func TestSeparatePaths(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	queuePath := filepath.Join(root, "queue")
-	require.NoError(t, os.Mkdir(queuePath, 0700))
-	alias := filepath.Join(root, "alias")
-	require.NoError(t, os.Symlink(queuePath, alias))
-	for _, destination := range []string{queuePath, filepath.Join(queuePath, "db"),
-		filepath.Join(alias, "db")} {
-		_, _, err := separatePaths(queuePath, destination)
-		assert.Error(t, err)
-	}
-	_, _, err := separatePaths(queuePath, filepath.Join(root, "queue-other"))
-	assert.NoError(t, err)
 }
 
 func TestRunInvalidArguments(t *testing.T) {

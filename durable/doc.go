@@ -75,8 +75,9 @@
 // queue-created diagnostic message copies. Fault/Abort reporting needs application headroom.
 // Snapshot retains at most 256 detail bytes, but preparing that detail can allocate more.
 //
-// Open and offline calls limit directory input, absolute form, and resolved form to
-// 4095 bytes each. Longer paths return [ErrInvalidInput]. Relative and symlink aliases
+// Open and offline calls limit directory input and its absolute form to 4095 bytes each, and
+// its resolved form to 490 bytes, because SQLite limits the length of the database path.
+// Longer paths return [ErrInvalidInput]. Relative and symlink aliases
 // remain supported. Filesystem normalization and resolution temporaries, including those
 // allocated by queue-invoked library calls, need separate startup/backend memory provision.
 // This phase precedes logical validation and active pools. Symlink traversal scratch is
@@ -85,7 +86,8 @@
 // The implementation requires cgo and a C compiler with pinned bundled SQLite. Its support
 // scope is Linux on local ext4 and macOS on local APFS, on amd64 or arm64, with private directory
 // ownership and storage that honors synchronization. Network filesystems and Windows-mounted WSL
-// paths are outside that scope. On other platforms, [Open] returns [ErrUnsupported]. Memory and
+// paths are outside that scope. On other platforms, [Open] returns
+// [ErrUnsupported]. Without cgo, the package does not compile. Memory and
 // software qualification covered only Linux amd64, and no platform has physical power-loss
 // qualification. On macOS, [Synchronized] commits are slower because each flushes the drive cache.
 package durable

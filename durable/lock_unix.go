@@ -12,6 +12,9 @@ import (
 
 const maxDirectoryBytes = 4095
 
+// SQLite refuses a database path above 504 bytes, its MAX_PATHNAME less 8 for "-journal".
+const maxCanonicalBytes = 504 - len("/queue.sqlite3")
+
 type directoryOwner struct {
 	path        string
 	directory   *os.File
@@ -52,6 +55,9 @@ func acquireDirectoryMode(
 		return nil, ErrInvalidInput
 	}
 	parentPath, err := filepath.EvalSymlinks(filepath.Dir(absolute))
+	if errors.Is(err, syscall.ENAMETOOLONG) {
+		return nil, errors.Join(ErrInvalidInput, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -63,17 +69,15 @@ func acquireDirectoryMode(
 		return nil, ErrInvalidInput
 	}
 	if create {
-		if err := os.Mkdir(canonical, 0700); err != nil {
-			if !errors.Is(err, os.ErrExist) {
-				return nil, err
-			}
+		if err := ensureDirectory(canonical); err != nil {
+			return nil, err
 		}
 	}
 	canonical, err = filepath.EvalSymlinks(canonical)
 	if err != nil {
 		return nil, err
 	}
-	if len(canonical) > maxDirectoryBytes {
+	if len(canonical) > maxCanonicalBytes {
 		return nil, ErrInvalidInput
 	}
 	if observer != nil {
@@ -117,6 +121,20 @@ func acquireDirectoryMode(
 		return nil, err
 	}
 	return owner, nil
+}
+
+func ensureDirectory(path string) error {
+	// An existing path can be a long symlink to a short directory, so the caller checks its target.
+	if _, err := os.Lstat(path); err == nil {
+		return nil
+	}
+	if len(path) > maxCanonicalBytes {
+		return ErrInvalidInput
+	}
+	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
 }
 
 func openOwnedFile(path string, flags int, mode uint32) (*os.File, error) {

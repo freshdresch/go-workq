@@ -6,7 +6,7 @@ The guarantee requires all destination writers to follow this protocol, durable 
 
 ## Run and repeat
 
-Use Linux or macOS on amd64 or arm64, a cgo-enabled Go toolchain compatible with `go.mod`, and private directories on local ext4 or APFS. On macOS, queue commits are slower because each one flushes the drive's cache. The queue enforces its existing storage profile. Run commands from the repository root. Choose a new operator-owned parent directory. Keep both databases and any surviving WAL files for restart. The destination file must be outside the queue directory. Existing parent directories must resolve successfully. Equal and nested paths, including resolved symlink aliases, are rejected.
+Use Linux or macOS on amd64 or arm64, a cgo-enabled Go toolchain compatible with `go.mod`, and private directories on local ext4 or APFS. On macOS, commits to the queue and to the destination are slower because each one flushes the drive's cache. The queue enforces its existing storage profile. Run commands from the repository root. Choose a new operator-owned parent directory. Keep both databases and any surviving WAL files for restart. The destination file must be outside the queue directory. Existing parent directories must resolve successfully. Equal and nested paths, including resolved symlink aliases, are rejected.
 
 1. Create the private parent directory on local ext4 or APFS.
 

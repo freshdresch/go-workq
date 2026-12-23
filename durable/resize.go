@@ -28,7 +28,7 @@ import (
 // rollback and postcommit failures return Unknown. Reconcile through Inspect while
 // keeping the store quiescent, then retry the identical request if appropriate.
 // NotApplied describes the logical policy change, not recovery or checkpoint work.
-// Directory input, absolute form, and resolved form must each fit 4095 bytes.
+// Directory input and its absolute form must each fit 4095 bytes, and its resolved form 490.
 func Resize(
 	ctx context.Context,
 	directory string,
