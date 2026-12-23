@@ -133,10 +133,14 @@ func (s *validatedStore) settleBatch(ctx context.Context, records []recoveredRec
 		return err
 	}
 	retries := s.metadata.retries
+	var interrupted, dead uint64
 	for _, record := range records {
 		state, err := s.storage.settleRecord(ctx, record)
 		if err != nil {
 			return errors.Join(err, s.storage.rollbackBeforeCommit(ctx))
+		}
+		if record.started {
+			interrupted++
 		}
 		if record.state == receiptScheduled {
 			retries.Scheduled--
@@ -145,12 +149,15 @@ func (s *validatedStore) settleBatch(ctx context.Context, records []recoveredRec
 			retries.Scheduled++
 		} else {
 			retries.Dead++
+			dead++
 		}
 	}
 	if _, err := s.storage.conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return errors.Join(ErrStorage, err)
 	}
 	s.metadata.retries = retries
+	s.interrupted += interrupted
+	s.dead += dead
 	return nil
 }
 

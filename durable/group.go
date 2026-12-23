@@ -35,7 +35,7 @@ type commandGroup struct {
 
 func (c *command) mutation() bool {
 	switch c.kind {
-	case ackCommand, retireCommand, startCommand, failCommand:
+	case ackCommand, retireCommand, startCommand, failCommand, retryNowCommand, dropCommand:
 		return true
 	}
 	return c.submit
@@ -176,6 +176,12 @@ func (q *Queue) applyCommand(
 	if slot.kind == failCommand {
 		return q.applyFail(ctx, slot, metadata)
 	}
+	if slot.kind == retryNowCommand {
+		return q.applyRetryNow(ctx, slot, metadata)
+	}
+	if slot.kind == dropCommand {
+		return q.applyDrop(ctx, slot, metadata)
+	}
 	counts, live, err := q.validateAck(ctx, slot.tokens, metadata.counts)
 	if err != nil {
 		return storeMetadata{}, err
@@ -288,7 +294,16 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			}
 		case failCommand:
 			q.clearAttemptLocked(command.slot.token)
-			q.expectDue(command.slot.failure.result.RetryAt)
+			result := command.slot.failure.result
+			q.expectDue(result.RetryAt)
+			q.addCounterLocked(&q.snapshot.Outcomes.Failures, 1)
+			if result.Dead {
+				q.addCounterLocked(&q.snapshot.Outcomes.Dead, 1)
+			}
+		case retryNowCommand:
+			if command.slot.readied != nil {
+				q.scan.addReady(command.slot.readied)
+			}
 		}
 	}
 	q.mu.Unlock()

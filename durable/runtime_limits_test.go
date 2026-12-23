@@ -321,6 +321,10 @@ func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
 			{"next due", nextDueQuery, "SCAN receipts USING COVERING INDEX due_order", nil},
 			{"move due", moveDueQuery, "SEARCH receipts USING COVERING INDEX due_order",
 				[]any{make([]byte, 8), dueBatch}},
+			{"attempts", lookupAttemptsQuery, "SEARCH r USING PRIMARY KEY (id=?)", []any{lower[:]}},
+			{"failures", listFailuresQuery,
+				"SEARCH r USING INDEX failure_order (state=? AND id>?)",
+				[]any{receiptDead, lower[:], 256}},
 		}...)
 	}
 	for _, tc := range cases {

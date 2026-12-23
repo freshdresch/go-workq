@@ -42,6 +42,7 @@ func TestFaultQueueImages(t *testing.T) {
 		"normal/inspect", "normal/upgrade", "full/downgrade",
 		"normal/start", "normal/release", "normal/fail", "normal/due", "normal/recover",
 		"full/start", "full/release", "full/fail", "full/due", "full/recover",
+		"normal/retry", "normal/drop", "full/retry", "full/drop",
 	} {
 		t.Run(mode, func(t *testing.T) { runQueueImage(t, mode) })
 	}

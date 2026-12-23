@@ -30,6 +30,9 @@ const (
 	retireCommand
 	startCommand
 	failCommand
+	retryNowCommand
+	dropCommand
+	readFailuresCommand
 )
 
 type command struct {
@@ -46,6 +49,11 @@ type command struct {
 	token      Token
 	deliveries []Delivery
 	failure    *failure
+	read       *failureRead
+	// id is the record that RetryNow or Drop changes.
+	id ID
+	// readied is the acceptance order of the record that RetryNow made ready, or nil.
+	readied    []byte
 	retirement ID
 	entries    []Entry
 	ids        []ID

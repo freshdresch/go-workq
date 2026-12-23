@@ -184,7 +184,8 @@ func (q *Queue) drainedLocked() bool {
 	}
 	for index := range q.ordinary.slots {
 		slot := &q.ordinary.slots[index]
-		if slot.used && slot.handed && slot.submit && !slot.finished {
+		addsWork := slot.submit || slot.kind == retryNowCommand
+		if slot.used && slot.handed && !slot.finished && addsWork {
 			return false
 		}
 	}
@@ -285,8 +286,11 @@ func (s *deliveryScan) addReleased() {
 	s.retryWrapped = false
 }
 
-func (s *deliveryScan) passed(order []byte) bool {
-	return bytes.Compare(order, s.main.order[:]) <= 0
+// addReady counts a record that became ready again as released if main cannot reach it.
+func (s *deliveryScan) addReady(order []byte) {
+	if bytes.Compare(order, s.main.order[:]) <= 0 {
+		s.addReleased()
+	}
 }
 
 func (s *deliveryScan) chooseSide() {

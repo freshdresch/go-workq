@@ -29,7 +29,7 @@ type OperationalState uint8
 const (
 	// Active permits commands under the independent admission and delivery gates.
 	Active OperationalState = iota
-	// MaintenanceRequired permits healthy ordered Lookup and Release only.
+	// MaintenanceRequired permits healthy ordered reads and Release only.
 	MaintenanceRequired
 	// Closing settles admitted commands before releasing resources.
 	Closing
@@ -148,6 +148,12 @@ type OutcomeStats struct {
 	CleanupTurns       uint64
 	Checkpoints        uint64
 	CheckpointFailures uint64
+	// Failures counts applied Fail calls.
+	Failures uint64
+	// Interrupted counts the unresolved attempts that Open found.
+	Interrupted uint64
+	// Dead counts the records that Fail or Open made dead.
+	Dead uint64
 }
 
 // DiskStats describes the last completed physical observation. Unknown allocated

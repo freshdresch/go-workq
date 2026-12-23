@@ -179,20 +179,45 @@ func (q *Queue) validateAck(
 		if acknowledged {
 			continue
 		}
-		var length int64
-		err = q.opened.storage.conn.QueryRowContext(ctx,
-			"SELECT payload_length FROM payloads WHERE id=?", token.bytes[24:48]).Scan(&length)
+		counts, err = q.opened.storage.countsWithout(ctx, token.bytes[24:48], counts)
 		if err != nil {
-			return StoreCounts{}, nil, errors.Join(ErrStorage, err)
+			return StoreCounts{}, nil, err
 		}
-		if length < 0 || counts.PendingItems == 0 || Bytes(length) > counts.PendingPayload {
-			return StoreCounts{}, nil, ErrStorage
-		}
-		counts.PendingItems--
-		counts.PendingPayload -= Bytes(length)
 		live[index] = true
 	}
 	return counts, live, nil
+}
+
+// countsWithout returns counts after a pending record ends.
+func (s *store) countsWithout(
+	ctx context.Context,
+	id []byte,
+	counts StoreCounts,
+) (StoreCounts, error) {
+	var length int64
+	err := s.conn.QueryRowContext(ctx,
+		"SELECT payload_length FROM payloads WHERE id=?", id).Scan(&length)
+	if err != nil {
+		return StoreCounts{}, errors.Join(ErrStorage, err)
+	}
+	if length < 0 || counts.PendingItems == 0 || Bytes(length) > counts.PendingPayload {
+		return StoreCounts{}, ErrStorage
+	}
+	counts.PendingItems--
+	counts.PendingPayload -= Bytes(length)
+	return counts, nil
+}
+
+// deleteWork deletes everything but the receipt.
+func (s *store) deleteWork(ctx context.Context, profile ProfileID, id []byte) error {
+	if _, err := s.conn.ExecContext(ctx, "DELETE FROM payloads WHERE id=?", id); err != nil {
+		return err
+	}
+	if profile != profileSQLiteWALV2 {
+		return nil
+	}
+	_, err := s.conn.ExecContext(ctx, "DELETE FROM failures WHERE id=?", id)
+	return err
 }
 
 // applyAck skips tokens that are not live, which validateAck found to be exact duplicates.
@@ -212,15 +237,7 @@ func (q *Queue) applyAck(ctx context.Context, tokens []Token, live []bool) error
 		if err != nil {
 			return err
 		}
-		if _, err := q.opened.storage.conn.ExecContext(ctx,
-			"DELETE FROM payloads WHERE id=?", token.bytes[24:48]); err != nil {
-			return err
-		}
-		if profile != profileSQLiteWALV2 {
-			continue
-		}
-		if _, err := q.opened.storage.conn.ExecContext(ctx,
-			"DELETE FROM failures WHERE id=?", token.bytes[24:48]); err != nil {
+		if err := q.opened.storage.deleteWork(ctx, profile, token.bytes[24:48]); err != nil {
 			return err
 		}
 	}

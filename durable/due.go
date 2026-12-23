@@ -28,12 +28,8 @@ func (q *Queue) refreshNextDue(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(ErrStorage, err)
 	}
-	millis, err := decodeUint64(stored)
-	if err != nil {
-		return err
-	}
-	q.nextDue = time.UnixMilli(int64(millis))
-	return nil
+	q.nextDue, err = decodeTime(stored)
+	return err
 }
 
 // expectDue ignores a zero time, which a dead record has.
@@ -81,10 +77,7 @@ func (q *Queue) moveDueRecords(ctx context.Context) error {
 
 	q.opened.metadata.retries.Scheduled -= Count(len(orders))
 	for _, order := range orders {
-		// The main cursor cannot reach a record that it already passed.
-		if q.scan.passed(order) {
-			q.scan.addReleased()
-		}
+		q.scan.addReady(order)
 	}
 	q.mu.Lock()
 	q.snapshot.Store.Retries = q.opened.metadata.retries

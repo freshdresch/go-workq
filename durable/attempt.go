@@ -114,6 +114,15 @@ func storedMillis(at time.Time) [8]byte {
 	return encodeUint64(uint64(max(at.UnixMilli(), 1)))
 }
 
+// decodeTime returns the zero time for a stored zero.
+func decodeTime(stored []byte) (time.Time, error) {
+	millis, err := decodeUint64(stored)
+	if err != nil || millis == 0 {
+		return time.Time{}, err
+	}
+	return time.UnixMilli(int64(millis)), nil
+}
+
 // failAttempt counts an attempt that started. A zero dueAt makes the record dead.
 func (s *store) failAttempt(
 	ctx context.Context,

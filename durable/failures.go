@@ -1,0 +1,320 @@
+package durable
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/binary"
+	"errors"
+	"math"
+)
+
+// attemptRecordCharge covers one AttemptRecord with the longest error text.
+const attemptRecordCharge Bytes = 2048
+
+const interruptedText = "attempt interrupted"
+
+const attemptRecordColumns = `SELECT r.id,r.state,r.failed_attempts,r.max_attempts,r.failed_at,
+ r.due_at,f.error FROM receipts r LEFT JOIN failures f ON f.id=r.id`
+
+const lookupAttemptsQuery = attemptRecordColumns + ` WHERE r.id=? AND r.state IN (0,2,3) LIMIT 1`
+
+// The query repeats the condition of failure_order, or SQLite does not use that index.
+const listFailuresQuery = attemptRecordColumns +
+	` WHERE r.state=? AND r.state IN (2,3) AND r.id>? ORDER BY r.id LIMIT ?`
+
+// failureRead is the part of a command that only LookupAttempts and ListFailures use. The
+// coordinator owns it from the handoff until the command finishes.
+type failureRead struct {
+	query     string
+	arguments []any
+	records   []AttemptRecord
+}
+
+// LookupAttempts returns the attempts of a record that is ready, scheduled, or dead, and
+// [ErrNotFound] for any other. It runs after every earlier command, like [Queue.Lookup]. It
+// returns [ErrUnsupported] on sqlite-wal-v1.
+func (q *Queue) LookupAttempts(ctx context.Context, id ID) (AttemptRecord, error) {
+	encoded := encodeID(id)
+	records, err := q.readFailures(ctx, lookupAttemptsQuery, 1, encoded[:])
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	if len(records) == 0 {
+		return AttemptRecord{}, ErrNotFound
+	}
+	return records[0], nil
+}
+
+// ListFailures returns one page of scheduled or dead records in ID order. To get the next page,
+// set query.After to the last ID. A limit whose results do not fit in RuntimeConfig.Ordinary
+// returns [ErrInvalidInput]. It returns [ErrUnsupported] on sqlite-wal-v1.
+func (q *Queue) ListFailures(ctx context.Context, query FailureQuery) ([]AttemptRecord, error) {
+	state := receiptScheduled
+	if query.State == RecordDead {
+		state = receiptDead
+	}
+	listable := query.State == RecordScheduled || query.State == RecordDead
+	if !listable || query.Limit <= 0 {
+		return nil, ErrInvalidInput
+	}
+	// The empty BLOB precedes every ID.
+	after := []byte{}
+	if query.After != nil {
+		encoded := encodeID(*query.After)
+		after = encoded[:]
+	}
+	return q.readFailures(ctx, listFailuresQuery, query.Limit, state, after, query.Limit)
+}
+
+func (q *Queue) readFailures(
+	ctx context.Context,
+	query string,
+	limit int,
+	arguments ...any,
+) ([]AttemptRecord, error) {
+	if q.config.Policy.Profile != profileSQLiteWALV2 {
+		return nil, ErrUnsupported
+	}
+	charge, err := checkedMultiply(Bytes(limit), attemptRecordCharge)
+	if err != nil {
+		return nil, err
+	}
+	charge, err = checkedAdd(commandBase, charge)
+	if err != nil {
+		return nil, err
+	}
+	slot, err := q.reserve(ctx, &q.ordinary, charge, false)
+	if err != nil {
+		return nil, err
+	}
+	read := &failureRead{query: query, arguments: arguments}
+	slot.kind, slot.read = readFailuresCommand, read
+	if _, err := q.runOrdinary(ctx, slot); err != nil {
+		return nil, err
+	}
+	return read.records, nil
+}
+
+// RetryNow makes a scheduled or dead record ready and keeps its failed attempts and last error.
+// A record with no attempts left gets one more, or [ErrCapacity] at the largest count. A ready
+// or claimed record is Applied without a change. An acknowledged or dropped record returns
+// [ErrConflict], a retired one [ErrRetired], and an absent one [ErrNotFound]. It works after
+// StopAdmission. Cancellation after handoff can return Unknown. Check that with
+// [Queue.LookupAttempts], because repeating RetryNow can grant another attempt.
+// It returns [ErrUnsupported] on sqlite-wal-v1.
+func (q *Queue) RetryNow(ctx context.Context, id ID) (CommitResult, error) {
+	return q.changeRecord(ctx, retryNowCommand, id)
+}
+
+// Drop gives up on a scheduled or dead record. It deletes the payload and the error, and keeps
+// the receipt, so submitting the same entry again changes nothing. A dropped record is Applied
+// without a change. A ready, claimed, or acknowledged record returns [ErrConflict], a retired
+// one [ErrRetired], and an absent one [ErrNotFound]. Cancellation after handoff can return
+// Unknown, and Drop is safe to repeat. It returns [ErrUnsupported] on sqlite-wal-v1.
+func (q *Queue) Drop(ctx context.Context, id ID) (CommitResult, error) {
+	return q.changeRecord(ctx, dropCommand, id)
+}
+
+func (q *Queue) changeRecord(ctx context.Context, kind commandKind, id ID) (CommitResult, error) {
+	refused := CommitResult{Decision: NotApplied}
+	if q.config.Policy.Profile != profileSQLiteWALV2 {
+		return refused, ErrUnsupported
+	}
+	slot, err := q.reserve(ctx, &q.ordinary, fixedCharge, false)
+	if err != nil {
+		return refused, err
+	}
+	slot.kind, slot.id = kind, id
+	return q.runOrdinary(ctx, slot)
+}
+
+func (q *Queue) runOrdinary(ctx context.Context, slot *command) (CommitResult, error) {
+	if err := q.handoff(ctx, slot); err != nil {
+		q.mu.Lock()
+		q.clearLocked(&q.ordinary, slot)
+		q.mu.Unlock()
+		return CommitResult{Decision: NotApplied}, err
+	}
+	result, _, err := q.await(ctx, &q.ordinary, slot)
+	return result, err
+}
+
+func (s *store) readAttempts(
+	ctx context.Context,
+	read *failureRead,
+	sessionMaximum Count,
+) (records []AttemptRecord, err error) {
+	rows, err := s.conn.QueryContext(ctx, read.query, read.arguments...)
+	if err != nil {
+		return nil, classifySQLError(err)
+	}
+	defer func() { err = errors.Join(err, classifySQLError(rows.Close())) }()
+	for rows.Next() {
+		record, err := scanAttempts(rows, sessionMaximum)
+		if err != nil {
+			return nil, classifySQLError(err)
+		}
+		records = append(records, record)
+	}
+	return records, classifySQLError(rows.Err())
+}
+
+func scanAttempts(rows *sql.Rows, sessionMaximum Count) (AttemptRecord, error) {
+	var id, failed, maximum, failedAt, dueAt []byte
+	var state int
+	var text sql.NullString
+	err := rows.Scan(&id, &state, &failed, &maximum, &failedAt, &dueAt, &text)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	// Validation already checked the state and these lengths.
+	record := AttemptRecord{
+		State:          RecordReady,
+		FailedAttempts: Count(binary.BigEndian.Uint32(failed)),
+		MaxAttempts:    cmp.Or(Count(binary.BigEndian.Uint32(maximum)), sessionMaximum),
+		LastError:      text.String,
+	}
+	switch state {
+	case receiptScheduled:
+		record.State = RecordScheduled
+	case receiptDead:
+		record.State = RecordDead
+	}
+	if record.FailedAttempts > 0 && !text.Valid {
+		record.LastError = interruptedText
+	}
+	record.ID, err = decodeID(id)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	record.FailedAt, err = decodeTime(failedAt)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	record.RetryAt, err = decodeTime(dueAt)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	return record, nil
+}
+
+// receiptState returns the stored state of an ID that is neither absent nor retired.
+func (s *store) receiptState(ctx context.Context, id ID) (int, error) {
+	status, err := s.lookupID(ctx, id)
+	if err != nil {
+		return 0, errors.Join(ErrStorage, err)
+	}
+	switch status.Kind {
+	case Retired:
+		return 0, ErrRetired
+	case Absent:
+		return 0, ErrNotFound
+	}
+
+	encoded := encodeID(id)
+	var state int
+	err = s.conn.QueryRowContext(ctx, "SELECT state FROM receipts WHERE id=?", encoded[:]).
+		Scan(&state)
+	if err != nil {
+		return 0, errors.Join(ErrStorage, err)
+	}
+	return state, nil
+}
+
+func (q *Queue) applyRetryNow(
+	ctx context.Context,
+	slot *command,
+	metadata storeMetadata,
+) (storeMetadata, error) {
+	storage := q.opened.storage
+	state, err := storage.receiptState(ctx, slot.id)
+	if err != nil {
+		return storeMetadata{}, err
+	}
+	switch state {
+	case receiptReady:
+		return metadata, nil
+	case receiptAcknowledged, receiptDropped:
+		return storeMetadata{}, ErrConflict
+	}
+
+	id := encodeID(slot.id)
+	var order, failed, maximum []byte
+	err = storage.conn.QueryRowContext(ctx,
+		"SELECT accept_order,failed_attempts,max_attempts FROM receipts WHERE id=?", id[:]).
+		Scan(&order, &failed, &maximum)
+	if err != nil {
+		return storeMetadata{}, errors.Join(ErrStorage, err)
+	}
+	attempts := binary.BigEndian.Uint32(failed)
+	effective := cmp.Or(Count(binary.BigEndian.Uint32(maximum)), q.config.Retry.maximum())
+	if Count(attempts) >= effective {
+		if attempts == math.MaxUint32 {
+			return storeMetadata{}, ErrCapacity
+		}
+		maximum = binary.BigEndian.AppendUint32(nil, attempts+1)
+	}
+	err = storage.changeOne(
+		ctx,
+		"UPDATE receipts SET state=0,due_at=zeroblob(8),max_attempts=? WHERE id=? AND state=?",
+		maximum,
+		id[:],
+		state,
+	)
+	if err != nil {
+		return storeMetadata{}, err
+	}
+	slot.readied = order
+	metadata.retries = metadata.retries.without(state)
+	return metadata, nil
+}
+
+func (q *Queue) applyDrop(
+	ctx context.Context,
+	slot *command,
+	metadata storeMetadata,
+) (storeMetadata, error) {
+	storage := q.opened.storage
+	state, err := storage.receiptState(ctx, slot.id)
+	if err != nil {
+		return storeMetadata{}, err
+	}
+	switch state {
+	case receiptDropped:
+		return metadata, nil
+	case receiptReady, receiptAcknowledged:
+		return storeMetadata{}, ErrConflict
+	}
+
+	id := encodeID(slot.id)
+	metadata.counts, err = storage.countsWithout(ctx, id[:], metadata.counts)
+	if err != nil {
+		return storeMetadata{}, err
+	}
+	err = storage.changeOne(
+		ctx,
+		`UPDATE receipts SET state=4,failed_attempts=NULL,max_attempts=NULL,failed_at=NULL,
+ due_at=NULL,started=NULL WHERE id=? AND state=?`,
+		id[:],
+		state,
+	)
+	if err != nil {
+		return storeMetadata{}, err
+	}
+	if err := storage.deleteWork(ctx, metadata.policy.Profile, id[:]); err != nil {
+		return storeMetadata{}, errors.Join(ErrStorage, err)
+	}
+	metadata.retries = metadata.retries.without(state)
+	return metadata, nil
+}
+
+// without removes one record in a scheduled or dead receipt state.
+func (c RetryCounts) without(state int) RetryCounts {
+	if state == receiptScheduled {
+		c.Scheduled--
+	} else {
+		c.Dead--
+	}
+	return c
+}

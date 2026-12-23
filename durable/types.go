@@ -258,6 +258,60 @@ type FailResult struct {
 	RetryAt time.Time
 }
 
+// RecordState describes a pending record.
+type RecordState uint8
+
+const (
+	// RecordUnknown is never returned with a nil error.
+	RecordUnknown RecordState = iota
+	// RecordReady can be delivered or is claimed, whether or not it ever failed.
+	RecordReady
+	// RecordScheduled failed and waits for its due time.
+	RecordScheduled
+	// RecordDead is not delivered again unless RetryNow makes it ready.
+	RecordDead
+)
+
+// String returns the state name or RecordState(n) for an undeclared value.
+func (s RecordState) String() string {
+	switch s {
+	case RecordUnknown:
+		return "unknown"
+	case RecordReady:
+		return "ready"
+	case RecordScheduled:
+		return "scheduled"
+	case RecordDead:
+		return "dead"
+	default:
+		return "RecordState(" + strconv.Itoa(int(s)) + ")"
+	}
+}
+
+// AttemptRecord describes the attempts of a pending record.
+type AttemptRecord struct {
+	ID             ID
+	State          RecordState
+	FailedAttempts Count
+	// MaxAttempts is the effective maximum in this session.
+	MaxAttempts Count
+	// FailedAt is zero if no attempt failed.
+	FailedAt time.Time
+	// RetryAt is zero unless the record is scheduled.
+	RetryAt time.Time
+	// LastError is "attempt interrupted" if the session ended before the attempt did.
+	LastError string
+}
+
+// FailureQuery selects one page of failed records.
+type FailureQuery struct {
+	// State is RecordScheduled or RecordDead.
+	State RecordState
+	// After is the last ID of the previous page. Nil starts at the first ID.
+	After *ID
+	Limit int
+}
+
 // StatusKind describes the committed state of an ID.
 type StatusKind uint8
 

@@ -134,6 +134,14 @@ func TestFailRefusals(t *testing.T) {
 	queue, _ := openTestQueue(t, testConfig(t))
 	_, err := queue.Fail(t.Context(), FailRequest{Err: errWork})
 	assert.ErrorIs(t, err, ErrUnsupported)
+	_, err = queue.LookupAttempts(t.Context(), ID{})
+	assert.ErrorIs(t, err, ErrUnsupported)
+	_, err = queue.ListFailures(t.Context(), FailureQuery{State: RecordDead, Limit: 1})
+	assert.ErrorIs(t, err, ErrUnsupported)
+	_, err = queue.RetryNow(t.Context(), ID{})
+	assert.ErrorIs(t, err, ErrUnsupported)
+	_, err = queue.Drop(t.Context(), ID{})
+	assert.ErrorIs(t, err, ErrUnsupported)
 	queue, _ = openTestQueue(t, v2Config(t, Synchronized))
 	_, err = queue.Fail(t.Context(), FailRequest{})
 	assert.ErrorIs(t, err, ErrInvalidInput)
@@ -371,6 +379,8 @@ var attemptOperations = map[string]struct{ before, after string }{
 	"release": {"state=0 failed=0 started=1 errors=0", "state=0 failed=0 started=0 errors=0"},
 	"fail":    {"state=0 failed=0 started=1 errors=0", "state=2 failed=1 started=0 errors=1"},
 	"due":     {"state=2 failed=1 started=0 errors=1", "state=0 failed=1 started=0 errors=1"},
+	"retry":   {"state=2 failed=1 started=0 errors=1", "state=0 failed=1 started=0 errors=1"},
+	"drop":    {"state=2 failed=1 started=0 errors=1", "state=4 failed=0 started=0 errors=0"},
 	"recover": {"state=0 failed=0 started=1 errors=0", "state=2 failed=1 started=0 errors=0"},
 }
 
@@ -382,7 +392,8 @@ func attemptRow(t *testing.T, directory string) string {
 	var row string
 	require.NoError(t, opened.storage.conn.QueryRowContext(t.Context(),
 		`SELECT 'state='||state||' failed='||CAST(hex(failed_attempts) AS INTEGER)||
- ' started='||started||' errors='||(SELECT count(*) FROM failures) FROM receipts`).Scan(&row))
+ ' started='||coalesce(started,0)||' errors='||(SELECT count(*) FROM failures)
+ FROM receipts`).Scan(&row))
 	return row
 }
 
@@ -434,7 +445,9 @@ func runAttempt(
 func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int) error {
 	t.Helper()
 	// The command that installs the hook commits first, and each step below commits once.
-	target := map[string]int{"start": 2, "release": 3, "fail": 3, "due": 4}[operation]
+	target := map[string]int{
+		"start": 2, "release": 3, "fail": 3, "due": 4, "retry": 4, "drop": 4,
+	}[operation]
 	var setupErr error
 	_, err := queue.submitBatchObserved(t.Context(), nil, beforeExecute(func() {
 		commits := 0
@@ -461,6 +474,17 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 		assert.Equal(t, FailResult{Decision: Unknown}, result, "only COMMIT can fail here")
 	}
 	if operation == "fail" || err != nil {
+		return err
+	}
+	if operation != "due" {
+		change := queue.RetryNow
+		if operation == "drop" {
+			change = queue.Drop
+		}
+		result, err := change(t.Context(), ID{})
+		if err != nil {
+			assert.Equal(t, Unknown, result.Decision)
+		}
 		return err
 	}
 	waitDeliveryState(t, queue, func(q *Queue) bool {

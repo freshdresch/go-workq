@@ -151,9 +151,16 @@ func (q *Queue) coordinate() {
 			if slot.observer != nil {
 				slot.observer.BeforeExecute()
 			}
-			if slot.kind == releaseCommand {
+			switch slot.kind {
+			case releaseCommand:
 				err = q.executeRelease(ctx, slot.token)
-			} else {
+			case readFailuresCommand:
+				slot.read.records, err = q.opened.storage.readAttempts(
+					ctx,
+					slot.read,
+					q.config.Retry.maximum(),
+				)
+			default:
 				statuses, err = q.opened.storage.lookup(ctx, slot.ids)
 			}
 		}
@@ -255,7 +262,7 @@ func (q *Queue) finishLocked(
 		}
 	}
 	slot.tokens, slot.entries, slot.ids, slot.observer = nil, nil, nil, nil
-	slot.deliveries, slot.failure = nil, nil
+	slot.deliveries, slot.failure, slot.read, slot.readied = nil, nil, nil, nil
 	slot.result, slot.statuses, slot.err = result, statuses, err
 	slot.finished = true
 	if slot.abandoned {

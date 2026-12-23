@@ -17,6 +17,8 @@ type validatedStore struct {
 	metadata   storeMetadata
 	validation ValidationStats
 	main       *os.File
+	// interrupted and dead count what recoverAttempts settled.
+	interrupted, dead uint64
 }
 
 // ValidationStats records completed startup validation work.

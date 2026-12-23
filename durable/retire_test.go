@@ -243,7 +243,8 @@ func TestFailedRecordsSurviveResizeAndRefuseRetirement(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory, config := failedRecordFixture(t,
-				test.statement+"; INSERT INTO failures SELECT id,x'21' FROM receipts")
+				test.statement+"; INSERT INTO failures SELECT id,x'21' FROM receipts"+
+					"; UPDATE receipts SET due_at=x'00000fffffffffff' WHERE state=2")
 			before := resizeRecords(t, directory)
 			request := resizeRequest(t, directory)
 			request.Next.MaxPendingItems--
@@ -263,6 +264,17 @@ func TestFailedRecordsSurviveResizeAndRefuseRetirement(t *testing.T) {
 			assert.Equal(t, test.retries, queue.Snapshot().Store.Retries)
 			_, err = queue.RetireThrough(t.Context(), [16]byte{}, 1)
 			assert.ErrorIs(t, err, ErrConflict)
+
+			_, err = queue.Drop(t.Context(), ID{Sequence: 1})
+			require.NoError(t, err)
+			_, err = queue.RetireThrough(t.Context(), [16]byte{}, 1)
+			require.NoError(t, err)
+			statuses, err := queue.Lookup(t.Context(), []ID{{Sequence: 1}})
+			require.NoError(t, err)
+			assert.Equal(t, Retired, statuses[0].Kind)
+			assert.Eventually(t, func() bool {
+				return queue.Snapshot().Store.Counts.Receipts == 0
+			}, 10*time.Second, time.Millisecond)
 		})
 	}
 }
