@@ -1,4 +1,4 @@
-//go:build durable_faulttest && linux && amd64 && cgo
+//go:build durable_faulttest && (linux || darwin) && (amd64 || arm64) && cgo
 
 package durable
 
@@ -398,7 +398,7 @@ func queueImageChild(t *testing.T, mode string) {
 	boundary.Manifest, boundary.Epoch, boundary.UUID = manifest, epoch, uuid
 	require.NoError(t, json.NewEncoder(pipe).Encode(boundary))
 	for {
-		_ = syscall.Pause()
+		time.Sleep(time.Hour)
 	} // Parent kills and joins without allowing clean Close.
 }
 

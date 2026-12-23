@@ -1,4 +1,4 @@
-//go:build durable_faulttest && linux && amd64 && cgo
+//go:build durable_faulttest && (linux || darwin) && (amd64 || arm64) && cgo
 
 package durable
 
@@ -116,7 +116,7 @@ func directImageChild(t *testing.T, mode string) {
 	pipe := os.NewFile(3, "freeze")
 	require.NoError(t, json.NewEncoder(pipe).Encode(manifest))
 	for {
-		_ = syscall.Pause()
+		time.Sleep(time.Hour)
 	} // Parent owns termination.
 }
 

@@ -39,6 +39,7 @@ go_test(
     deps = [
         "//durable",
         "//examples/internal/inventory",
+        "//examples/internal/localfs",
         "@com_github_stretchr_testify//assert:assert",
         "@com_github_stretchr_testify//require:require",
     ],

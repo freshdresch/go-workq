@@ -85,7 +85,7 @@ int fault_unregister(void *);
 // Metadata remains live across a native operation, including xClose.
 typedef struct {
  int operation, descriptor, phase, result, error_number, performed;
- int actual_result, actual_errno, injected;
+ int actual_result, actual_errno, injected, sync_flags;
  long long offset, length, prefix;
  unsigned long long device, inode, parent_device, parent_inode;
 } FaultIO;

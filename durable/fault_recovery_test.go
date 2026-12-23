@@ -1,4 +1,4 @@
-//go:build durable_faulttest && linux && amd64 && cgo
+//go:build durable_faulttest && (linux || darwin) && (amd64 || arm64) && cgo
 
 package durable
 
@@ -250,7 +250,7 @@ func recoveryImageChild(t *testing.T, mode string, boundary recoveryImageBoundar
 	pipe := os.NewFile(3, "freeze")
 	require.NoError(t, json.NewEncoder(pipe).Encode(boundary))
 	for {
-		_ = syscall.Pause()
+		time.Sleep(time.Hour)
 	} // The parent kills and joins before Restore. Live queues never close here.
 }
 

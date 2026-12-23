@@ -83,6 +83,9 @@
 // not bounded by the input limit. Retained canonical paths and DSNs count as fixed storage.
 //
 // The implementation requires cgo and a C compiler with pinned bundled SQLite. Its support
-// scope is Linux amd64 on local ext4 with private directory ownership and storage that honors
-// synchronization. Network filesystems and Windows-mounted WSL paths are outside that scope.
+// scope is Linux on local ext4 and macOS on local APFS, on amd64 or arm64, with private directory
+// ownership and storage that honors synchronization. Network filesystems and Windows-mounted WSL
+// paths are outside that scope. On other platforms, [Open] returns [ErrUnsupported]. Memory and
+// software qualification covered only Linux amd64, and no platform has physical power-loss
+// qualification. On macOS, [Synchronized] commits are slower because each flushes the drive cache.
 package durable

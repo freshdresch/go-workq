@@ -6,9 +6,9 @@ The guarantee requires all destination writers to follow this protocol, durable 
 
 ## Run and repeat
 
-Use Linux amd64, a cgo-enabled Go toolchain compatible with `go.mod`, and private directories on local ext4. The queue enforces its existing storage profile. Run commands from the repository root. Choose a new operator-owned parent directory. Keep both databases and any surviving WAL files for restart. The destination file must be outside the queue directory. Existing parent directories must resolve successfully. Equal and nested paths, including resolved symlink aliases, are rejected.
+Use Linux or macOS on amd64 or arm64, a cgo-enabled Go toolchain compatible with `go.mod`, and private directories on local ext4 or APFS. On macOS, queue commits are slower because each one flushes the drive's cache. The queue enforces its existing storage profile. Run commands from the repository root. Choose a new operator-owned parent directory. Keep both databases and any surviving WAL files for restart. The destination file must be outside the queue directory. Existing parent directories must resolve successfully. Equal and nested paths, including resolved symlink aliases, are rejected.
 
-1. Create the private parent directory on local ext4.
+1. Create the private parent directory on local ext4 or APFS.
 
    ```sh
    mkdir -m 700 "$HOME/workq-idempotency-demo"
@@ -36,7 +36,7 @@ bazelisk run //examples/idempotency:idempotency -- \
 
 ## Stop between destination commit and Ack
 
-Use another new private parent directory on local ext4 for this demonstration.
+Use another new private parent directory on local ext4 or APFS for this demonstration.
 
 1. Create the parent directory.
 
@@ -77,7 +77,7 @@ The queue uses `Synchronized` with profile `sqlite-wal-v1`, a 64 MiB database li
 
 Keep the destination's receipts and business state at one consistent recovery point. Restoring an older destination can lose effects that the queue already acknowledged. Disaster recovery needs an application replay policy beyond this example. Untrusted paths and another writer replacing symlinks are outside this private-directory ownership model.
 
-The persistent quantity, adjustment count, and complete receipt rows are the destination oracle. The `attempts` counter counts deliveries passed to the client, not individual HTTP exchanges. The `post_successes` counter includes saved receipts returned by POST. The `lookup_recoveries` counter counts successful GET recovery. Neither counter identifies newly committed mutations. The existing queue qualification covers finite software tests on Linux amd64/local ext4. This example does not claim physical power-loss qualification or extend that qualification to other filesystems.
+The persistent quantity, adjustment count, and complete receipt rows are the destination oracle. The `attempts` counter counts deliveries passed to the client, not individual HTTP exchanges. The `post_successes` counter includes saved receipts returned by POST. The `lookup_recoveries` counter counts successful GET recovery. Neither counter identifies newly committed mutations. The existing queue qualification, including its memory measurements, covers finite software tests only on Linux amd64/local ext4. This example does not claim physical power-loss qualification or extend that qualification to other platforms or filesystems.
 
 ## HTTP ownership and boundaries
 

@@ -15,6 +15,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestMain resolves TMPDIR, which is below a symlink on macOS, because tests compare real paths.
+func TestMain(m *testing.M) {
+	directory, err := filepath.EvalSymlinks(os.TempDir())
+	if err == nil {
+		err = os.Setenv("TMPDIR", directory)
+	}
+	if err != nil {
+		panic(err)
+	}
+	m.Run()
+}
+
 func TestStartupPreservesInterruptedLockOnlyDirectory(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()

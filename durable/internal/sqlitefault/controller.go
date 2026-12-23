@@ -1,4 +1,4 @@
-//go:build durable_faulttest && linux && amd64 && cgo
+//go:build durable_faulttest && (linux || darwin) && (amd64 || arm64) && cgo
 
 // Package sqlitefault provides the pinned, test-only SQLite VFS and sync observer.
 // Its optional disk oracle models loss of unsynchronized bytes and namespace entries.
@@ -53,6 +53,7 @@ type Event struct {
 	ActualErrno  syscall.Errno `json:"actual_errno"`
 	Injected     bool          `json:"injected"`
 	Prefix       int64         `json:"prefix"`
+	SyncFlags    int           `json:"sync_flags"`
 }
 
 // Limits bounds event retention. Overflow fails observation and the storage operation.
@@ -619,6 +620,7 @@ func goFaultIO(handle C.uintptr_t, path *C.char, native *C.FaultIO) C.int {
 	event.ActualErrno = syscall.Errno(native.actual_errno)
 	event.Result, event.Errno = int(native.result), syscall.Errno(native.error_number)
 	event.Injected, event.Prefix = native.injected != 0, int64(native.prefix)
+	event.SyncFlags = int(native.sync_flags)
 	if native.phase == 1 {
 		err = controller.Before(event)
 	} else {

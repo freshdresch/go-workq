@@ -1,4 +1,4 @@
-//go:build linux && amd64 && cgo
+//go:build (linux || darwin) && (amd64 || arm64) && cgo
 
 package main
 
@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -24,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/freshdresch/go-workq/examples/internal/inventory"
+	"github.com/freshdresch/go-workq/examples/internal/localfs"
 )
 
 type testService struct {
@@ -38,10 +38,10 @@ type testService struct {
 func startService(t *testing.T, limit int, wrap func(http.Handler) http.Handler) *testService {
 	t.Helper()
 	directory := t.TempDir()
-	var filesystem syscall.Statfs_t
-	require.NoError(t, syscall.Statfs(directory, &filesystem))
-	if filesystem.Type != 0xef53 {
-		t.Skip("inventory storage tests require local ext4")
+	supported, err := localfs.Supported(directory)
+	require.NoError(t, err)
+	if !supported {
+		t.Skip("inventory storage tests require local ext4 or APFS")
 	}
 	path := filepath.Join(directory, "inventory.db")
 	store, err := inventory.Open(t.Context(), path, limit)

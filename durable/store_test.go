@@ -62,7 +62,8 @@ func TestSettingsAndBuildEvidence(t *testing.T) {
 	actual, err := storage.readSettings(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, sqliteSettings{
-		JournalMode: "wal", Synchronous: 2, AutoVacuum: 2, PageSize: 4096,
+		JournalMode: "wal", Synchronous: 2, FullSync: 1, CheckpointSync: 1,
+		AutoVacuum: 2, PageSize: 4096,
 		CacheSize: -65536, MmapSize: 268435456, TempStore: 2,
 		AutoCheckpoint: 0, BusyTimeout: 5000, MaxPageCount: 262144, AutomaticIndex: 0,
 	}, actual)

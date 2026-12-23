@@ -1,4 +1,4 @@
-//go:build durable_faulttest && linux && amd64 && cgo
+//go:build durable_faulttest && (linux || darwin) && (amd64 || arm64) && cgo
 
 package sqlitefault
 
@@ -255,7 +255,7 @@ func runImageChild(t *testing.T, scenario string) {
 	require.NoError(t, json.NewEncoder(pipe).Encode(manifest))
 	// Keep all SQLite handles and the permanent lock live until the parent kills us.
 	for {
-		_ = syscall.Pause()
+		time.Sleep(time.Hour)
 	} // Parent owns termination.
 }
 

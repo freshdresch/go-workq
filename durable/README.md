@@ -8,13 +8,15 @@ The implementation recognizes `sqlite-wal-v1` and `sqlite-wal-v2` storage format
 
 ## Build and run
 
-Use the module's Go toolchain, cgo, and a C compiler. Go and Bazel use pinned `github.com/mattn/go-sqlite3` v1.14.52 with bundled SQLite 3.53.4. The support scope is Linux amd64 on local ext4, with a private queue directory, working locks, and storage that honors sync. Network filesystems, Windows-mounted WSL paths, and unqualified overlay/FUSE filesystems are outside that scope. Physical power-loss qualification has not run.
+Use the module's Go toolchain, cgo, and a C compiler. Go and Bazel use pinned `github.com/mattn/go-sqlite3` v1.14.52 with bundled SQLite 3.53.4. The support scope is Linux on local ext4 and macOS on local APFS, on amd64 or arm64, with a private queue directory, working locks, and storage that honors sync. On other platforms, `Open` returns ErrUnsupported. Network filesystems, Windows-mounted WSL paths, and unqualified overlay/FUSE filesystems are outside that scope. The memory and software qualification covered only Linux amd64. Physical power-loss qualification has not run on any platform.
 
-From the repository root, choose a new private directory on local ext4:
+On macOS, a plain `fsync` leaves data in the drive's cache, so the queue uses `F_FULLFSYNC` for `Synchronized` commits and for checkpoints. This makes those commits slower. The [profile](PROFILE.md#dependency-build-and-deployment-scope) gives a measurement.
+
+From the repository root, choose a new private directory on local ext4 or APFS:
 
 ```sh
-go run ./examples/durable -directory /path/on/ext4/demo-queue
-bazelisk run //examples/durable -- -directory /path/on/ext4/demo-queue
+go run ./examples/durable -directory /path/on/local/disk/demo-queue
+bazelisk run //examples/durable -- -directory /path/on/local/disk/demo-queue
 ```
 
 Use a new directory, or one that this version of the example created. A directory from the earlier v1 example returns ErrConfigMismatch. To keep its history, migrate it with `Resize` to the policy in `exampleConfig`. A new directory has no history, so the records print again.

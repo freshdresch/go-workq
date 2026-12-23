@@ -1,4 +1,4 @@
-//go:build durable_faulttest && linux && amd64 && cgo
+//go:build durable_faulttest && (linux || darwin) && (amd64 || arm64) && cgo
 
 package durable
 
@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,20 +14,27 @@ import (
 	"github.com/freshdresch/go-workq/durable/internal/sqlitefault"
 )
 
-func TestFaultProductionSync(t *testing.T) {
-	if os.Getenv("WORKQ_DURABLE_FAULT_CHILD") != "1" {
-		command := exec.CommandContext(
-			t.Context(),
-			os.Args[0],
-			"-test.run=^TestFaultProductionSync$",
-			"-test.v",
-		)
-		command.Env = append(os.Environ(), "WORKQ_DURABLE_FAULT_CHILD=1")
-		output, err := command.CombinedOutput()
-		require.NoError(t, err, "%s", output)
-		t.Log(string(output))
-		return
+// inFaultChild reports whether this is the child process. In the parent, it runs t in one.
+func inFaultChild(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv("WORKQ_DURABLE_FAULT_CHILD") == "1" {
+		return true
 	}
+	command := exec.CommandContext(
+		t.Context(),
+		os.Args[0],
+		"-test.run=^"+t.Name()+"$",
+		"-test.v",
+	)
+	command.Env = append(os.Environ(), "WORKQ_DURABLE_FAULT_CHILD=1")
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	t.Log(string(output))
+	return false
+}
+
+func attachFault(t *testing.T) (string, *sqlitefault.Controller) {
+	t.Helper()
 	root := t.TempDir()
 	_, controller, err := sqlitefault.Attach(root, sqlitefault.Limits{Events: 4096})
 	require.NoError(t, err)
@@ -37,6 +43,48 @@ func TestFaultProductionSync(t *testing.T) {
 		faultController.Store(nil)
 		assert.NoError(t, controller.Close())
 	})
+	return root, controller
+}
+
+func TestFaultSynchronizedCommitUsesFullSync(t *testing.T) {
+	if !inFaultChild(t) {
+		return
+	}
+	const syncFull = 3 // SQLITE_SYNC_FULL, which SQLite turns into F_FULLFSYNC on macOS.
+	root, controller := attachFault(t)
+	queue, err := Open(t.Context(), root, testConfig(t))
+	require.NoError(t, err)
+
+	opened := len(controller.Events())
+	result, err := queue.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: 1}}})
+	require.NoError(t, err)
+	require.Equal(t, Applied, result.Decision)
+	committed := len(controller.Events())
+	require.NoError(t, queue.Close(t.Context()))
+
+	events := controller.Events()
+	assert.Equal(t, []int{syncFull}, syncFlags(events[opened:committed], "wal"))
+	checkpoint := syncFlags(events[committed:], "main")
+	require.NotEmpty(t, checkpoint)
+	assert.NotContains(t, checkpoint, 2, "an ordinary sync")
+}
+
+func syncFlags(events []sqlitefault.Event, role string) []int {
+	var flags []int
+	for _, event := range events {
+		synced := event.Operation == "native-sync" && event.Phase == "after"
+		if synced && event.Role == role {
+			flags = append(flags, event.SyncFlags)
+		}
+	}
+	return flags
+}
+
+func TestFaultProductionSync(t *testing.T) {
+	if !inFaultChild(t) {
+		return
+	}
+	root, controller := attachFault(t)
 	started, err := startStore(t.Context(), root, testConfig(t))
 	require.NoError(t, err)
 	require.NoError(t, started.close())
@@ -69,37 +117,6 @@ func TestFaultProductionSync(t *testing.T) {
 	last := events[len(events)-1]
 	assert.Equal(t, "after", last.Phase)
 	assert.NotZero(t, last.Result)
-
-	// O_PATH permits identity checks but fsync must fail with EBADF on Linux amd64.
-	const openPath = 0x200000
-	for _, tc := range []struct{ role, path string }{
-		{"main", path}, {"directory", root}, {"parent", filepath.Dir(root)},
-	} {
-		t.Run(tc.role, func(t *testing.T) {
-			descriptor, err := syscall.Open(tc.path, openPath|syscall.O_CLOEXEC, 0)
-			require.NoError(t, err)
-			file := os.NewFile(uintptr(descriptor), tc.path)
-			t.Cleanup(func() { assert.NoError(t, file.Close()) })
-			require.ErrorIs(t, syncOwnedDescriptor(file, tc.path), syscall.EBADF)
-			events := controller.Events()
-			last := events[len(events)-1]
-			assert.Equal(t, "after", last.Phase)
-			assert.Equal(t, tc.role, last.Role)
-			assert.Equal(t, syscall.EBADF, last.Errno)
-			assert.NotZero(t, last.Result)
-			require.NoError(t, controller.Arm("owned-sync", tc.role, 1, "before", sqlitefault.SyncError))
-			err = syncOwnedDescriptor(file, tc.path)
-			assert.ErrorIs(t, err, sqlitefault.ErrInjected)
-			assert.NotErrorIs(t, err, syscall.EBADF)
-			events = controller.Events()
-			last = events[len(events)-1]
-			assert.Equal(t, "after", last.Phase)
-			assert.Zero(t, last.Errno)
-			assert.NotZero(t, last.Result)
-			assert.NoError(t, controller.Err())
-		})
-	}
-	events = controller.Events()
 
 	other, err := os.Create(filepath.Join(root, "other"))
 	require.NoError(t, err)

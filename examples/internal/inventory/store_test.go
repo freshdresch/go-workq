@@ -1,4 +1,4 @@
-//go:build linux && amd64 && cgo
+//go:build (linux || darwin) && (amd64 || arm64) && cgo
 
 package inventory
 
@@ -12,20 +12,21 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/examples/internal/localfs"
 )
 
 func inventoryPath(t *testing.T) string {
 	t.Helper()
 	directory := t.TempDir()
-	var filesystem syscall.Statfs_t
-	require.NoError(t, syscall.Statfs(directory, &filesystem))
-	if filesystem.Type != 0xef53 {
-		t.Skip("inventory storage tests require local ext4")
+	supported, err := localfs.Supported(directory)
+	require.NoError(t, err)
+	if !supported {
+		t.Skip("inventory storage tests require local ext4 or APFS")
 	}
 	return filepath.Join(directory, "inventory ?#.db")
 }
@@ -117,8 +118,8 @@ func TestStoreInitializationAndReopen(t *testing.T) {
 		name string
 		want string
 	}{
-		{"journal_mode", "wal"}, {"synchronous", "2"}, {"busy_timeout", "250"},
-		{"foreign_keys", "1"},
+		{"journal_mode", "wal"}, {"synchronous", "2"}, {"fullfsync", "1"},
+		{"busy_timeout", "250"}, {"foreign_keys", "1"},
 	} {
 		var got string
 		require.NoError(t, store.conn.QueryRowContext(

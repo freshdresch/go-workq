@@ -1,4 +1,4 @@
-//go:build durable_faulttest && linux && amd64 && cgo
+//go:build durable_faulttest && (linux || darwin) && (amd64 || arm64) && cgo
 
 package sqlitefault
 
@@ -16,6 +16,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestMain resolves TMPDIR, which is below a symlink on macOS, because tests compare real paths.
+func TestMain(m *testing.M) {
+	directory, err := filepath.EvalSymlinks(os.TempDir())
+	if err == nil {
+		err = os.Setenv("TMPDIR", directory)
+	}
+	if err != nil {
+		panic(err)
+	}
+	m.Run()
+}
 
 func TestForwarding(t *testing.T) {
 	if os.Getenv("WORKQ_FAULT_CHILD") != "1" {

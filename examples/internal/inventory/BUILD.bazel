@@ -34,6 +34,7 @@ go_test(
     embed = [":inventory"],
     deps = [
         "//durable",
+        "//examples/internal/localfs",
         "@com_github_mattn_go_sqlite3//:go-sqlite3",
         "@com_github_stretchr_testify//assert:assert",
         "@com_github_stretchr_testify//require:require",

@@ -1,4 +1,4 @@
-//go:build durable_faulttest && linux && amd64 && cgo
+//go:build durable_faulttest && (linux || darwin) && (amd64 || arm64) && cgo
 
 #include "abi.h"
 #include <errno.h>
@@ -90,6 +90,7 @@ static int faultClose(sqlite3_file *file) {
 static int faultSync(sqlite3_file *file, int flags) {
     FaultFile *wrapped = (FaultFile *)file;
     FaultIO event = beforeIO(wrapped, 2, 0, 0);
+    event.sync_flags = flags;
     if (event.result == 0) {
         nativeOutcome(&event, wrapped->native->pMethods->xSync(wrapped->native, flags));
     }
