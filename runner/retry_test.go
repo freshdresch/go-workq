@@ -531,3 +531,18 @@ func TestAppendingHandlerKeepsWaitingRetries(t *testing.T) {
 		assert.Equal(t, map[string]int{"soon": 1, "later": 1}, finished)
 	})
 }
+
+func TestPeerCanceledWithoutAbortIsInvalid(t *testing.T) {
+	runner, err := New(Config[int]{
+		Capacity: 1, Workers: 1, FailureMode: Continue,
+		Handler: func(ctx context.Context, _ []int) []Result {
+			timeout, cancel := context.WithTimeout(ctx, 0)
+			defer cancel()
+			return []Result{PeerCanceled(timeout)}
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, runner.Submit(t.Context(), 1))
+	require.ErrorIs(t, runner.Shutdown(t.Context()), context.DeadlineExceeded)
+	assert.EqualValues(t, 1, runner.Summary().Failed)
+}
