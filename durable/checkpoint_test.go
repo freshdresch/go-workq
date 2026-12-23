@@ -282,6 +282,8 @@ func TestSnapshotDuringStorageAndAbortJoin(t *testing.T) {
 		t.Fatalf("Close returned before storage joined: %v", err)
 	default:
 	}
+	// Close stops the queue before it aborts, and storage must not finish in between.
+	waitDeliveryState(t, queue, func(q *Queue) bool { return q.aborting })
 	close(resume)
 	require.NoError(t, <-result)
 	require.ErrorIs(t, <-closed, cause)
