@@ -69,6 +69,7 @@ type Entry struct {
 // DurablePolicy contains persistent logical limits and the main database cap.
 // Profile selects storage format, not a resource preset or qualification claim.
 // Select sqlite-wal-v2 for expanded limits and retries. Open requires an exact stored-policy match.
+// The limits do not promise that the database, the disk, or the memory can hold that much.
 // Changes require exclusive offline ownership through [Resize].
 //
 //nolint:revive // DurablePolicy is the agreed public API name.
@@ -102,7 +103,8 @@ type ResizeRequest struct {
 
 // Config separates persistent policy from per-session resources.
 // The zero Config is invalid. Runtime zero fields do not request defaults, except
-// SQLiteConfig.WALRefusal and GroupConfig.MaxDelay.
+// SQLiteConfig.WALRefusal and GroupConfig.MaxDelay. Policy and Durability must match the store. The
+// other fields can change with each Open.
 type Config struct {
 	Policy     DurablePolicy
 	Durability Durability
@@ -156,7 +158,8 @@ func (DefaultRetryPolicy) RetryDelay(attempt FailedAttempt) time.Duration {
 }
 
 // RuntimeConfig bounds independently reserved work and SQLite tuning for one Open.
-// It does not bound caller storage, native SQLite allocations, or total process memory.
+// It does not bound caller storage, native SQLite allocations, or total process memory. Limit the
+// number of concurrent callers, because each waiting call holds memory outside these budgets.
 type RuntimeConfig struct {
 	Ordinary    CommandBudget
 	Progress    CommandBudget
@@ -214,9 +217,11 @@ type MaintenanceConfig struct {
 // SQLiteConfig requests finite pager resources and checkpoint scheduling.
 // Mmap and BusyTimeout accept explicit zero values.
 // Cache rounds down to whole KiB and BusyTimeout to whole milliseconds in SQLite.
+// One group can grow the WAL past CheckpointTrigger.
 type SQLiteConfig struct {
-	// WALRefusal is the observed WAL length above which the session refuses new work.
-	// Zero selects the historical 64 MiB threshold. It never disables refusal.
+	// WALRefusal is the observed WAL length above which the session stops delivery
+	// and refuses every change except [Queue.Release].
+	// Zero selects 64 MiB. It never disables refusal. It must be greater than CheckpointTrigger.
 	WALRefusal         Bytes
 	Cache              Bytes
 	Mmap               Bytes

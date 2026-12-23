@@ -36,7 +36,7 @@ func observeOffline(observer offlineObserver, stage string, opened *validatedSto
 // can replace a concurrent SQL failure with cancellation, so cancellation alone
 // does not establish storage health. Checkpoint blockage returns [MaintenanceError].
 // Directory input and its absolute form must each fit 4095 bytes, and its resolved form 490.
-// Longer paths return [ErrInvalidInput]. See the package path-resolution memory boundary.
+// Longer paths return [ErrInvalidInput].
 func Inspect(ctx context.Context, directory string, ids []ID) (Inspection, error) {
 	return inspectObserved(ctx, directory, ids, nil)
 }

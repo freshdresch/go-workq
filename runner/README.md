@@ -2,6 +2,62 @@
 
 `runner` owns a bounded `workq` queue, a fixed worker group, submission admission, optional retries, and terminal cleanup. `New` starts a single-use runner after validating its configuration. The owner must call `Shutdown`, `StopAdmission` followed by `Wait`, or `Abort` followed by `Wait`. Construct a new runner for another run.
 
+This program processes three jobs with two workers and then stops:
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/freshdresch/go-workq/runner"
+)
+
+type job struct{ id int }
+
+func main() {
+	if err := run(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context) error {
+	pool, err := runner.New(runner.Config[job]{
+		Capacity: 4,
+		Workers:  2,
+		Handler: runner.Items(func(_ context.Context, item job) error {
+			if item.id < 0 {
+				return errors.New("invalid job")
+			}
+			return nil
+		}),
+	})
+	if err != nil {
+		return err
+	}
+
+	jobs := []job{{id: 1}, {id: 2}, {id: 3}}
+	accepted, err := pool.SubmitBatch(ctx, jobs)
+	if err != nil {
+		// The runner owns jobs[:accepted], even after an error. The rest is still yours.
+		pool.Abort(fmt.Errorf("submit after %d jobs: %w", accepted, err))
+	}
+	if err := pool.Shutdown(ctx); err != nil {
+		return err
+	}
+
+	summary := pool.Summary()
+	fmt.Println(summary.Accepted, summary.Succeeded, summary.Failed, summary.Abandoned)
+	return nil
+}
+```
+
+It prints `3 3 0 0`. `Shutdown` stops admission and waits until the accepted jobs are finished.
+
 See [executable examples](example_test.go) for a finite job, service shutdown, external abort, native partial results, retries, resource release, and two-stage supervision.
 
 ## Submit and reconcile

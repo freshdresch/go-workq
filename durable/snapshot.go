@@ -212,7 +212,7 @@ const (
 	NoMaintenance MaintenanceReason = iota
 	// CheckpointBlocked means a checked checkpoint could not finish.
 	CheckpointBlocked
-	// WALEnvelopeExceeded means an observation exceeded the profile envelope.
+	// WALEnvelopeExceeded means an observation exceeded SQLiteConfig.WALRefusal.
 	WALEnvelopeExceeded
 )
 

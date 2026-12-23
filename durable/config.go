@@ -23,6 +23,7 @@ const (
 // DefaultRuntime returns valid runtime budgets without allocating policy-sized storage.
 // It preserves default counts and raises byte budgets only as required by record limits.
 // Large records can cross the default WAL refusal threshold after commitment.
+// It only computes sizes and does not check that the machine has the memory or the disk.
 func DefaultRuntime(policy DurablePolicy) (RuntimeConfig, error) {
 	if err := validatePolicy(policy); err != nil {
 		return RuntimeConfig{}, err
