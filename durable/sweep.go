@@ -3,7 +3,6 @@ package durable
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"math"
 	"math/rand/v2"
@@ -20,7 +19,10 @@ const (
 )
 
 const (
-	sweepStartQuery = `SELECT accept_order,id FROM receipts WHERE accept_order>=?
+	orderRangeQuery = `SELECT
+ (SELECT accept_order FROM receipts ORDER BY accept_order LIMIT 1),
+ (SELECT accept_order FROM receipts ORDER BY accept_order DESC LIMIT 1)`
+	sweepStartQuery = `SELECT id FROM receipts WHERE accept_order>=?
  ORDER BY accept_order LIMIT 1`
 	oldReceiptsQuery = `SELECT id FROM (SELECT id,state,state_at FROM receipts
  WHERE id>?1 AND id<=?2 ORDER BY id LIMIT ?3)
@@ -56,33 +58,39 @@ func (q *Queue) hurrySweep() {
 }
 
 func (q *Queue) startSweep(ctx context.Context) error {
-	lastOrder := q.opened.metadata.lastOrder
-	start, err := q.opened.storage.randomReceipt(ctx, lastOrder)
-	if errors.Is(err, sql.ErrNoRows) {
-		// The empty BLOB precedes every ID.
-		start, err = []byte{}, nil
-	}
+	start, err := q.opened.storage.randomReceipt(ctx)
 	if err != nil {
 		return errors.Join(ErrStorage, err)
 	}
-	q.sweep = receiptSweep{running: true, start: start, after: start, order: lastOrder}
+	q.sweep = receiptSweep{
+		running: true, start: start, after: start, order: q.opened.metadata.lastOrder,
+	}
 	return nil
 }
 
-// randomReceipt draws an acceptance order, because a random ID would nearly always miss the few
-// producers that most stores have.
-func (s *store) randomReceipt(ctx context.Context, lastOrder uint64) (id []byte, err error) {
-	var smallest []byte
-	err = s.conn.QueryRowContext(ctx, sweepStartQuery, []byte{}).Scan(&smallest, &id)
+// randomReceipt returns the empty ID if there is no receipt. It draws an acceptance order, because
+// a random ID would nearly always miss the few producers that most stores have.
+func (s *store) randomReceipt(ctx context.Context) ([]byte, error) {
+	var smallest, largest []byte
+	err := s.conn.QueryRowContext(ctx, orderRangeQuery).Scan(&smallest, &largest)
 	if err != nil {
 		return nil, err
+	}
+	if smallest == nil {
+		return []byte{}, nil
 	}
 	first, err := decodeUint64(smallest)
 	if err != nil {
 		return nil, err
 	}
-	drawn := encodeUint64(first + rand.Uint64N(lastOrder-first+1))
-	err = s.conn.QueryRowContext(ctx, sweepStartQuery, drawn[:]).Scan(&smallest, &id)
+	last, err := decodeUint64(largest)
+	if err != nil {
+		return nil, err
+	}
+
+	drawn := encodeUint64(first + rand.Uint64N(last-first+1))
+	var id []byte
+	err = s.conn.QueryRowContext(ctx, sweepStartQuery, drawn[:]).Scan(&id)
 	return id, err
 }
 

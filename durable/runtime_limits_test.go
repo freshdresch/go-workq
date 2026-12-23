@@ -343,6 +343,8 @@ func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
 				[]any{make([]byte, 8), expiryBatch}},
 			{"backlog", backlogQuery, "SEARCH receipts USING INDEX pending_order",
 				[]any{make([]byte, 8), lower[:]}},
+			{"order range", orderRangeQuery,
+				"SCAN receipts USING COVERING INDEX sqlite_autoindex_receipts_2", nil},
 			{"sweep start", sweepStartQuery,
 				"SEARCH receipts USING INDEX sqlite_autoindex_receipts_2 (accept_order>?)",
 				[]any{make([]byte, 8)}},

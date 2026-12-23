@@ -95,6 +95,10 @@ func (q *Queue) coordinate() {
 			select {
 			case <-changed:
 			case <-due:
+				// If the clock moved back, nothing is due anymore, and a drain can end.
+				q.mu.Lock()
+				q.signalLocked()
+				q.mu.Unlock()
 			case <-ticker.C:
 				q.idleTurn(ctx)
 			}

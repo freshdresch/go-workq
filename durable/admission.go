@@ -98,7 +98,7 @@ type Queue struct {
 	lastAttempt      uint64
 	scan             deliveryScan
 	// nextDue is when the first scheduled record is due, or earlier if that record is no longer
-	// scheduled. It is zero without one. Only the coordinator changes it, with mu held.
+	// scheduled. It is zero without one. Only Open and the coordinator change it, with mu held.
 	nextDue time.Time
 	// oldestDead is when the longest-dead record died, or earlier if that record is no longer
 	// dead. It is zero only without a dead record. Only the coordinator uses it.

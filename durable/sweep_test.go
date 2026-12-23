@@ -303,6 +303,8 @@ func TestSweepStartsAtAnyStoredReceipt(t *testing.T) {
 	queue.opened.metadata.lastOrder = 1 << 40
 	entries := []Entry{{}, {ID: ID{Sequence: 1}}, {ID: ID{Sequence: 2}}}
 	runGroup(t, queue, submitCommand(entries...))
+	// The receipts of many later records are gone.
+	queue.opened.metadata.lastOrder = 1 << 50
 	starts := make(map[string]bool)
 	for range 100 {
 		require.NoError(t, queue.startSweep(t.Context()))
