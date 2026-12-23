@@ -82,8 +82,7 @@ func (q *Queue) expireDeadRecords(ctx context.Context) error {
 	expired := q.opened.metadata.retries.Dead - metadata.retries.Dead
 	q.opened.metadata = metadata
 	q.mu.Lock()
-	q.snapshot.Store.Counts = metadata.counts
-	q.snapshot.Store.Retries = metadata.retries
+	q.cacheCountsLocked()
 	q.addCounterLocked(&q.snapshot.Outcomes.Commits, 1)
 	q.addCounterLocked(&q.snapshot.Outcomes.Expired, uint64(expired))
 	q.addLatencyLocked(&q.snapshot.CommitLatency, time.Since(commitStarted))
@@ -101,7 +100,8 @@ func (q *Queue) expireThrough(ctx context.Context, cutoff time.Time) (storeMetad
 	metadata := q.opened.metadata
 	before := metadata.counts.PendingPayload
 	for _, id := range ids {
-		metadata, err = storage.endRecord(ctx, id, receiptDead, receiptExpired, metadata)
+		dead := waitingRecord{id: id, state: receiptDead, failed: true}
+		metadata, err = storage.endRecord(ctx, dead, receiptExpired, metadata)
 		if err != nil {
 			return storeMetadata{}, err
 		}

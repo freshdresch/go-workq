@@ -19,6 +19,10 @@ func checkAttempts(t *testing.T, queue *Queue, want AttemptRecord) {
 	t.Helper()
 	record, err := queue.LookupAttempts(t.Context(), want.ID)
 	require.NoError(t, err)
+	if record.State == RecordReady {
+		assert.WithinRange(t, record.ReadyAt, time.Now().Add(-time.Minute), time.Now())
+		want.ReadyAt = record.ReadyAt
+	}
 	assert.Equal(t, want, record)
 }
 
@@ -69,6 +73,7 @@ func TestRetryNowAndDropByState(t *testing.T) {
 		{"dead", ID{}, outcome{nil, RecordReady, Pending}, outcome{nil, RecordUnknown, Dropped}},
 		{"scheduled", ID{}, outcome{nil, RecordReady, Pending},
 			outcome{nil, RecordUnknown, Dropped}},
+		{"delayed", ID{}, outcome{nil, RecordReady, Pending}, outcome{nil, RecordUnknown, Dropped}},
 		{"ready", ID{}, outcome{nil, RecordReady, Pending},
 			outcome{ErrConflict, RecordReady, Pending}},
 		{"claimed", ID{}, outcome{nil, RecordReady, Pending},
@@ -92,7 +97,11 @@ func TestRetryNowAndDropByState(t *testing.T) {
 					config.Runtime.SQLite.CheckpointInterval = time.Millisecond
 				}
 				queue, directory := openTestQueue(t, config)
-				_, err := queue.SubmitBatch(t.Context(), []Entry{{Payload: []byte("work")}})
+				entry := Entry{Payload: []byte("work")}
+				if test.name == "delayed" {
+					entry.RunAt = time.Now().Add(time.Hour)
+				}
+				_, err := queue.SubmitBatch(t.Context(), []Entry{entry})
 				require.NoError(t, err)
 				arrangeRecord(t, queue, test.name)
 
@@ -125,6 +134,7 @@ func TestRetryNowAndDropByState(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, inspection.Store.Retries, queue.Snapshot().Store.Retries)
 				assert.Equal(t, inspection.Store.Counts, queue.Snapshot().Store.Counts)
+				assert.Equal(t, inspection.Store.Delayed, queue.Snapshot().Store.Delayed)
 			})
 		}
 	}
@@ -134,20 +144,19 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	config := retryConfig(t, 2, time.Hour)
 	queue, directory := openTestQueue(t, config)
 	submitSequences(t, queue, 1)
-	want := AttemptRecord{State: RecordReady, MaxAttempts: 2}
-	checkAttempts(t, queue, want)
+	checkAttempts(t, queue, AttemptRecord{State: RecordReady, MaxAttempts: 2})
 
 	before := time.Now().Truncate(time.Millisecond)
 	first := failOne(t, queue, FailRequest{})
 	record, err := queue.LookupAttempts(t.Context(), ID{})
 	require.NoError(t, err)
 	assert.WithinRange(t, record.FailedAt, before, time.Now())
-	want = AttemptRecord{State: RecordScheduled, FailedAttempts: 1, MaxAttempts: 2,
-		FailedAt: record.FailedAt, RetryAt: first.RetryAt, LastError: errWork.Error()}
+	want := AttemptRecord{State: RecordScheduled, FailedAttempts: 1, MaxAttempts: 2,
+		FailedAt: record.FailedAt, DueAt: first.RetryAt, LastError: errWork.Error()}
 	assert.Equal(t, want, record)
 	_, err = queue.RetryNow(t.Context(), ID{})
 	require.NoError(t, err)
-	want.State, want.RetryAt = RecordReady, time.Time{}
+	want.State, want.DueAt = RecordReady, time.Time{}
 	checkAttempts(t, queue, want)
 	assert.True(t, failOne(t, queue, FailRequest{}).Dead)
 	record, err = queue.LookupAttempts(t.Context(), ID{})

@@ -11,12 +11,15 @@ import (
 // Disk values in Snapshot are valid only when Snapshot.Disk.Valid is true.
 // A successful Inspection always contains valid disk observations.
 type StoreInfo struct {
-	UUID          UUID
-	Epoch         uint64
-	Policy        DurablePolicy
-	Durability    Durability
-	Counts        StoreCounts
-	Retries       RetryCounts
+	UUID       UUID
+	Epoch      uint64
+	Policy     DurablePolicy
+	Durability Durability
+	Counts     StoreCounts
+	Retries    RetryCounts
+	// Delayed counts the scheduled records without a failed attempt. Counts.PendingItems includes
+	// them.
+	Delayed       Count
 	DatabaseBytes Bytes
 	WALBytes      Bytes
 	PageCount     uint64
@@ -292,6 +295,13 @@ func (q *Queue) cacheStateLocked() {
 		}
 	}
 	q.snapshot.Delivery = delivery
+}
+
+func (q *Queue) cacheCountsLocked() {
+	metadata := q.opened.metadata
+	q.snapshot.Store.Counts = metadata.counts
+	q.snapshot.Store.Retries = metadata.retries
+	q.snapshot.Store.Delayed = metadata.delayed
 }
 
 func poolStats(pool *admissionPool) AdmissionStats {

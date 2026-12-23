@@ -56,10 +56,12 @@ type command struct {
 	readied    []byte
 	retirement ID
 	entries    []Entry
-	ids        []ID
-	result     CommitResult
-	statuses   []Status
-	err        error
+	// dueAt is the earliest due time of the records that a submission added, or zero.
+	dueAt    time.Time
+	ids      []ID
+	result   CommitResult
+	statuses []Status
+	err      error
 	// A private per-call gate lets tests stop execution after ownership transferred.
 	observer commandObserver
 }

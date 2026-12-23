@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"time"
 )
 
 // attemptRecordCharge covers one AttemptRecord with the longest error text.
@@ -21,7 +22,8 @@ const lookupAttemptsQuery = attemptRecordColumns + ` WHERE r.id=? AND r.state IN
 
 // The query repeats the condition of failure_order, or SQLite does not use that index.
 const listFailuresQuery = attemptRecordColumns +
-	` WHERE r.state=? AND r.state IN (2,3) AND r.id>? ORDER BY r.id LIMIT ?`
+	` WHERE r.state=? AND r.state IN (2,3) AND r.failed_attempts>zeroblob(4) AND r.id>?
+ ORDER BY r.id LIMIT ?`
 
 // failureRead is the part of a command that only LookupAttempts and ListFailures use. The
 // coordinator owns it from the handoff until the command finishes.
@@ -47,9 +49,10 @@ func (q *Queue) LookupAttempts(ctx context.Context, id ID) (AttemptRecord, error
 	return records[0], nil
 }
 
-// ListFailures returns one page of scheduled or dead records in ID order. To get the next page,
-// set query.After to the last ID. A limit whose results do not fit in RuntimeConfig.Ordinary
-// returns [ErrInvalidInput]. It returns [ErrUnsupported] on sqlite-wal-v1.
+// ListFailures returns one page of scheduled or dead records in ID order. It leaves out scheduled
+// records that never failed. To get the next page, set query.After to the last ID. A limit whose
+// results do not fit in RuntimeConfig.Ordinary returns [ErrInvalidInput]. It returns
+// [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) ListFailures(ctx context.Context, query FailureQuery) ([]AttemptRecord, error) {
 	state := receiptScheduled
 	if query.State == RecordDead {
@@ -176,19 +179,17 @@ func scanAttempts(rows *sql.Rows, sessionMaximum Count) (AttemptRecord, error) {
 		MaxAttempts:    cmp.Or(Count(binary.BigEndian.Uint32(maximum)), sessionMaximum),
 		LastError:      text.String,
 	}
+	since, err := decodeTime(stateAt)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
 	switch state {
+	case receiptReady:
+		record.ReadyAt = since
 	case receiptScheduled:
-		record.State = RecordScheduled
-		record.RetryAt, err = decodeTime(stateAt)
-		if err != nil {
-			return AttemptRecord{}, err
-		}
+		record.State, record.DueAt = RecordScheduled, since
 	case receiptDead:
-		record.State = RecordDead
-		record.DeadAt, err = decodeTime(stateAt)
-		if err != nil {
-			return AttemptRecord{}, err
-		}
+		record.State, record.DeadAt = RecordDead, since
 	}
 	if record.FailedAttempts > 0 && !text.Valid {
 		record.LastError = interruptedText
@@ -260,9 +261,11 @@ func (q *Queue) applyRetryNow(
 		}
 		maximum = binary.BigEndian.AppendUint32(nil, attempts+1)
 	}
+	readyAt := storedMillis(time.Now())
 	err = storage.changeOne(
 		ctx,
-		"UPDATE receipts SET state=0,state_at=zeroblob(8),max_attempts=? WHERE id=? AND state=?",
+		"UPDATE receipts SET state=0,state_at=?,max_attempts=? WHERE id=? AND state=?",
+		readyAt[:],
 		maximum,
 		id[:],
 		state,
@@ -271,8 +274,7 @@ func (q *Queue) applyRetryNow(
 		return storeMetadata{}, err
 	}
 	slot.readied = order
-	metadata.retries = metadata.retries.without(state)
-	return metadata, nil
+	return metadata.withoutWaiting(state, attempts > 0), nil
 }
 
 func (q *Queue) applyDrop(
@@ -293,45 +295,62 @@ func (q *Queue) applyDrop(
 	}
 
 	id := encodeID(slot.id)
-	return storage.endRecord(ctx, id[:], state, receiptDropped, metadata)
+	record := waitingRecord{id: id[:], state: state}
+	err = storage.conn.QueryRowContext(ctx,
+		"SELECT failed_attempts>zeroblob(4) FROM receipts WHERE id=?", id[:]).Scan(&record.failed)
+	if err != nil {
+		return storeMetadata{}, errors.Join(ErrStorage, err)
+	}
+	return storage.endRecord(ctx, record, receiptDropped, metadata)
 }
 
-// endRecord drops or expires a scheduled or dead record and keeps its receipt.
+// waitingRecord is a scheduled or dead record.
+type waitingRecord struct {
+	id     []byte
+	state  int
+	failed bool
+}
+
+// endRecord drops or expires a record and keeps its receipt.
 func (s *store) endRecord(
 	ctx context.Context,
-	id []byte,
-	state, end int,
+	record waitingRecord,
+	end int,
 	metadata storeMetadata,
 ) (storeMetadata, error) {
-	counts, err := s.countsWithout(ctx, id, metadata.counts)
+	counts, err := s.countsWithout(ctx, record.id, metadata.counts)
 	if err != nil {
 		return storeMetadata{}, err
 	}
+	finishedAt := storedMillis(ceilMillis(time.Now()))
 	err = s.changeOne(
 		ctx,
 		`UPDATE receipts SET state=?,failed_attempts=NULL,max_attempts=NULL,failed_at=NULL,
- state_at=NULL,started=NULL WHERE id=? AND state=?`,
+ state_at=?,started=NULL WHERE id=? AND state=?`,
 		end,
-		id,
-		state,
+		finishedAt[:],
+		record.id,
+		record.state,
 	)
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	if err := s.deleteWork(ctx, id, true); err != nil {
+	if err := s.deleteWork(ctx, record.id, record.failed); err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	metadata.counts = counts
-	metadata.retries = metadata.retries.without(state)
-	return metadata, nil
+	return metadata.withoutWaiting(record.state, record.failed), nil
 }
 
-// without removes one record in a scheduled or dead receipt state.
-func (c RetryCounts) without(state int) RetryCounts {
-	if state == receiptScheduled {
-		c.Scheduled--
-	} else {
-		c.Dead--
+// withoutWaiting removes a scheduled or dead record from the counts of its kind.
+func (m storeMetadata) withoutWaiting(state int, failed bool) storeMetadata {
+	switch {
+	case state == receiptDead:
+		m.retries.Dead--
+	case failed:
+		m.retries.Scheduled--
+	default:
+		m.delayed--
 	}
-	return c
+	return m
 }

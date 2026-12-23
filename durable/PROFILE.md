@@ -20,27 +20,28 @@ Both formats keep available pages for finishing work. The available pages are `D
 
 | State | Meaning | Payload row | Attempt columns | `state_at` |
 | --- | --- | --- | --- | --- |
-| 0 | ready or claimed | yes | set | zero |
-| 1 | acknowledged | no | NULL | NULL |
-| 2 | scheduled | yes | set | nonzero |
-| 3 | dead | yes | set | nonzero |
-| 4 | dropped | no | NULL | NULL |
-| 5 | expired | no | NULL | NULL |
+| 0 | ready or claimed | yes | set | when the record was accepted, was due, or was made ready by RetryNow |
+| 1 | acknowledged | no | NULL | when it finished |
+| 2 | scheduled | yes | set | when it is due |
+| 3 | dead | yes | set | when it became dead |
+| 4 | dropped | no | NULL | when it finished |
+| 5 | expired | no | NULL | when it finished |
 
-`failed_attempts` and `max_attempts` are 4-byte big-endian BLOBs. A `max_attempts` of zero selects the session's maximum. `failed_at` and `state_at` are 8-byte big-endian BLOBs in Unix milliseconds. `state_at` is when a scheduled record is due, or when a dead one became dead. `started` is the integer 1 while an attempt that Receive returned is unresolved, and 0 otherwise. The columns keep their size while a record is pending. A start or a release changes only `started`, so it needs no new page in the main database, but it still appends to the WAL.
+`failed_attempts` and `max_attempts` are 4-byte big-endian BLOBs. A `max_attempts` of zero selects the session's maximum. `failed_at` and `state_at` are 8-byte big-endian BLOBs in Unix milliseconds. `state_at` is never NULL or zero. Making a due record ready does not change it, so the record keeps its due time, and Release does not change it either. Migration from v1 stores the time of the migration. A scheduled record without a failed attempt has not run yet, and a dead one always has a failed attempt. `started` is the integer 1 while an attempt that Receive returned is unresolved, and 0 otherwise. The columns keep their size while a record is pending. A start or a release changes only `started`, so it needs no new page in the main database, but it still appends to the WAL.
 
-In state 1, `ack_token` holds the epoch and the attempt number as 8-byte big-endian numbers in one 16-byte BLOB. In every other state it is NULL. An Ack clears the attempt columns when it stores the token.
+In state 1, `ack_token` holds the epoch and the attempt number as 8-byte big-endian numbers in one 16-byte BLOB. In every other state it is NULL. An Ack clears the attempt columns when it stores the token and the time, which together take the same 24 bytes, so the receipt does not grow.
 
-The `failures` table maps an ID to the text of its last error, at most 900 bytes, or a fixed note if the database was almost full. Only a pending record with a failed attempt can have a row there. A failed attempt without a row was interrupted by the end of its session. The partial index `state_order` finds due records and the records that have been dead the longest, and `failure_order` lists scheduled and dead records by ID. The metadata table does not store the counts of scheduled and dead records. Each Open counts them while it validates the receipts.
+The `failures` table maps an ID to the text of its last error, at most 900 bytes, or a fixed note if the database was almost full. Only a pending record with a failed attempt can have a row there. A failed attempt without a row was interrupted by the end of its session. The partial index `state_order` finds due records and the records that have been dead the longest, and `failure_order` lists scheduled and dead records with a failed attempt by ID. The metadata table does not store the counts of scheduled and dead records, which are kept apart for scheduled records with and without a failed attempt. Each Open counts them while it validates the receipts.
 
 | Transaction | Synchronous mode |
 | --- | --- |
 | A group that holds only starts | NORMAL |
 | Release | NORMAL |
+| Making due records ready | NORMAL |
 | Recovery of interrupted attempts in Open | FULL |
-| Other session transactions, including Fail, RetryNow, Drop, making due records ready, and expiring dead ones | the store's durability |
+| Other session transactions, including Fail, RetryNow, Drop, and expiring dead records | the store's durability |
 
-A start or a release survives an application crash, but a power loss can undo it. A lost start leaves its attempt uncounted, and a lost release counts its attempt once.
+A start or a release survives an application crash, but a power loss can undo it. A lost start leaves its attempt uncounted, and a lost release counts its attempt once. If the loss undoes the move of a due record, that record is still scheduled and due.
 
 Commands for retries reserve these amounts before they run. The group columns count toward `Group.Operations` and `Group.Encoded`.
 
@@ -71,7 +72,7 @@ A(O * sizeof(command)) + A(P * sizeof(command))
 
 Add Ordinary.Retained, Progress.Retained, Delivery.Retained, and Delivery.ReadScratch for admitted work and live delivery storage. Reservations precede input copying and survive abandoned calls until the owner releases them. The exception is Fail, which copies up to 900 bytes of error text before it reserves them.
 
-On both formats, a submission of n entries reserves `256 + A(72n) + A(n) + A(16n) + A(payload bytes)`, plus `A(codec bytes)` for each entry and once more for the largest codec. The 72 bytes are `unsafe.Sizeof(Entry{})`. `Ordinary.Retained` must cover the largest submission that the policy and `Batches` allow, and also the largest Lookup. With 16 KiB payloads, 64-byte codecs, and the default batch limits, its minimum is 4,227,968 bytes.
+On both formats, a submission of n entries reserves `256 + A(96n) + A(n) + A(16n) + A(payload bytes)`, plus `A(codec bytes)` for each entry and once more for the largest codec. The 96 bytes are `unsafe.Sizeof(Entry{})`. `Ordinary.Retained` must cover the largest submission that the policy and `Batches` allow, and also the largest Lookup. With 16 KiB payloads, 64-byte codecs, and the default batch limits, its minimum is 4,240,256 bytes.
 
 Receive descriptor allowances are included in delivery accounting. Add fixed queue/store/owner headers, paths, channels, timers, and the 256-by-24-byte cleanup key buffer with allocator rounding. Larger cleanup quotas reuse that buffer in bounded chunks. `layout_test.go` checks the arrays and fixed objects. Its historical 1 MiB fixed-storage and 48 KiB group assertions apply only to the default configuration, not arbitrary runtime counts.
 

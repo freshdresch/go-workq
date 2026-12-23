@@ -20,7 +20,7 @@ func expectedAllocation(size int) Bytes {
 }
 
 func expectedSubmit(entries []Entry) Bytes {
-	charge := Bytes(256) + expectedAllocation(72*len(entries)) +
+	charge := Bytes(256) + expectedAllocation(96*len(entries)) +
 		expectedAllocation(len(entries)) + expectedAllocation(16*len(entries))
 	payload, largestCodec := 0, 0
 	for _, entry := range entries {
@@ -67,7 +67,7 @@ func TestAllocationBoundaries(t *testing.T) {
 
 func TestCommandAllocationLayouts(t *testing.T) {
 	t.Parallel()
-	assert.LessOrEqual(t, unsafe.Sizeof(Entry{}), uintptr(72))
+	assert.LessOrEqual(t, unsafe.Sizeof(Entry{}), uintptr(96))
 	assert.LessOrEqual(t, unsafe.Sizeof(ID{}), uintptr(24))
 	assert.LessOrEqual(t, unsafe.Sizeof(Status{}), uintptr(40))
 	assert.Equal(t, uintptr(1), unsafe.Sizeof(false))
@@ -124,8 +124,8 @@ func TestActualAllocationCharges(t *testing.T) {
 	t.Run("pointerEntryArray", func(t *testing.T) {
 		outputs := make([][]Entry, iterations)
 		allocated := allocationProbe(func(index int) { outputs[index] = make([]Entry, 256) })
-		assert.LessOrEqual(t, allocated, uint64(expectedAllocation(72*256)))
-		t.Logf("Entry array: %d bytes/op, allowance %d", allocated, expectedAllocation(72*256))
+		assert.LessOrEqual(t, allocated, uint64(expectedAllocation(96*256)))
+		t.Logf("Entry array: %d bytes/op, allowance %d", allocated, expectedAllocation(96*256))
 		runtime.KeepAlive(outputs)
 	})
 	t.Run("mixedCopy", func(t *testing.T) {

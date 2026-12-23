@@ -58,6 +58,10 @@ type Entry struct {
 	// MaxAttempts overrides RetryConfig.MaxAttempts for this record. Zero keeps the session's.
 	// A repeated submission keeps the first accepted value. It must be zero on sqlite-wal-v1.
 	MaxAttempts Count
+	// RunAt is the earliest time of the first delivery, rounded up to a millisecond. Zero or a
+	// time that has passed means now. A repeated submission keeps the first accepted value. To
+	// change it, drop the record and submit it under a new ID. It must be zero on sqlite-wal-v1.
+	RunAt time.Time
 }
 
 // DurablePolicy contains persistent logical limits and the main database cap.
@@ -218,6 +222,7 @@ type StoreCounts struct {
 }
 
 // RetryCounts counts failed records that remain pending. StoreCounts.PendingItems includes them.
+// StoreInfo.Delayed counts the scheduled records that never failed.
 type RetryCounts struct {
 	Scheduled Count
 	Dead      Count
@@ -278,7 +283,7 @@ const (
 	RecordUnknown RecordState = iota
 	// RecordReady can be delivered or is claimed, whether or not it ever failed.
 	RecordReady
-	// RecordScheduled failed and waits for its due time.
+	// RecordScheduled waits for its due time, after a failure or before its first delivery.
 	RecordScheduled
 	// RecordDead is not delivered again unless RetryNow makes it ready. It expires
 	// after RetryConfig.DeadRetention.
@@ -310,8 +315,10 @@ type AttemptRecord struct {
 	MaxAttempts Count
 	// FailedAt is zero if no attempt failed.
 	FailedAt time.Time
-	// RetryAt is zero unless the record is scheduled.
-	RetryAt time.Time
+	// ReadyAt is when the record became ready. It is zero unless the record is ready.
+	ReadyAt time.Time
+	// DueAt is zero unless the record is scheduled.
+	DueAt time.Time
 	// DeadAt is zero unless the record is dead. RetryConfig.DeadRetention starts then.
 	DeadAt time.Time
 	// LastError is "attempt interrupted" if the session ended before the attempt did, and
@@ -336,7 +343,7 @@ const (
 	StatusUnknown StatusKind = iota
 	// Absent has no receipt and is above any retirement floor.
 	Absent
-	// Pending is accepted work that remains an obligation, including a scheduled retry.
+	// Pending is accepted work that remains an obligation, including scheduled work.
 	// LookupAttempts tells them apart.
 	Pending
 	// Acknowledged is retained completed work.

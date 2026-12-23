@@ -156,7 +156,8 @@ func (q *Queue) applyCommand(
 ) (storeMetadata, error) {
 	storage := q.opened.storage
 	if slot.submit {
-		next, fresh, producers, err := q.validateStoredSubmit(ctx, slot.entries, metadata)
+		now := time.Now()
+		next, fresh, producers, err := q.validateStoredSubmit(ctx, slot.entries, now, metadata)
 		if err != nil {
 			return storeMetadata{}, err
 		}
@@ -164,7 +165,7 @@ func (q *Queue) applyCommand(
 			if err := storage.insertProducers(ctx, producers); err != nil {
 				return err
 			}
-			return storage.insertFresh(ctx, slot.entries, fresh, next)
+			return storage.insertFresh(ctx, slot.entries, fresh, now, next)
 		}
 		storesNew := next.counts.Receipts > metadata.counts.Receipts
 		if nearLimit && storesNew {
@@ -175,6 +176,7 @@ func (q *Queue) applyCommand(
 		if err != nil {
 			return storeMetadata{}, err
 		}
+		slot.dueAt = earliestDue(slot.entries, fresh, now)
 		return next, nil
 	}
 	if slot.kind == retireCommand {
@@ -290,8 +292,7 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 	group.observeTransaction("after-commit")
 	q.opened.metadata = metadata
 	q.mu.Lock()
-	q.snapshot.Store.Counts = metadata.counts
-	q.snapshot.Store.Retries = metadata.retries
+	q.cacheCountsLocked()
 	q.addCounterLocked(&q.snapshot.Outcomes.Commits, 1)
 	duration := time.Since(commitStarted)
 	q.addLatencyLocked(&q.snapshot.CommitLatency, duration)
@@ -303,6 +304,7 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 		if command.err != nil {
 			continue
 		}
+		q.expectDue(command.slot.dueAt)
 		switch command.slot.kind {
 		case ackCommand:
 			for _, token := range command.slot.tokens {

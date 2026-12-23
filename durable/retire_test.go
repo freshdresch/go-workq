@@ -213,7 +213,7 @@ const (
 	makeScheduled = "UPDATE receipts SET state=2,failed_attempts=x'00000001'," +
 		"failed_at=x'0000000000000001',state_at=x'0000000000000001'"
 	makeFinished = "DELETE FROM payloads; UPDATE receipts SET failed_attempts=NULL," +
-		"max_attempts=NULL,failed_at=NULL,state_at=NULL,started=NULL"
+		"max_attempts=NULL,failed_at=NULL,started=NULL"
 	makeDropped = makeFinished + ",state=4"
 	makeExpired = makeFinished + ",state=5"
 )
@@ -303,7 +303,7 @@ func TestDroppedAndExpiredReceiptsAreCleanedUp(t *testing.T) {
 		t.Run(kind.String(), func(t *testing.T) {
 			directory, config := failedRecordFixture(t, statement+
 				"; INSERT INTO receipts SELECT zeroblob(24),digest,state,x'0000000000000002',"+
-				"NULL,NULL,NULL,NULL,NULL,NULL FROM receipts"+
+				"NULL,NULL,NULL,NULL,state_at,NULL FROM receipts"+
 				"; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)"+
 				"; UPDATE meta SET value=x'0000000000000002' WHERE key IN (9,12)")
 			config.Runtime.Maintenance.CleanupRows = 1

@@ -19,18 +19,20 @@ type storeMetadata struct {
 	epoch      uint64
 	lastOrder  uint64
 	counts     StoreCounts
-	// Startup validation counts retries, because the metadata table cannot store them.
+	// Startup validation counts these, because the metadata table cannot store them.
 	retries RetryCounts
+	delayed Count
 }
 
-// deliverableItems leaves out dead records, so a drain does not wait for them.
+// deliverableItems is what a drain waits for.
 func (m storeMetadata) deliverableItems() Count {
-	return m.counts.PendingItems - m.retries.Dead
+	return m.counts.PendingItems - m.retries.Dead - m.delayed
 }
 
 type recordCounts struct {
 	StoreCounts
 	retries RetryCounts
+	delayed Count
 	// readyAttempts is set when a ready record has a failed or unresolved attempt.
 	readyAttempts bool
 }
@@ -402,11 +404,13 @@ func (s *store) validateRecordsObserved(
 				return counts, records, corrupt("pending payload limit")
 			}
 			counts.PendingPayload += Bytes(length)
-			switch state {
-			case receiptScheduled:
-				counts.retries.Scheduled++
-			case receiptDead:
+			switch {
+			case state == receiptDead:
 				counts.retries.Dead++
+			case state == receiptScheduled && attempts.exist():
+				counts.retries.Scheduled++
+			case state == receiptScheduled:
+				counts.delayed++
 			}
 		}
 		counts.Receipts, err = validationCount(counts.Receipts, 1, metadata.policy.MaxReceipts)
@@ -487,8 +491,15 @@ func (a attemptColumns) exist() bool {
 }
 
 func (a attemptColumns) validate(state int, pending bool) error {
+	if len(a.stateAt) != 8 {
+		return corrupt("state time shape")
+	}
+	stateAt := binary.BigEndian.Uint64(a.stateAt)
+	if stateAt == 0 || stateAt > math.MaxInt64 {
+		return corrupt("state time")
+	}
 	if !pending {
-		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil && a.stateAt == nil &&
+		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil &&
 			!a.started.Valid && !a.errorLength.Valid
 		if !empty {
 			return corrupt("attempts of a finished record")
@@ -497,23 +508,19 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	}
 
 	validStarted := a.started.Valid && (a.started.Int64 == 0 || a.started.Int64 == 1)
-	if len(a.failed) != 4 || len(a.maximum) != 4 || len(a.failedAt) != 8 || len(a.stateAt) != 8 ||
-		!validStarted {
+	if len(a.failed) != 4 || len(a.maximum) != 4 || len(a.failedAt) != 8 || !validStarted {
 		return corrupt("attempt shape")
 	}
 	failed := binary.BigEndian.Uint32(a.failed)
-	failedAt, stateAt := binary.BigEndian.Uint64(a.failedAt), binary.BigEndian.Uint64(a.stateAt)
-	if failedAt > math.MaxInt64 || stateAt > math.MaxInt64 {
+	failedAt := binary.BigEndian.Uint64(a.failedAt)
+	if failedAt > math.MaxInt64 {
 		return corrupt("attempt time")
-	}
-	if (stateAt != 0) != (state != receiptReady) {
-		return corrupt("state time")
 	}
 	if (failedAt != 0) != (failed != 0) {
 		return corrupt("failure time")
 	}
-	if state != receiptReady && failed == 0 {
-		return corrupt("failed state without a failed attempt")
+	if state == receiptDead && failed == 0 {
+		return corrupt("dead record without a failed attempt")
 	}
 	if a.started.Int64 == 1 && (state != receiptReady || failed == math.MaxUint32) {
 		return corrupt("started attempt")

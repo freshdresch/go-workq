@@ -45,10 +45,11 @@
 // records. sqlite-wal-v1 counts no attempts and has no delays.
 //
 // Stop sources and admission to drain. A drain waits for scheduled retries, but not for dead
-// records. Keep Ack service alive until workers and their terminal callbacks finish, then close
-// the queue. For an interrupted service, stop delivery, cancel and join workers, release their
-// unfinished attempts, then close. [Queue.Close] does not complete pending work. Its
-// deadline requests abort and still joins resources. Stuck kernel I/O can delay return.
+// records or for records whose first delivery is not due yet. Keep Ack service alive until
+// workers and their terminal callbacks finish, then close the queue. For an interrupted
+// service, stop delivery, cancel and join workers, release their unfinished attempts, then
+// close. [Queue.Close] does not complete pending work. Its deadline requests abort and still
+// joins resources. Stuck kernel I/O can delay return.
 // Closure reports explicit synchronization failures and errors returned by owned resources.
 // SQLite suppresses some native destructor errors. Cancellation can also hide a concurrent
 // SQL failure inside the driver, so cancellation alone does not establish storage health.

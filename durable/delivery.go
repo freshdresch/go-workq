@@ -74,6 +74,9 @@ func (q *Queue) claimLocked(id ID) int {
 // Once acquisition wins, cancellation and StopDelivery no longer stop it. On sqlite-wal-v2,
 // Receive then waits until the start of each attempt commits, and returns [ErrStopped] if the
 // session ends first. An attempt still held when the session ends counts as failed.
+//
+// After StopAdmission, Receive returns [ErrDrained] once every remaining record is dead or
+// scheduled without a failed attempt. It still waits for scheduled retries.
 // An error always returns nil deliveries.
 func (q *Queue) Receive(ctx context.Context, limit int) ([]Delivery, error) {
 	return q.receiveObserved(ctx, limit, nil)

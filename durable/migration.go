@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 const migrationKeysQuery = `SELECT id FROM migration_payloads
@@ -11,12 +12,13 @@ const migrationKeysQuery = `SELECT id FROM migration_payloads
 const migrationCopyQuery = `INSERT INTO payloads(id,codec,payload,payload_length)
  SELECT id,codec,payload,payload_length FROM migration_payloads WHERE id=?`
 
+// The parameter is the time of the migration, because v1 stores none.
 // The || operator returns TEXT but copies every byte, so the CAST restores the exact BLOB.
 const migrationReceiptsQuery = `INSERT INTO receipts
  SELECT id,digest,state,accept_order,
  CAST(substr(ack_token,17,8)||substr(ack_token,49,8) AS BLOB),
  CASE state WHEN 0 THEN zeroblob(4) END,CASE state WHEN 0 THEN zeroblob(4) END,
- CASE state WHEN 0 THEN zeroblob(8) END,CASE state WHEN 0 THEN zeroblob(8) END,
+ CASE state WHEN 0 THEN zeroblob(8) END,?,
  CASE state WHEN 0 THEN 0 END
  FROM migration_receipts ORDER BY id`
 
@@ -103,17 +105,21 @@ func (s *store) migrateReceipts(ctx context.Context) error {
 	); err != nil {
 		return classifySQLError(err)
 	}
-	for _, statement := range []string{
-		"DROP INDEX pending_order",
-		"DROP INDEX pending_producer",
-		receiptsDDLV2,
+	migratedAt := storedMillis(ceilMillis(time.Now()))
+	for _, statement := range []struct {
+		text      string
+		arguments []any
+	}{
+		{"DROP INDEX pending_order", nil},
+		{"DROP INDEX pending_producer", nil},
+		{receiptsDDLV2, nil},
 		// A v1 store holds at most 16,384 receipts, so one statement copies them all.
-		migrationReceiptsQuery,
-		"DROP TABLE migration_receipts",
-		failuresDDL,
-		receiptIndexDDLV2,
+		{migrationReceiptsQuery, []any{migratedAt[:]}},
+		{"DROP TABLE migration_receipts", nil},
+		{failuresDDL, nil},
+		{receiptIndexDDLV2, nil},
 	} {
-		if _, err := s.conn.ExecContext(ctx, statement); err != nil {
+		if _, err := s.conn.ExecContext(ctx, statement.text, statement.arguments...); err != nil {
 			return classifySQLError(err)
 		}
 	}

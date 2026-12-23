@@ -113,6 +113,12 @@ func storedMillis(at time.Time) [8]byte {
 	return encodeUint64(uint64(max(at.UnixMilli(), 1)))
 }
 
+// storable refuses the last second that milliseconds can hold, so rounding up never wraps.
+func storable(at time.Time) bool {
+	const limit = math.MaxInt64 / 1000
+	return at.Unix() > -limit && at.Unix() < limit
+}
+
 // decodeTime returns the zero time for a stored zero.
 func decodeTime(stored []byte) (time.Time, error) {
 	millis, err := decodeUint64(stored)

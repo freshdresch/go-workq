@@ -38,11 +38,11 @@ func TestSubmitCapacityBeforeAddition(t *testing.T) {
 				{ID: ID{Producer: [16]byte{3}}, Payload: []byte{3}},
 			}
 			before := metadata
-			next, fresh, _, err := queue.validateStoredSubmit(t.Context(), entries[:1], metadata)
+			next, fresh, _, err := queue.validateStoredSubmit(t.Context(), entries[:1], time.Now(), metadata)
 			require.NoError(t, err)
 			assert.Equal(t, []bool{true}, fresh)
 			assert.Greater(t, next.lastOrder, before.lastOrder)
-			next, fresh, _, err = queue.validateStoredSubmit(t.Context(), entries, metadata)
+			next, fresh, _, err = queue.validateStoredSubmit(t.Context(), entries, time.Now(), metadata)
 			require.ErrorIs(t, err, ErrCapacity)
 			assert.Equal(t, storeMetadata{}, next)
 			assert.Nil(t, fresh)

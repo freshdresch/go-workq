@@ -205,10 +205,13 @@ func checkQueueImage(t *testing.T, mode string, boundary queueImageBoundary) {
 	}
 	operation := strings.Split(mode, "/")[1]
 	if attempt, found := attemptOperations[operation]; found {
-		// Starts and releases never sync. Only recovery syncs on a ProcessCrash store.
+		// Starts, releases, and due moves never sync. Only recovery syncs on a ProcessCrash store.
 		want := "state=0 failed=0 started=0 errors=0"
 		if operation == "recover" || (durability == Synchronized && operation != "start") {
 			want = attempt.after
+		}
+		if operation == "due" && durability == Synchronized {
+			want = attempt.before
 		}
 		assert.Equal(t, want, attemptRow(t, root))
 		return

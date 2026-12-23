@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"time"
 )
 
 // AckBatch atomically completes current attempts or exact retained duplicate Acks.
@@ -241,16 +242,16 @@ func (s *store) deleteWork(ctx context.Context, id []byte, failedBefore bool) er
 func (q *Queue) applyAck(ctx context.Context, tokens []Token, work []ackWork) error {
 	profile := q.opened.metadata.policy.Profile
 	queries := receiptQueriesForProfile(profile)
+	finishedAt := storedMillis(ceilMillis(time.Now()))
 	for index, token := range tokens {
 		if work[index] == ackDuplicate {
 			continue
 		}
-		err := q.opened.storage.changeOne(
-			ctx,
-			queries.acknowledge,
-			storedToken(profile, token),
-			token.bytes[24:48],
-		)
+		arguments := []any{storedToken(profile, token), token.bytes[24:48]}
+		if profile == profileSQLiteWALV2 {
+			arguments = append(arguments, finishedAt[:])
+		}
+		err := q.opened.storage.changeOne(ctx, queries.acknowledge, arguments...)
 		if err != nil {
 			return err
 		}

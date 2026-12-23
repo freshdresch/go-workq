@@ -34,7 +34,7 @@ func (q *Queue) cleanupTurn(ctx context.Context) error {
 	previous := q.opened.metadata.counts
 	q.opened.metadata = metadata
 	q.mu.Lock()
-	q.snapshot.Store.Counts = metadata.counts
+	q.cacheCountsLocked()
 	q.snapshot.Cleanup = CleanupStats{Deleted: previous.Receipts - metadata.counts.Receipts,
 		MarkerCleared: previous.CleanupMarkers > metadata.counts.CleanupMarkers}
 	q.addCounterLocked(&q.snapshot.Outcomes.Commits, 1)
