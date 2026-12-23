@@ -274,9 +274,8 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			return failure
 		}
 		if err != nil {
-			if errors.Is(err, errPendingFull) {
-				err = ErrCapacity
-			} else if command.slot.submit && errors.Is(err, ErrCapacity) {
+			receiptsHelp := errors.Is(err, ErrCapacity) && !errors.Is(err, errPendingFull)
+			if command.slot.submit && receiptsHelp {
 				q.hurrySweep()
 			}
 			command.result, command.err = CommitResult{Decision: NotApplied}, err

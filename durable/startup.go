@@ -316,8 +316,10 @@ func (s *validatedStore) validate(
 	if err := s.storage.validateSchemaForProfile(ctx, metadata.policy.Profile); err != nil {
 		return recordCounts{}, err
 	}
-	if expected != nil && !metadata.matches(*expected) {
-		return recordCounts{}, ErrConfigMismatch
+	if expected != nil {
+		if err := metadata.checkConfig(*expected); err != nil {
+			return recordCounts{}, err
+		}
 	}
 	if err := s.storage.configurePolicy(ctx, path, metadata.policy); err != nil {
 		return recordCounts{}, err

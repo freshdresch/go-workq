@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"time"
 )
@@ -52,7 +53,8 @@ func (q *Queue) LookupAttempts(ctx context.Context, id ID) (AttemptRecord, error
 // ListFailures returns one page of scheduled or dead records in ID order. It leaves out scheduled
 // records that never failed. To get the next page, set query.After to the last ID. A limit whose
 // results do not fit in RuntimeConfig.Ordinary returns [ErrInvalidInput]. It returns
-// [ErrUnsupported] on sqlite-wal-v1.
+// [ErrUnsupported] on sqlite-wal-v1. Before a separate tool opens the store to call this, set its
+// RetryConfig.DeadRetention, because zero applies 7 days to every dead record.
 func (q *Queue) ListFailures(ctx context.Context, query FailureQuery) ([]AttemptRecord, error) {
 	state := receiptScheduled
 	if query.State == RecordDead {
@@ -205,9 +207,9 @@ func (s *store) receiptState(ctx context.Context, id ID) (int, error) {
 	}
 	switch status.Kind {
 	case Retired:
-		return 0, ErrRetired
+		return 0, retired(id)
 	case Absent:
-		return 0, ErrNotFound
+		return 0, fmt.Errorf("record %s: %w", id.text(), ErrNotFound)
 	}
 
 	encoded := encodeID(id)
@@ -218,6 +220,10 @@ func (s *store) receiptState(ctx context.Context, id ID) (int, error) {
 		return 0, errors.Join(ErrStorage, err)
 	}
 	return state, nil
+}
+
+func stateConflict(id ID, state string) error {
+	return fmt.Errorf("record %s is %s: %w", id.text(), state, ErrConflict)
 }
 
 func (q *Queue) applyRetryNow(
@@ -233,8 +239,12 @@ func (q *Queue) applyRetryNow(
 	switch state {
 	case receiptReady:
 		return metadata, nil
-	case receiptAcknowledged, receiptDropped, receiptExpired:
-		return storeMetadata{}, ErrConflict
+	case receiptAcknowledged:
+		return storeMetadata{}, stateConflict(slot.id, "acknowledged")
+	case receiptDropped:
+		return storeMetadata{}, stateConflict(slot.id, "dropped")
+	case receiptExpired:
+		return storeMetadata{}, stateConflict(slot.id, "expired")
 	}
 
 	id := encodeID(slot.id)
@@ -247,7 +257,9 @@ func (q *Queue) applyRetryNow(
 	}
 	attempts := binary.BigEndian.Uint32(failed)
 	if attempts == math.MaxUint32 {
-		return storeMetadata{}, ErrCapacity
+		return storeMetadata{}, fmt.Errorf(
+			"record %s has %d failed attempts: %w", slot.id.text(), attempts, ErrCapacity,
+		)
 	}
 	readyAt := storedMillis(time.Now())
 	err = storage.changeOne(
@@ -278,7 +290,7 @@ func (q *Queue) applyDrop(
 	case receiptDropped, receiptExpired:
 		return metadata, nil
 	case receiptAcknowledged:
-		return storeMetadata{}, ErrConflict
+		return storeMetadata{}, stateConflict(slot.id, "acknowledged")
 	}
 
 	id := encodeID(slot.id)
@@ -309,7 +321,7 @@ func (q *Queue) withdrawReady(slot *command, order []byte) error {
 		return nil
 	}
 	if q.claims[index].acquired {
-		return ErrConflict
+		return stateConflict(slot.id, "held by a caller")
 	}
 	return q.withdrawClaimLocked(index)
 }

@@ -180,6 +180,12 @@ bazelisk run //examples/durable -- -directory /path/on/local/disk/demo-queue
 
 - Take each ID from a durable position in the source, or store it before you submit. A retry must use the same producer, sequence, codec, and payload. With other bytes, it returns `ErrConflict`. With a new ID, it is a new record, and the work runs again.
 - Every value of the producer and the sequence is valid. The codec and the payload can be empty.
+- **Do not copy a name longer than 16 bytes into the producer.** Two names with the same first 16 bytes are then the same producer. If both submit the same sequence, codec, and payload, the second submission looks like a repeat, so it returns `Applied` and its job never runs. Use the first 16 bytes of a hash of the name:
+
+  ```go
+  hash := sha256.Sum256([]byte(name))
+  id := durable.ID{Producer: [16]byte(hash[:]), Sequence: sequence}
+  ```
 - Do not change the entries during the call. After it returns, you can reuse them, even after `Unknown`.
 
 **Use few producers.** Every new producer counts toward `MaxProducers`. If each record gets a producer of its own, such as a random UUID with a sequence of 1, the queue above refuses new producers with `ErrCapacity` after 256 records.
@@ -268,9 +274,13 @@ Due times, the retention of dead records, and the removal of receipts use the wa
 
 ### Handle dead records
 
-**A dead record expires 7 days after it became dead. The queue then deletes the payload and the error text, and neither can be recovered.** To change the period, set `Config.Retry.DeadRetention`. To keep dead records until you act, set it to a negative value. The store does not keep the setting, so set the same value in every program that opens the store. A program that leaves it zero applies 7 days to every dead record. Also set the same `Retry.MaxAttempts`, because `Open` applies it to attempts that were interrupted.
+**A dead record expires 7 days after it became dead. The queue then deletes the payload and the error text, and neither can be recovered.** To change the period, set `Config.Retry.DeadRetention`. To keep dead records until you act, set it to a negative value.
+
+The store does not keep the settings in `Config.Retry`. **In every other program that opens the store, such as an operator's tool, set `DeadRetention` to the value of the service or to a negative one.** Zero applies 7 days to every dead record of the store. Also set the `MaxAttempts` of the service, because `Open` applies it to attempts that were interrupted.
 
 To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero. `ListFailures` returns the failed records of one kind, scheduled or dead, in pages. `LookupAttempts` returns the same for one pending record. Each result has the failed attempts and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts.
+
+List, retry, and drop records from the service itself, such as in an admin endpoint. While the service has the store open, no other program can open it.
 
 Before you act on a dead record, check the destination, because a dead record does not prove that its work had no effect. The session can end after the work succeeds but before its Ack commits. Then choose:
 
@@ -317,7 +327,7 @@ The store does not keep the setting, and it applies to receipts that already exi
 
 ### What fills the store
 
-`Snapshot().Store` shows the counts and the pages, which tell you which limit you reached:
+The text of an `ErrCapacity` names the limit that you reached, and `Snapshot().Store` shows the counts and the pages:
 
 - `MaxPendingItems` and `MaxPendingPayload` count all pending records. Scheduled and dead records keep their payloads, so they can fill the queue.
 - `MaxReceipts` counts pending and finished records.
@@ -426,7 +436,7 @@ To start over with an empty queue, close it and delete the whole directory. **Th
 
 ### Back up and restore
 
-To back up, close the queue, and then copy `queue.sqlite3` and, if it exists, `queue.sqlite3-wal`. No process may open the queue during the copy. Copying the files of an open queue is not supported.
+To back up, close the queue, and then copy `queue.sqlite3` and, if it exists, `queue.sqlite3-wal`. **Keep the service stopped until the copy ends.** No call of this package holds the lock during a copy, so a program that opens the queue before the end can spoil the backup. Copying the files of an open queue is not supported.
 
 A restore also brings back the past. Records submitted after the backup are missing, and work that finished after it runs again, so its effects must be safe to repeat.
 
@@ -437,7 +447,7 @@ To restore a backup:
 1. Stop every process that opens the queue.
 2. Use an empty directory, or remove all old files from it, including `LOCK`. If a WAL from another moment or another store stays beside the database, SQLite applies it and can replace the records in the database, and `Open` cannot notice this.
 3. Copy `queue.sqlite3` and, if the backup has one, `queue.sqlite3-wal` into the directory. Both must come from the same moment. The backup does not need `LOCK`.
-4. Open the store with a negative `Config.Retry.DeadRetention` and a `Config.ReceiptRetention` of zero, and keep the rest of the configuration the same. For a `sqlite-wal-v1` store, leave both at zero, because that format has neither period. Call `Open` before any offline operation, because those refuse a directory without `LOCK`.
+4. Open the store with a negative `Config.Retry.DeadRetention` and a `Config.ReceiptRetention` of zero, and keep the rest of the configuration the same. For a `sqlite-wal-v1` store, leave both at zero, because that format has neither period. Call `Open` before any offline operation, because those refuse a directory without `LOCK`. `Inspect` therefore cannot show the stored limits and durability, so take them from the code of the service.
 5. Retry or drop the dead records, and reconcile the source with the queue.
 6. Close the store, and reopen it with the normal settings.
 
@@ -497,7 +507,7 @@ The example receives a batch, calls the handler, and reports the result before i
 
 ### Receive records
 
-`Receive` returns up to `limit` records, but never more than `Delivery.ReceiveItems`. Each comes with a token, which identifies the attempt. A token works only until the attempt ends or the session closes, except that you can repeat an `AckBatch` while the session accepts changes and the receipt exists. It protects the queue from an old worker, but not the destination.
+`Receive` returns up to `limit` records, but never more than `Delivery.ReceiveItems`. If you set that above `Batches.AckItems`, acknowledge a full batch in parts. Each comes with a token, which identifies the attempt. A token works only until the attempt ends or the session closes, except that you can repeat an `AckBatch` while the session accepts changes and the receipt exists. It protects the queue from an old worker, but not the destination.
 
 - Only the caller that received a record may work on it. An attempt has no time limit, so the queue never takes a record back during a session.
 - Once `Receive` has taken a record, a canceled context does not stop it.
@@ -512,7 +522,7 @@ Ready records load in the order in which they were accepted, and released or ret
 
 Resolve every attempt that you do not acknowledge:
 
-- Call `Fail` when you tried the work and it failed. The attempt counts, and the record waits before its next attempt. With `Final`, the record is dead at once.
+- Call `Fail` when you tried the work and it failed. The attempt counts, and the record waits before its next attempt. With `Final` in the request, the record is dead at once. An error from `worker.Final` has no such effect here.
 - Call `Snooze` when the work cannot run yet. The attempt does not count, and the record waits for the delay that you choose.
 - Call `Release` when you did not try the work, or stopped it because of a shutdown. The attempt does not count, and the record is ready at once.
 

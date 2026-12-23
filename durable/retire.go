@@ -4,13 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 )
 
 // RetireThrough establishes an inclusive replay barrier, including holes and zero.
 // Pending work at or below sequence refuses the whole command with ErrConflict, so give records
 // with a distant Entry.RunAt a producer of their own.
-// Producer records with a floor consume lifetime capacity. Receipt capacity returns after cleanup.
-// On a full database, an unknown producer returns [ErrCapacity], and a known one still works.
+// A producer with a floor counts toward MaxProducers for the life of the store. Receipt
+// capacity returns after cleanup.
+// If MaxProducers is reached or the database is full, an unknown producer returns [ErrCapacity],
+// and a known one still works.
 // Cancellation after handoff can return Unknown.
 func (q *Queue) RetireThrough(
 	ctx context.Context,
@@ -70,7 +73,9 @@ func (q *Queue) applyRetirement(
 		}
 	}
 	if unknown && metadata.counts.Producers >= metadata.policy.MaxProducers {
-		return storeMetadata{}, ErrCapacity
+		return storeMetadata{}, &capacityError{
+			limit: "MaxProducers", value: uint64(metadata.policy.MaxProducers), kind: ErrCapacity,
+		}
 	}
 	lower := encodeID(ID{Producer: retirement.Producer})
 	upper := encodeID(retirement)
@@ -78,7 +83,9 @@ func (q *Queue) applyRetirement(
 	queries := receiptQueriesForProfile(metadata.policy.Profile)
 	err = conn.QueryRowContext(ctx, queries.findPending, lower[:], upper[:]).Scan(&pending)
 	if err == nil {
-		return storeMetadata{}, ErrConflict
+		return storeMetadata{}, fmt.Errorf(
+			"pending work at or below %s: %w", retirement.text(), ErrConflict,
+		)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return storeMetadata{}, errors.Join(ErrStorage, err)

@@ -182,6 +182,6 @@ func schemaVersionForProfile(profile ProfileID) (uint64, error) {
 	case profileSQLiteWALV2:
 		return 2, nil
 	default:
-		return 0, ErrUnsupported
+		return 0, fmt.Errorf("profile %q: %w", profile, ErrUnsupported)
 	}
 }

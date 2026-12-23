@@ -66,7 +66,7 @@ func changeDurabilityObserved(
 		return result, nil
 	}
 	if opened.metadata.durability != expected {
-		return result, ErrConfigMismatch
+		return result, mismatch([]string{difference("Durability", opened.metadata.durability, expected)})
 	}
 	if err = observeOffline(observer, "before-mutation", opened); err != nil {
 		return result, err

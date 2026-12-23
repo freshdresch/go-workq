@@ -127,7 +127,7 @@ func (s *store) insertNew(
 		return errors.Join(ErrStorage, err)
 	}
 	if !use.leaves(floor+filled, limit) {
-		return ErrCapacity
+		return databaseFull(limit)
 	}
 
 	if _, err := s.conn.ExecContext(ctx, "SAVEPOINT new_data"); err != nil {
@@ -158,9 +158,13 @@ func (s *store) insertNew(
 		return err
 	}
 	if !fits {
-		return ErrCapacity
+		return databaseFull(limit)
 	}
 	return nil
+}
+
+func databaseFull(limit Bytes) error {
+	return &capacityError{limit: "DatabaseLimit", value: uint64(limit), kind: ErrCapacity}
 }
 
 func (s *store) requireMaxPages(ctx context.Context, requested int64) error {

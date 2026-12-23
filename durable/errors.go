@@ -5,6 +5,8 @@ import (
 	"fmt"
 )
 
+// Match these errors with errors.Is, never with ==, because many calls add details to them, such as
+// the limit or the ID.
 var (
 	// ErrInvalidInput identifies an invalid finite argument or configuration, such as a payload,
 	// codec, or batch above its limit.
@@ -22,8 +24,13 @@ var (
 	ErrRetired = errors.New("retired")
 	// ErrCapacity identifies a command that would exceed MaxPendingItems, MaxPendingPayload,
 	// MaxReceipts, or MaxProducers, new data that does not fit in the database, or a Resize whose
-	// requested limits cannot hold the stored records, pages, or file. [Queue.Snapshot] shows the
-	// counts and pages.
+	// requested limits cannot hold the stored records, pages, or file. The text names the limit,
+	// and [Queue.Snapshot] shows the counts and pages.
+	//
+	// Finished work gives back MaxPendingItems, MaxPendingPayload, and pages of the database, but
+	// not MaxReceipts or MaxProducers. Receipts stay until [Queue.RetireThrough] or
+	// Config.ReceiptRetention removes them. Only ReceiptRetention removes producers, and only
+	// those without a retirement floor.
 	ErrCapacity = errors.New("capacity")
 	// ErrStopped identifies a session cutoff.
 	ErrStopped = errors.New("stopped")
@@ -44,6 +51,24 @@ var (
 	// ErrExhausted identifies an identity counter that cannot advance without wrapping.
 	ErrExhausted = errors.New("identity exhausted")
 )
+
+// capacityError formats its text only on demand, because an overloaded caller can get it often.
+type capacityError struct {
+	limit string
+	value uint64
+	// kind is ErrCapacity or errPendingFull.
+	kind error
+}
+
+func (e *capacityError) Error() string {
+	return fmt.Sprintf("no room under %s of %d: %v", e.limit, e.value, ErrCapacity)
+}
+
+func (e *capacityError) Unwrap() error { return e.kind }
+
+func (id ID) text() string { return fmt.Sprintf("%x/%d", id.Producer, id.Sequence) }
+
+func retired(id ID) error { return fmt.Errorf("record %s: %w", id.text(), ErrRetired) }
 
 // MaintenanceError preserves bounded observations from an incomplete offline checkpoint.
 // It matches ErrMaintenanceRequired. WALBytes requires WALValid, and checkpoint

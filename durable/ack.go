@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -31,7 +32,10 @@ func (q *Queue) ackBatchObserved(
 	}
 
 	if len(tokens) > int(q.config.Runtime.Batches.AckItems) {
-		return refused, ErrInvalidInput
+		return refused, fmt.Errorf(
+			"batch of %d tokens exceeds Batches.AckItems of %d: %w",
+			len(tokens), q.config.Runtime.Batches.AckItems, ErrInvalidInput,
+		)
 	}
 	for index, token := range tokens {
 		// The duplicate scan below is quadratic in a batch limit callers can raise.
@@ -41,7 +45,9 @@ func (q *Queue) ackBatchObserved(
 
 		for previous := range index {
 			if tokens[previous] == token {
-				return refused, ErrInvalidInput
+				return refused, fmt.Errorf(
+					"tokens %d and %d are the same: %w", previous, index, ErrInvalidInput,
+				)
 			}
 		}
 	}

@@ -4,13 +4,20 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 )
 
 // Lookup returns owned statuses in input order, including duplicate IDs. Empty
 // input is an ordered barrier. An error returns nil and never implies Absent.
 func (q *Queue) Lookup(ctx context.Context, ids []ID) ([]Status, error) {
-	if ctx == nil || len(ids) > int(q.config.Runtime.Batches.LookupItems) {
+	if ctx == nil {
 		return nil, ErrInvalidInput
+	}
+	if len(ids) > int(q.config.Runtime.Batches.LookupItems) {
+		return nil, fmt.Errorf(
+			"batch of %d IDs exceeds Batches.LookupItems of %d: %w",
+			len(ids), q.config.Runtime.Batches.LookupItems, ErrInvalidInput,
+		)
 	}
 	charge, err := lookupCharge(Bytes(len(ids)))
 	if err != nil {
