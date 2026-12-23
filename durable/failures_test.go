@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -273,6 +274,34 @@ func TestDrainWaitsForHandedOffRetryNow(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, <-retried)
 	assert.Equal(t, Count(2), receiveOne(t, queue).Attempt)
+}
+
+// TestDrainBesideNewCommands is for the race detector.
+func TestDrainBesideNewCommands(t *testing.T) {
+	queue, _ := openTestQueue(t, v2Config(t, ProcessCrash))
+	queue.StopAdmission()
+	var callers sync.WaitGroup
+	for range 4 {
+		callers.Go(func() {
+			for range 500 {
+				_, err := queue.RetryNow(t.Context(), ID{})
+				assert.ErrorIs(t, err, ErrNotFound)
+			}
+		})
+	}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		callers.Wait()
+	}()
+	for {
+		select {
+		case <-finished:
+			return
+		default:
+			_, _ = queue.Receive(t.Context(), 1)
+		}
+	}
 }
 
 func TestFailRetryNowAndDropInOneGroup(t *testing.T) {

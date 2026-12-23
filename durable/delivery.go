@@ -187,8 +187,11 @@ func (q *Queue) drainedLocked() bool {
 	}
 	for index := range q.ordinary.slots {
 		slot := &q.ordinary.slots[index]
-		addsWork := slot.submit || slot.kind == retryNowCommand
-		if slot.used && slot.handed && !slot.finished && addsWork {
+		// Before the handoff, the caller still writes its slot without the mutex.
+		if !slot.used || !slot.handed || slot.finished {
+			continue
+		}
+		if slot.submit || slot.kind == retryNowCommand {
 			return false
 		}
 	}
