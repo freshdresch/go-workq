@@ -64,11 +64,11 @@ func (q *Queue) claimLocked(id ID) int {
 }
 
 // Receive acquires up to limit available attempts without waiting to fill the batch.
-// Pending records load in acceptance order, except that a released record may wait
-// until every later pending record has loaded. A record that does not fit in the
-// free part of DeliveryConfig.Retained waits, and so do the records after it. Finish
-// or release held deliveries without waiting to receive more, or Receive can block
-// forever.
+// Pending records load in acceptance order, and released records get a share of the
+// loads, so a backlog that never empties cannot hold back a retry forever. A record
+// that does not fit in the free part of DeliveryConfig.Retained waits, and nothing else
+// loads before it. Finish or release held deliveries without waiting to receive more,
+// or Receive can block forever.
 // Once acquisition wins, it returns deliveries and nil even if cancellation or
 // StopDelivery follows. An error always returns nil deliveries.
 func (q *Queue) Receive(ctx context.Context, limit int) ([]Delivery, error) {
@@ -211,6 +211,101 @@ func deliveryCharge(payload, codec Bytes) (Bytes, error) {
 	return checkedAdd(charge, 256)
 }
 
+// mainLoadsPerRetry bounds how many new records can load before a released record
+// gets a turn, so retries take one load in ten while both kinds of work are waiting.
+const mainLoadsPerRetry = 9
+
+type deliverySide uint8
+
+const (
+	noSide deliverySide = iota
+	mainSide
+	retrySide
+)
+
+// scanPosition is the key of a pending record. The zero position precedes every record.
+type scanPosition struct {
+	order [8]byte
+	id    ID
+}
+
+// deliveryScan chooses which pending record loads next. Only the coordinator uses it.
+type deliveryScan struct {
+	// main never skips a pending record and never moves back, so every pending record
+	// at or behind it is claimed or released.
+	main scanPosition
+	// retry searches the range that ends at main for released records.
+	retry        scanPosition
+	retryWrapped bool
+	released     int
+	mainLoads    int
+	// side stays set until its record loads. Choosing again while that record waits for
+	// space would let a record from the other side overtake it.
+	side deliverySide
+}
+
+func (s *deliveryScan) addReleased() {
+	s.released++
+	// The search may already have passed this record while it was claimed.
+	s.retryWrapped = false
+}
+
+func (s *deliveryScan) chooseSide() {
+	if s.side != noSide {
+		return
+	}
+	s.side = mainSide
+	if s.released > 0 && s.mainLoads >= mainLoadsPerRetry {
+		s.side = retrySide
+	}
+}
+
+// advance moves the chosen side past a record that is loaded or already claimed.
+func (s *deliveryScan) advance(position scanPosition) {
+	if s.side == retrySide {
+		s.retry = position
+		return
+	}
+	s.main = position
+}
+
+func (s *deliveryScan) finishLoad(position scanPosition) {
+	s.advance(position)
+	if s.side == retrySide {
+		s.released--
+		s.retryWrapped = false
+		s.mainLoads = 0
+	} else {
+		s.mainLoads++
+	}
+	s.side = noSide
+}
+
+// endOfRange handles a chosen side with no later record. It reports whether neither
+// side has anything to load.
+func (s *deliveryScan) endOfRange() (idle bool) {
+	if s.side == mainSide {
+		if s.released == 0 {
+			s.side = noSide
+			return true
+		}
+		s.side = retrySide
+		return false
+	}
+
+	s.retry = scanPosition{}
+	if !s.retryWrapped {
+		s.retryWrapped = true
+		return false
+	}
+	// The whole range holds no released record, so the count is wrong. Keeping it would
+	// repeat this search forever.
+	s.retryWrapped = false
+	s.released = 0
+	s.side = mainSide
+	return false
+}
+
 func (q *Queue) dispatch(ctx context.Context) error {
 	for range q.config.Runtime.Delivery.ScanRows {
 		q.mu.Lock()
@@ -227,31 +322,35 @@ func (q *Queue) dispatch(ctx context.Context) error {
 		}
 		if free < 0 {
 			q.deliveryDirty = false
-			q.scanWrapped = false
 			q.mu.Unlock()
 			return nil
 		}
 		q.mu.Unlock()
-		previousOrder, previousID := q.scanOrder, q.scanID
-		id, exhausted, err := q.nextDeliveryID(ctx)
+
+		q.scan.chooseSide()
+		position, found, err := q.nextDelivery(ctx)
 		if err != nil {
 			return errors.Join(ErrStorage, err)
 		}
-		if exhausted {
+		if !found {
+			if !q.scan.endOfRange() {
+				continue
+			}
 			q.mu.Lock()
-			q.scanOrder, q.scanID = [8]byte{}, [24]byte{}
-			q.deliveryDirty = !q.scanWrapped
-			q.scanWrapped = !q.scanWrapped
+			q.deliveryDirty = false
 			q.mu.Unlock()
 			return nil
 		}
+
 		q.mu.Lock()
-		claimed := q.claimLocked(id) >= 0
+		claimed := q.claimLocked(position.id) >= 0
 		q.mu.Unlock()
 		if claimed {
+			q.scan.advance(position)
 			continue
 		}
-		needsSpace, err := q.loadDelivery(ctx, free, id)
+
+		needsSpace, err := q.loadDelivery(ctx, free, position.id)
 		if err != nil {
 			return err
 		}
@@ -259,36 +358,45 @@ func (q *Queue) dispatch(ctx context.Context) error {
 			// Skipping to smaller records would starve a large one under steady load.
 			// Only an Ack or Release frees space, and both set deliveryDirty again.
 			q.mu.Lock()
-			q.scanOrder, q.scanID = previousOrder, previousID
 			q.deliveryDirty = false
-			q.scanWrapped = false
 			q.mu.Unlock()
 			return nil
 		}
+		q.scan.finishLoad(position)
 	}
 	return nil
 }
 
-func (q *Queue) nextDeliveryID(ctx context.Context) (ID, bool, error) {
+// nextDelivery finds the first pending record after the chosen side's cursor.
+func (q *Queue) nextDelivery(ctx context.Context) (scanPosition, bool, error) {
+	after := q.scan.main
+	if q.scan.side == retrySide {
+		after = q.scan.retry
+	}
+	afterID := encodeID(after.id)
 	var order, encoded []byte
 	err := q.opened.storage.conn.QueryRowContext(ctx, deliveryKeyQuery,
-		q.scanOrder[:], q.scanID[:]).Scan(&order, &encoded)
+		after.order[:], afterID[:]).Scan(&order, &encoded)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ID{}, true, nil
+		return scanPosition{}, false, nil
 	}
 	if err != nil {
-		return ID{}, false, err
+		return scanPosition{}, false, err
 	}
 	if len(order) != 8 {
-		return ID{}, false, ErrStorage
+		return scanPosition{}, false, ErrStorage
 	}
 	id, err := decodeID(encoded)
 	if err != nil {
-		return ID{}, false, err
+		return scanPosition{}, false, err
 	}
-	copy(q.scanOrder[:], order)
-	copy(q.scanID[:], encoded)
-	return id, false, nil
+	position := scanPosition{order: [8]byte(order), id: id}
+	pastRetryRange := q.scan.side == retrySide &&
+		bytes.Compare(position.order[:], q.scan.main.order[:]) > 0
+	if pastRetryRange {
+		return scanPosition{}, false, nil
+	}
+	return position, true, nil
 }
 
 // loadDelivery reads a pending record into the claim at index and publishes it.

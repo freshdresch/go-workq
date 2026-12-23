@@ -115,6 +115,7 @@ func (q *Queue) executeRelease(token Token) error {
 		return ErrStaleToken
 	}
 	q.clearClaimLocked(index)
+	q.scan.addReleased()
 	return nil
 }
 

@@ -120,7 +120,6 @@ func (q *Queue) coordinate() {
 					command := &group.commands[index]
 					if command.err == nil {
 						q.deliveryDirty = true
-						q.scanWrapped = false
 					}
 					q.finishLocked(command.pool, command.slot, command.result, nil, command.err)
 				}
@@ -155,7 +154,6 @@ func (q *Queue) coordinate() {
 		}
 		if err == nil && slot.kind == releaseCommand {
 			q.deliveryDirty = true
-			q.scanWrapped = false
 		}
 		q.finishLocked(pool, slot, result, statuses, err)
 		if commandTurns < q.config.Runtime.Maintenance.MaxCommandTurns {

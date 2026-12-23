@@ -148,12 +148,11 @@ if cancellation races afterward. Only the owner may use the attempt. There are n
 leases or automatic retry timers. Stop processing before Release permits another attempt.
 Poison work remains pending until the application establishes success or changes its policy.
 
-Pending records load for delivery in acceptance order. A released record may wait
-until every later pending record has loaded, so a backlog that never empties can delay its retry
-indefinitely. If the next record does not fit in the free part of `Delivery.Retained`, it and the
-records after it wait until an Ack or Release frees enough. A consumer must therefore finish or
-release the deliveries it holds without waiting to receive more. Raise `Delivery.Retained` to hold
-more large records at once.
+Pending records load for delivery in acceptance order. Released records get a share of the loads,
+so a backlog that never empties cannot hold back a retry forever. If the next record, new or
+released, does not fit in the free part of `Delivery.Retained`, nothing else loads until an Ack or
+Release frees enough space for it. A consumer must therefore finish or release the deliveries it
+holds without waiting to receive more. Raise `Delivery.Retained` to hold more large records at once.
 
 The example's feeder holds at most four deliveries per Receive. Runner SubmitBatch transfers
 only its returned accepted prefix, including on error. The feeder releases only the unaccepted

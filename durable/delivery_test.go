@@ -163,6 +163,13 @@ func TestLargeRecordIsNotOvertaken(t *testing.T) {
 	_, err = queue.SubmitBatch(t.Context(), []Entry{first})
 	require.NoError(t, err)
 	held := receiveOne(t, queue)
+	// These loads make a retry due, so the released record competes with the large one.
+	for sequence := range uint64(mainLoadsPerRetry) {
+		_, err = queue.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: 4 + sequence}}})
+		require.NoError(t, err)
+		_, err = queue.AckBatch(t.Context(), []Token{receiveOne(t, queue).Token})
+		require.NoError(t, err)
+	}
 
 	large := Entry{
 		ID:      ID{Sequence: 2},
@@ -177,12 +184,38 @@ func TestLargeRecordIsNotOvertaken(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, queue.Release(held.Token))
-	for _, expected := range []ID{large.ID, small.ID, first.ID} {
+	for _, expected := range []ID{large.ID, first.ID, small.ID} {
 		delivery := receiveOne(t, queue)
 		require.Equal(t, expected, delivery.ID)
 		_, err = queue.AckBatch(t.Context(), []Token{delivery.Token})
 		require.NoError(t, err)
 	}
+}
+
+func TestReleasedRecordSharesLoadsWithBacklog(t *testing.T) {
+	t.Parallel()
+	config := testConfig(t)
+	config.Runtime.Delivery.Items, config.Runtime.Delivery.ReceiveItems = 1, 1
+	queue, _ := openTestQueue(t, config)
+	entries := make([]Entry, 40)
+	for index := range entries {
+		entries[index].ID.Sequence = uint64(index)
+	}
+	_, err := queue.SubmitBatch(t.Context(), entries)
+	require.NoError(t, err)
+
+	var attempts []int
+	for load := range 30 {
+		delivery := receiveOne(t, queue)
+		if delivery.ID == entries[0].ID {
+			attempts = append(attempts, load)
+			require.NoError(t, queue.Release(delivery.Token))
+			continue
+		}
+		_, err := queue.AckBatch(t.Context(), []Token{delivery.Token})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, []int{0, 9, 19, 29}, attempts)
 }
 
 type acquisitionGate struct{ acquired, resume chan struct{} }
