@@ -3,6 +3,7 @@
 package durable
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -67,6 +68,66 @@ func TestFailedRecordReturnsWhenDueAndDies(t *testing.T) {
 	final := failOne(t, queue, FailRequest{Final: true})
 	assert.Equal(t, FailResult{Decision: Applied, Attempt: 1, Dead: true}, final)
 	assert.Equal(t, RetryCounts{Dead: 2}, queue.Snapshot().Store.Retries)
+}
+
+func TestOnlyDueRecordsBecomeReady(t *testing.T) {
+	config := retryConfig(t, 0, 0)
+	config.Retry.Policy = policyFunc(func(attempt FailedAttempt) time.Duration {
+		return []time.Duration{50 * time.Millisecond, time.Hour}[attempt.ID.Sequence]
+	})
+	queue, _ := openTestQueue(t, config)
+	submitSequences(t, queue, 2)
+	near := failOne(t, queue, FailRequest{})
+	failOne(t, queue, FailRequest{})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	deliveries, err := queue.Receive(ctx, 1)
+	require.NoError(t, err)
+	assert.False(t, time.Now().Before(near.RetryAt))
+	assert.Zero(t, deliveries[0].ID.Sequence)
+	assert.Equal(t, RetryCounts{Scheduled: 1}, queue.Snapshot().Store.Retries)
+
+	queue.StopDelivery()
+	near, err = queue.Fail(ctx, FailRequest{Token: deliveries[0].Token, Err: errWork})
+	require.NoError(t, err)
+	time.Sleep(time.Until(near.RetryAt))
+	// The second ordered Lookup follows a whole turn of the coordinator after the due time.
+	for range 2 {
+		_, err := queue.Lookup(ctx, nil)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, RetryCounts{Scheduled: 2}, queue.Snapshot().Store.Retries)
+}
+
+func TestFailCanceledAfterHandoffStillApplies(t *testing.T) {
+	queue, _ := openTestQueue(t, retryConfig(t, 0, time.Hour))
+	submitSequences(t, queue, 1)
+	token := receiveOne(t, queue).Token
+	ctx, cancel := context.WithCancel(t.Context())
+	entered, resume := make(chan struct{}), make(chan struct{})
+	gate := make(chan error, 1)
+	go func() {
+		_, err := queue.submitBatchObserved(t.Context(), nil,
+			executionGate{entered: entered, release: resume})
+		gate <- err
+	}()
+	<-entered
+	queue.mu.Lock()
+	target := queue.lastSequence + 1
+	queue.mu.Unlock()
+	go func() {
+		waitForHandoff(t, queue, target)
+		cancel()
+	}()
+	result, err := queue.Fail(ctx, FailRequest{Token: token, Err: errWork})
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, FailResult{Decision: Unknown}, result)
+
+	close(resume)
+	require.NoError(t, <-gate)
+	_, err = queue.Lookup(t.Context(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, RetryCounts{Scheduled: 1}, queue.Snapshot().Store.Retries)
 }
 
 func TestFailRefusals(t *testing.T) {
@@ -182,6 +243,11 @@ func TestRetryPolicyRules(t *testing.T) {
 	// The record that fails is behind the cursor, so the other one is not in its way.
 	held := receiveOne(t, queue)
 	other := receiveOne(t, queue)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = queue.Fail(canceled, FailRequest{Token: held.Token, Err: errWork})
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, asked)
 	before := time.Now()
 	result, err := queue.Fail(t.Context(), FailRequest{Token: held.Token, Err: errWork})
 	require.NoError(t, err)
@@ -390,7 +456,10 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 	if operation == "release" {
 		return queue.Release(token)
 	}
-	_, err = queue.Fail(t.Context(), FailRequest{Token: token, Err: errWork})
+	result, err := queue.Fail(t.Context(), FailRequest{Token: token, Err: errWork})
+	if err != nil {
+		assert.Equal(t, FailResult{Decision: Unknown}, result, "only COMMIT can fail here")
+	}
 	if operation == "fail" || err != nil {
 		return err
 	}

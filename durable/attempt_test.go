@@ -243,6 +243,15 @@ func TestCanceledRecoveryCountsNothingTwice(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, RetryCounts{Scheduled: total}, queue.Snapshot().Store.Retries)
 	require.NoError(t, queue.Close(t.Context()))
+
+	editStore(t, directory, "UPDATE receipts SET due_at=x'0000000000000001'")
+	queue, err = Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	assert.Eventually(t, func() bool {
+		return queue.Snapshot().Store.Retries.Scheduled == 0
+	}, 10*time.Second, time.Millisecond)
+	assert.Equal(t, uint64(3), queue.Snapshot().Outcomes.Commits, "one for each dueBatch")
+	require.NoError(t, queue.Close(t.Context()))
 	opened, err = openOffline(t.Context(), directory)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, opened.close()) }()

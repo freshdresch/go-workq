@@ -33,7 +33,7 @@ func (q *Queue) coordinate() {
 	ticker := time.NewTicker(q.config.Runtime.SQLite.CheckpointInterval)
 	defer ticker.Stop()
 	q.sampleOrFault(ctx)
-	if err := q.readNextDue(ctx); err != nil {
+	if err := q.refreshNextDue(ctx); err != nil {
 		detail := describeCause(err)
 		q.mu.Lock()
 		q.faultLocked(err, detail)
@@ -43,7 +43,7 @@ func (q *Queue) coordinate() {
 	var commandTurns Count
 	for {
 		// Moving one batch in each turn starves neither the commands nor the due records.
-		if q.movesAllowedLocked() && !time.Now().Before(q.nextDue) {
+		if q.awaitingDueLocked() && !time.Now().Before(q.nextDue) {
 			q.mu.Unlock()
 			err := q.moveDueRecords(ctx)
 			detail := describeCause(err)

@@ -18,7 +18,7 @@ const moveDueQuery = `UPDATE receipts SET state=0,due_at=zeroblob(8) WHERE id IN
  SELECT id FROM receipts WHERE state=2 AND due_at<=? ORDER BY due_at,id LIMIT ?)
  RETURNING accept_order`
 
-func (q *Queue) readNextDue(ctx context.Context) error {
+func (q *Queue) refreshNextDue(ctx context.Context) error {
 	q.nextDue = time.Time{}
 	if q.opened.metadata.retries.Scheduled == 0 {
 		return nil
@@ -46,14 +46,14 @@ func (q *Queue) expectDue(due time.Time) {
 	}
 }
 
-// movesAllowedLocked needs no other check, because closing, aborting, and maintenance all
-// stop delivery.
-func (q *Queue) movesAllowedLocked() bool {
+// awaitingDueLocked is false after closing, aborting, and maintenance too, because each stops
+// delivery.
+func (q *Queue) awaitingDueLocked() bool {
 	return !q.deliveryStopped && !q.nextDue.IsZero()
 }
 
 func (q *Queue) dueTimerLocked() <-chan time.Time {
-	if !q.movesAllowedLocked() {
+	if !q.awaitingDueLocked() {
 		return nil
 	}
 	return time.After(min(time.Until(q.nextDue), maxDueWait))
@@ -92,7 +92,7 @@ func (q *Queue) moveDueRecords(ctx context.Context) error {
 	q.addLatencyLocked(&q.snapshot.CommitLatency, time.Since(commitStarted))
 	q.deliveryDirty = true
 	q.mu.Unlock()
-	return q.readNextDue(ctx)
+	return q.refreshNextDue(ctx)
 }
 
 // makeDueReady returns the acceptance order of each record that it changed.
