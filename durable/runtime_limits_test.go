@@ -282,7 +282,17 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 }
 
 func TestRuntimeIndexedQueryPlans(t *testing.T) {
-	queue := retiredChunkFixture(t, expandedRuntime(t))
+	for _, profile := range []ProfileID{profileSQLiteWALV1, profileSQLiteWALV2} {
+		t.Run(string(profile), func(t *testing.T) { checkRuntimeQueryPlans(t, profile) })
+	}
+}
+
+func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
+	t.Helper()
+	config := expandedRuntime(t)
+	config.Policy.Profile = profile
+	queue := retiredChunkFixture(t, config)
+	queries := receiptQueriesForProfile(profile)
 	runGroup(t, queue, submitCommand(Entry{ID: ID{Producer: [16]byte{1}}}))
 	lower, upper := encodeID(ID{}), encodeID(ID{Sequence: 512})
 	cases := []struct {
@@ -292,8 +302,12 @@ func TestRuntimeIndexedQueryPlans(t *testing.T) {
 		{"delivery", deliveryKeyQuery, "SEARCH receipts USING COVERING INDEX pending_order",
 			[]any{make([]byte, 8), lower[:]}},
 		{"producer", cleanupProducerQuery, "cleanup_producers", nil},
-		{"receipts", cleanupReceiptQuery, "SEARCH receipts USING PRIMARY KEY",
+		{"receipts", queries.findCleanup, "SEARCH receipts USING PRIMARY KEY",
 			[]any{lower[:], upper[:], 256}},
+		{"remaining", queries.hasCleanup, "SEARCH receipts USING PRIMARY KEY",
+			[]any{lower[:], upper[:]}},
+		{"retirement", queries.findPending, "INDEX pending_producer",
+			[]any{lower[:], upper[:]}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -72,9 +72,8 @@ func (q *Queue) applyRetirement(
 	lower := encodeID(ID{Producer: retirement.Producer})
 	upper := encodeID(retirement)
 	var pending int
-	err = conn.QueryRowContext(ctx,
-		"SELECT 1 FROM receipts WHERE state=0 AND id>=? AND id<=? LIMIT 1",
-		lower[:], upper[:]).Scan(&pending)
+	queries := receiptQueriesForProfile(metadata.policy.Profile)
+	err = conn.QueryRowContext(ctx, queries.findPending, lower[:], upper[:]).Scan(&pending)
 	if err == nil {
 		return storeMetadata{}, ErrConflict
 	}

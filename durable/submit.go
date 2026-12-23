@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"strings"
 )
@@ -71,6 +72,9 @@ func (q *Queue) validateSubmit(
 		if codecBytes > q.config.Policy.MaxCodec || payloadBytes > q.config.Policy.MaxPayload {
 			return submitAllocation{}, ErrInvalidInput
 		}
+		if entry.MaxAttempts != 0 && q.config.Policy.Profile != profileSQLiteWALV2 {
+			return submitAllocation{}, ErrInvalidInput
+		}
 		work, err := checkedAdd(codecBytes, payloadBytes)
 		if err != nil {
 			return submitAllocation{}, err
@@ -120,7 +124,7 @@ func copyEntries(entries []Entry, payloadBytes int) []Entry {
 		end := offset + len(entry.Payload)
 		copy(arena[offset:end], entry.Payload)
 		copied[index] = Entry{ID: entry.ID, Codec: strings.Clone(entry.Codec),
-			Payload: arena[offset:end:end]}
+			Payload: arena[offset:end:end], MaxAttempts: entry.MaxAttempts}
 		offset = end
 	}
 	return copied
@@ -208,7 +212,12 @@ func (q *Queue) validateStoredSubmit(
 	return metadata, fresh, nil
 }
 
-func (s *store) insertEntry(ctx context.Context, entry Entry, order uint64) error {
+func (s *store) insertEntry(
+	ctx context.Context,
+	profile ProfileID,
+	entry Entry,
+	order uint64,
+) error {
 	zero := encodeUint64(0)
 	if _, err := s.conn.ExecContext(ctx,
 		"INSERT OR IGNORE INTO producers VALUES(?,0,?,0)", entry.ID.Producer[:], zero[:]); err != nil {
@@ -217,8 +226,12 @@ func (s *store) insertEntry(ctx context.Context, entry Entry, order uint64) erro
 	encoded := encodeID(entry.ID)
 	digest := entryDigest(entry.Codec, entry.Payload)
 	encodedOrder := encodeUint64(order)
-	if _, err := s.conn.ExecContext(ctx,
-		"INSERT INTO receipts VALUES(?,?,0,?,NULL)", encoded[:], digest[:], encodedOrder[:]); err != nil {
+	receipt := []any{encoded[:], digest[:], encodedOrder[:]}
+	if profile == profileSQLiteWALV2 {
+		receipt = append(receipt, binary.BigEndian.AppendUint32(nil, uint32(entry.MaxAttempts)))
+	}
+	insert := receiptQueriesForProfile(profile).insert
+	if _, err := s.conn.ExecContext(ctx, insert, receipt...); err != nil {
 		return err
 	}
 	// A nonnil zero-length slice binds a BLOB. Nil would bind SQL NULL.

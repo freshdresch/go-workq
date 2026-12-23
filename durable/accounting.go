@@ -37,7 +37,7 @@ func checkedMultiply(left, right Bytes) (Bytes, error) {
 
 func submitCharge(count, payload, codecs, largestCodec Bytes) (Bytes, error) {
 	charge := commandBase
-	for _, element := range []Bytes{64, 1, 16} {
+	for _, element := range []Bytes{72, 1, 16} {
 		size, err := checkedMultiply(count, element)
 		if err != nil {
 			return 0, err

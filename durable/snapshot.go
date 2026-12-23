@@ -16,6 +16,7 @@ type StoreInfo struct {
 	Policy        DurablePolicy
 	Durability    Durability
 	Counts        StoreCounts
+	Retries       RetryCounts
 	DatabaseBytes Bytes
 	WALBytes      Bytes
 	PageCount     uint64

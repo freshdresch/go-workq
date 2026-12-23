@@ -81,7 +81,7 @@ type Queue struct {
 	deliveryRetained Bytes
 	lastAttempt      uint64
 	scan             deliveryScan
-	pending          Count
+	deliverable      Count
 	receiveSlot      [1]int
 	deliveryObserver deliveryReadObserver
 }

@@ -135,7 +135,7 @@ func (q *Queue) applyCommand(
 				continue
 			}
 			order := next.lastOrder - uint64(countFreshAfter(fresh, index))
-			if err := storage.insertEntry(ctx, entry, order); err != nil {
+			if err := storage.insertEntry(ctx, metadata.policy.Profile, entry, order); err != nil {
 				return storeMetadata{}, errors.Join(ErrStorage, err)
 			}
 		}

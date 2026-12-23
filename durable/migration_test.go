@@ -69,6 +69,10 @@ func migrationRecords(t *testing.T, directory string) []string {
 			}
 		}
 		if !changed {
+			// Only a v2 record with zero attempts can match its v1 row.
+			const zeros = "[0 0 0 0] [0 0 0 0] [0 0 0 0 0 0 0 0] [0 0 0 0 0 0 0 0] 0]"
+			row = strings.Replace(row, " "+zeros, "]", 1)
+			row = strings.Replace(row, " <nil> <nil> <nil> <nil> <nil>]", "]", 1)
 			records = append(records, row)
 		}
 	}

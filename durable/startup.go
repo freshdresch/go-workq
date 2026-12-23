@@ -146,7 +146,8 @@ func startStoreObserved(
 	if err := opened.storage.configureExisting(ctx, path, config, opened.metadata); err != nil {
 		return nil, err
 	}
-	opened.validation.LogicalRecords, err = opened.storage.validateLogicalState(ctx, opened.metadata)
+	opened.metadata.retries, opened.validation.LogicalRecords, err =
+		opened.storage.validateLogicalState(ctx, opened.metadata)
 	if err != nil {
 		return nil, err
 	}

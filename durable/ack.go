@@ -169,14 +169,22 @@ func (q *Queue) validateAck(
 }
 
 func (q *Queue) applyAck(ctx context.Context, tokens []Token) error {
+	profile := q.opened.metadata.policy.Profile
+	queries := receiptQueriesForProfile(profile)
 	for _, token := range tokens {
-		if _, err := q.opened.storage.conn.ExecContext(ctx,
-			"UPDATE receipts SET state=1,ack_token=? WHERE id=? AND state=0",
+		if _, err := q.opened.storage.conn.ExecContext(ctx, queries.acknowledge,
 			token.bytes[:], token.bytes[24:48]); err != nil {
 			return err
 		}
 		if _, err := q.opened.storage.conn.ExecContext(ctx,
 			"DELETE FROM payloads WHERE id=?", token.bytes[24:48]); err != nil {
+			return err
+		}
+		if profile != profileSQLiteWALV2 {
+			continue
+		}
+		if _, err := q.opened.storage.conn.ExecContext(ctx,
+			"DELETE FROM failures WHERE id=?", token.bytes[24:48]); err != nil {
 			return err
 		}
 	}

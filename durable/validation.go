@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"math"
 	"strings"
 )
 
@@ -18,9 +19,24 @@ type storeMetadata struct {
 	epoch      uint64
 	lastOrder  uint64
 	counts     StoreCounts
+	// Startup validation counts retries, because the metadata table cannot store them.
+	retries RetryCounts
 }
 
-func (s *store) validateLogicalState(ctx context.Context, metadata storeMetadata) (uint64, error) {
+// deliverableItems leaves out dead records, so a drain does not wait for them.
+func (m storeMetadata) deliverableItems() Count {
+	return m.counts.PendingItems - m.retries.Dead
+}
+
+type recordCounts struct {
+	StoreCounts
+	retries RetryCounts
+}
+
+func (s *store) validateLogicalState(
+	ctx context.Context,
+	metadata storeMetadata,
+) (RetryCounts, uint64, error) {
 	return s.validateLogicalStateObserved(ctx, metadata, nil)
 }
 
@@ -28,15 +44,15 @@ func (s *store) validateLogicalStateObserved(
 	ctx context.Context,
 	metadata storeMetadata,
 	observer validationObserver,
-) (uint64, error) {
+) (RetryCounts, uint64, error) {
 	counts, records, err := s.validateRecordsObserved(ctx, metadata, observer)
 	if err != nil {
-		return 0, err
+		return RetryCounts{}, 0, err
 	}
-	if counts != metadata.counts {
-		return 0, corrupt("stored counts")
+	if counts.StoreCounts != metadata.counts {
+		return RetryCounts{}, 0, corrupt("stored counts")
 	}
-	return records + metaCleanupMarkers, nil
+	return counts.retries, records + metaCleanupMarkers, nil
 }
 
 func corrupt(reason string) error { return fmt.Errorf("%s: %w", reason, ErrStorage) }
@@ -238,8 +254,13 @@ func (s *store) validateRecordsObserved(
 	ctx context.Context,
 	metadata storeMetadata,
 	observer validationObserver,
-) (_ StoreCounts, records uint64, err error) {
-	var counts StoreCounts
+) (_ recordCounts, records uint64, err error) {
+	var counts recordCounts
+	profile := metadata.policy.Profile
+	lastState := receiptAcknowledged
+	if profile == profileSQLiteWALV2 {
+		lastState = receiptDropped
+	}
 	rows, err := s.conn.QueryContext(ctx, validationProducersQuery)
 	if err != nil {
 		return counts, records, err
@@ -277,18 +298,26 @@ func (s *store) validateRecordsObserved(
 	if err := rows.Close(); err != nil {
 		return counts, records, err
 	}
-	rows, err = s.conn.QueryContext(ctx, validationReceiptsQuery)
+	rows, err = s.conn.QueryContext(ctx, receiptQueriesForProfile(profile).validate)
 	if err != nil {
 		return counts, records, err
 	}
 	defer func(opened *sql.Rows) { err = errors.Join(err, classifySQLError(opened.Close())) }(rows)
+	var errorRows uint64
 	for rows.Next() {
 		var key, digest, order, token []byte
 		var state int
-		if err := rows.Scan(&key, &digest, &state, &order, &token); err != nil {
+		var attempts attemptColumns
+		columns := []any{&key, &digest, &state, &order, &token}
+		if profile == profileSQLiteWALV2 {
+			columns = append(columns, &attempts.failed, &attempts.maximum, &attempts.failedAt,
+				&attempts.dueAt, &attempts.started, &attempts.errorLength)
+		}
+		if err := rows.Scan(columns...); err != nil {
 			return counts, records, err
 		}
-		if len(key) != 24 || len(digest) != 32 || len(order) != 8 || state < 0 || state > 1 {
+		validState := state >= 0 && state <= lastState
+		if len(key) != 24 || len(digest) != 32 || len(order) != 8 || !validState {
 			return counts, records, corrupt("receipt shape")
 		}
 		accepted := binary.BigEndian.Uint64(order)
@@ -315,12 +344,21 @@ func (s *store) validateRecordsObserved(
 		if len(floor) != 8 {
 			return counts, records, corrupt("producer floor")
 		}
+		pending := state != receiptAcknowledged && state != receiptDropped
 		if retired == 1 && bytes.Compare(key[16:], floor) <= 0 {
-			if state == 0 || cleanup == 0 {
+			if pending || cleanup == 0 {
 				return counts, records, corrupt("retirement relationship")
 			}
 		}
-		if state == 1 {
+		if profile == profileSQLiteWALV2 {
+			if err := attempts.validate(state, pending); err != nil {
+				return counts, records, err
+			}
+			if attempts.errorLength.Valid {
+				errorRows++
+			}
+		}
+		if state == receiptAcknowledged {
 			if len(token) != 56 {
 				return counts, records, corrupt("ack token length")
 			}
@@ -330,13 +368,14 @@ func (s *store) validateRecordsObserved(
 				binary.BigEndian.Uint64(token[48:]) == 0 {
 				return counts, records, corrupt("ack token identity")
 			}
-		} else {
-			if len(token) != 0 {
-				return counts, records, corrupt("pending token")
-			}
+		} else if len(token) != 0 {
+			return counts, records, corrupt("pending token")
+		}
+		if pending {
 			recordObserver := validationRecordObserver{
-				observer:         observer,
-				scanDestinations: cap(key) + cap(digest) + cap(order) + cap(token) + cap(floor),
+				observer: observer,
+				scanDestinations: cap(key) + cap(digest) + cap(order) + cap(token) + cap(floor) +
+					attempts.scanDestinations(),
 			}
 			length, err := s.validatePayloadObserved(
 				ctx,
@@ -364,6 +403,12 @@ func (s *store) validateRecordsObserved(
 				return counts, records, corrupt("pending payload limit")
 			}
 			counts.PendingPayload += Bytes(length)
+			switch state {
+			case receiptScheduled:
+				counts.retries.Scheduled++
+			case receiptDead:
+				counts.retries.Dead++
+			}
 		}
 		counts.Receipts, err = validationCount(counts.Receipts, 1, metadata.policy.MaxReceipts)
 		if err != nil {
@@ -389,7 +434,70 @@ func (s *store) validateRecordsObserved(
 	if payloadCount != uint64(counts.PendingItems) {
 		return counts, records, corrupt("payload relationship")
 	}
+	if profile != profileSQLiteWALV2 {
+		return counts, records, nil
+	}
+	var storedErrors uint64
+	if err := s.conn.QueryRowContext(ctx, "SELECT count(*) FROM failures").Scan(
+		&storedErrors,
+	); err != nil {
+		return counts, records, err
+	}
+	if storedErrors != errorRows {
+		return counts, records, corrupt("error relationship")
+	}
 	return counts, records, nil
+}
+
+// attemptColumns holds what only a v2 receipt has, including the length of its error row.
+type attemptColumns struct {
+	failed, maximum, failedAt, dueAt []byte
+	started, errorLength             sql.NullInt64
+}
+
+func (a attemptColumns) scanDestinations() int {
+	return cap(a.failed) + cap(a.maximum) + cap(a.failedAt) + cap(a.dueAt)
+}
+
+func (a attemptColumns) validate(state int, pending bool) error {
+	if !pending {
+		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil && a.dueAt == nil &&
+			!a.started.Valid && !a.errorLength.Valid
+		if !empty {
+			return corrupt("attempts of a finished record")
+		}
+		return nil
+	}
+
+	validStarted := a.started.Valid && (a.started.Int64 == 0 || a.started.Int64 == 1)
+	if len(a.failed) != 4 || len(a.maximum) != 4 || len(a.failedAt) != 8 || len(a.dueAt) != 8 ||
+		!validStarted {
+		return corrupt("attempt shape")
+	}
+	failed := binary.BigEndian.Uint32(a.failed)
+	failedAt, dueAt := binary.BigEndian.Uint64(a.failedAt), binary.BigEndian.Uint64(a.dueAt)
+	if failedAt > math.MaxInt64 || dueAt > math.MaxInt64 {
+		return corrupt("attempt time")
+	}
+	if (dueAt != 0) != (state == receiptScheduled) {
+		return corrupt("due time")
+	}
+	if (failedAt != 0) != (failed != 0) {
+		return corrupt("failure time")
+	}
+	if state != receiptReady && failed == 0 {
+		return corrupt("failed state without a failed attempt")
+	}
+	if a.started.Int64 == 1 && (state != receiptReady || failed == math.MaxUint32) {
+		return corrupt("started attempt")
+	}
+	if a.errorLength.Valid {
+		validLength := a.errorLength.Int64 >= 0 && a.errorLength.Int64 <= maxErrorBytes
+		if failed == 0 || !validLength {
+			return corrupt("error row")
+		}
+	}
+	return nil
 }
 
 func (s *store) validatePayloadObserved(
@@ -532,11 +640,24 @@ const validationProducersQuery = `SELECT
  CASE WHEN typeof(cleanup_needed)='integer' THEN cleanup_needed ELSE -1 END
  FROM producers ORDER BY producer`
 
-const validationReceiptsQuery = `SELECT
+const validationReceiptColumns = `
  CASE WHEN typeof(id)='blob' AND length(id)=24 THEN id END,
  CASE WHEN typeof(digest)='blob' AND length(digest)=32 THEN digest END,
  CASE WHEN typeof(state)='integer' THEN state ELSE -1 END,
  CASE WHEN typeof(accept_order)='blob' AND length(accept_order)=8 THEN accept_order END,
  CASE WHEN ack_token IS NULL THEN NULL
- WHEN typeof(ack_token)='blob' AND length(ack_token)=56 THEN ack_token ELSE x'00' END
- FROM receipts ORDER BY id`
+ WHEN typeof(ack_token)='blob' AND length(ack_token)=56 THEN ack_token ELSE x'00' END`
+
+const validationAttemptColumns = `
+ CASE WHEN failed_attempts IS NULL THEN NULL
+ WHEN typeof(failed_attempts)='blob' AND length(failed_attempts)=4
+ THEN failed_attempts ELSE x'00' END,
+ CASE WHEN max_attempts IS NULL THEN NULL
+ WHEN typeof(max_attempts)='blob' AND length(max_attempts)=4 THEN max_attempts ELSE x'00' END,
+ CASE WHEN failed_at IS NULL THEN NULL
+ WHEN typeof(failed_at)='blob' AND length(failed_at)=8 THEN failed_at ELSE x'00' END,
+ CASE WHEN due_at IS NULL THEN NULL
+ WHEN typeof(due_at)='blob' AND length(due_at)=8 THEN due_at ELSE x'00' END,
+ CASE WHEN started IS NULL THEN NULL WHEN typeof(started)='integer' THEN started ELSE -1 END,
+ (SELECT CASE WHEN typeof(error)='blob' THEN length(error) ELSE -1 END
+ FROM failures WHERE failures.id=receipts.id)`

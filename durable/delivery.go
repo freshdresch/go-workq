@@ -143,7 +143,7 @@ func (q *Queue) receiveObserved(
 }
 
 func (q *Queue) drainedLocked() bool {
-	if !q.admissionStopped || q.pending != 0 {
+	if !q.admissionStopped || q.deliverable != 0 {
 		return false
 	}
 	for index := range q.ordinary.slots {

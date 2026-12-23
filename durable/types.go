@@ -55,6 +55,9 @@ type Entry struct {
 	ID      ID
 	Codec   string
 	Payload []byte
+	// MaxAttempts is stored with a sqlite-wal-v2 record. It must be zero on sqlite-wal-v1.
+	// A repeated submission keeps the first accepted value.
+	MaxAttempts Count
 }
 
 // DurablePolicy contains persistent logical limits and the main database cap.
@@ -170,6 +173,12 @@ type StoreCounts struct {
 	CleanupMarkers   Count
 }
 
+// RetryCounts counts failed records that remain pending. StoreCounts.PendingItems includes them.
+type RetryCounts struct {
+	Scheduled Count
+	Dead      Count
+}
+
 // Decision describes whether this invocation committed its complete mutation.
 type Decision uint8
 
@@ -213,6 +222,10 @@ const (
 	Acknowledged
 	// Retired is at or below the producer's retirement floor.
 	Retired
+	// Dead is failed work that stays pending but is not delivered again.
+	Dead
+	// Dropped is dead or scheduled work that the caller gave up on. Its payload is gone.
+	Dropped
 )
 
 // String returns the status name or StatusKind(n) for an undeclared value.
@@ -228,6 +241,10 @@ func (s StatusKind) String() string {
 		return "acknowledged"
 	case Retired:
 		return "retired"
+	case Dead:
+		return "dead"
+	case Dropped:
+		return "dropped"
 	default:
 		return "StatusKind(" + strconv.Itoa(int(s)) + ")"
 	}

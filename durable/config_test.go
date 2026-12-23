@@ -105,12 +105,12 @@ func TestRetainedBudgetBoundaries(t *testing.T) {
 		lookup     Count
 		wantSubmit Bytes
 	}{
-		{"defaults", 16384, 64, 256, 2 << 20, 256, 4223872},
-		{"single8193", 8193, 0, 1, 8281, 1, 16832},
-		{"noCodec", 16384, 0, 256, 2 << 20, 256, 4192768},
-		{"tinyPayload", 1, 0, 256, 22784, 1, 42240},
-		{"encodedLimited", 1, 0, 256, 89, 1, 448},
-		{"lookupMaximum", 1, 0, 1, 89, 256, 448},
+		{"defaults", 16384, 64, 256, 2 << 20, 256, 4227968},
+		{"single8193", 8193, 0, 1, 8281, 1, 16848},
+		{"noCodec", 16384, 0, 256, 2 << 20, 256, 4195072},
+		{"tinyPayload", 1, 0, 256, 22784, 1, 46336},
+		{"encodedLimited", 1, 0, 256, 89, 1, 464},
+		{"lookupMaximum", 1, 0, 1, 89, 256, 464},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

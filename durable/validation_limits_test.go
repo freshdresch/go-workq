@@ -160,7 +160,7 @@ func TestValidationMismatchBeforePhysicalCap(t *testing.T) {
 }
 
 func TestValidationRejectsOversizedMetadataAndBlobs(t *testing.T) {
-	for _, statement := range []string{
+	checkRejectedStatements(t, testConfig(t), []string{
 		"UPDATE meta SET value=zeroblob(65536) WHERE key=5",
 		"UPDATE meta SET value=x'ffffffffffffffff' WHERE key=10",
 		"UPDATE meta SET value=CAST(zeroblob(65536) AS TEXT) WHERE key=2",
@@ -170,9 +170,42 @@ func TestValidationRejectsOversizedMetadataAndBlobs(t *testing.T) {
 		"UPDATE receipts SET accept_order=zeroblob(65536)",
 		"UPDATE receipts SET digest=zeroblob(65536)",
 		"UPDATE receipts SET ack_token=zeroblob(65536)",
-	} {
+	})
+}
+
+func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
+	const retired = "; UPDATE producers SET has_retirement=1,retired_through=x'0000000000000001'"
+	const failure = "; INSERT INTO failures SELECT id,x'' FROM receipts"
+	checkRejectedStatements(t, v2Config(t, Synchronized), []string{
+		"UPDATE receipts SET state=5",
+		"UPDATE receipts SET failed_attempts=zeroblob(65536)",
+		"UPDATE receipts SET max_attempts=NULL",
+		"UPDATE receipts SET started=2",
+		"UPDATE receipts SET state=3",
+		"UPDATE receipts SET failed_attempts=x'00000001'",
+		"UPDATE receipts SET failed_at=x'0000000000000001'",
+		"UPDATE receipts SET due_at=x'0000000000000001'",
+		"UPDATE receipts SET started=1,failed_attempts=x'ffffffff',failed_at=x'0000000000000001'",
+		makeDead + ",started=1",
+		makeDead + ",ack_token=zeroblob(56)",
+		makeDead + ",failed_at=x'8000000000000000'",
+		makeScheduled + ",due_at=zeroblob(8)",
+		makeScheduled + ",due_at=x'8000000000000000'",
+		makeScheduled + retired + ",cleanup_needed=1",
+		makeDropped + retired,
+		makeDropped + ",max_attempts=zeroblob(4)",
+		makeDropped + failure,
+		"INSERT INTO failures SELECT id,x'' FROM receipts",
+		makeDead + "; INSERT INTO failures SELECT id,zeroblob(901) FROM receipts",
+		"INSERT INTO failures VALUES(zeroblob(24),x'')",
+	})
+}
+
+func checkRejectedStatements(t *testing.T, config Config, statements []string) {
+	t.Helper()
+	for _, statement := range statements {
 		t.Run(statement, func(t *testing.T) {
-			directory := offlineFixture(t, testConfig(t))
+			directory := offlineFixture(t, config)
 			opened, err := openOffline(t.Context(), directory)
 			require.NoError(t, err)
 			_, err = opened.storage.conn.ExecContext(t.Context(), "PRAGMA ignore_check_constraints=ON")
@@ -184,7 +217,7 @@ func TestValidationRejectsOversizedMetadataAndBlobs(t *testing.T) {
 			if strings.Contains(statement, "UPDATE meta") {
 				_, err = opened.storage.readMetadata(t.Context())
 			} else {
-				_, err = opened.storage.validateLogicalState(t.Context(), opened.metadata)
+				_, _, err = opened.storage.validateLogicalState(t.Context(), opened.metadata)
 			}
 			assert.ErrorIs(t, err, ErrStorage)
 			require.NoError(t, opened.close())
@@ -220,7 +253,7 @@ func TestValidationQueryPlans(t *testing.T) {
 	}
 	for _, query := range []string{
 		validationProducersQuery,
-		validationReceiptsQuery,
+		receiptQueriesV1.validate,
 	} {
 		rows, err := opened.storage.conn.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query)
 		require.NoError(t, err)

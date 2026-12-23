@@ -115,7 +115,7 @@ func (q *Queue) coordinate() {
 				}
 				q.snapshot.LastGroup = q.snapshot.CurrentGroup
 				q.snapshot.CurrentGroup = GroupStats{}
-				q.pending = q.opened.metadata.counts.PendingItems
+				q.deliverable = q.opened.metadata.deliverableItems()
 				for index := range group.count {
 					command := &group.commands[index]
 					if command.err == nil {

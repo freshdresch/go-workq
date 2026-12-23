@@ -11,7 +11,14 @@ const migrationKeysQuery = `SELECT id FROM migration_payloads
 const migrationCopyQuery = `INSERT INTO payloads(id,codec,payload,payload_length)
  SELECT id,codec,payload,payload_length FROM migration_payloads WHERE id=?`
 
-func (s *validatedStore) migratePayloads(ctx context.Context, observer offlineObserver) error {
+const migrationReceiptsQuery = `INSERT INTO receipts
+ SELECT id,digest,state,accept_order,ack_token,
+ CASE state WHEN 0 THEN zeroblob(4) END,CASE state WHEN 0 THEN zeroblob(4) END,
+ CASE state WHEN 0 THEN zeroblob(8) END,CASE state WHEN 0 THEN zeroblob(8) END,
+ CASE state WHEN 0 THEN 0 END
+ FROM migration_receipts ORDER BY id`
+
+func (s *validatedStore) migrate(ctx context.Context, observer offlineObserver) error {
 	// SQLite reports an interrupted RENAME as a generic error that looks like a storage
 	// failure. The statement is short because it changes only the schema, so it finishes,
 	// and the next statement notices cancellation.
@@ -59,6 +66,9 @@ func (s *validatedStore) migratePayloads(ctx context.Context, observer offlineOb
 	if err := observeOffline(observer, "migration-dropped", s); err != nil {
 		return err
 	}
+	if err := s.storage.migrateReceipts(ctx); err != nil {
+		return err
+	}
 	version, err := schemaVersionForProfile(profileSQLiteWALV2)
 	if err != nil {
 		return err
@@ -81,6 +91,31 @@ func (s *validatedStore) migratePayloads(ctx context.Context, observer offlineOb
 		}
 	}
 	return observeOffline(observer, "migration-metadata", s)
+}
+
+func (s *store) migrateReceipts(ctx context.Context) error {
+	// This rename must finish for the same reason as the one in migrate.
+	if _, err := s.conn.ExecContext(
+		context.WithoutCancel(ctx),
+		"ALTER TABLE receipts RENAME TO migration_receipts",
+	); err != nil {
+		return classifySQLError(err)
+	}
+	for _, statement := range []string{
+		"DROP INDEX pending_order",
+		"DROP INDEX pending_producer",
+		receiptsDDLV2,
+		// A v1 store holds at most 16,384 receipts, so one statement copies them all.
+		migrationReceiptsQuery,
+		"DROP TABLE migration_receipts",
+		failuresDDL,
+		receiptIndexDDLV2,
+	} {
+		if _, err := s.conn.ExecContext(ctx, statement); err != nil {
+			return classifySQLError(err)
+		}
+	}
+	return nil
 }
 
 func (s *store) migrationKeys(

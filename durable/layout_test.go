@@ -122,7 +122,7 @@ func TestLayoutMaximumSubmitCopy(t *testing.T) {
 	}
 	maximum, err := maximumSubmitCharge(config.Policy, config.Runtime.Batches)
 	require.NoError(t, err)
-	assert.Equal(t, Bytes(4223872), maximum)
+	assert.Equal(t, Bytes(4227968), maximum)
 	assert.LessOrEqual(t, allocation.charge, maximum)
 	t.Logf("maximum encoded input copy=%d bytes reservation=%d profile maximum=%d payload=%d",
 		actual, allocation.charge, maximum, allocation.payload)
@@ -287,7 +287,7 @@ func TestLayoutMaximumSubmitPublicOwnership(t *testing.T) {
 	}()
 	waitForHandoff(t, queue, 2)
 	queue.mu.Lock()
-	assert.Equal(t, Bytes(4191104+256), queue.ordinary.retained)
+	assert.Equal(t, Bytes(4195200+256), queue.ordinary.retained)
 	owned := &queue.ordinary.slots[1]
 	assert.Len(t, owned.entries, 256)
 	assert.Equal(t, 256, cap(owned.entries))
@@ -344,15 +344,15 @@ func TestLayoutMaximumSubmitPublicOwnership(t *testing.T) {
 		received += len(deliveries)
 	}
 	require.NoError(t, reopened.Close(t.Context()))
-	t.Log("public Submit: 2097152 encoded bytes, 4191104 reserved, detached after cancellation")
+	t.Log("public Submit: 2097152 encoded bytes, 4195200 reserved, detached after cancellation")
 }
 
 func TestLayoutStartupValidationScratch(t *testing.T) {
 	// Schema and logical validation run sequentially before active pools exist.
 	// Count all expected-field arrays together even though only one is live.
-	expected := strings.Split(strings.TrimSuffix(strings.TrimSpace(schemaDDL), ";"), ";")
-	schemaSizes := []int{len(expected) * 16, len(schemaDDL), ((len(schemaDDL) + 1) / 2) * 16,
-		len(schemaDDL), 24, 16, 8, 8, 8, 24, 24, 16, 8}
+	expected := strings.Split(strings.TrimSuffix(strings.TrimSpace(schemaDDLV2), ";"), ";")
+	schemaSizes := []int{len(expected) * 16, len(schemaDDLV2), ((len(schemaDDLV2) + 1) / 2) * 16,
+		len(schemaDDLV2), 24, 16, 8, 8, 8, 24, 24, 16, 8}
 	for _, statement := range expected {
 		schemaSizes = append(schemaSizes, len(strings.Fields(statement))*16,
 			len(strings.Join(strings.Fields(statement), " ")))
@@ -374,9 +374,10 @@ func TestLayoutStartupValidationScratch(t *testing.T) {
 	logical := Bytes(2 * validationChunkBytes)
 	logicalSizes := []int{
 		24, 32, 8, 56, 8, 24, 32, 8, 56, 8, // receipt and producer source/Scan copies
+		4, 4, 8, 8, 4, 4, 8, 8, // v2 attempt column source/Scan copies
 		int(reflect.TypeOf(sha256.New()).Elem().Size()), 32, 32, 8, 8,
 		136, 32, 48, // metadata, counts, decoded policy integers
-		5 * 16, 5 * 16, 2 * 16, 5 * 8, 4 * 24, 2 * 24, 2 * 16, // scan arguments and headers
+		11 * 16, 11 * 16, 2 * 16, 11 * 8, 8 * 24, 2 * 24, 2 * 16, // scan arguments and headers
 	}
 	for _, size := range logicalSizes {
 		logical += expectedAllocation(size)
@@ -399,7 +400,7 @@ func TestLayoutStartupValidationScratch(t *testing.T) {
 		}
 		metadata += expectedAllocation(size)
 	}
-	assert.LessOrEqual(t, schema, Bytes(64<<10))
+	assert.LessOrEqual(t, schema, Bytes(96<<10))
 	assert.LessOrEqual(t, logical, Bytes(96<<10))
 	assert.LessOrEqual(t, metadata, Bytes(64<<10))
 	t.Logf("startup separate phase bounds: schema=%d metadata=%d logical=%d logical-budget=%d",
