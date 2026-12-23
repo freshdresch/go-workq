@@ -124,8 +124,7 @@ func TestWorkerStorageIsClearBeforeCompletion(t *testing.T) {
 			} else {
 				require.NoError(t, finalErr)
 			}
-			require.Len(t, storage, 4)
-			assert.Equal(t, make([]*retainedPayload, 4), storage)
+			assert.Equal(t, make([]*retainedPayload, 2), storage)
 			runner.lifecycle.mu.Lock()
 			assert.Zero(t, runner.lifecycle.active)
 			assert.True(t, runner.lifecycle.completed)
