@@ -6,7 +6,8 @@ import (
 )
 
 var (
-	// ErrInvalidInput identifies an invalid finite argument or configuration.
+	// ErrInvalidInput identifies an invalid finite argument or configuration, such as a payload,
+	// codec, or batch above its limit.
 	ErrInvalidInput = errors.New("invalid input")
 	// ErrConflict identifies a conflicting retry, a retirement over pending work, or a
 	// RetryNow or Drop that the state of the record does not allow, such as a Drop while a
@@ -19,9 +20,10 @@ var (
 	ErrStaleToken = errors.New("stale token")
 	// ErrRetired identifies work at or below a committed retirement floor.
 	ErrRetired = errors.New("retired")
-	// ErrCapacity identifies a command that would exceed a logical policy limit, new data that
-	// does not fit in the database, or a Resize whose requested limits cannot hold the stored
-	// records, pages, or file. [Queue.Snapshot] shows the counts and pages.
+	// ErrCapacity identifies a command that would exceed MaxPendingItems, MaxPendingPayload,
+	// MaxReceipts, or MaxProducers, new data that does not fit in the database, or a Resize whose
+	// requested limits cannot hold the stored records, pages, or file. [Queue.Snapshot] shows the
+	// counts and pages.
 	ErrCapacity = errors.New("capacity")
 	// ErrStopped identifies a session cutoff.
 	ErrStopped = errors.New("stopped")

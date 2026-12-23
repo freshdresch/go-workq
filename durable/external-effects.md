@@ -9,6 +9,8 @@ Two examples show the same inventory adjustment across different destination bou
 - [Transactional destination](../examples/transactional/README.md) commits the inventory change and receipt in one SQLite transaction.
 - [HTTP idempotency destination](../examples/idempotency/README.md) runs a loopback service that persists the same transaction before replying. The client validates a matching receipt.
 
+Both examples use the `sqlite-wal-v1` format and a retry loop of their own. For new code, use `sqlite-wal-v2` with [`worker.Run`](README.md#process-records), which retries failed work after a delay.
+
 Both start with quantity 10 and apply +3, -1, and +2. After completion, persistent quantity is 14 and the adjustment count is 3. Replay preserves those totals. Their READMEs give Go and Bazel commands, restart instructions, and a deliberate stop between destination commit and Ack.
 
 The [printing example](../examples/durable/main.go) shows how to process a queue with `worker.Run`. Its output can repeat after a crash between printing and Ack. Printing has no durable receipt and is outside the effect guarantee described here.

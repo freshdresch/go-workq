@@ -64,8 +64,11 @@
 // Retirement also retires holes and must be coordinated with source retries. Producers
 // with a floor consume lifetime capacity. [Maintain] reclaims available physical pages offline,
 // without removing logical obligations or promising future Ack capacity. Preserve the database and
-// surviving WAL together. Never delete WAL to recover from an error. Restore both from the same
-// moment, while no process uses the queue, and remove all old files first, including LOCK.
+// surviving WAL together. Never delete WAL to recover from an error. Copy them for a backup only
+// while the queue is closed. Restore both from the same moment, while no process uses the queue,
+// and remove all old files first, including LOCK. Open a restored store first with a negative
+// RetryConfig.DeadRetention and a Config.ReceiptRetention of zero. Otherwise, dead
+// records can expire and receipts can disappear at once, and finished work can run twice.
 //
 // The queue keeps part of DatabaseLimit in reserve to finish the work it has. New records and
 // producers that do not fit in the rest return [ErrCapacity], and the session continues.
@@ -93,8 +96,9 @@
 // The implementation requires cgo and a C compiler with pinned bundled SQLite. Its support
 // scope is Linux on local ext4 and macOS on local APFS, on amd64 or arm64, with private directory
 // ownership and storage that honors synchronization. Network filesystems and Windows-mounted WSL
-// paths are outside that scope. On other platforms, [Open] returns
-// [ErrUnsupported]. Without cgo, the package does not compile. Memory and
-// software qualification covered only Linux amd64, and no platform has physical power-loss
-// qualification. On macOS, [Synchronized] commits are slower because each flushes the drive cache.
+// paths are outside that scope. On other operating systems and architectures, [Open] returns
+// [ErrUnsupported], but it does not check the filesystem. Without cgo, the package does not
+// compile. Memory and software qualification covered only Linux amd64, and no platform has physical
+// power-loss qualification. On macOS, [Synchronized] commits are slower because each flushes the
+// drive cache.
 package durable

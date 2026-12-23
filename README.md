@@ -17,7 +17,7 @@ The ring engines remain in `github.com/freshdresch/go-data-structures`. The modu
 
 ## Requirements and builds
 
-The module requires Go 1.25.5 or later. Queue and runner builds support `CGO_ENABLED=0`. Durable operation requires Linux or macOS on amd64 or arm64, cgo, and a C compiler. Read the [durability profile](durable/PROFILE.md) for filesystem, storage, and resource requirements. That profile and the benchmark reports describe their recorded historical builds, which were all Linux amd64. Migration checks do not renew those qualification claims.
+The module requires Go 1.25.5 or later. Queue and runner builds support `CGO_ENABLED=0`. Durable operation requires Linux or macOS on amd64 or arm64, cgo, and a C compiler. Only one process at a time can open a queue directory. The [durable guide](durable/README.md#build-and-run) lists the supported filesystems and the storage requirements. The [durability profile](durable/PROFILE.md) records what was qualified, and it gives [memory and disk recommendations](durable/PROFILE.md#calibration-and-provision) for the tested limits. That profile and the benchmark reports describe their recorded historical builds, which were all Linux amd64. Migration checks do not renew those qualification claims.
 
 From the repository root, ordinary Go builds need no Bazel installation.
 
@@ -34,7 +34,7 @@ The [queue guide](workq/README.md) covers admission and waiting. The [runner gui
 go run ./examples/durable -directory /path/on/local/disk/demo-queue
 ```
 
-Use a new directory on a filesystem that meets the durability profile. The [transactional example](examples/transactional/README.md) and [idempotency example](examples/idempotency/README.md) show how to coordinate external effects. The [lifecycle](workq/lifecycle.md), [overload](workq/overload.md), and [observability](workq/observability.md) guides link to their examples under `examples/`.
+Use a new directory on a [supported filesystem](durable/README.md#build-and-run). The [transactional example](examples/transactional/README.md) and [idempotency example](examples/idempotency/README.md) show how to coordinate external effects. The [lifecycle](workq/lifecycle.md), [overload](workq/overload.md), and [observability](workq/observability.md) guides link to their examples under `examples/`.
 
 ## Local verification
 

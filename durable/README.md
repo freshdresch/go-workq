@@ -61,13 +61,13 @@ The first row that applies decides what happens to the record:
 
 After a panic, the process continues, so data that handlers share can be damaged. To stop instead, cancel `ctx` from `OnFailure`, let `Run` return, and exit. The queue stores the text of an error or a panic value, which can hold sensitive data. If a method of the error or the retry policy panics, the record is dead at once, and `HandlerErr` in the `*worker.PanicError` holds the original error. `OnFailure` does not see attempts that the end of a session interrupted. `ListFailures` finds those.
 
-The context of a handler ends when the handler returns. Work that must outlive the handler needs a context of its own.
+The context of a handler ends after `Timeout`. If the handler then returns an ordinary error, the attempt failed, so a record that always takes too long becomes dead. The context also ends when the handler returns. Work that must outlive the handler needs a context of its own.
 
 The queue's `Delivery` limits can keep some workers idle. `Delivery.Items` is the most records that can be loaded at once, 256 by default. `Delivery.Retained` limits their memory, 4 MiB by default, and counts about twice the size of each payload. With the defaults and payloads of 64 KiB, 31 of 200 workers were busy. For many workers or large payloads, raise both in the `RuntimeConfig`.
 
 ### Stop the workers
 
-To stop, cancel `ctx`. `Run` then takes no new records and waits for the running handlers. After `StopTimeout`, it cancels their contexts with the cause `worker.ErrStopping`. Without a `StopTimeout`, it waits for as long as they run. `StopDelivery` does the same as canceling `ctx`. **Close the queue only after `Run` returns.** Only a stop by `ctx` or `StopDelivery`, or [maintenance](#retirement-and-offline-operations), releases an interrupted attempt. If `Close`, `Abort`, or a fault ends the session first, the queue refuses the release, and the next `Open` counts the attempt as failed.
+To stop, cancel `ctx`. `Run` then takes no new records and waits for the running handlers. After `StopTimeout`, it cancels their contexts with the cause `worker.ErrStopping`. Without a `StopTimeout`, it waits for as long as they run. `StopDelivery` does the same as canceling `ctx`. **Close the queue only after `Run` returns.** Pass a new context to `Close`, because a canceled one, such as the `ctx` that stopped `Run`, can abort the queue. Only a stop by `ctx` or `StopDelivery`, or [maintenance](#retirement-and-offline-operations), releases an interrupted attempt. If `Close`, `Abort`, or a fault ends the session first, the queue refuses the release, and the next `Open` counts the attempt as failed.
 
 - **Set `StopTimeout` longer than a handler normally takes.** An attempt that a stop cancels does not count, so work that is canceled at every restart never finishes and never becomes dead.
 - Return from the handler when its context ends. `Run` cannot end a handler that ignores it, and waits for it. A retry policy that blocks also blocks `Run`.
@@ -82,9 +82,11 @@ Several calls to `Run` can share a queue. Each gets any of its records, so every
 
 ## Build and run
 
-Use the module's Go toolchain, cgo, and a C compiler. Go and Bazel use pinned `github.com/mattn/go-sqlite3` v1.14.52 with bundled SQLite 3.53.4. The support scope is Linux on local ext4 and macOS on local APFS, on amd64 or arm64, with a private queue directory, working locks, and storage that honors sync. On other platforms, `Open` returns ErrUnsupported. Without cgo, the package does not compile. Network filesystems, Windows-mounted WSL paths, and unqualified overlay/FUSE filesystems are outside that scope. Do not put the queue into a folder that iCloud Drive or another sync client manages, such as `Documents` on many Macs, because the client can copy the database and its WAL at different moments. The memory and software qualification covered only Linux amd64. Physical power-loss qualification has not run on any platform.
+Use the module's Go toolchain, cgo, and a C compiler. Go and Bazel use pinned `github.com/mattn/go-sqlite3` v1.14.52 with bundled SQLite 3.53.4. The support scope is Linux on local ext4 and macOS on local APFS, on amd64 or arm64, with a private queue directory, working locks, and storage that honors sync. On other operating systems and architectures, `Open` returns ErrUnsupported. **`Open` does not check the filesystem. On an unsupported one, it can succeed and later lose data.** Without cgo, the package does not compile. Network filesystems, Windows-mounted WSL paths, and unqualified overlay/FUSE filesystems are outside that scope. Do not put the queue into a folder that iCloud Drive or another sync client manages, such as `Documents` on many Macs, because the client can copy the database and its WAL at different moments. The memory and software qualification covered only Linux amd64. Physical power-loss qualification has not run on any platform.
 
 On macOS, a plain `fsync` leaves data in the drive's cache, so the queue uses `F_FULLFSYNC` for `Synchronized` commits and for checkpoints. This makes those commits slower. The [profile](PROFILE.md#dependency-build-and-deployment-scope) gives a measurement.
+
+If the queue directory does not exist, `Open` creates it with mode 0700. It does not create the parent directory, and returns ErrStorage if that is missing. Only one owner at a time can have a directory open. Any other `Open` returns ErrInUse, also in the same process.
 
 The queue directory must contain only the queue's own files, except that the queue ignores a regular file named `.DS_Store`, which the macOS Finder writes into folders that a person opens.
 
@@ -94,7 +96,22 @@ Before `Open` returns, it writes `created` into `LOCK`. If `queue.sqlite3` is mi
 
 Do not remove, replace, or hard-link the files of a running queue, because records can then disappear without an error.
 
-To restore a backup, first stop every process that opens the queue. Use an empty directory, or remove all old files from it, including `LOCK`. Then copy `queue.sqlite3` and, if the backup has one, `queue.sqlite3-wal`. Both files must come from the same moment, because the newest records can be only in the WAL. If a WAL from another moment or another store lies beside the database, SQLite applies it and can replace the records in the database, and `Open` cannot notice this. The backup does not need `LOCK`. After a restore without it, call `Open` first, because the offline operations refuse a directory without `LOCK`.
+A backup is a copy of the files while the queue is closed. Close the queue, and then copy `queue.sqlite3` and, if it exists, `queue.sqlite3-wal`. No process may open the queue during the copy. Copying the files of an open queue is not supported.
+
+**Do not open a restored store with your normal `DeadRetention` and `ReceiptRetention` first.** Both periods also ran while the backup lay on disk. The queue can then expire dead records at once, which deletes their payloads for good. It can also remove the receipts of finished work, which can then run twice. This can happen even with a recent backup, because each period starts when a record died or finished, not when you made the backup.
+
+A restore also brings back the past. Records submitted after the backup are missing, and work that finished after it runs again, so its effects must be safe to repeat.
+
+To restore a backup:
+
+1. Stop every process that opens the queue.
+2. Use an empty directory, or remove all old files from it, including `LOCK`.
+3. Copy `queue.sqlite3` and, if the backup has one, `queue.sqlite3-wal` into the directory. The backup does not need `LOCK`.
+4. Open the store with a negative `Config.Retry.DeadRetention` and a `Config.ReceiptRetention` of zero, and keep the rest of the configuration the same. For a `sqlite-wal-v1` store, leave both at zero, because that format has neither period. Call `Open` before any offline operation, because those refuse a directory without `LOCK`.
+5. Retry or drop the dead records, and reconcile the source with the queue.
+6. Close the store, and reopen it with the normal settings.
+
+Both files must come from the same moment, because the newest records can be only in the WAL. If a WAL from another moment or another store lies beside the database, SQLite applies it and can replace the records in the database, and `Open` cannot notice this.
 
 `Open` can notice a lost WAL only until the first checkpoint, and only if `LOCK` does not hold `creating`. It then returns ErrStorage, also if the first commit in the WAL is damaged. After a checkpoint, `queue.sqlite3` is a valid older store without its WAL. If the WAL is damaged after its first commit, SQLite drops the damaged part and everything after it, so later records disappear without an error.
 
@@ -136,15 +153,23 @@ queue, err := durable.Open(ctx, directory, durable.Config{
 
 `sqlite-wal-v1` does not allow higher limits than these and supports neither retries nor `worker.Run`, so choose it only for a store that must keep that format. The format defines storage compatibility, `DurablePolicy` defines persistent capacities, and `RuntimeConfig` defines per-open resources. Qualification describes measured workloads and does not set configuration ceilings. `DefaultRuntime` keeps default counts and raises only byte budgets needed for larger records. It is a sizing helper, not a deployment qualification.
 
-If a submission would exceed a policy limit, such as `MaxPendingItems`, it returns NotApplied with ErrCapacity and stores nothing. A submission that does not fit in the database does the same. A record larger than about the WAL refusal threshold, 64 MiB by default, can commit and then stop the session from accepting or delivering more work. If the application submits such records, raise `runtime.SQLite.WALRefusal` first.
+**Decide how receipts end before you use the queue in production.** Every record keeps a receipt after it has finished, and `MaxReceipts` counts the receipts of pending and finished records together. If nothing removes them, the queue above refuses all new work after 16,384 records. Either [retire finished IDs](#retirement-and-offline-operations) with `RetireThrough`, or [set `Config.ReceiptRetention`](#remove-receipts-automatically).
 
-These numbers are logical ceilings. The [profile manifest](PROFILE.md) gives separate initial process-memory and disk provision recommendations. Zero `Config` is invalid. Runtime zero fields do not request defaults, except `SQLite.WALRefusal`: zero selects 64 MiB. `DefaultRuntime` returns that value explicitly. Set `runtime.SQLite.WALRefusal` to choose another positive threshold greater than `CheckpointTrigger`. Runtime tuning, `Config.Retry`, and `Config.ReceiptRetention` may change on reopen within supported relations. Persisted logical policy and durability must match exactly.
+If a submission would exceed `MaxPendingItems`, `MaxPendingPayload`, `MaxReceipts`, or `MaxProducers`, or if it does not fit in the database, it returns NotApplied with ErrCapacity and stores nothing. These submissions return NotApplied with ErrInvalidInput:
+
+- a payload above `MaxPayload` or a codec above `MaxCodec`
+- a batch of more than `Batches.SubmitItems` entries, 256 by default, or above `Batches.SubmitEncoded` bytes, at least 2 MiB by default
+- a batch that contains the same ID twice
+
+A record larger than about the WAL refusal threshold, 64 MiB by default, can commit and then stop the session from accepting or delivering more work. If the application submits such records, raise `runtime.SQLite.WALRefusal` first.
+
+These numbers are logical ceilings. The [profile manifest](PROFILE.md) gives separate initial process-memory and disk provision recommendations. Zero `Config` is invalid. Runtime zero fields do not request defaults, with two exceptions. A zero `SQLite.WALRefusal` selects 64 MiB, and `DefaultRuntime` returns that value explicitly. Set `runtime.SQLite.WALRefusal` to choose another positive threshold greater than `CheckpointTrigger`. A zero `Group.MaxDelay` is the default and selects a short wait for more commands. Runtime tuning, `Config.Retry`, and `Config.ReceiptRetention` may change on reopen within supported relations. Persisted logical policy and durability must match exactly.
 
 `Synchronized` is the zero/default durability and uses FULL. Applied mutations survive application and system crashes under the storage assumptions. `ProcessCrash` explicitly selects NORMAL. Recent Applied mutations, such as submissions, Acks, failures, and retirement floors, can disappear after OS crash or power loss. There is no bounded loss window. NORMAL retains atomic batches and application-crash recovery. Initialization, token epochs, and the recovery of interrupted attempts use FULL in both modes. The records of started and released attempts and the moves of due records use NORMAL in both modes, so a power loss can undo one. A record whose move is undone is still scheduled and due.
 
 The main database cap excludes WAL and filesystem overhead. The checkpoint trigger permits one group's overshoot and is not a hard WAL cap. An observed WAL length above the effective `WALRefusal` irreversibly stops new delivery and unstarted mutations for the session. A crossing commit remains Applied, and healthy Lookup, LookupAttempts, ListFailures, and Release remain available. SQLite cache and mmap settings are not total-memory limits. Caller inputs, worker allocations, retained delivery bytes, native SQLite allocations, and runtime overhead require separate provision. There is no hard RSS promise.
 
-The queue keeps part of `DatabaseLimit` in reserve to finish the work it has: 32 pages of 4,096 bytes, plus 448 bytes for each pending record, plus 64 bytes for each producer. Producer records are permanent unless `Config.ReceiptRetention` removes them. New records must also leave room for error texts: 1,024 bytes for each pending record, but at most 1/16 of the limit. If a submission does not fit, it returns ErrCapacity, and so does `RetireThrough` for an unknown producer. If the payload and codec bytes of the new records are already too large, the queue refuses the submission before it writes anything. The session continues, and submissions succeed again once finished work has freed enough pages. `Snapshot().Store` shows the counts, `PageCount`, and `FreePages`, which tell you which limit you reached. A submission that is too large for an empty store gets ErrCapacity every time, and a limit below about 200 KiB accepts no records.
+The queue keeps part of `DatabaseLimit` in reserve to finish the work it has: 32 pages of 4,096 bytes, plus 448 bytes for each pending record, plus 64 bytes for each producer. A producer with a retirement floor is permanent. `Config.ReceiptRetention` removes a producer without a floor together with its last receipt. Without that setting, every producer is permanent. New records must also leave room for error texts: 1,024 bytes for each pending record, but at most 1/16 of the limit. If a submission does not fit, it returns ErrCapacity, and so does `RetireThrough` for an unknown producer. If the payload and codec bytes of the new records are already too large, the queue refuses the submission before it writes anything. The session continues, and submissions succeed again once finished work has freed enough pages. `Snapshot().Store` shows the counts, `PageCount`, and `FreePages`, which tell you which limit you reached. A submission that is too large for an empty store gets ErrCapacity every time, and a limit below about 200 KiB accepts no records.
 
 When little more than the reserve is left, Fail stores the text `error text not stored: database full` instead of the error text. The failure itself is always recorded.
 
@@ -160,6 +185,24 @@ Open, Inspect, Maintain, Resize, and ChangeDurability limit directory input and 
 
 ## Submit and reconcile
 
+`SubmitBatch` stores all entries of a batch in one transaction, or none of them:
+
+```go
+result, err := queue.SubmitBatch(ctx, []durable.Entry{{
+    ID:      durable.ID{Producer: producer, Sequence: sequence},
+    Codec:   "order-v1",
+    Payload: payload,
+}})
+if err != nil {
+    return fmt.Errorf("submit order %d (%s): %w", sequence, result.Decision, err)
+}
+```
+
+- `ID.Producer` is 16 bytes that name a source, such as a table, a stream, or a schedule. `ID.Sequence` is the position of the record in that source. Every value of both is valid.
+- `Codec` is your own label for the encoding of the payload. The queue stores it and returns it with the delivery, but does not interpret it. It can be empty, and so can the payload.
+
+**Use few producers.** Every new producer counts toward `MaxProducers`. If each record gets a producer of its own, such as a random UUID with a sequence of 1, the policy above refuses new producers with ErrCapacity after 256 records.
+
 Recover each ID from a durable source position, or persist it before submission. Every retry must use the same producer, sequence, codec, and payload. A new ID creates a new occurrence. Keep caller-owned input unchanged during the call. The queue reserves and copies admitted input. After return, callers may reuse it even when the decision is Unknown.
 
 | Result | Meaning |
@@ -167,6 +210,8 @@ Recover each ID from a durable source position, or persist it before submission.
 | Applied, nil | The complete effect holds under the selected policy. Submit does not mean processed. |
 | NotApplied, error | This invocation changed nothing. An earlier invocation can still exist. |
 | Unknown, error | The command can still execute or may have committed. Preserve IDs and reconcile. |
+
+Three calls show the state of the queue. `Lookup` returns the status of IDs that you know. `LookupAttempts` returns the attempts, the times, and the last error of one pending record. `Snapshot` returns cached counts for the whole queue, so use it to monitor the queue and not to reconcile an ID.
 
 Healthy ordered `Lookup` settles earlier handoffs. It returns current state, not an invocation history. If the session faults, stop and join workers, close it, then use offline `Inspect`. An error never means Absent. Successful Inspect validates and synchronizes the recovered snapshot, including surviving WAL. It returns zero Inspection on any error. It cannot restore lost NORMAL transactions. Keep the store quiescent across multiple inspection calls.
 
@@ -254,7 +299,7 @@ The store does not keep the setting. Set the same `DeadRetention` in every progr
 
 The period also runs while the store is closed, and records that passed it expire as soon as the store opens. To rescue them after a long outage:
 
-1. Before you open the store, call `Inspect`. It changes no records, and `Store.Retries.Dead` counts the dead ones.
+1. Before you open the store, call `Inspect`. It changes no records, and `Store.Retries.Dead` counts the dead ones. It refuses a [restored backup](#build-and-run) without `LOCK`, so skip this step for one.
 2. Open the store with a negative `DeadRetention`, and keep the rest of the configuration the same. With a different `Retry.MaxAttempts`, a record that you retry can be dead again after the next `Open`.
 3. Retry or drop the records.
 4. Close the store, and reopen it with the normal setting.
@@ -323,9 +368,30 @@ func submitNextRun(
 }
 ```
 
-Call it with a sequence of zero when the application starts. In each run, call it with `delivery.ID.Sequence` before you do the work, so that a run that fails for good does not end the schedule. If it returns an error, do not start the work, and `Snooze` the run for a short time. Unlike `Fail`, that uses up no attempt.
+Call it with a sequence of zero when the application starts. In each run, call it before you do the work, so that a run that fails for good does not end the schedule. This handler does both, and `work` stands for the application's own effect:
 
-If the application was down, the run that was already submitted runs late. It submits the first run after the current time, so the other missed runs are skipped. If you set `Config.ReceiptRetention`, it must be longer than the longest time for which one run can be retried, about 20 days with the default retries, and not only longer than the time between two runs.
+```go
+func runSchedule(queue *durable.Queue, work worker.Handler) worker.Handler {
+    return func(ctx context.Context, delivery durable.Delivery) error {
+        err := submitNextRun(ctx, queue, delivery.ID.Producer, delivery.ID.Sequence)
+        if err != nil && !errors.Is(err, durable.ErrStopped) {
+            slog.ErrorContext(ctx, "next run not submitted", "err", err)
+            return worker.Snooze(time.Minute)
+        }
+        return work(ctx, delivery)
+    }
+}
+```
+
+`ErrStopped` means that the queue accepts no more records in this session. The run does its work anyway, because the next start of the application submits the next run. **Do not snooze the run after `ErrStopped`.** The error does not go away after `StopAdmission`, and a drain waits for a run that has already failed once, so the drain would never end.
+
+After any other error, the run does not start its work and waits for a short time. Unlike `Fail`, a snooze uses up no attempt. If the error lasts, such as ErrCapacity from a full `MaxReceipts`, the run is snoozed again and again, and the schedule does no work until you remove the cause. The run never becomes dead, and `OnFailure` does not report a snooze, so log the error and raise an alert for it. Once the cause is gone, the run does its work late, and the runs that were missed are skipped.
+
+If the application was down, the run that was already submitted runs late. It submits the first run after the current time, so the other missed runs are skipped.
+
+`submitNextRun` never submits a run whose time has passed, so a late retry cannot repeat a finished run. With `Config.ReceiptRetention`, a finished run can still be submitted again if its receipt is removed before the time of the run. That needs a run that ended early, through `RetryNow` or `Drop`, or a clock that moved back. Choose a period longer than the time between two runs plus the longest step by which the clock can move back. If you use `RetryNow` on several future runs in a row, add the time between two runs for each one.
+
+A function that also submits missed runs needs a longer period, because a late retry can then submit a run that finished long ago. The period must exceed the longest time from the first to the last attempt of one run, about 20 days with the default retries, plus the longest outage.
 
 ## Retirement and offline operations
 
@@ -337,7 +403,7 @@ When Stopping closes, stop sources and workers and preserve known external outco
 
 For an offline MaintenanceError, check `WALValid` before reading WALBytes and `Checkpoint.Valid` before using returned checkpoint progress. Duration describes the attempt even without progress. Offline refusal supplies available checkpoint/WAL facts, not main-file or page/free measurements. Sampled live Snapshot and successful Inspection provide their documented physical observations. Unavailable values are not measured zeros.
 
-`ChangeDurability(ctx, directory, expected, next)` synchronizes recovered state, checks the expected policy, then commits the change with FULL. Inspect resolves Unknown. Opening with a different policy never changes it. Upgrading protects surviving state, not NORMAL operations already lost. Downgrading affects future ordinary writes.
+`ChangeDurability(ctx, directory, expected, next)` synchronizes recovered state, checks the expected durability, then commits the change with FULL. Inspect resolves Unknown. Opening with a different durability returns ErrConfigMismatch and never changes it. Upgrading protects surviving state, not NORMAL operations already lost. Downgrading affects future ordinary writes.
 
 `Resize(ctx, directory, request)` changes the complete durable policy offline. Obtain the UUID and Expected policy from `Inspect`, copy Expected to Next, then edit the requested limits. Set `Next.Profile = "sqlite-wal-v2"` to migrate v1 explicitly. `Open` never migrates or resizes. Resize supports v1 to v1, v1 to v2, and v2 to v2. It does not support downgrade to v1. Stop and join workers before closing the queue and performing offline operations.
 
@@ -345,7 +411,7 @@ Resize always uses FULL and preserves store identity, records, floors, order, an
 
 After an Unknown Resize, keep the store quiescent and call Inspect. Check the same UUID and the complete policy. Expected means the change did not survive. Next establishes the desired state after Inspect's synchronization barrier. An error or other state requires diagnosis. Never infer success from an error or automatically perform an inverse resize. Retrying the identical request is safe: an already stored Next returns Applied after validation, synchronization, and closure. This establishes desired state, not invocation history. The runnable `ExampleResize` demonstrates this reconciliation and a subsequent Open with DefaultRuntime for the new policy.
 
-Preserve `queue.sqlite3`, its surviving WAL, and the permanent LOCK. Never delete WAL or unlink LOCK as recovery. Do not copy only the main database while live. Maintain needs writable access and storage headroom. If unchanged maintenance cannot address the pressure, diagnose the capacity or filesystem condition rather than assuming another call guarantees progress.
+Preserve `queue.sqlite3`, its surviving WAL, and `LOCK`. Never delete the WAL or `LOCK` to recover from an error. Remove them only together with the whole store, when you [restore a backup or start over](#build-and-run). Do not copy the files of an open queue. Maintain needs writable access and storage headroom. If unchanged maintenance cannot address the pressure, diagnose the capacity or filesystem condition rather than assuming another call guarantees progress.
 
 ### Remove receipts automatically
 

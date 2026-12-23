@@ -9,6 +9,7 @@ import (
 
 // Open validates and owns directory until the returned Queue joins. Its context
 // controls startup only. A failed publication returns nil and releases all handles.
+// It creates directory if needed, but not its parent. It does not check the filesystem.
 // It finishes the creation of a store that an earlier Open did not complete. It returns
 // [ErrStorage] if the database of a complete store is missing, or if it can tell that the WAL is.
 // On sqlite-wal-v2, it counts each attempt that the last session left unresolved as failed

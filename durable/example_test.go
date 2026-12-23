@@ -27,7 +27,7 @@ func submitAndAcknowledge() (err error) {
 		err = errors.Join(err, os.RemoveAll(directory))
 	}()
 	policy := durable.DurablePolicy{
-		Profile: "sqlite-wal-v1", MaxPayload: 16 << 10, MaxCodec: 64,
+		Profile: "sqlite-wal-v2", MaxPayload: 16 << 10, MaxCodec: 64,
 		MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
 		MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 	}
