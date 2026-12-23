@@ -48,6 +48,7 @@ func migrationFixture(t *testing.T, config Config, count, payloadSize int) strin
 		require.NoError(t, group.commands[0].err)
 		token := encodeToken(queue.opened.metadata.uuid, queue.opened.metadata.epoch, id, 3)
 		queue.claims[0] = claim{used: true, acquired: true, delivery: Delivery{ID: id, Token: token}}
+		startClaims(t, queue)
 		group = runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token}})
 		require.NoError(t, group.commands[0].err)
 	}

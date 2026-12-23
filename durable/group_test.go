@@ -34,6 +34,21 @@ func runGroup(t *testing.T, queue *Queue, commands ...*command) commandGroup {
 	return group
 }
 
+// startClaims records the starts that Receive would have recorded for made-up claims.
+func startClaims(t *testing.T, queue *Queue) {
+	t.Helper()
+	if queue.config.Policy.Profile != profileSQLiteWALV2 {
+		return
+	}
+	var deliveries []Delivery
+	for _, held := range queue.claims {
+		if held.used {
+			deliveries = append(deliveries, held.delivery)
+		}
+	}
+	runGroup(t, queue, &command{kind: startCommand, deliveries: deliveries})
+}
+
 func submitCommand(entries ...Entry) *command { return &command{submit: true, entries: entries} }
 
 func TestGroupOrderedCapacityAndExactAck(t *testing.T) {
@@ -132,6 +147,8 @@ func TestCollectionBoundsAndBarriers(t *testing.T) {
 			command{submit: true, entries: make([]Entry, 2)}, 1},
 		{"encodedNoSplit", GroupConfig{Commands: 8, Operations: 8, Encoded: 200},
 			command{submit: true, entries: make([]Entry, 2)}, 1},
+		{"firstMeetsLimit", GroupConfig{Commands: 8, Operations: 1, Encoded: 1000},
+			command{submit: true}, 1},
 		{"lookup", GroupConfig{Commands: 8, Operations: 8, Encoded: 1000}, command{}, 1},
 		{"release", GroupConfig{Commands: 8, Operations: 8, Encoded: 1000},
 			command{kind: releaseCommand}, 1},
@@ -158,13 +175,21 @@ func TestCollectionBoundsAndBarriers(t *testing.T) {
 }
 
 func TestCollectionDelay(t *testing.T) {
-	for _, delay := range []time.Duration{0, time.Millisecond} {
-		t.Run(delay.String(), func(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		first       commandKind
+		delay, want time.Duration
+	}{
+		{"disabled", ackCommand, 0, 0},
+		{"ack", ackCommand, time.Millisecond, time.Millisecond},
+		{"start", startCommand, time.Millisecond, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				queue := &Queue{changed: make(chan struct{}), config: Config{Runtime: RuntimeConfig{
-					Group: GroupConfig{Commands: 8, Operations: 8, Encoded: 1000, MaxDelay: delay}}}}
+					Group: GroupConfig{Commands: 8, Operations: 8, Encoded: 1000, MaxDelay: test.delay}}}}
 				queue.ordinary.slots = []command{
-					{used: true, handed: true, sequence: 1, submit: true},
+					{used: true, handed: true, sequence: 1, kind: test.first},
 					{used: true, sequence: 2, submit: true},
 				}
 				producerDone := make(chan struct{})
@@ -180,12 +205,12 @@ func TestCollectionDelay(t *testing.T) {
 				queue.mu.Lock()
 				group := queue.collectGroupLocked(&queue.ordinary, &queue.ordinary.slots[0])
 				queue.mu.Unlock()
-				if delay == 0 {
+				if test.want == 0 {
 					assert.Equal(t, 1, group.count)
 				} else {
 					assert.Equal(t, 2, group.count)
 				}
-				assert.Equal(t, delay, time.Since(started))
+				assert.Equal(t, test.want, time.Since(started))
 				<-producerDone
 			})
 		})

@@ -219,12 +219,17 @@ func failedRecordFixture(t *testing.T, statement string) (string, Config) {
 	t.Helper()
 	config := v2Config(t, Synchronized)
 	directory := offlineFixture(t, config)
+	editStore(t, directory, statement)
+	return directory, config
+}
+
+func editStore(t *testing.T, directory, statement string) {
+	t.Helper()
 	opened, err := openOffline(t.Context(), directory)
 	require.NoError(t, err)
 	_, err = opened.storage.conn.ExecContext(t.Context(), statement)
 	require.NoError(t, err)
 	require.NoError(t, opened.close())
-	return directory, config
 }
 
 func TestFailedRecordsSurviveResizeAndRefuseRetirement(t *testing.T) {

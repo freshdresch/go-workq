@@ -107,12 +107,16 @@ const schemaDDLV2 = metadataDDL + producersDDL + receiptsDDLV2 + payloadDDLV2 + 
 
 // receiptQueries holds every runtime statement whose text differs between the formats.
 type receiptQueries struct {
-	validate, insert, acknowledge, findPending, findCleanup, hasCleanup string
+	validate, insert, deliver, claimed, acknowledge, findPending, findCleanup, hasCleanup string
 }
 
 var receiptQueriesV1 = receiptQueries{
-	validate:    `SELECT` + validationReceiptColumns + ` FROM receipts ORDER BY id`,
-	insert:      "INSERT INTO receipts VALUES(?,?,0,?,NULL)",
+	validate: `SELECT` + validationReceiptColumns + ` FROM receipts ORDER BY id`,
+	insert:   "INSERT INTO receipts VALUES(?,?,0,?,NULL)",
+	deliver: `SELECT p.payload,p.codec,r.digest,NULL,NULL
+ FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
+	// v1 records no starts, so every ready record counts as started.
+	claimed:     "SELECT state,ack_token,1 FROM receipts WHERE id=?",
 	acknowledge: "UPDATE receipts SET state=1,ack_token=? WHERE id=? AND state=0",
 	findPending: "SELECT 1 FROM receipts WHERE state=0 AND id>=? AND id<=? LIMIT 1",
 	findCleanup: `SELECT id FROM receipts
@@ -125,6 +129,9 @@ var receiptQueriesV2 = receiptQueries{
 		` FROM receipts ORDER BY id`,
 	insert: `INSERT INTO receipts
  VALUES(?,?,0,?,NULL,zeroblob(4),?,zeroblob(8),zeroblob(8),0)`,
+	deliver: `SELECT p.payload,p.codec,r.digest,r.failed_attempts,r.max_attempts
+ FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
+	claimed: "SELECT state,ack_token,coalesce(started,0) FROM receipts WHERE id=?",
 	acknowledge: `UPDATE receipts SET state=1,ack_token=?,failed_attempts=NULL,max_attempts=NULL,
  failed_at=NULL,due_at=NULL,started=NULL WHERE id=? AND state=0`,
 	// SQLite uses pending_producer only when the query repeats the index's own condition.

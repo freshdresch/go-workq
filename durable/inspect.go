@@ -155,13 +155,13 @@ func openOffline(ctx context.Context, directory string) (result *validatedStore,
 	if err := opened.storage.configurePolicy(ctx, path, metadata.policy); err != nil {
 		return nil, err
 	}
-	metadata.retries, opened.validation.LogicalRecords, err =
-		opened.storage.validateLogicalState(ctx, metadata)
+	counts, records, err := opened.storage.validateLogicalState(ctx, metadata)
 	if err != nil {
 		return nil, err
 	}
+	metadata.retries = counts.retries
 	opened.metadata = metadata
-	opened.validation.Duration = time.Since(started)
+	opened.validation = ValidationStats{LogicalRecords: records, Duration: time.Since(started)}
 	if err := owner.verify(); err != nil {
 		return nil, err
 	}

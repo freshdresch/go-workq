@@ -31,12 +31,14 @@ func (m storeMetadata) deliverableItems() Count {
 type recordCounts struct {
 	StoreCounts
 	retries RetryCounts
+	// readyAttempts is set when a ready record has a failed or unresolved attempt.
+	readyAttempts bool
 }
 
 func (s *store) validateLogicalState(
 	ctx context.Context,
 	metadata storeMetadata,
-) (RetryCounts, uint64, error) {
+) (recordCounts, uint64, error) {
 	return s.validateLogicalStateObserved(ctx, metadata, nil)
 }
 
@@ -44,15 +46,15 @@ func (s *store) validateLogicalStateObserved(
 	ctx context.Context,
 	metadata storeMetadata,
 	observer validationObserver,
-) (RetryCounts, uint64, error) {
+) (recordCounts, uint64, error) {
 	counts, records, err := s.validateRecordsObserved(ctx, metadata, observer)
 	if err != nil {
-		return RetryCounts{}, 0, err
+		return recordCounts{}, 0, err
 	}
 	if counts.StoreCounts != metadata.counts {
-		return RetryCounts{}, 0, corrupt("stored counts")
+		return recordCounts{}, 0, corrupt("stored counts")
 	}
-	return counts.retries, records + metaCleanupMarkers, nil
+	return counts, records + metaCleanupMarkers, nil
 }
 
 func corrupt(reason string) error { return fmt.Errorf("%s: %w", reason, ErrStorage) }
@@ -357,6 +359,9 @@ func (s *store) validateRecordsObserved(
 			if attempts.errorLength.Valid {
 				errorRows++
 			}
+			if state == receiptReady && attempts.any() {
+				counts.readyAttempts = true
+			}
 		}
 		if state == receiptAcknowledged {
 			if len(token) != 56 {
@@ -457,6 +462,11 @@ type attemptColumns struct {
 
 func (a attemptColumns) scanDestinations() int {
 	return cap(a.failed) + cap(a.maximum) + cap(a.failedAt) + cap(a.dueAt)
+}
+
+// any requires a pending record's validated columns.
+func (a attemptColumns) any() bool {
+	return a.started.Int64 == 1 || binary.BigEndian.Uint32(a.failed) != 0
 }
 
 func (a attemptColumns) validate(state int, pending bool) error {

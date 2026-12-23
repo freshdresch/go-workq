@@ -208,6 +208,7 @@ func retiredChunkFixture(t *testing.T, config Config) *Queue {
 	}
 	group := runGroup(t, queue, submitCommand(entries...))
 	require.NoError(t, group.commands[0].err)
+	startClaims(t, queue)
 	group = runGroup(
 		t,
 		queue,
@@ -287,6 +288,11 @@ func TestRuntimeIndexedQueryPlans(t *testing.T) {
 	}
 }
 
+type queryPlanCase struct {
+	name, query, want string
+	args              []any
+}
+
 func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
 	t.Helper()
 	config := expandedRuntime(t)
@@ -295,10 +301,7 @@ func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
 	queries := receiptQueriesForProfile(profile)
 	runGroup(t, queue, submitCommand(Entry{ID: ID{Producer: [16]byte{1}}}))
 	lower, upper := encodeID(ID{}), encodeID(ID{Sequence: 512})
-	cases := []struct {
-		name, query, want string
-		args              []any
-	}{
+	cases := []queryPlanCase{
 		{"delivery", deliveryKeyQuery, "SEARCH receipts USING COVERING INDEX pending_order",
 			[]any{make([]byte, 8), lower[:]}},
 		{"producer", cleanupProducerQuery, "cleanup_producers", nil},
@@ -308,6 +311,14 @@ func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
 			[]any{lower[:], upper[:]}},
 		{"retirement", queries.findPending, "INDEX pending_producer",
 			[]any{lower[:], upper[:]}},
+	}
+	if profile == profileSQLiteWALV2 {
+		key := []any{make([]byte, 8), lower[:], make([]byte, 4), recoveryBatch}
+		cases = append(cases, []queryPlanCase{
+			{"ready recovery", recoverReadyQuery, "SEARCH receipts USING INDEX pending_order", key},
+			{"scheduled recovery", recoverScheduledQuery,
+				"SEARCH receipts USING INDEX failure_order", key},
+		}...)
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

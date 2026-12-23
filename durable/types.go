@@ -96,6 +96,13 @@ type Config struct {
 	Policy     DurablePolicy
 	Durability Durability
 	Runtime    RuntimeConfig
+	Retry      RetryConfig
+}
+
+// RetryConfig controls retries on sqlite-wal-v2. It must be zero on sqlite-wal-v1.
+type RetryConfig struct {
+	// MaxAttempts includes the first attempt. Zero means 25.
+	MaxAttempts Count
 }
 
 // RuntimeConfig bounds independently reserved work and SQLite tuning for one Open.
@@ -266,4 +273,7 @@ type Delivery struct {
 	Codec   string
 	Payload []byte
 	Token   Token
+	// Attempt starts at 1. It and MaxAttempts are zero on sqlite-wal-v1.
+	Attempt     Count
+	MaxAttempts Count
 }

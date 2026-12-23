@@ -151,6 +151,10 @@ func TestCrashChild(t *testing.T) {
 	case "maintain":
 		_, err := maintainObserved(t.Context(), request.Directory, observer)
 		require.NoError(t, err)
+	case "attempt":
+		queue := holdAttempt(t, request.Directory)
+		observer.stop("applied")
+		require.NoError(t, queue.Close(t.Context()))
 	case "policy":
 		next := ProcessCrash
 		if request.Durability == ProcessCrash {

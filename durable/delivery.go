@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 )
 
 type claim struct {
@@ -98,35 +99,20 @@ func (q *Queue) receiveObserved(
 			q.mu.Unlock()
 			return nil, err
 		}
-		available := 0
-		for _, slot := range q.claims {
-			if slot.used && !slot.acquired {
-				available++
-			}
+		deliveries, start, err := q.acquireLocked(limit)
+		if err != nil {
+			q.mu.Unlock()
+			return nil, err
 		}
-		if available > 0 {
-			// Each existing claim reserves 256 bytes, covering its 120-byte Delivery
-			// descriptor with allocator rounding before acquisition or ownership transfer.
-			deliveries := make([]Delivery, 0, min(limit, available))
-			for len(deliveries) < cap(deliveries) {
-				count, _ := q.deliveryQueue.TryReceive(q.receiveSlot[:])
-				if count == 0 {
-					break
-				}
-				slot := &q.claims[q.receiveSlot[0]]
-				slot.acquired = true
-				deliveries = append(deliveries, slot.delivery)
-				slot.delivery.Payload = nil
-				slot.delivery.Codec = ""
+		if len(deliveries) > 0 {
+			q.mu.Unlock()
+			if observer != nil {
+				observer.Acquired()
 			}
-			if len(deliveries) > 0 {
-				q.cacheStateLocked()
-				q.mu.Unlock()
-				if observer != nil {
-					observer.Acquired()
-				}
+			if start == nil {
 				return deliveries, nil
 			}
+			return q.awaitStart(start, deliveries)
 		}
 		if q.drainedLocked() {
 			q.mu.Unlock()
@@ -140,6 +126,56 @@ func (q *Queue) receiveObserved(
 		}
 		q.mu.Lock()
 	}
+}
+
+// acquireLocked takes up to limit loaded claims. On v2 it also hands off their Start, so no
+// cutoff can come between the two, and it takes nothing while Progress has no room for one.
+func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command, err error) {
+	available := 0
+	for _, slot := range q.claims {
+		if slot.used && !slot.acquired {
+			available++
+		}
+	}
+	if available == 0 {
+		return nil, nil, nil
+	}
+	if q.config.Policy.Profile == profileSQLiteWALV2 {
+		if q.lastSequence == math.MaxUint64 {
+			return nil, nil, ErrExhausted
+		}
+		start = q.progress.freeSlot(startCharge)
+		if start == nil {
+			return nil, nil, nil
+		}
+	}
+
+	// Each existing claim reserves 256 bytes, covering its 128-byte Delivery
+	// descriptor with allocator rounding before acquisition or ownership transfer.
+	deliveries = make([]Delivery, 0, min(limit, available))
+	for len(deliveries) < cap(deliveries) {
+		count, _ := q.deliveryQueue.TryReceive(q.receiveSlot[:])
+		if count == 0 {
+			break
+		}
+		slot := &q.claims[q.receiveSlot[0]]
+		slot.acquired = true
+		deliveries = append(deliveries, slot.delivery)
+		slot.delivery.Payload = nil
+		slot.delivery.Codec = ""
+	}
+	if len(deliveries) == 0 {
+		return nil, nil, nil
+	}
+	q.cacheStateLocked()
+	if start != nil {
+		*start = command{
+			used: true, charge: startCharge, kind: startCommand, deliveries: deliveries,
+		}
+		q.progress.retained += startCharge
+		q.handoffLocked(start)
+	}
+	return deliveries, start, nil
 }
 
 func (q *Queue) drainedLocked() bool {
@@ -473,17 +509,17 @@ func (q *Queue) readDelivery(
 	payloadLength, codecLength int64,
 ) (Delivery, error) {
 	encoded := encodeID(id)
-	rows, err := q.opened.storage.conn.QueryContext(ctx, `SELECT p.payload,p.codec,r.digest
- FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`, encoded[:])
+	query := receiptQueriesForProfile(q.config.Policy.Profile).deliver
+	rows, err := q.opened.storage.conn.QueryContext(ctx, query, encoded[:])
 	if err != nil {
 		return Delivery{}, errors.Join(ErrStorage, err)
 	}
-	var payload, codec, digest sql.RawBytes
+	var payload, codec, digest, failed, maximum sql.RawBytes
 	var delivery Delivery
 	if !rows.Next() {
 		err = ErrStorage
 	} else {
-		err = rows.Scan(&payload, &codec, &digest)
+		err = rows.Scan(&payload, &codec, &digest, &failed, &maximum)
 		if err == nil {
 			if int64(len(payload)) != payloadLength || int64(len(codec)) != codecLength {
 				err = ErrStorage
@@ -496,6 +532,7 @@ func (q *Queue) readDelivery(
 					copied := make([]byte, len(payload))
 					copy(copied, payload)
 					delivery = Delivery{ID: id, Token: token, Codec: codecCopy, Payload: copied}
+					err = q.setAttempt(&delivery, failed, maximum)
 				}
 			}
 		}

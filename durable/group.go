@@ -34,7 +34,7 @@ type commandGroup struct {
 }
 
 func (c *command) mutation() bool {
-	return c.submit || c.kind == ackCommand || c.kind == retireCommand
+	return c.submit || c.kind == ackCommand || c.kind == retireCommand || c.kind == startCommand
 }
 
 func (c *command) work() (Count, Bytes) {
@@ -48,7 +48,19 @@ func (c *command) work() (Count, Bytes) {
 	if c.kind == ackCommand {
 		return Count(len(c.tokens)), 56 * Bytes(len(c.tokens))
 	}
+	if c.kind == startCommand {
+		return Count(len(c.deliveries)), 24 * Bytes(len(c.deliveries))
+	}
 	return 1, 24
+}
+
+func (g *commandGroup) onlyStarts() bool {
+	for index := range g.count {
+		if g.commands[index].slot.kind != startCommand {
+			return false
+		}
+	}
+	return true
 }
 
 // collectGroupLocked holds references to admitted storage. It neither copies
@@ -64,10 +76,17 @@ func (q *Queue) collectGroupLocked(pool *admissionPool, first *command) commandG
 	operations, encoded := first.work()
 	group.commands[0] = groupedCommand{pool: pool, slot: first}
 	group.count, group.operations, group.encoded = 1, operations, encoded
+	if operations >= limits.Operations || encoded >= limits.Encoded {
+		return group
+	}
+	delay := limits.MaxDelay
+	if first.kind == startCommand {
+		delay = 0
+	}
 	var timer *time.Timer
 	var expired <-chan time.Time
-	if limits.MaxDelay > 0 {
-		timer = time.NewTimer(limits.MaxDelay)
+	if delay > 0 {
+		timer = time.NewTimer(delay)
 		defer timer.Stop()
 		expired = timer.C
 	}
@@ -97,7 +116,7 @@ func (q *Queue) collectGroupLocked(pool *admissionPool, first *command) commandG
 			last = next.sequence
 			continue
 		}
-		if limits.MaxDelay == 0 || q.closing {
+		if delay == 0 || q.closing {
 			break
 		}
 		changed := q.changed
@@ -144,11 +163,14 @@ func (q *Queue) applyCommand(
 	if slot.kind == retireCommand {
 		return q.applyRetirement(ctx, slot.retirement, metadata)
 	}
-	counts, err := q.validateAck(ctx, slot.tokens, metadata.counts)
+	if slot.kind == startCommand {
+		return metadata, q.applyStart(ctx, slot.deliveries)
+	}
+	counts, live, err := q.validateAck(ctx, slot.tokens, metadata.counts)
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	if err := q.applyAck(ctx, slot.tokens); err != nil {
+	if err := q.applyAck(ctx, slot.tokens, live); err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	metadata.counts = counts
@@ -174,6 +196,9 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 		group.fail(0, CommitResult{Decision: NotApplied}, err)
 		return err
 	}
+	q.mu.Lock()
+	closing := q.closing
+	q.mu.Unlock()
 	for index := range group.count {
 		if observer := group.commands[index].slot.observer; observer != nil {
 			observer.BeforeExecute()
@@ -191,14 +216,23 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 		}
 	}()
 	storage := q.opened.storage
-	if _, err := storage.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		err = errors.Join(ErrStorage, err)
+	onlyStarts := group.onlyStarts()
+	durability := q.config.Durability
+	if onlyStarts {
+		durability = ProcessCrash
+	}
+	if err := storage.begin(ctx, durability); err != nil {
 		group.fail(0, CommitResult{Decision: NotApplied}, err)
 		return err
 	}
 	metadata := q.opened.metadata
 	for index := range group.count {
 		command := &group.commands[index]
+		// The caller of this Start could no longer resolve its attempts.
+		if closing && command.slot.kind == startCommand {
+			command.result, command.err = CommitResult{Decision: NotApplied}, ErrStopped
+			continue
+		}
 		next, err := q.applyCommand(ctx, command.slot, metadata)
 		if errors.Is(err, ErrStorage) {
 			result, failure := q.rollbackSubmit(ctx, err)
@@ -215,10 +249,12 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 		}
 		command.result = CommitResult{Decision: Applied}
 	}
-	if err := storage.writeSubmitMetadata(ctx, metadata); err != nil {
-		result, failure := q.rollbackSubmit(ctx, errors.Join(ErrStorage, err))
-		group.fail(group.count, result, failure)
-		return failure
+	if !onlyStarts {
+		if err := storage.writeSubmitMetadata(ctx, metadata); err != nil {
+			result, failure := q.rollbackSubmit(ctx, errors.Join(ErrStorage, err))
+			group.fail(group.count, result, failure)
+			return failure
+		}
 	}
 	commitStarted := time.Now()
 	if _, err := storage.conn.ExecContext(ctx, "COMMIT"); err != nil {

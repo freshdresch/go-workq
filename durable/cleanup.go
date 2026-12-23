@@ -25,8 +25,8 @@ func (q *Queue) cleanupTurn(ctx context.Context) error {
 		}
 	}()
 	storage := q.opened.storage
-	if _, err := storage.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return errors.Join(ErrStorage, err)
+	if err := storage.begin(ctx, q.config.Durability); err != nil {
+		return err
 	}
 	metadata, err := q.deleteRetiredReceipts(ctx)
 	if err != nil {

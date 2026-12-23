@@ -118,7 +118,7 @@ func (q *Queue) coordinate() {
 				q.deliverable = q.opened.metadata.deliverableItems()
 				for index := range group.count {
 					command := &group.commands[index]
-					if command.err == nil {
+					if command.err == nil && command.slot.kind != startCommand {
 						q.deliveryDirty = true
 					}
 					q.finishLocked(command.pool, command.slot, command.result, nil, command.err)
@@ -142,7 +142,7 @@ func (q *Queue) coordinate() {
 				slot.observer.BeforeExecute()
 			}
 			if slot.kind == releaseCommand {
-				err = q.executeRelease(slot.token)
+				err = q.executeRelease(ctx, slot.token)
 			} else {
 				statuses, err = q.opened.storage.lookup(ctx, slot.ids)
 			}
@@ -230,6 +230,9 @@ func (q *Queue) finishLocked(
 	statuses []Status,
 	err error,
 ) {
+	if slot.kind == startCommand && err != nil {
+		q.releaseStartLocked(slot.deliveries)
+	}
 	if !slot.abandoned && slot.mutation() && result.Decision == Unknown {
 		q.addCounterLocked(&q.snapshot.Outcomes.UnknownResponses, 1)
 	}
@@ -240,6 +243,7 @@ func (q *Queue) finishLocked(
 		}
 	}
 	slot.tokens, slot.entries, slot.ids, slot.observer = nil, nil, nil, nil
+	slot.deliveries = nil
 	slot.result, slot.statuses, slot.err = result, statuses, err
 	slot.finished = true
 	if slot.abandoned {
