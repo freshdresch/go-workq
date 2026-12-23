@@ -23,7 +23,7 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 | Ack | The report that an attempt succeeded. The record is then acknowledged. |
 | Ready | The record can be delivered now. |
 | Scheduled | The record waits for a due time, before its first attempt, after a failure, or after a snooze. |
-| Dead | The record has no attempts left, or its last error was final. The queue does not deliver it again unless you ask, and by default it deletes the payload after 7 days. |
+| Dead | An attempt failed and none are left, or its error was final. The queue does not deliver it again unless you ask, and by default it deletes the payload after 7 days. |
 | Pending | Not finished. Ready, scheduled, and dead records are pending, and so is a record that a handler holds. A record is finished when it is acknowledged, dropped, or expired. |
 | Receipt | What the queue keeps about an ID, also after the record has finished. Because of it, submitting the same record again changes nothing. |
 | Retirement floor | A sequence that you set for a producer. No ID up to it is accepted again, so the queue can delete their receipts. |
@@ -260,7 +260,7 @@ After n failed attempts, a record waits n^4 seconds by default, with 10% jitter 
 
 To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries.
 
-If you lower the maximum of the session, the next `Open` makes dead every record that has used it up, unless the record has its own maximum. Raising the maximum again does not revive them. Call `RetryNow` for each one before it [expires](#handle-dead-records).
+If you lower the maximum of the session, a ready or scheduled record that has already used it up still gets one more attempt, and is dead if that attempt fails. In that attempt, `Delivery.Attempt` is larger than `Delivery.MaxAttempts`. A record with its own maximum keeps it. Raising the maximum does not revive dead records. Call `RetryNow` for each one before it [expires](#handle-dead-records).
 
 An attempt that is still held when the session ends counts as failed, whether the session ended in a crash, a storage error, `Close`, or `Abort`. The next `Open` counts it, stores the error text `attempt interrupted`, and applies the default delay, not your policy. A record that crashes its process on every attempt therefore becomes dead.
 
@@ -268,13 +268,13 @@ Due times, the retention of dead records, and the removal of receipts use the wa
 
 ### Handle dead records
 
-**A dead record expires 7 days after it became dead. The queue then deletes the payload and the error text, and neither can be recovered.** To change the period, set `Config.Retry.DeadRetention`. To keep dead records until you act, set it to a negative value. The store does not keep the setting, so set the same value in every program that opens the store. A program that leaves it zero applies 7 days to every dead record.
+**A dead record expires 7 days after it became dead. The queue then deletes the payload and the error text, and neither can be recovered.** To change the period, set `Config.Retry.DeadRetention`. To keep dead records until you act, set it to a negative value. The store does not keep the setting, so set the same value in every program that opens the store. A program that leaves it zero applies 7 days to every dead record. Also set the same `Retry.MaxAttempts`, because `Open` applies it to attempts that were interrupted.
 
-To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero. `ListFailures` returns the failed records of one kind, scheduled or dead, in pages. `LookupAttempts` returns the same for one pending record. Each result has the failed attempts and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts. If you lower the maximum by mistake, the records that `Open` made dead still get the whole period.
+To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero. `ListFailures` returns the failed records of one kind, scheduled or dead, in pages. `LookupAttempts` returns the same for one pending record. Each result has the failed attempts and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts.
 
 Before you act on a dead record, check the destination, because a dead record does not prove that its work had no effect. The session can end after the work succeeds but before its Ack commits. Then choose:
 
-- `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left gets one more.
+- `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left runs once more, and is dead again if that attempt fails.
 - `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing.
 
 An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `Expired`, and a record that you dropped as `Dropped`. No method lists expired records, so look them up by ID. `Snapshot().Outcomes.Expired` counts the records that have expired in this session, and `ListFailures` no longer has their error text. If you need them, save the count before the session ends and the text while the record is dead.
@@ -284,7 +284,7 @@ Expiry runs between commands or at the next `CheckpointInterval`, so it can come
 The period also runs while the store is closed, and records that passed it expire as soon as the store opens. To rescue them after a long outage:
 
 1. Before you open the store, call `Inspect`. It changes no records, and `Store.Retries.Dead` counts the dead ones. It refuses a [restored backup](#back-up-and-restore) without `LOCK`, so skip this step for one.
-2. Open the store with a negative `DeadRetention`, and keep the rest of the configuration the same. With a different `Retry.MaxAttempts`, a record that you retry can be dead again after the next `Open`.
+2. Open the store with a negative `DeadRetention`, and keep the rest of the configuration the same.
 3. Retry or drop the records.
 4. Close the store, and reopen it with the normal setting.
 

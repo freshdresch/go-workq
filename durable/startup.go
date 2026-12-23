@@ -139,8 +139,10 @@ func startStoreObserved(
 	if err := owner.verify(); err != nil {
 		return nil, err
 	}
-	if err := opened.recoverAttempts(ctx, config, counts.readyAttempts); err != nil {
-		return nil, err
+	if counts.interrupted {
+		if err := opened.recoverAttempts(ctx, config); err != nil {
+			return nil, err
+		}
 	}
 	if observer != nil {
 		observer.Observe(startupBeforeEpoch)

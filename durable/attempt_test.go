@@ -136,50 +136,81 @@ func TestPoisonRecordDies(t *testing.T) {
 	require.NoError(t, queue.Close(t.Context()))
 }
 
-func TestLoweredMaximumKillsUsedUpRecords(t *testing.T) {
-	config := v2Config(t, Synchronized)
-	queue, directory := openTestQueue(t, config)
-	submitSequences(t, queue, 3)
+func TestRetriedRecordRunsAgainUnderALowerMaximum(t *testing.T) {
+	service := retryConfig(t, 1, 0)
+	queue, directory := openTestQueue(t, service)
+	submitSequences(t, queue, 1)
+	require.True(t, failOne(t, queue, FailRequest{}).Dead)
 	require.NoError(t, queue.Close(t.Context()))
-	editStore(t, directory, `UPDATE receipts
- SET failed_attempts=x'00000003',failed_at=x'0000000000000001';
- UPDATE receipts SET state=2,state_at=x'0000000000000001' WHERE id=(SELECT min(id) FROM receipts);
- UPDATE receipts SET max_attempts=x'00000009' WHERE id=(SELECT max(id) FROM receipts)`)
 
-	config.Retry.MaxAttempts = 3
-	before := time.Now()
-	queue, err := Open(t.Context(), directory, config)
+	queue, err := Open(t.Context(), directory, v2Config(t, Synchronized))
 	require.NoError(t, err)
-	assert.Equal(t, RetryCounts{Dead: 2}, queue.Snapshot().Store.Retries)
-	record, err := queue.LookupAttempts(t.Context(), ID{Sequence: 1})
+	result, err := queue.RetryNow(t.Context(), ID{})
 	require.NoError(t, err)
-	assert.WithinRange(t, record.DeadAt, before, time.Now().Add(time.Millisecond))
-	delivery := receiveOne(t, queue)
-	assert.Equal(t, uint64(2), delivery.ID.Sequence, "its own maximum still allows attempts")
-	assert.Equal(t, Count(4), delivery.Attempt)
-	assert.Equal(t, Count(9), delivery.MaxAttempts)
-	_, err = queue.AckBatch(t.Context(), []Token{delivery.Token})
+	assert.Equal(t, Applied, result.Decision)
+	require.NoError(t, queue.Close(t.Context()))
+
+	queue, err = Open(t.Context(), directory, service)
 	require.NoError(t, err)
-	queue.StopAdmission()
-	_, err = queue.Receive(t.Context(), 1)
-	assert.ErrorIs(t, err, ErrDrained)
-	passMaintenanceTurn(t, queue)
-	assert.Equal(t, RetryCounts{Dead: 2}, queue.Snapshot().Store.Retries,
-		"the retention period starts now, not at the failure in 1970")
+	record, err := queue.LookupAttempts(t.Context(), ID{})
+	require.NoError(t, err)
+	require.Equal(t, RecordReady, record.State)
+	retried := receiveOne(t, queue)
+	assert.Equal(t, []Count{2, 1}, []Count{retried.Attempt, retried.MaxAttempts})
+	failed, err := queue.Fail(t.Context(), FailRequest{Token: retried.Token, Err: errWork})
+	require.NoError(t, err)
+	assert.Equal(t, FailResult{Decision: Applied, Attempt: 2, Dead: true}, failed)
 	require.NoError(t, queue.Close(t.Context()))
 }
 
-func TestRecoveryUsesTheRecordMaximum(t *testing.T) {
-	config := v2Config(t, Synchronized)
-	queue, directory := openTestQueue(t, config)
-	_, err := queue.SubmitBatch(t.Context(), []Entry{{MaxAttempts: 1}})
+func TestToolWithALowerMaximumKeepsRecordsOfAService(t *testing.T) {
+	service := retryConfig(t, 3, time.Hour)
+	queue, directory := openTestQueue(t, service)
+	submitSequences(t, queue, 1)
+	failOne(t, queue, FailRequest{})
+	want, err := queue.LookupAttempts(t.Context(), ID{})
 	require.NoError(t, err)
-	receiveOne(t, queue)
 	require.NoError(t, queue.Close(t.Context()))
-	queue, err = Open(t.Context(), directory, config)
+
+	queue, err = Open(t.Context(), directory, retryConfig(t, 1, 0))
 	require.NoError(t, err)
-	assert.Equal(t, RetryCounts{Dead: 1}, queue.Snapshot().Store.Retries)
+	want.MaxAttempts = 1
+	checkAttempts(t, queue, want)
+	_, err = queue.RetryNow(t.Context(), ID{})
+	require.NoError(t, err)
 	require.NoError(t, queue.Close(t.Context()))
+
+	queue, err = Open(t.Context(), directory, service)
+	require.NoError(t, err)
+	assert.False(t, failOne(t, queue, FailRequest{}).Dead)
+	require.NoError(t, queue.Close(t.Context()))
+}
+
+func TestRecoveryAppliesTheMaximum(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		record, session Count
+		want            RetryCounts
+	}{
+		{"record", 1, 0, RetryCounts{Dead: 1}},
+		{"lowered session", 0, 1, RetryCounts{Dead: 1}},
+		{"record over session", 9, 1, RetryCounts{Scheduled: 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := v2Config(t, Synchronized)
+			queue, directory := openTestQueue(t, config)
+			_, err := queue.SubmitBatch(t.Context(), []Entry{{MaxAttempts: test.record}})
+			require.NoError(t, err)
+			receiveOne(t, queue)
+			require.NoError(t, queue.Close(t.Context()))
+
+			config.Retry.MaxAttempts = test.session
+			queue, err = Open(t.Context(), directory, config)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, queue.Snapshot().Store.Retries)
+			require.NoError(t, queue.Close(t.Context()))
+		})
+	}
 }
 
 func TestRecoveryCheckpoints(t *testing.T) {
@@ -215,7 +246,7 @@ func TestRecoveryCheckpoints(t *testing.T) {
 				}))
 			}
 
-			require.NoError(t, opened.recoverAttempts(t.Context(), config, true))
+			require.NoError(t, opened.recoverAttempts(t.Context(), config))
 			assert.Equal(t, RetryCounts{Scheduled: 2 * recoveryBatch}, opened.metadata.retries)
 			wal, err := opened.offlineWALBytes()
 			require.NoError(t, err)
@@ -241,7 +272,7 @@ func TestCanceledRecoveryCountsNothingTwice(t *testing.T) {
 		cancel()
 		return 0
 	}))
-	require.ErrorIs(t, opened.recoverAttempts(ctx, config, true), context.Canceled)
+	require.ErrorIs(t, opened.recoverAttempts(ctx, config), context.Canceled)
 	require.NoError(t, opened.close())
 	inspection, err := Inspect(t.Context(), directory, nil)
 	require.NoError(t, err)

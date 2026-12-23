@@ -173,10 +173,10 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	queue.StopAdmission()
 	_, err = queue.RetryNow(t.Context(), ID{})
 	require.NoError(t, err)
-	want.State, want.MaxAttempts, want.DeadAt = RecordReady, 3, time.Time{}
+	want.State, want.DeadAt = RecordReady, time.Time{}
 	checkAttempts(t, queue, want)
 	retried := receiveOne(t, queue)
-	assert.Equal(t, []Count{3, 3}, []Count{retried.Attempt, retried.MaxAttempts})
+	assert.Equal(t, []Count{3, 2}, []Count{retried.Attempt, retried.MaxAttempts})
 	require.NoError(t, queue.Close(t.Context()))
 
 	before = time.Now().Truncate(time.Millisecond)
@@ -185,7 +185,7 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	record, err = queue.LookupAttempts(t.Context(), ID{})
 	require.NoError(t, err)
 	assert.WithinRange(t, record.FailedAt, before, time.Now())
-	want = AttemptRecord{State: RecordDead, FailedAttempts: 3, MaxAttempts: 3,
+	want = AttemptRecord{State: RecordDead, FailedAttempts: 3, MaxAttempts: 2,
 		FailedAt: record.FailedAt, DeadAt: record.DeadAt, LastError: "attempt interrupted"}
 	assert.Equal(t, want, record)
 	_, err = queue.RetryNow(t.Context(), ID{})
@@ -337,20 +337,19 @@ func TestFailRetryNowAndDropInOneGroup(t *testing.T) {
 	assert.Equal(t, Count(1), queue.Snapshot().Store.Counts.PendingItems)
 }
 
-func TestRetryNowKeepsLargerRecordMaximum(t *testing.T) {
+func TestRetryNowKeepsRecordMaximum(t *testing.T) {
 	queue, _ := openTestQueue(t, retryConfig(t, 1, time.Hour))
 	_, err := queue.SubmitBatch(t.Context(), []Entry{{MaxAttempts: 3}})
 	require.NoError(t, err)
 	// Attempts remain after the first two failures. The third uses the record up.
-	for failures, maximum := range []Count{3, 3, 4} {
-		failed := Count(failures + 1)
+	for failed := Count(1); failed <= 3; failed++ {
 		assert.Equal(t, failed == 3, failOne(t, queue, FailRequest{}).Dead)
 		_, err := queue.RetryNow(t.Context(), ID{})
 		require.NoError(t, err)
 		record, err := queue.LookupAttempts(t.Context(), ID{})
 		require.NoError(t, err)
 		assert.Equal(t, RecordReady, record.State)
-		assert.Equal(t, []Count{failed, maximum}, []Count{record.FailedAttempts, record.MaxAttempts})
+		assert.Equal(t, []Count{failed, 3}, []Count{record.FailedAttempts, record.MaxAttempts})
 	}
 }
 
