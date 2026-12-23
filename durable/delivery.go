@@ -64,11 +64,11 @@ func (q *Queue) claimLocked(id ID) int {
 }
 
 // Receive acquires up to limit available attempts without waiting to fill the batch.
-// Pending records load in acceptance order, and released records get a share of the
-// loads, so a backlog that never empties cannot hold back a retry forever. A record
-// that does not fit in the free part of DeliveryConfig.Retained waits, and nothing else
-// loads before it. Finish or release held deliveries without waiting to receive more,
-// or Receive can block forever.
+// Pending records load in acceptance order, and released records get a share of the loads.
+// Every released record is retried eventually, even under a backlog that never empties,
+// but the wait grows with the number of released records waiting. While the next record
+// does not fit in the free part of DeliveryConfig.Retained, nothing else loads. Finish or
+// release held deliveries without waiting to receive more, or Receive can block forever.
 // Once acquisition wins, it returns deliveries and nil even if cancellation or
 // StopDelivery follows. An error always returns nil deliveries.
 func (q *Queue) Receive(ctx context.Context, limit int) ([]Delivery, error) {
@@ -211,8 +211,7 @@ func deliveryCharge(payload, codec Bytes) (Bytes, error) {
 	return checkedAdd(charge, 256)
 }
 
-// mainLoadsPerRetry bounds how many new records can load before a released record
-// gets a turn, so retries take one load in ten while both kinds of work are waiting.
+// mainLoadsPerRetry gives released records one load in ten while new records wait.
 const mainLoadsPerRetry = 9
 
 type deliverySide uint8
@@ -223,7 +222,7 @@ const (
 	retrySide
 )
 
-// scanPosition is the key of a pending record. The zero position precedes every record.
+// scanPosition is a pending record's key. The zero position precedes every record.
 type scanPosition struct {
 	order [8]byte
 	id    ID
@@ -231,16 +230,16 @@ type scanPosition struct {
 
 // deliveryScan chooses which pending record loads next. Only the coordinator uses it.
 type deliveryScan struct {
-	// main never skips a pending record and never moves back, so every pending record
-	// at or behind it is claimed or released.
+	// Every pending record at or behind main is claimed or released.
 	main scanPosition
-	// retry searches the range that ends at main for released records.
-	retry        scanPosition
+	// retry searches for released records in passes, each from the start to retryEnd.
+	retry scanPosition
+	// retryEnd is fixed for each pass, because main can advance faster than retry.
+	retryEnd     scanPosition
 	retryWrapped bool
 	released     int
 	mainLoads    int
-	// side stays set until its record loads. Choosing again while that record waits for
-	// space would let a record from the other side overtake it.
+	// side stays set until its record loads, so nothing overtakes one waiting for space.
 	side deliverySide
 }
 
@@ -260,7 +259,6 @@ func (s *deliveryScan) chooseSide() {
 	}
 }
 
-// advance moves the chosen side past a record that is loaded or already claimed.
 func (s *deliveryScan) advance(position scanPosition) {
 	if s.side == retrySide {
 		s.retry = position
@@ -281,9 +279,8 @@ func (s *deliveryScan) finishLoad(position scanPosition) {
 	s.side = noSide
 }
 
-// endOfRange handles a chosen side with no later record. It reports whether neither
-// side has anything to load.
-func (s *deliveryScan) endOfRange() (idle bool) {
+// finishRange moves on from a side with no record left. It is idle if neither has one.
+func (s *deliveryScan) finishRange() (idle bool) {
 	if s.side == mainSide {
 		if s.released == 0 {
 			s.side = noSide
@@ -293,13 +290,12 @@ func (s *deliveryScan) endOfRange() (idle bool) {
 		return false
 	}
 
-	s.retry = scanPosition{}
+	s.retry, s.retryEnd = scanPosition{}, s.main
 	if !s.retryWrapped {
 		s.retryWrapped = true
 		return false
 	}
-	// The whole range holds no released record, so the count is wrong. Keeping it would
-	// repeat this search forever.
+	// Unreachable unless the count is wrong. Keeping it would repeat this search forever.
 	s.retryWrapped = false
 	s.released = 0
 	s.side = mainSide
@@ -333,7 +329,7 @@ func (q *Queue) dispatch(ctx context.Context) error {
 			return errors.Join(ErrStorage, err)
 		}
 		if !found {
-			if !q.scan.endOfRange() {
+			if !q.scan.finishRange() {
 				continue
 			}
 			q.mu.Lock()
@@ -367,7 +363,6 @@ func (q *Queue) dispatch(ctx context.Context) error {
 	return nil
 }
 
-// nextDelivery finds the first pending record after the chosen side's cursor.
 func (q *Queue) nextDelivery(ctx context.Context) (scanPosition, bool, error) {
 	after := q.scan.main
 	if q.scan.side == retrySide {
@@ -392,7 +387,7 @@ func (q *Queue) nextDelivery(ctx context.Context) (scanPosition, bool, error) {
 	}
 	position := scanPosition{order: [8]byte(order), id: id}
 	pastRetryRange := q.scan.side == retrySide &&
-		bytes.Compare(position.order[:], q.scan.main.order[:]) > 0
+		bytes.Compare(position.order[:], q.scan.retryEnd.order[:]) > 0
 	if pastRetryRange {
 		return scanPosition{}, false, nil
 	}

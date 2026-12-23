@@ -197,25 +197,23 @@ func TestReleasedRecordSharesLoadsWithBacklog(t *testing.T) {
 	config := testConfig(t)
 	config.Runtime.Delivery.Items, config.Runtime.Delivery.ReceiveItems = 1, 1
 	queue, _ := openTestQueue(t, config)
-	entries := make([]Entry, 40)
+	entries := make([]Entry, 100)
 	for index := range entries {
 		entries[index].ID.Sequence = uint64(index)
 	}
 	_, err := queue.SubmitBatch(t.Context(), entries)
 	require.NoError(t, err)
 
+	// Every attempt fails, so newly released records keep joining the first one.
 	var attempts []int
-	for load := range 30 {
+	for load := range 100 {
 		delivery := receiveOne(t, queue)
+		require.NoError(t, queue.Release(delivery.Token))
 		if delivery.ID == entries[0].ID {
 			attempts = append(attempts, load)
-			require.NoError(t, queue.Release(delivery.Token))
-			continue
 		}
-		_, err := queue.AckBatch(t.Context(), []Token{delivery.Token})
-		require.NoError(t, err)
 	}
-	assert.Equal(t, []int{0, 9, 19, 29}, attempts)
+	assert.Equal(t, []int{0, 9, 99}, attempts)
 }
 
 type acquisitionGate struct{ acquired, resume chan struct{} }
