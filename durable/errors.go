@@ -18,8 +18,9 @@ var (
 	ErrStaleToken = errors.New("stale token")
 	// ErrRetired identifies work at or below a committed retirement floor.
 	ErrRetired = errors.New("retired")
-	// ErrCapacity identifies a command that would exceed a logical policy limit, or a
-	// Resize whose requested limits cannot hold the stored records, pages, or file.
+	// ErrCapacity identifies a command that would exceed a logical policy limit, new data that
+	// does not fit in the database, or a Resize whose requested limits cannot hold the stored
+	// records, pages, or file. [Queue.Snapshot] shows the counts and pages.
 	ErrCapacity = errors.New("capacity")
 	// ErrStopped identifies a session cutoff.
 	ErrStopped = errors.New("stopped")

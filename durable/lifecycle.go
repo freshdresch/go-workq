@@ -10,7 +10,8 @@ import (
 // Open validates and owns directory until the returned Queue joins. Its context
 // controls startup only. A failed publication returns nil and releases all handles.
 // On sqlite-wal-v2, it counts each attempt that the last session left unresolved as failed
-// and makes records with no attempts left dead. If the database is too full for that, it
+// and makes records with no attempts left dead. The queue keeps database pages in
+// reserve for that. If a store has used them up, such as one that an earlier build filled, Open
 // returns [ErrStorage]. Call [Resize] with a larger DatabaseLimit, then open the store again.
 // Directory input, absolute form, and resolved form must each fit 4095 bytes.
 // Longer paths return [ErrInvalidInput]. See the package path-resolution memory boundary.

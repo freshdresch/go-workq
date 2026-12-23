@@ -12,6 +12,8 @@ import (
 // SubmitBatch atomically accepts all entries or identical retries. Caller inputs
 // must remain unchanged until return. After return callers may reuse storage even
 // when cancellation returns Unknown. StopAdmission rejects empty batches too.
+// If the new records do not fit, it returns [ErrCapacity] and the session continues. Submit
+// again once work has finished. A batch too large for an empty store fails every time.
 func (q *Queue) SubmitBatch(ctx context.Context, entries []Entry) (CommitResult, error) {
 	return q.submitBatchObserved(ctx, entries, nil)
 }
@@ -210,6 +212,25 @@ func (q *Queue) validateStoredSubmit(
 		}
 	}
 	return metadata, fresh, nil
+}
+
+// insertFresh stores the entries that fresh marks. metadata has the state after them.
+func (s *store) insertFresh(
+	ctx context.Context,
+	entries []Entry,
+	fresh []bool,
+	metadata storeMetadata,
+) error {
+	for index, entry := range entries {
+		if !fresh[index] {
+			continue
+		}
+		order := metadata.lastOrder - uint64(countFreshAfter(fresh, index))
+		if err := s.insertEntry(ctx, metadata.policy.Profile, entry, order); err != nil {
+			return errors.Join(ErrStorage, err)
+		}
+	}
+	return nil
 }
 
 func (s *store) insertEntry(

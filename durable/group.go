@@ -149,6 +149,7 @@ func (q *Queue) applyCommand(
 	ctx context.Context,
 	slot *command,
 	metadata storeMetadata,
+	nearLimit bool,
 ) (storeMetadata, error) {
 	storage := q.opened.storage
 	if slot.submit {
@@ -156,25 +157,29 @@ func (q *Queue) applyCommand(
 		if err != nil {
 			return storeMetadata{}, err
 		}
-		for index, entry := range slot.entries {
-			if !fresh[index] {
-				continue
-			}
-			order := next.lastOrder - uint64(countFreshAfter(fresh, index))
-			if err := storage.insertEntry(ctx, metadata.policy.Profile, entry, order); err != nil {
-				return storeMetadata{}, errors.Join(ErrStorage, err)
-			}
+		insert := func() error {
+			return storage.insertFresh(ctx, slot.entries, fresh, next)
+		}
+		storesNew := next.counts.Receipts > metadata.counts.Receipts
+		if nearLimit && storesNew {
+			payload := next.counts.PendingPayload - metadata.counts.PendingPayload
+			err = storage.insertNew(ctx, next, payload, insert)
+		} else {
+			err = insert()
+		}
+		if err != nil {
+			return storeMetadata{}, err
 		}
 		return next, nil
 	}
 	if slot.kind == retireCommand {
-		return q.applyRetirement(ctx, slot.retirement, metadata)
+		return q.applyRetirement(ctx, slot.retirement, metadata, nearLimit)
 	}
 	if slot.kind == startCommand {
 		return metadata, q.applyStart(ctx, slot.deliveries)
 	}
 	if slot.kind == failCommand {
-		return q.applyFail(ctx, slot, metadata)
+		return q.applyFail(ctx, slot, metadata, nearLimit)
 	}
 	if slot.kind == retryNowCommand {
 		return q.applyRetryNow(ctx, slot, metadata)
@@ -221,7 +226,9 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 	}
 	q.mu.Lock()
 	closing := q.closing
+	use := pageUse{total: q.snapshot.Store.PageCount, free: q.snapshot.Store.FreePages}
 	q.mu.Unlock()
+	nearLimit := group.nearLimit(use, q.opened.metadata)
 	for index := range group.count {
 		if observer := group.commands[index].slot.observer; observer != nil {
 			observer.BeforeExecute()
@@ -246,7 +253,7 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			command.result, command.err = CommitResult{Decision: NotApplied}, ErrStopped
 			continue
 		}
-		next, err := q.applyCommand(ctx, command.slot, metadata)
+		next, err := q.applyCommand(ctx, command.slot, metadata, nearLimit)
 		if errors.Is(err, ErrStorage) {
 			result, failure := q.rollbackSubmit(ctx, err)
 			group.fail(index+1, result, failure)

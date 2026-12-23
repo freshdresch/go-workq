@@ -9,6 +9,7 @@ import (
 // RetireThrough establishes an inclusive replay barrier, including holes and zero.
 // Pending work at or below sequence refuses the whole command with ErrConflict.
 // Producer records consume lifetime capacity. Receipt capacity returns after cleanup.
+// On a full database, an unknown producer returns [ErrCapacity], and a known one still works.
 // Cancellation after handoff can return Unknown.
 func (q *Queue) RetireThrough(
 	ctx context.Context,
@@ -46,6 +47,7 @@ func (q *Queue) applyRetirement(
 	ctx context.Context,
 	retirement ID,
 	metadata storeMetadata,
+	nearLimit bool,
 ) (storeMetadata, error) {
 	conn := q.opened.storage.conn
 	var has, cleanup int
@@ -81,17 +83,26 @@ func (q *Queue) applyRetirement(
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	encodedFloor := encodeUint64(retirement.Sequence)
+	statement := `UPDATE producers SET has_retirement=1,retired_through=?2,cleanup_needed=1
+ WHERE producer=?1`
 	if unknown {
-		_, err = conn.ExecContext(ctx, "INSERT INTO producers VALUES(?,1,?,1)",
-			retirement.Producer[:], encodedFloor[:])
+		statement = "INSERT INTO producers VALUES(?1,1,?2,1)"
 		metadata.counts.Producers++
+	}
+	write := func() error {
+		_, err := conn.ExecContext(ctx, statement, retirement.Producer[:], encodedFloor[:])
+		if err != nil {
+			return errors.Join(ErrStorage, err)
+		}
+		return nil
+	}
+	if nearLimit && unknown {
+		err = q.opened.storage.insertNew(ctx, metadata, 0, write)
 	} else {
-		_, err = conn.ExecContext(ctx,
-			"UPDATE producers SET has_retirement=1,retired_through=?,cleanup_needed=1 WHERE producer=?",
-			encodedFloor[:], retirement.Producer[:])
+		err = write()
 	}
 	if err != nil {
-		return storeMetadata{}, errors.Join(ErrStorage, err)
+		return storeMetadata{}, err
 	}
 	if has == 0 {
 		metadata.counts.RetiredProducers++

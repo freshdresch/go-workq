@@ -160,9 +160,8 @@ func (s *store) configurePolicy(ctx context.Context, path string, policy Durable
 		return err
 	}
 	requested := int64(policy.DatabaseLimit / pageSize)
-	var actual int64
-	statement := "PRAGMA max_page_count=" + strconv.FormatInt(requested, 10)
-	if err := s.conn.QueryRowContext(ctx, statement).Scan(&actual); err != nil {
+	actual, err := s.setMaxPages(ctx, requested)
+	if err != nil {
 		return classifySQLError(err)
 	}
 	if actual > requested {

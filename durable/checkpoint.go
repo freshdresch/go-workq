@@ -36,21 +36,16 @@ func (q *Queue) sampleStorage(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(ErrStorage, err)
 	}
-	var pages, free uint64
-	row := q.opened.storage.conn.QueryRowContext(ctx, "PRAGMA page_count")
-	if err := row.Scan(&pages); err != nil {
-		return errors.Join(ErrStorage, err)
-	}
-	row = q.opened.storage.conn.QueryRowContext(ctx, "PRAGMA freelist_count")
-	if err := row.Scan(&free); err != nil {
+	use, err := q.opened.storage.readPages(ctx)
+	if err != nil {
 		return errors.Join(ErrStorage, err)
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.snapshot.Store.DatabaseBytes = Bytes(info.Size())
 	q.snapshot.Store.WALBytes = wal
-	q.snapshot.Store.PageCount = pages
-	q.snapshot.Store.FreePages = free
+	q.snapshot.Store.PageCount = use.total
+	q.snapshot.Store.FreePages = use.free
 	q.snapshot.Disk.Valid = true
 	q.snapshot.Disk.At = time.Now()
 	q.addCounterLocked(&q.snapshot.Disk.Sequence, 1)
