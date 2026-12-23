@@ -318,7 +318,7 @@ func (s *store) endRecord(
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	if err := s.deleteWork(ctx, metadata.policy.Profile, id); err != nil {
+	if err := s.deleteWork(ctx, id, true); err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	metadata.counts = counts

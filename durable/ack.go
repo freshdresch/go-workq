@@ -168,14 +168,25 @@ func (q *Queue) currentAttempt(
 	return q.claims[index].delivery, false, nil
 }
 
+// ackWork is what an Ack must delete for one token.
+type ackWork uint8
+
+const (
+	// ackDuplicate marks an exact duplicate, which changes nothing.
+	ackDuplicate ackWork = iota
+	// ackFirstAttempt has no error row.
+	ackFirstAttempt
+	ackRetry
+)
+
 func (q *Queue) validateAck(
 	ctx context.Context,
 	tokens []Token,
 	counts StoreCounts,
-) (_ StoreCounts, live []bool, err error) {
-	live = make([]bool, len(tokens))
+) (_ StoreCounts, work []ackWork, err error) {
+	work = make([]ackWork, len(tokens))
 	for index, token := range tokens {
-		_, acknowledged, err := q.currentAttempt(ctx, token)
+		attempt, acknowledged, err := q.currentAttempt(ctx, token)
 		if err != nil {
 			return StoreCounts{}, nil, err
 		}
@@ -186,9 +197,12 @@ func (q *Queue) validateAck(
 		if err != nil {
 			return StoreCounts{}, nil, err
 		}
-		live[index] = true
+		work[index] = ackFirstAttempt
+		if attempt.Attempt > 1 {
+			work[index] = ackRetry
+		}
 	}
-	return counts, live, nil
+	return counts, work, nil
 }
 
 // countsWithout returns counts after a pending record ends.
@@ -211,24 +225,24 @@ func (s *store) countsWithout(
 	return counts, nil
 }
 
-// deleteWork deletes everything but the receipt.
-func (s *store) deleteWork(ctx context.Context, profile ProfileID, id []byte) error {
+// deleteWork deletes everything but the receipt. Only a record with a failed attempt can have
+// an error row.
+func (s *store) deleteWork(ctx context.Context, id []byte, failedBefore bool) error {
 	if _, err := s.conn.ExecContext(ctx, "DELETE FROM payloads WHERE id=?", id); err != nil {
 		return err
 	}
-	if profile != profileSQLiteWALV2 {
+	if !failedBefore {
 		return nil
 	}
 	_, err := s.conn.ExecContext(ctx, "DELETE FROM failures WHERE id=?", id)
 	return err
 }
 
-// applyAck skips tokens that are not live, which validateAck found to be exact duplicates.
-func (q *Queue) applyAck(ctx context.Context, tokens []Token, live []bool) error {
+func (q *Queue) applyAck(ctx context.Context, tokens []Token, work []ackWork) error {
 	profile := q.opened.metadata.policy.Profile
 	queries := receiptQueriesForProfile(profile)
 	for index, token := range tokens {
-		if !live[index] {
+		if work[index] == ackDuplicate {
 			continue
 		}
 		err := q.opened.storage.changeOne(
@@ -240,7 +254,9 @@ func (q *Queue) applyAck(ctx context.Context, tokens []Token, live []bool) error
 		if err != nil {
 			return err
 		}
-		if err := q.opened.storage.deleteWork(ctx, profile, token.bytes[24:48]); err != nil {
+		failedBefore := work[index] == ackRetry
+		err = q.opened.storage.deleteWork(ctx, token.bytes[24:48], failedBefore)
+		if err != nil {
 			return err
 		}
 	}

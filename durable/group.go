@@ -153,11 +153,14 @@ func (q *Queue) applyCommand(
 ) (storeMetadata, error) {
 	storage := q.opened.storage
 	if slot.submit {
-		next, fresh, err := q.validateStoredSubmit(ctx, slot.entries, metadata)
+		next, fresh, producers, err := q.validateStoredSubmit(ctx, slot.entries, metadata)
 		if err != nil {
 			return storeMetadata{}, err
 		}
 		insert := func() error {
+			if err := storage.insertProducers(ctx, producers); err != nil {
+				return err
+			}
 			return storage.insertFresh(ctx, slot.entries, fresh, next)
 		}
 		storesNew := next.counts.Receipts > metadata.counts.Receipts
@@ -186,11 +189,11 @@ func (q *Queue) applyCommand(
 	if slot.kind == dropCommand {
 		return q.applyDrop(ctx, slot, metadata)
 	}
-	counts, live, err := q.validateAck(ctx, slot.tokens, metadata.counts)
+	counts, work, err := q.validateAck(ctx, slot.tokens, metadata.counts)
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	if err := q.applyAck(ctx, slot.tokens, live); err != nil {
+	if err := q.applyAck(ctx, slot.tokens, work); err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	metadata.counts = counts
