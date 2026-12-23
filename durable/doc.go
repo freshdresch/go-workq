@@ -44,8 +44,8 @@
 // [Open] counts an attempt that was still held when the session ended. Dead records keep using
 // capacity. Find them with [Queue.ListFailures], then call [Queue.RetryNow] or [Queue.Drop].
 // After 7 days, or RetryConfig.DeadRetention, a dead record becomes [Expired], and its payload
-// cannot be recovered. A negative period keeps dead records. sqlite-wal-v1 counts no attempts
-// and has no delays.
+// cannot be recovered. A negative period keeps dead records. Drop also withdraws a ready or
+// scheduled record that no caller holds. sqlite-wal-v1 counts no attempts and has no delays.
 //
 // Stop sources and admission to drain. A drain waits for scheduled retries, but not for dead
 // records or for scheduled records that never failed and are not due yet. Keep Ack service alive

@@ -47,6 +47,9 @@ func arrangeRecord(t *testing.T, queue *Queue, name string) {
 	case "dropped":
 		failOne(t, queue, FailRequest{Final: true})
 		_, err = queue.Drop(t.Context(), ID{})
+	case "retried":
+		failOne(t, queue, FailRequest{})
+		_, err = queue.RetryNow(t.Context(), ID{})
 	case "claimed":
 		receiveOne(t, queue)
 	case "acknowledged", "retired":
@@ -74,8 +77,8 @@ func TestRetryNowAndDropByState(t *testing.T) {
 		{"scheduled", ID{}, outcome{nil, RecordReady, Pending},
 			outcome{nil, RecordUnknown, Dropped}},
 		{"delayed", ID{}, outcome{nil, RecordReady, Pending}, outcome{nil, RecordUnknown, Dropped}},
-		{"ready", ID{}, outcome{nil, RecordReady, Pending},
-			outcome{ErrConflict, RecordReady, Pending}},
+		{"ready", ID{}, outcome{nil, RecordReady, Pending}, outcome{nil, RecordUnknown, Dropped}},
+		{"retried", ID{}, outcome{nil, RecordReady, Pending}, outcome{nil, RecordUnknown, Dropped}},
 		{"claimed", ID{}, outcome{nil, RecordReady, Pending},
 			outcome{ErrConflict, RecordReady, Pending}},
 		{"dropped", ID{}, outcome{ErrConflict, RecordUnknown, Dropped},

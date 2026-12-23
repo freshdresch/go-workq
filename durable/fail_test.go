@@ -392,6 +392,7 @@ var attemptOperations = map[string]struct{ before, after string }{
 	"due":     {"state=2 failed=1 started=0 errors=1", "state=0 failed=1 started=0 errors=1"},
 	"retry":   {"state=2 failed=1 started=0 errors=1", "state=0 failed=1 started=0 errors=1"},
 	"drop":    {"state=2 failed=1 started=0 errors=1", "state=4 failed=0 started=0 errors=0"},
+	"discard": {"state=0 failed=0 started=0 errors=0", "state=4 failed=0 started=0 errors=0"},
 	"expire":  {"state=3 failed=1 started=0 errors=1", "state=5 failed=0 started=0 errors=0"},
 	"recover": {"state=0 failed=0 started=1 errors=0", "state=2 failed=1 started=0 errors=0"},
 }
@@ -462,7 +463,7 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 	// The command that installs the hook commits first, and each step below commits once.
 	target := map[string]int{
 		"start": 2, "release": 3, "snooze": 3, "fail": 3, "due": 4, "retry": 4, "drop": 4,
-		"expire": 4,
+		"expire": 4, "discard": 2,
 	}[operation]
 	var setupErr error
 	_, err := queue.submitBatchObserved(t.Context(), nil, beforeExecute(func() {
@@ -477,6 +478,10 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 	}))
 	require.NoError(t, errors.Join(err, setupErr))
 
+	if operation == "discard" {
+		_, err := queue.Drop(t.Context(), ID{})
+		return err
+	}
 	deliveries, err := queue.Receive(t.Context(), 1)
 	if operation == "start" || err != nil {
 		return err

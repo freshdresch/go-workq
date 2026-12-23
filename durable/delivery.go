@@ -58,6 +58,28 @@ func (q *Queue) clearClaimLocked(index int) {
 	q.cacheStateLocked()
 }
 
+// withdrawClaimLocked takes back a loaded claim that no caller acquired. The queue holds the index
+// of each such claim, so one turn through it keeps the order of the others.
+func (q *Queue) withdrawClaimLocked(index int) error {
+	for _, slot := range q.claims {
+		if !slot.used || slot.acquired {
+			continue
+		}
+		count, _ := q.deliveryQueue.TryReceive(q.receiveSlot[:])
+		if count == 0 {
+			return errors.Join(ErrStorage, errors.New("a loaded record is not queued"))
+		}
+		if q.receiveSlot[0] == index {
+			continue
+		}
+		if err := q.deliveryQueue.TryPush(q.receiveSlot[0]); err != nil {
+			return errors.Join(ErrStorage, err)
+		}
+	}
+	q.clearClaimLocked(index)
+	return nil
+}
+
 func (q *Queue) claimLocked(id ID) int {
 	for index := range q.claims {
 		if q.claims[index].used && q.claims[index].delivery.ID == id {
@@ -301,10 +323,27 @@ func (s *deliveryScan) addReleased() {
 	s.retryWrapped = false
 }
 
+// passed reports whether main can no longer reach a record.
+func (s *deliveryScan) passed(order []byte) bool {
+	return bytes.Compare(order, s.main.order[:]) <= 0
+}
+
 // addReady counts a record that became ready again as released if main cannot reach it.
 func (s *deliveryScan) addReady(order []byte) {
-	if bytes.Compare(order, s.main.order[:]) <= 0 {
+	if s.passed(order) {
 		s.addReleased()
+	}
+}
+
+// removeReady forgets a ready record that ended before it loaded.
+func (s *deliveryScan) removeReady(order []byte) {
+	if !s.passed(order) {
+		return
+	}
+	s.released--
+	// The retry side may have been waiting for this record.
+	if s.released == 0 && s.side == retrySide {
+		s.side = noSide
 	}
 }
 
@@ -427,7 +466,7 @@ func (q *Queue) loadDeliveries(ctx context.Context) error {
 		}
 		if needsSpace {
 			// Skipping to smaller records would starve a large one under steady load.
-			// Only an Ack, Fail, Snooze, or Release frees space. Each sets deliveryDirty again.
+			// Only an Ack, Fail, Snooze, Release, or Drop frees space. Each sets deliveryDirty again.
 			q.mu.Lock()
 			q.deliveryDirty = false
 			q.mu.Unlock()

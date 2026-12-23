@@ -180,7 +180,7 @@ The example needs `sqlite-wal-v2`, because `Fail` is unsupported on `sqlite-wal-
 
 Receive returns detached bytes and a fenced token for each record. It returns at most `Delivery.ReceiveItems` records, even if you pass a larger limit. Once it acquires a record, later cancellation does not stop it. Only the owner may use the attempt. There are no visibility leases. Stop processing before Fail, Snooze, or Release permits another attempt. On v2, Receive commits the start of each attempt before it returns, and Release also writes, so a full disk can stop the session in either call. On v1, neither writes, and work that always fails remains pending until the application establishes success.
 
-Ready records load for delivery in acceptance order, and released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number. If the next record does not fit in the free part of `Delivery.Retained`, nothing else loads until an Ack, Fail, Snooze, or Release frees enough space for it. A consumer must therefore acknowledge, fail, snooze, or release the deliveries it holds without waiting to receive more. Raise `Delivery.Retained` to hold more large records at once.
+Ready records load for delivery in acceptance order, and released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number. If the next record does not fit in the free part of `Delivery.Retained`, nothing else loads until an Ack, Fail, Snooze, Release, or Drop frees enough space for it. A consumer must therefore acknowledge, fail, snooze, or release the deliveries it holds without waiting to receive more. Raise `Delivery.Retained` to hold more large records at once.
 
 You can also join the queue with [`runner`](../runner/README.md), but it holds more records than its handlers use. A feeder goroutine calls Receive and passes the deliveries to the runner's `SubmitBatch`. That call transfers only its returned accepted prefix, including on error. The feeder releases only the unaccepted suffix after it stops using those deliveries. Accepted payloads remain with the runner until its terminal callbacks finish. While the feeder waits in `SubmitBatch`, it does not notice that the queue stopped, so another goroutine must watch `Stopping` and abort the runner. The callback acknowledges only established handler success, calls Fail for failed work, and calls Release for abandoned work. If an Ack, Fail, or Release fails, return the error from `OnTerminal`, which aborts the runner. A callback must never join its own runner. Runner success counters do not prove durable completion.
 
@@ -266,7 +266,7 @@ Until they are retried, dropped, or expired, dead records keep their payloads. T
 `Snapshot().Store.Retries` counts the failed records that are scheduled or dead, and `Snapshot().Store.Delayed` counts the scheduled records that never failed. `ListFailures` returns the failed records of one kind, scheduled or dead, in pages. It leaves out delayed records. Each result has the failed attempts and up to 900 bytes of the last error's text, or a note if the [database was almost full](#configure-explicitly). `LookupAttempts` returns the same for one pending record. Then choose:
 
 - `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left gets one more.
-- `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing. The receipt counts toward `MaxReceipts` until `RetireThrough` and cleanup, or `Config.ReceiptRetention`, remove it.
+- `Drop` gives up on a scheduled or dead record, or [withdraws](#withdraw-a-record) a ready one. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing. The receipt counts toward `MaxReceipts` until `RetireThrough` and cleanup, or `Config.ReceiptRetention`, remove it.
 
 An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `Expired`, and a record that you dropped as `Dropped`. No method lists expired records, so look them up by ID.
 
@@ -296,6 +296,10 @@ _, err := queue.Snooze(ctx, durable.SnoozeRequest{Token: delivery.Token, Delay: 
 ```
 
 Delayed records count toward `MaxPendingItems` and `MaxPendingPayload` from the time they are accepted. `RetireThrough` cannot cross them, so give work with long delays a producer of its own. A due record that is older than the ones now being delivered shares one load in ten with released and retried records. While a backlog never empties, delayed work above that share falls behind.
+
+### Withdraw a record
+
+`Drop` withdraws a pending record that no caller holds, such as an order that was canceled before its processing began. If it returns `Applied`, no later `Receive` returns the record. If a `Receive` acquired the record first, `Drop` returns `ErrConflict`, and only the caller that holds the record can stop the work. Once that attempt is released, snoozed, or failed, `Drop` works again.
 
 ### Run a periodic job
 
