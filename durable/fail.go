@@ -48,13 +48,7 @@ func (q *Queue) Fail(ctx context.Context, request FailRequest) (FailResult, erro
 		return refused, err
 	}
 	slot.kind, slot.token, slot.failure = failCommand, request.Token, reported
-	if err := q.handoff(ctx, slot); err != nil {
-		q.mu.Lock()
-		q.clearLocked(&q.progress, slot)
-		q.mu.Unlock()
-		return refused, err
-	}
-	result, _, err := q.await(ctx, &q.progress, slot)
+	result, err := q.run(ctx, &q.progress, slot)
 	if err != nil {
 		return FailResult{Decision: result.Decision}, err
 	}
@@ -106,18 +100,27 @@ func cutText(text string, limit int) string {
 	return text[:limit]
 }
 
+// unresolvedAttempt refuses a token that is no longer current or that was acknowledged.
+func (q *Queue) unresolvedAttempt(ctx context.Context, token Token) (Delivery, error) {
+	attempt, acknowledged, err := q.currentAttempt(ctx, token)
+	if err != nil {
+		return Delivery{}, err
+	}
+	if acknowledged {
+		return Delivery{}, ErrStaleToken
+	}
+	return attempt, nil
+}
+
 func (q *Queue) applyFail(
 	ctx context.Context,
 	slot *command,
 	metadata storeMetadata,
 	nearLimit bool,
 ) (storeMetadata, error) {
-	attempt, acknowledged, err := q.currentAttempt(ctx, slot.token)
+	attempt, err := q.unresolvedAttempt(ctx, slot.token)
 	if err != nil {
 		return storeMetadata{}, err
-	}
-	if acknowledged {
-		return storeMetadata{}, ErrStaleToken
 	}
 
 	reported := slot.failure

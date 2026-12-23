@@ -151,6 +151,13 @@ func validateConfig(config Config) error {
 	if retry.DeadRetention > 0 && retry.DeadRetention < time.Millisecond {
 		return fmt.Errorf("dead retention %v: %w", retry.DeadRetention, ErrInvalidInput)
 	}
+	retention := config.ReceiptRetention
+	if retention != 0 && config.Policy.Profile != profileSQLiteWALV2 {
+		return fmt.Errorf("receipt retention on %s: %w", config.Policy.Profile, ErrInvalidInput)
+	}
+	if retention < 0 || (retention > 0 && retention < time.Millisecond) {
+		return fmt.Errorf("receipt retention %v: %w", retention, ErrInvalidInput)
+	}
 	runtime := config.Runtime
 	counts := []Count{
 		runtime.Ordinary.Commands, runtime.Progress.Commands,

@@ -24,7 +24,7 @@ type storeMetadata struct {
 	delayed Count
 }
 
-// deliverableItems is what a drain waits for.
+// deliverableItems is what a drain waits for, besides delayed records that are due.
 func (m storeMetadata) deliverableItems() Count {
 	return m.counts.PendingItems - m.retries.Dead - m.delayed
 }

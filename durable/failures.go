@@ -94,7 +94,7 @@ func (q *Queue) readFailures(
 	}
 	read := &failureRead{query: query, arguments: arguments}
 	slot.kind, slot.read = readFailuresCommand, read
-	if _, err := q.runOrdinary(ctx, slot); err != nil {
+	if _, err := q.run(ctx, &q.ordinary, slot); err != nil {
 		return nil, err
 	}
 	return read.records, nil
@@ -130,18 +130,7 @@ func (q *Queue) changeRecord(ctx context.Context, kind commandKind, id ID) (Comm
 		return refused, err
 	}
 	slot.kind, slot.id = kind, id
-	return q.runOrdinary(ctx, slot)
-}
-
-func (q *Queue) runOrdinary(ctx context.Context, slot *command) (CommitResult, error) {
-	if err := q.handoff(ctx, slot); err != nil {
-		q.mu.Lock()
-		q.clearLocked(&q.ordinary, slot)
-		q.mu.Unlock()
-		return CommitResult{Decision: NotApplied}, err
-	}
-	result, _, err := q.await(ctx, &q.ordinary, slot)
-	return result, err
+	return q.run(ctx, &q.ordinary, slot)
 }
 
 func (s *store) readAttempts(

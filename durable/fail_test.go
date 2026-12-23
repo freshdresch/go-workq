@@ -142,8 +142,12 @@ func TestFailRefusals(t *testing.T) {
 	assert.ErrorIs(t, err, ErrUnsupported)
 	_, err = queue.Drop(t.Context(), ID{})
 	assert.ErrorIs(t, err, ErrUnsupported)
+	_, err = queue.Snooze(t.Context(), SnoozeRequest{})
+	assert.ErrorIs(t, err, ErrUnsupported)
 	queue, _ = openTestQueue(t, v2Config(t, Synchronized))
 	_, err = queue.Fail(t.Context(), FailRequest{})
+	assert.ErrorIs(t, err, ErrInvalidInput)
+	_, err = queue.Snooze(t.Context(), SnoozeRequest{Delay: -1})
 	assert.ErrorIs(t, err, ErrInvalidInput)
 }
 
@@ -156,6 +160,8 @@ func TestFailAndAckInOneGroup(t *testing.T) {
 		{"fail first", [2]commandKind{failCommand, ackCommand}, RetryCounts{Scheduled: 1}},
 		{"ack first", [2]commandKind{ackCommand, failCommand}, RetryCounts{}},
 		{"fail twice", [2]commandKind{failCommand, failCommand}, RetryCounts{Scheduled: 1}},
+		{"snooze first", [2]commandKind{snoozeCommand, failCommand}, RetryCounts{}},
+		{"snooze second", [2]commandKind{failCommand, snoozeCommand}, RetryCounts{Scheduled: 1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			queue := groupFixture(t, v2Config(t, Synchronized))
@@ -169,6 +175,7 @@ func TestFailAndAckInOneGroup(t *testing.T) {
 			for _, kind := range test.kinds {
 				commands = append(commands, &command{
 					kind: kind, token: token, tokens: []Token{token}, failure: &failure{text: []byte{}},
+					snooze: &snooze{delay: time.Hour},
 				})
 			}
 			group := runGroup(t, queue, commands...)
@@ -381,6 +388,7 @@ var attemptOperations = map[string]struct{ before, after string }{
 	"start":   {"state=0 failed=0 started=0 errors=0", "state=0 failed=0 started=1 errors=0"},
 	"release": {"state=0 failed=0 started=1 errors=0", "state=0 failed=0 started=0 errors=0"},
 	"fail":    {"state=0 failed=0 started=1 errors=0", "state=2 failed=1 started=0 errors=1"},
+	"snooze":  {"state=0 failed=0 started=1 errors=0", "state=2 failed=0 started=0 errors=0"},
 	"due":     {"state=2 failed=1 started=0 errors=1", "state=0 failed=1 started=0 errors=1"},
 	"retry":   {"state=2 failed=1 started=0 errors=1", "state=0 failed=1 started=0 errors=1"},
 	"drop":    {"state=2 failed=1 started=0 errors=1", "state=4 failed=0 started=0 errors=0"},
@@ -453,7 +461,8 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 	t.Helper()
 	// The command that installs the hook commits first, and each step below commits once.
 	target := map[string]int{
-		"start": 2, "release": 3, "fail": 3, "due": 4, "retry": 4, "drop": 4, "expire": 4,
+		"start": 2, "release": 3, "snooze": 3, "fail": 3, "due": 4, "retry": 4, "drop": 4,
+		"expire": 4,
 	}[operation]
 	var setupErr error
 	_, err := queue.submitBatchObserved(t.Context(), nil, beforeExecute(func() {
@@ -475,6 +484,10 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 	token := deliveries[0].Token
 	if operation == "release" {
 		return queue.Release(token)
+	}
+	if operation == "snooze" {
+		_, err := queue.Snooze(t.Context(), SnoozeRequest{Token: token, Delay: time.Hour})
+		return err
 	}
 	result, err := queue.Fail(t.Context(), FailRequest{
 		Token: token, Err: errWork, Final: operation == "expire",

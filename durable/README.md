@@ -1,6 +1,6 @@
 # Durable work queue
 
-`durable` stores bounded work in SQLite WAL across application restarts. Applications own encoding, source IDs, workers, and external effects. With the `sqlite-wal-v2` format, the queue also [retries failed work](#retry-failed-work) after a delay. The queue has no exactly-once external-effect guarantee. A destination needs idempotency keyed by the source ID or participation in an application transaction.
+`durable` stores bounded work in SQLite WAL across application restarts. Applications own encoding, source IDs, workers, and external effects. With the `sqlite-wal-v2` format, the queue also [retries failed work](#retry-failed-work) after a delay, [runs work later](#run-work-later), and can [remove old receipts](#remove-receipts-automatically) on its own. The queue has no exactly-once external-effect guarantee. A destination needs idempotency keyed by the source ID or participation in an application transaction.
 
 For cooperating destinations, see [applying external effects](external-effects.md). The guide connects atomic receipts, durable HTTP idempotency, source outboxes, and recovery to runnable examples.
 
@@ -48,13 +48,13 @@ This conservative v1 example preserves the historical logical ceilings. For expa
 
 If a submission would exceed a policy limit, such as `MaxPendingItems`, it returns NotApplied with ErrCapacity and stores nothing. A submission that does not fit in the database does the same. A record larger than about the WAL refusal threshold, 64 MiB by default, can commit and then stop the session from accepting or delivering more work. If the application submits such records, raise `runtime.SQLite.WALRefusal` first.
 
-These numbers are logical ceilings. The [profile manifest](PROFILE.md) gives separate initial process-memory and disk provision recommendations. Zero `Config` is invalid. Runtime zero fields do not request defaults, except `SQLite.WALRefusal`: zero selects 64 MiB. `DefaultRuntime` returns that value explicitly. Set `runtime.SQLite.WALRefusal` to choose another positive threshold greater than `CheckpointTrigger`. Runtime tuning and `Config.Retry` may change on reopen within supported relations. Persisted logical policy and durability must match exactly.
+These numbers are logical ceilings. The [profile manifest](PROFILE.md) gives separate initial process-memory and disk provision recommendations. Zero `Config` is invalid. Runtime zero fields do not request defaults, except `SQLite.WALRefusal`: zero selects 64 MiB. `DefaultRuntime` returns that value explicitly. Set `runtime.SQLite.WALRefusal` to choose another positive threshold greater than `CheckpointTrigger`. Runtime tuning, `Config.Retry`, and `Config.ReceiptRetention` may change on reopen within supported relations. Persisted logical policy and durability must match exactly.
 
 `Synchronized` is the zero/default durability and uses FULL. Applied mutations survive application and system crashes under the storage assumptions. `ProcessCrash` explicitly selects NORMAL. Recent Applied mutations, such as submissions, Acks, failures, and retirement floors, can disappear after OS crash or power loss. There is no bounded loss window. NORMAL retains atomic batches and application-crash recovery. Initialization, token epochs, and the recovery of interrupted attempts use FULL in both modes. The records of started and released attempts and the moves of due records use NORMAL in both modes, so a power loss can undo one. A record whose move is undone is still scheduled and due.
 
 The main database cap excludes WAL and filesystem overhead. The checkpoint trigger permits one group's overshoot and is not a hard WAL cap. An observed WAL length above the effective `WALRefusal` irreversibly stops new delivery and unstarted mutations for the session. A crossing commit remains Applied, and healthy Lookup, LookupAttempts, ListFailures, and Release remain available. SQLite cache and mmap settings are not total-memory limits. Caller inputs, worker allocations, retained delivery bytes, native SQLite allocations, and runtime overhead require separate provision. There is no hard RSS promise.
 
-The queue keeps part of `DatabaseLimit` in reserve to finish the work it has: 32 pages of 4,096 bytes, plus 448 bytes for each pending record, plus 64 bytes for each producer. Producer records are permanent, so that part never shrinks. New records must also leave room for error texts: 1,024 bytes for each pending record, but at most 1/16 of the limit. If a submission does not fit, it returns ErrCapacity, and so does `RetireThrough` for an unknown producer. If the payload and codec bytes of the new records are already too large, the queue refuses the submission before it writes anything. The session continues, and submissions succeed again once finished work has freed enough pages. `Snapshot().Store` shows the counts, `PageCount`, and `FreePages`, which tell you which limit you reached. A submission that is too large for an empty store gets ErrCapacity every time, and a limit below about 200 KiB accepts no records.
+The queue keeps part of `DatabaseLimit` in reserve to finish the work it has: 32 pages of 4,096 bytes, plus 448 bytes for each pending record, plus 64 bytes for each producer. Producer records are permanent unless `Config.ReceiptRetention` removes them. New records must also leave room for error texts: 1,024 bytes for each pending record, but at most 1/16 of the limit. If a submission does not fit, it returns ErrCapacity, and so does `RetireThrough` for an unknown producer. If the payload and codec bytes of the new records are already too large, the queue refuses the submission before it writes anything. The session continues, and submissions succeed again once finished work has freed enough pages. `Snapshot().Store` shows the counts, `PageCount`, and `FreePages`, which tell you which limit you reached. A submission that is too large for an empty store gets ErrCapacity every time, and a limit below about 200 KiB accepts no records.
 
 When little more than the reserve is left, Fail stores the text `error text not stored: database full` instead of the error text. The failure itself is always recorded.
 
@@ -84,13 +84,15 @@ A failed Ack does not authorize repeating the external effect. Reconcile the ID 
 
 ## Own attempts and shutdown
 
-Receive returns detached bytes and a fenced token. Once it acquires a record, later cancellation does not stop it. Only the owner may use the attempt. There are no visibility leases. Stop processing before Fail or Release permits another attempt. On v2, Receive commits the start of each attempt before it returns, and Release also writes, so a full disk can stop the session in either call. On v1, neither writes, and work that always fails remains pending until the application establishes success.
+Receive returns detached bytes and a fenced token. Once it acquires a record, later cancellation does not stop it. Only the owner may use the attempt. There are no visibility leases. Stop processing before Fail, Snooze, or Release permits another attempt. On v2, Receive commits the start of each attempt before it returns, and Release also writes, so a full disk can stop the session in either call. On v1, neither writes, and work that always fails remains pending until the application establishes success.
 
-Ready records load for delivery in acceptance order, and released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number. If the next record does not fit in the free part of `Delivery.Retained`, nothing else loads until an Ack, Fail, or Release frees enough space for it. A consumer must therefore acknowledge, fail, or release the deliveries it holds without waiting to receive more. Raise `Delivery.Retained` to hold more large records at once.
+Ready records load for delivery in acceptance order, and released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number. If the next record does not fit in the free part of `Delivery.Retained`, nothing else loads until an Ack, Fail, Snooze, or Release frees enough space for it. A consumer must therefore acknowledge, fail, snooze, or release the deliveries it holds without waiting to receive more. Raise `Delivery.Retained` to hold more large records at once.
+
+On v2, `Snapshot().BacklogSince` is when the next record that delivery has not loaded yet became ready, or zero without one. Its age shows how far delivery is behind. Claimed records do not count, and neither do those that delivery must go back to, because they were released, retried, or came due after it had loaded later ones. For one record, `LookupAttempts` returns the same time as `ReadyAt`.
 
 The example's feeder holds at most four deliveries per Receive. Runner SubmitBatch transfers only its returned accepted prefix, including on error. The feeder releases only the unaccepted suffix after it stops using those deliveries. Accepted payloads remain with the runner until its terminal callbacks finish. The callback acknowledges only established handler success, calls Fail for failed work, and calls Release for abandoned work.
 
-For graceful drain, stop sources and durable admission, process until ErrDrained, stop delivery, and join the feeder and runner. ErrDrained means that every remaining record is dead or has a first delivery that is not due yet, which `Entry.RunAt` chooses. The next session delivers those. A drain does wait for scheduled retries, which can take days. To stop without waiting for them, call StopDelivery. For interruption, stop delivery, cancel the feeder, abort workers, join both, and release unfinished attempts. Keep the queue open until all runner callbacks finish, then call Close. A failed Ack, Fail, or Release signals the supervisor and returns from OnTerminal. A callback must never join its own runner. Runner success counters do not prove durable completion.
+For graceful drain, stop sources and durable admission, process until ErrDrained, stop delivery, and join the feeder and runner. ErrDrained means that every remaining record is dead, or is not due yet after `Entry.RunAt` or `Snooze` and has no failed attempt. A later session delivers the waiting ones. A drain does deliver those that are already due, and it waits for scheduled retries, which can take days. To stop without waiting for them, call StopDelivery. For interruption, stop delivery, cancel the feeder, abort workers, join both, and release unfinished attempts. Keep the queue open until all runner callbacks finish, then call Close. A failed Ack, Fail, or Release signals the supervisor and returns from OnTerminal. A callback must never join its own runner. Runner success counters do not prove durable completion.
 
 Close needs neither pending zero nor all tokens returned. It cuts off handoffs, settles earlier commands, and joins resources. A deadline requests Abort and still waits for the join. Kernel I/O or an uncooperative application worker can delay shutdown. Done/Wait establish queue resource join and lock release. Join old workers before reopening because queue tokens cannot fence external effects in a still-running worker.
 
@@ -101,9 +103,10 @@ Healthy graceful closure performs an explicit checked FULL/TRUNCATE barrier. Clo
 Resolve every attempt that you do not acknowledge:
 
 - Call `Fail` when you tried the work and it failed. The attempt counts, and the record waits before its next attempt.
+- Call `Snooze` when the work cannot run yet, such as when a service asks you to wait. The attempt does not count, and the record waits for the delay that you choose.
 - Call `Release` when you did not try the work, or stopped it because of a shutdown. The attempt does not count, and the record is ready at once.
 
-Stop using the delivery before either call, because another attempt can start. Retries need the `sqlite-wal-v2` format. On `sqlite-wal-v1`, `Fail` and the other retry methods return `ErrUnsupported`, and a nonzero `Config.Retry`, `Entry.MaxAttempts`, or `Entry.RunAt` returns `ErrInvalidInput`. Use [`Resize`](#retirement-and-offline-operations) to migrate.
+Stop using the delivery before any of these calls, because another attempt can start. Retries need the `sqlite-wal-v2` format. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`, and a nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, or `Entry.RunAt` returns `ErrInvalidInput`. Use [`Resize`](#retirement-and-offline-operations) to migrate.
 
 This function resolves one attempt after its worker returns `workErr`. `shutdown` is the context that stops the workers, and `ctx` must outlive it. Work that returns `context.Canceled` for any other reason failed. If it were released, it would be delivered again at once and never run out of attempts. `errRejected` stands for an application error that no retry can fix.
 
@@ -158,10 +161,10 @@ To act in time, watch `Snapshot().Store.Retries.Dead` and alert when it rises ab
 
 Until they are retried, dropped, or expired, dead records keep their payloads. They count toward `MaxPendingItems` and `MaxPendingPayload`, so `SubmitBatch` returns `ErrCapacity` once they fill the queue. `RetireThrough` refuses to cross them. It does cross expired records, and their status is then `Retired`. If the source must know about them, retry or drop its dead records and look for `Expired` before you retire, because a dead record can expire in between.
 
-`Snapshot().Store.Retries` counts the failed records that are scheduled or dead, and `Snapshot().Store.Delayed` counts the scheduled records that never failed. `ListFailures` returns either kind in pages, with the failed attempts and up to 900 bytes of the last error's text, or a note if the [database was almost full](#configure-explicitly). `LookupAttempts` returns the same for one pending record. Then choose:
+`Snapshot().Store.Retries` counts the failed records that are scheduled or dead, and `Snapshot().Store.Delayed` counts the scheduled records that never failed. `ListFailures` returns the failed records of one kind, scheduled or dead, in pages. It leaves out delayed records. Each result has the failed attempts and up to 900 bytes of the last error's text, or a note if the [database was almost full](#configure-explicitly). `LookupAttempts` returns the same for one pending record. Then choose:
 
 - `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left gets one more.
-- `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing. The receipt counts toward `MaxReceipts` until `RetireThrough` and cleanup remove it.
+- `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing. The receipt counts toward `MaxReceipts` until `RetireThrough` and cleanup, or `Config.ReceiptRetention`, remove it.
 
 An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `Expired`, and a record that you dropped as `Dropped`. No method lists expired records, so look them up by ID.
 
@@ -173,14 +176,54 @@ If one of these calls returns `Unknown`, do the following:
 | --- | --- |
 | `Fail`, session still running | Call `LookupAttempts`. The failure was recorded if `FailedAttempts` is at least the delivery's `Attempt`. `ErrNotFound` means that the record is no longer pending. |
 | `Fail`, session stopped | Reopen the queue. The attempt counts either way. `LookupAttempts` shows whether the store kept `Final` and the error text. |
+| `Snooze`, session still running | Repeat it. `Applied` means that the first one changed nothing, and `ErrStaleToken` that it was applied. |
+| `Snooze`, session stopped | Reopen the queue. If the snooze was not stored, `Open` counted the attempt as failed. |
 | `RetryNow` | Call `LookupAttempts` before you repeat it, because a repeat can grant another attempt. |
 | `Drop` | Repeat it. |
 
 Do not repeat `Fail` to find out. A second call returns `ErrStaleToken` even if the first one was applied.
 
+## Run work later
+
+`Entry.RunAt` sets the earliest time of the first delivery. Until then the record is scheduled, also across restarts. Zero, or a time that has passed, means now. A repeated submission keeps the first accepted time. To change the time, drop the record and submit it under a new ID. `RetryNow` runs it at once.
+
+`Snooze` puts off a record that was already delivered. It keeps the number of failed attempts and the last error, and nothing limits how often you can snooze a record. This call waits as long as a service asked for:
+
+```go
+_, err := queue.Snooze(ctx, durable.SnoozeRequest{Token: delivery.Token, Delay: retryAfter})
+```
+
+Delayed records count toward `MaxPendingItems` and `MaxPendingPayload` from the time they are accepted. `RetireThrough` cannot cross them, so give work with long delays a producer of its own. A due record that is older than the ones now being delivered shares one load in ten with released and retried records. While a backlog never empties, delayed work above that share falls behind.
+
+### Run a periodic job
+
+Use one producer for each schedule and the time of the run as the sequence. Submitting the same run twice then changes nothing. This function serves a schedule with a run at every full hour in UTC:
+
+```go
+// submitNextRun submits the first run after both the clock and the run with the given sequence.
+func submitNextRun(
+    ctx context.Context,
+    queue *durable.Queue,
+    schedule [16]byte,
+    sequence uint64,
+) error {
+    after := time.Unix(max(time.Now().Unix(), int64(sequence)), 0)
+    next := after.Truncate(time.Hour).Add(time.Hour)
+    _, err := queue.SubmitBatch(ctx, []durable.Entry{{
+        ID:    durable.ID{Producer: schedule, Sequence: uint64(next.Unix())},
+        RunAt: next,
+    }})
+    return err
+}
+```
+
+Call it with a sequence of zero when the application starts. In each run, call it with `delivery.ID.Sequence` before you do the work, so that a run that fails for good does not end the schedule. If it returns an error, do not start the work, and `Snooze` the run for a short time. Unlike `Fail`, that uses up no attempt.
+
+If the application was down, the run that was already submitted runs late. It submits the first run after the current time, so the other missed runs are skipped. If you set `Config.ReceiptRetention`, it must be longer than the longest time for which one run can be retried, about 20 days with the default retries, and not only longer than the time between two runs.
+
 ## Retirement and offline operations
 
-The receipts of acknowledged, dropped, and expired records continue to consume receipt capacity. Coordinate `RetireThrough` with source retries. A floor retires holes as well as completed IDs and refuses to cross pending work, including scheduled and dead records. Bounded cleanup later removes eligible receipts. Producer records consume capacity for the store lifetime. Retirement does not immediately reclaim physical file space or make capacity available.
+The receipts of acknowledged, dropped, and expired records continue to consume receipt capacity. Coordinate `RetireThrough` with source retries. A floor retires holes as well as completed IDs and refuses to cross pending work, including scheduled and dead records. Bounded cleanup later removes eligible receipts. Producer records with a floor consume capacity for the store lifetime. Retirement does not immediately reclaim physical file space or make capacity available.
 
 When Stopping closes, stop sources and workers and preserve known external outcomes by ID. After joining and closing, address the reported storage condition. Offline calls reject a live owner with ErrInUse and retain the lock until their resources close.
 
@@ -197,3 +240,15 @@ Resize always uses FULL and preserves store identity, records, floors, order, an
 After an Unknown Resize, keep the store quiescent and call Inspect. Check the same UUID and the complete policy. Expected means the change did not survive. Next establishes the desired state after Inspect's synchronization barrier. An error or other state requires diagnosis. Never infer success from an error or automatically perform an inverse resize. Retrying the identical request is safe: an already stored Next returns Applied after validation, synchronization, and closure. This establishes desired state, not invocation history. The runnable `ExampleResize` demonstrates this reconciliation and a subsequent Open with DefaultRuntime for the new policy.
 
 Preserve `queue.sqlite3`, its surviving WAL, and the permanent LOCK. Never delete WAL or unlink LOCK as recovery. Do not copy only the main database while live. Maintain needs writable access and storage headroom. If unchanged maintenance cannot address the pressure, diagnose the capacity or filesystem condition rather than assuming another call guarantees progress.
+
+### Remove receipts automatically
+
+A receipt makes a repeated submission a no-op. If the application cannot say which IDs a source will never repeat, it cannot retire them, and submissions return `ErrCapacity` once `MaxReceipts` is reached. On `sqlite-wal-v2`, set `Config.ReceiptRetention` to remove each receipt after its record has been acknowledged, dropped, or expired for that long. A producer without a retirement floor goes with its last receipt. Pending records always stay. The default, zero, removes nothing.
+
+**Choose a period longer than the longest outage plus the longest time after which a source can repeat a submission. If it is shorter, finished work can run twice.** After the removal, `Lookup` reports `Absent`, and the queue accepts the same ID as new work. The period also runs while the store is closed. After an outage that was too long:
+
+1. Open the store with a `ReceiptRetention` of zero.
+2. Reconcile the source with the queue.
+3. Close the store, and reopen it with the normal setting.
+
+The store does not keep the setting, and it applies to receipts that already exist. The period uses the wall clock, so receipts go early if the clock moves forward. The queue looks for old receipts at intervals of one tenth of the period, but at least `CheckpointInterval` and at most 1 hour, so a receipt can stay that much longer. If `MaxReceipts`, `MaxProducers`, or a full database refuses a submission, the queue starts a search early, at most once for each `CheckpointInterval`, so try it again later. `Snapshot().Outcomes.ReceiptsRemoved` counts the receipts removed in this session.

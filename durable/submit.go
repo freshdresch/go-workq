@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -202,6 +203,9 @@ func (s *store) readEntry(ctx context.Context, id ID) (storedEntry, error) {
 	return stored, nil
 }
 
+// errPendingFull is an ErrCapacity that removing receipts cannot help. Callers get ErrCapacity.
+var errPendingFull = fmt.Errorf("pending work: %w", ErrCapacity)
+
 // validateStoredSubmit returns the metadata after the submission, which entries are fresh, and
 // their unknown producers.
 func (q *Queue) validateStoredSubmit(
@@ -234,11 +238,13 @@ func (q *Queue) validateStoredSubmit(
 		}
 		counts, policy := metadata.counts, metadata.policy
 		if counts.PendingItems >= policy.MaxPendingItems ||
-			counts.Receipts >= policy.MaxReceipts ||
 			counts.PendingPayload > policy.MaxPendingPayload {
-			return storeMetadata{}, nil, nil, ErrCapacity
+			return storeMetadata{}, nil, nil, errPendingFull
 		}
 		if Bytes(len(entry.Payload)) > policy.MaxPendingPayload-counts.PendingPayload {
+			return storeMetadata{}, nil, nil, errPendingFull
+		}
+		if counts.Receipts >= policy.MaxReceipts {
 			return storeMetadata{}, nil, nil, ErrCapacity
 		}
 		metadata.counts.PendingItems++

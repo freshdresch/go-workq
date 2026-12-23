@@ -35,7 +35,8 @@ type commandGroup struct {
 
 func (c *command) mutation() bool {
 	switch c.kind {
-	case ackCommand, retireCommand, startCommand, failCommand, retryNowCommand, dropCommand:
+	case ackCommand, retireCommand, startCommand, failCommand, retryNowCommand, dropCommand,
+		snoozeCommand:
 		return true
 	}
 	return c.submit
@@ -57,6 +58,9 @@ func (c *command) work() (Count, Bytes) {
 	}
 	if c.kind == failCommand {
 		return 1, 56 + Bytes(len(c.failure.text))
+	}
+	if c.kind == snoozeCommand {
+		return 1, 56
 	}
 	return 1, 24
 }
@@ -188,6 +192,9 @@ func (q *Queue) applyCommand(
 	if slot.kind == failCommand {
 		return q.applyFail(ctx, slot, metadata, nearLimit)
 	}
+	if slot.kind == snoozeCommand {
+		return q.applySnooze(ctx, slot, metadata)
+	}
 	if slot.kind == retryNowCommand {
 		return q.applyRetryNow(ctx, slot, metadata)
 	}
@@ -267,6 +274,11 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			return failure
 		}
 		if err != nil {
+			if errors.Is(err, errPendingFull) {
+				err = ErrCapacity
+			} else if command.slot.submit && errors.Is(err, ErrCapacity) {
+				q.hurrySweep()
+			}
 			command.result, command.err = CommitResult{Decision: NotApplied}, err
 			continue
 		}
@@ -304,16 +316,18 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 		if command.err != nil {
 			continue
 		}
-		q.expectDue(command.slot.dueAt)
+		q.expectDueLocked(command.slot.dueAt)
 		switch command.slot.kind {
 		case ackCommand:
 			for _, token := range command.slot.tokens {
 				q.clearAttemptLocked(token)
 			}
+		case snoozeCommand:
+			q.clearAttemptLocked(command.slot.token)
 		case failCommand:
 			q.clearAttemptLocked(command.slot.token)
 			result := command.slot.failure.result
-			q.expectDue(result.RetryAt)
+			q.expectDueLocked(result.RetryAt)
 			q.expectDead(command.slot.failure.deadAt)
 			q.addCounterLocked(&q.snapshot.Outcomes.Failures, 1)
 			if result.Dead {

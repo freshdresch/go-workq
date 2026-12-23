@@ -39,7 +39,8 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 			budget: config.Runtime.Progress},
 		changed: make(chan struct{}), stopping: make(chan struct{}), done: make(chan struct{}),
 	}
-	if err := cancellation(ctx); err != nil {
+	err = errors.Join(queue.refreshNextDue(ctx), queue.refreshOldestDead(ctx), cancellation(ctx))
+	if err != nil {
 		return nil, errors.Join(err, opened.close())
 	}
 	queue.snapshot.Store = StoreInfo{UUID: opened.metadata.uuid, Epoch: opened.metadata.epoch,

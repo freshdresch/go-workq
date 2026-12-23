@@ -22,13 +22,22 @@ const moveDueQuery = `UPDATE receipts SET state=0 WHERE id IN (
  WHERE state=2 AND state IN (2,3) AND state_at<=? ORDER BY state_at,id LIMIT ?)
  RETURNING accept_order,failed_attempts>zeroblob(4)`
 
-func (q *Queue) refreshNextDue(ctx context.Context) (err error) {
-	q.nextDue = time.Time{}
-	if q.opened.metadata.retries.Scheduled == 0 && q.opened.metadata.delayed == 0 {
-		return nil
+func (q *Queue) refreshNextDue(ctx context.Context) error {
+	var next time.Time
+	if q.opened.metadata.retries.Scheduled > 0 || q.opened.metadata.delayed > 0 {
+		var err error
+		next, err = q.opened.storage.earliestStateAt(ctx, receiptScheduled)
+		if err != nil {
+			return err
+		}
 	}
-	q.nextDue, err = q.opened.storage.earliestStateAt(ctx, receiptScheduled)
-	return err
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.nextDue = next
+	// The old time may have been that of a dropped record, and then a drain can end now.
+	q.signalLocked()
+	return nil
 }
 
 // earliestStateAt requires at least one record in state, which is scheduled or dead.
@@ -36,13 +45,13 @@ func (s *store) earliestStateAt(ctx context.Context, state int) (time.Time, erro
 	var stored []byte
 	err := s.conn.QueryRowContext(ctx, earliestStateAtQuery, state).Scan(&stored)
 	if err != nil {
-		return time.Time{}, errors.Join(ErrStorage, err)
+		return time.Time{}, classifySQLError(err)
 	}
 	return decodeTime(stored)
 }
 
-// expectDue ignores a zero time, which a dead record and a submission without RunAt have.
-func (q *Queue) expectDue(due time.Time) {
+// expectDueLocked ignores a zero time, which a dead record and a submission without RunAt have.
+func (q *Queue) expectDueLocked(due time.Time) {
 	if due.IsZero() {
 		return
 	}
@@ -55,6 +64,12 @@ func (q *Queue) expectDue(due time.Time) {
 // delivery.
 func (q *Queue) awaitingDueLocked() bool {
 	return !q.deliveryStopped && !q.nextDue.IsZero()
+}
+
+// maybeDueLocked reports whether a scheduled record may be due. Due times are rounded up to a
+// millisecond, so it counts the current one, or a Snooze without a delay would not be due yet.
+func (q *Queue) maybeDueLocked() bool {
+	return !q.nextDue.IsZero() && !q.nextDue.After(ceilMillis(time.Now()))
 }
 
 func (q *Queue) dueTimerLocked() <-chan time.Time {

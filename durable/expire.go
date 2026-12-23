@@ -3,6 +3,7 @@ package durable
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 )
@@ -58,36 +59,16 @@ func (q *Queue) expireDeadRecords(ctx context.Context) error {
 		return nil
 	}
 
-	if err := q.beforeWrite(ctx); err != nil {
-		return err
-	}
-	defer q.sampleOrFault(ctx)
-	storage := q.opened.storage
-	if err := storage.begin(ctx, q.config.Durability); err != nil {
-		return err
-	}
-	metadata, err := q.expireThrough(ctx, now.Add(-q.config.Retry.deadRetention()))
-	if err == nil {
-		err = storage.writeSubmitMetadata(ctx, metadata)
-	}
-	if err != nil {
-		_, failure := q.rollbackSubmit(ctx, errors.Join(ErrStorage, err))
-		return failure
-	}
-	commitStarted := time.Now()
-	if _, err := storage.conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return errors.Join(ErrStorage, err)
-	}
-
-	expired := q.opened.metadata.retries.Dead - metadata.retries.Dead
-	q.opened.metadata = metadata
-	q.mu.Lock()
-	q.cacheCountsLocked()
-	q.addCounterLocked(&q.snapshot.Outcomes.Commits, 1)
-	q.addCounterLocked(&q.snapshot.Outcomes.Expired, uint64(expired))
-	q.addLatencyLocked(&q.snapshot.CommitLatency, time.Since(commitStarted))
-	q.mu.Unlock()
-	return nil
+	return q.commitMaintenance(
+		ctx,
+		func() (storeMetadata, error) {
+			return q.expireThrough(ctx, now.Add(-q.config.Retry.deadRetention()))
+		},
+		func(previous storeMetadata) {
+			expired := previous.retries.Dead - q.opened.metadata.retries.Dead
+			q.addCounterLocked(&q.snapshot.Outcomes.Expired, uint64(expired))
+		},
+	)
 }
 
 // expireThrough expires the records that died at or before cutoff, oldest first, within one batch.
@@ -112,12 +93,16 @@ func (q *Queue) expireThrough(ctx context.Context, cutoff time.Time) (storeMetad
 	return metadata, nil
 }
 
-func (s *store) findExpired(ctx context.Context, cutoff time.Time) (ids [][]byte, err error) {
+func (s *store) findExpired(ctx context.Context, cutoff time.Time) ([][]byte, error) {
 	latest := storedMillis(cutoff)
 	rows, err := s.conn.QueryContext(ctx, findExpiredQuery, latest[:], expiryBatch)
 	if err != nil {
 		return nil, err
 	}
+	return scanIDs(rows)
+}
+
+func scanIDs(rows *sql.Rows) (ids [][]byte, err error) {
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
 		var id []byte

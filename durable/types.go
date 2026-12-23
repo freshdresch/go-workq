@@ -101,6 +101,14 @@ type Config struct {
 	Durability Durability
 	Runtime    RuntimeConfig
 	Retry      RetryConfig
+	// ReceiptRetention is how long the receipt of an acknowledged, dropped, or expired record
+	// stays. The queue then removes it, and the producer with its last receipt, unless
+	// RetireThrough gave the producer a floor. Zero keeps receipts until RetireThrough. A
+	// repeated submission after the removal is new work and runs again, so the period must exceed
+	// the longest outage plus the longest time after which a source can repeat a submission. It
+	// also applies to receipts that already exist. The store does not keep this setting. It must
+	// be at least 1 millisecond, or zero, and zero on sqlite-wal-v1.
+	ReceiptRetention time.Duration
 }
 
 // RetryConfig controls retries on sqlite-wal-v2. It must be zero on sqlite-wal-v1.
@@ -275,6 +283,19 @@ type FailResult struct {
 	RetryAt time.Time
 }
 
+// SnoozeRequest puts off one current attempt.
+type SnoozeRequest struct {
+	Token Token
+	// Delay must not be negative. Zero makes the record due at once.
+	Delay time.Duration
+}
+
+// SnoozeResult describes a snooze that the store recorded. With an error, only Decision is set.
+type SnoozeResult struct {
+	Decision Decision
+	DueAt    time.Time
+}
+
 // RecordState describes a pending record.
 type RecordState uint8
 
@@ -283,7 +304,8 @@ const (
 	RecordUnknown RecordState = iota
 	// RecordReady can be delivered or is claimed, whether or not it ever failed.
 	RecordReady
-	// RecordScheduled waits for its due time, after a failure or before its first delivery.
+	// RecordScheduled waits for its due time, after a failure or a snooze, or before its first
+	// delivery.
 	RecordScheduled
 	// RecordDead is not delivered again unless RetryNow makes it ready. It expires
 	// after RetryConfig.DeadRetention.
@@ -341,12 +363,14 @@ type StatusKind uint8
 const (
 	// StatusUnknown never appears in a successful Lookup.
 	StatusUnknown StatusKind = iota
-	// Absent has no receipt and is above any retirement floor.
+	// Absent has no receipt and is above any retirement floor. With Config.ReceiptRetention, it
+	// can also be finished work whose receipt was removed.
 	Absent
 	// Pending is accepted work that remains an obligation, including scheduled work.
 	// LookupAttempts tells them apart.
 	Pending
-	// Acknowledged is retained completed work.
+	// Acknowledged is retained completed work. Acknowledged, Dropped, and Expired last until the
+	// ID is retired or Config.ReceiptRetention ends.
 	Acknowledged
 	// Retired is at or below the producer's retirement floor.
 	Retired
@@ -356,7 +380,7 @@ const (
 	// Dropped is dead or scheduled work that the caller gave up on. Its payload is gone.
 	Dropped
 	// Expired is dead work that the queue gave up on after RetryConfig.DeadRetention. Its
-	// payload is gone. The status lasts until the ID is retired.
+	// payload is gone.
 	Expired
 )
 
@@ -393,7 +417,7 @@ type Status struct {
 }
 
 // Delivery owns detached application bytes and one attempt. Ack only established
-// success, or stop processing before Fail or Release. Application retention after
+// success, or stop processing before Fail, Snooze, or Release. Application retention after
 // transfer is outside queue memory budgets.
 type Delivery struct {
 	ID      ID

@@ -10,7 +10,8 @@ import (
 )
 
 // AckBatch atomically completes current attempts or exact retained duplicate Acks.
-// Duplicate inputs are invalid. Cancellation after handoff can return Unknown.
+// Config.ReceiptRetention can end that retention. Duplicate inputs are invalid. Cancellation
+// after handoff can return Unknown.
 // After reopening, every token from an earlier epoch is stale.
 func (q *Queue) AckBatch(ctx context.Context, tokens []Token) (CommitResult, error) {
 	return q.ackBatchObserved(ctx, tokens, nil)
@@ -64,8 +65,8 @@ func (q *Queue) ackBatchObserved(
 
 // Release gives back a current attempt, so it does not count and the record is ready at once.
 // It runs in global handoff order and has no cancellation ambiguity. Stop processing before
-// calling it. Release after Release, Ack, or Fail is stale. A cutoff before handoff leaves the
-// claim intact. On sqlite-wal-v2 it writes to the store, and a failed write returns
+// calling it. Release after Release, Ack, Fail, or Snooze is stale. A cutoff before handoff
+// leaves the claim intact. On sqlite-wal-v2 it writes to the store, and a failed write returns
 // [ErrStorage] and stops the session.
 func (q *Queue) Release(token Token) error {
 	ctx := context.Background()

@@ -111,14 +111,14 @@ Keep the logical key, queue ID, destination outcome, and queue decision separate
 | Queue `Pending` after reopen | Receive a current token, resolve or apply the same key, then Ack. |
 | Queue `Acknowledged` | Do not apply the effect again. |
 | Queue `Dead` | Resolve the original key at the destination, then call `RetryNow` to deliver the work again or `Drop` to give up on it. The record becomes `Expired` when `Config.Retry.DeadRetention` ends, 7 days by default. |
-| Queue `Dropped` or `Expired` | Do not resubmit, because the queue keeps the receipt and ignores the entry. Neither status proves that no effect happened. |
-| Queue `Absent` | Resubmit original bytes if retained source intent says the operation is owed. |
+| Queue `Dropped` or `Expired` | Do not resubmit, because the queue ignores the entry while it keeps the receipt. Neither status proves that no effect happened. With `Config.ReceiptRetention`, the status later becomes `Absent`. |
+| Queue `Absent` | Resubmit original bytes if retained source intent says the operation is owed. With `Config.ReceiptRetention`, the work can also have finished before its receipt was removed, so resolve the original key at the destination first. |
 | Queue `Retired` | Respect the replay barrier. A retired hole does not prove an effect happened. |
 | Lookup or inspection error | Preserve uncertainty and stop dependent progress. |
 
 `NotApplied` describes only that queue invocation. An earlier invocation can still exist. `Unknown` can mean a command is still executing. Healthy ordered `Queue.Lookup` settles earlier queue handoffs, but it does not query the destination. If the queue is no longer healthy, stop and join workers, close it, and use successful offline `durable.Inspect` before recovery. Keep the store quiescent across inspection calls. Inspect cannot restore lost NORMAL transactions.
 
-Never fabricate a token after a stale-token refusal. Fail, Release, and reopen invalidate old attempts. Receive a current delivery, recover its saved destination result, and acknowledge that token. Stop using an attempt before Fail or Release, and join old workers before reopening. Cancellation of an HTTP request does not prove that its server stopped. Destination deduplication must cover delayed requests after local workers finish too.
+Never fabricate a token after a stale-token refusal. Fail, Snooze, Release, and reopen invalidate old attempts. Receive a current delivery, recover its saved destination result, and acknowledge that token. Stop using an attempt before Fail, Snooze, or Release, and join old workers before reopening. Cancellation of an HTTP request does not prove that its server stopped. Destination deduplication must cover delayed requests after local workers finish too.
 
 ## Preserve per-item outcomes in batches and runners
 
@@ -164,7 +164,7 @@ Use `durable.Synchronized` and corresponding synchronized source storage for thi
 
 A crash before source commit leaves neither change nor intent. A crash after source commit leaves an undispatched row. A crash after queue acceptance but before the marker causes an identical resubmission. Concurrent dispatchers may also resubmit identical rows. They must never change the original ID, key, codec, or bytes.
 
-For an `Unknown` submission, use healthy ordered Lookup of the original IDs. `Pending`, `Dead`, `Dropped`, `Expired`, or `Acknowledged` establishes acceptance for the known immutable entry. `Absent` permits identical resubmission. A lookup error does not advance a marker. If the queue stopped, join and close it, then reconcile through successful offline Inspect before restarting the dispatcher.
+For an `Unknown` submission, use healthy ordered Lookup of the original IDs. `Pending`, `Dead`, `Dropped`, `Expired`, or `Acknowledged` establishes acceptance for the known immutable entry. `Absent` permits identical resubmission. With `Config.ReceiptRetention`, it does so only while the period cannot have ended since the submission. A lookup error does not advance a marker. If the queue stopped, join and close it, then reconcile through successful offline Inspect before restarting the dispatcher.
 
 Do not mark a `Retired` row accepted from that status alone. Retirement includes holes that were never submitted. The fixture refuses Retired because it has no completion-frontier history. An application may advance only when its durable history independently establishes the row's completion or intentional exclusion. Otherwise stop for reconciliation.
 
@@ -178,7 +178,7 @@ This outbox does not enforce effect ordering. Distinct keys can commit out of or
 
 Destination receipts must outlive every path that can replay the original operation. Include queue redelivery, source backups, outbox backlog, delayed network requests, manual recovery, and recreated queues. The examples retain receipts indefinitely and refuse new keys at 64 receipts. Existing keys still resolve at capacity. A bounded queue does not imply a bounded destination history.
 
-Queue `RetireThrough` and cleanup affect only queue records. Neither proves that old network requests stopped or that a new queue will reject old source work. Successful Ack, queue cleanup, and age alone do not justify destination receipt expiration. Unbounded replay has no proved finite receipt TTL.
+Queue `RetireThrough`, cleanup, and `Config.ReceiptRetention` affect only queue records. None of them proves that old network requests stopped or that a new queue will reject old source work. Successful Ack, queue cleanup, and age alone do not justify destination receipt expiration. Unbounded replay has no proved finite receipt TTL.
 
 A production cleanup policy needs a durable, monotone barrier honored by every replay path, no unresolved work below it, and protection from delayed requests. A destination-specific floor checked atomically before applying old keys is one possible design. Its identity ordering and restore policy must preserve that barrier. The examples implement no such floor or receipt cleanup.
 

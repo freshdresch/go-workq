@@ -159,6 +159,8 @@ type OutcomeStats struct {
 	Dead uint64
 	// Expired counts the dead records that expired after RetryConfig.DeadRetention.
 	Expired uint64
+	// ReceiptsRemoved counts the receipts that Config.ReceiptRetention removed.
+	ReceiptsRemoved uint64
 }
 
 // DiskStats describes the last completed physical observation. Unknown allocated
@@ -253,6 +255,12 @@ type Snapshot struct {
 	Maintenance      MaintenanceDiagnostic
 	Cleanup          CleanupStats
 	Overflow         bool
+	// BacklogSince is when the next record that delivery has not loaded became ready, or zero
+	// without one. Its age is how far delivery is behind. Claimed records do not count, and neither
+	// do those that delivery must go back to, because they were released, retried, or came due
+	// after it had loaded later ones. It can be about two CheckpointIntervals old, and it no longer
+	// changes after StopDelivery. It is always zero on sqlite-wal-v1.
+	BacklogSince time.Time
 }
 
 // Snapshot returns bounded cached values without SQL, syscalls, or coordinator
