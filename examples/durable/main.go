@@ -69,7 +69,10 @@ func run(
 	if err := supervise(ctx, queue, printRecords(stdout)); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(stdout, "all source records acknowledged")
+	if err := checkDead(ctx, queue); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, "no source records remain")
 	return err
 }
 
@@ -85,7 +88,29 @@ func exampleConfig() (durable.Config, error) {
 	}
 	// This is an observed refusal threshold, not reserved disk or a hard WAL cap.
 	runtime.SQLite.WALRefusal = 64 << 20
-	return durable.Config{Policy: policy, Durability: durable.Synchronized, Runtime: runtime}, nil
+	return durable.Config{
+		Policy: policy, Durability: durable.Synchronized, Runtime: runtime,
+		// The default delays before the two retries are about 1 and 16 seconds.
+		Retry: durable.RetryConfig{MaxAttempts: 3},
+	}, nil
+}
+
+// checkDead returns an error that describes at most 10 dead records.
+func checkDead(ctx context.Context, queue *durable.Queue) error {
+	query := durable.FailureQuery{State: durable.RecordDead, Limit: 10}
+	records, err := queue.ListFailures(ctx, query)
+	if err != nil {
+		return fmt.Errorf("list dead records: %w", err)
+	}
+	var dead []error
+	for _, record := range records {
+		dead = append(dead, fmt.Errorf(
+			"source sequence %d is dead after %d failed attempts (last error %q), "+
+				"fix the cause, then call RetryNow or Drop",
+			record.ID.Sequence, record.FailedAttempts, record.LastError,
+		))
+	}
+	return errors.Join(dead...)
 }
 
 func sourceEntries() []durable.Entry {
@@ -126,6 +151,8 @@ func supervise(
 	workers, err := runner.New(runner.Config[durable.Delivery]{
 		Capacity: 4, Workers: 1, Handler: handler,
 		OnTerminal: terminalCallback(queue, failures),
+		// One failed record must not stop the others. The queue retries it.
+		FailureMode: runner.Continue,
 	})
 	if err != nil {
 		return err
@@ -155,8 +182,13 @@ func supervise(
 	if !feederJoined {
 		cause = errors.Join(cause, <-feederDone)
 	}
-	// Keep durable Ack service alive through every terminal callback, including abort cleanup.
-	return errors.Join(cause, workers.Shutdown(context.Background()))
+	// Keep the queue open through every terminal callback, including abort cleanup.
+	err = workers.Shutdown(context.Background())
+	if workers.AbortCause() == nil {
+		// Only handler failures remain, and the queue recorded each of them.
+		return cause
+	}
+	return errors.Join(cause, err)
 }
 
 func terminalCallback(
@@ -164,19 +196,15 @@ func terminalCallback(
 	failures chan<- error,
 ) func(durable.Delivery, runner.ItemOutcome) error {
 	return func(delivery durable.Delivery, outcome runner.ItemOutcome) error {
-		if outcome.State != runner.TerminalSucceeded {
-			// Keep failed/abandoned work pending for recovery after all old workers stop.
-			return nil
-		}
-		ackCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		result, err := queue.AckBatch(ackCtx, []durable.Token{delivery.Token})
+		err := resolve(ctx, queue, delivery.Token, outcome)
 		if err == nil {
 			return nil
 		}
 		failure := fmt.Errorf(
-			"ack source sequence %d (%s), reconcile before repeating effect: %w",
-			delivery.ID.Sequence, result.Decision, err,
+			"source sequence %d, reconcile before repeating effect: %w",
+			delivery.ID.Sequence, err,
 		)
 		// Never join this callback's own runner. The supervisor owns shutdown.
 		select {
@@ -185,6 +213,32 @@ func terminalCallback(
 		}
 		return failure
 	}
+}
+
+// resolve requires that the handler has returned, so nothing still uses the attempt.
+func resolve(
+	ctx context.Context,
+	queue *durable.Queue,
+	token durable.Token,
+	outcome runner.ItemOutcome,
+) error {
+	switch outcome.State {
+	case runner.TerminalSucceeded:
+		result, err := queue.AckBatch(ctx, []durable.Token{token})
+		if err != nil {
+			return fmt.Errorf("ack (%s): %w", result.Decision, err)
+		}
+	case runner.TerminalFailed:
+		result, err := queue.Fail(ctx, durable.FailRequest{Token: token, Err: outcome.Err})
+		if err != nil {
+			return fmt.Errorf("fail (%s): %w", result.Decision, err)
+		}
+	case runner.TerminalAbandoned:
+		if err := queue.Release(token); err != nil {
+			return fmt.Errorf("release: %w", err)
+		}
+	}
+	return nil
 }
 
 func feed(

@@ -107,24 +107,26 @@ Keep the logical key, queue ID, destination outcome, and queue decision separate
 | Destination success, Ack `Applied` | Finish this attempt and retain the destination receipt. |
 | Destination success, Ack `NotApplied` | Resolve the refusal before another valid Ack. |
 | Success, Ack `Unknown` | Use healthy ordered Lookup or retry the exact current token. |
-| Destination unresolved | Resolve or retry the original key at the destination. Do not Ack yet. |
+| Destination unresolved | Resolve or retry the original key at the destination. Do not Ack yet. On `sqlite-wal-v2`, `Fail` schedules the retry. |
 | Queue `Pending` after reopen | Receive a current token, resolve or apply the same key, then Ack. |
 | Queue `Acknowledged` | Do not apply the effect again. |
+| Queue `Dead` | Resolve the original key at the destination, then call `RetryNow` to deliver the work again or `Drop` to give up on it. |
+| Queue `Dropped` | Do not resubmit, because the queue keeps the receipt and ignores the entry. Dropping does not prove that no effect happened. |
 | Queue `Absent` | Resubmit original bytes if retained source intent says the operation is owed. |
 | Queue `Retired` | Respect the replay barrier. A retired hole does not prove an effect happened. |
 | Lookup or inspection error | Preserve uncertainty and stop dependent progress. |
 
 `NotApplied` describes only that queue invocation. An earlier invocation can still exist. `Unknown` can mean a command is still executing. Healthy ordered `Queue.Lookup` settles earlier queue handoffs, but it does not query the destination. If the queue is no longer healthy, stop and join workers, close it, and use successful offline `durable.Inspect` before recovery. Keep the store quiescent across inspection calls. Inspect cannot restore lost NORMAL transactions.
 
-Never fabricate a token after a stale-token refusal. Release and reopen invalidate old attempts. Receive a current delivery, recover its saved destination result, and acknowledge that token. Stop using an attempt before Release, and join old workers before reopening. Cancellation of an HTTP request does not prove that its server stopped. Destination deduplication must cover delayed requests after local workers finish too.
+Never fabricate a token after a stale-token refusal. Fail, Release, and reopen invalidate old attempts. Receive a current delivery, recover its saved destination result, and acknowledge that token. Stop using an attempt before Fail or Release, and join old workers before reopening. Cancellation of an HTTP request does not prove that its server stopped. Destination deduplication must cover delayed requests after local workers finish too.
 
 ## Preserve per-item outcomes in batches and runners
 
-A batch groups transport work. It does not create one business transaction or one identity. For independently committed items A, B, and C, if A succeeds, B is unresolved, and C is rejected, only A is eligible for Ack. Resolve B by its original key. Leave C pending for an explicit application decision. Replaying the source batch preserves every original key.
+A batch groups transport work. It does not create one business transaction or one identity. For independently committed items A, B, and C, if A succeeds, B is unresolved, and C is rejected, only A is eligible for Ack. Resolve B by its original key. Leave C pending for an explicit application decision, or on `sqlite-wal-v2`, call `Queue.Fail` with `Final`, which keeps C as a dead record. Replaying the source batch preserves every original key.
 
 `AckBatch` is atomic within the queue. A stale member can refuse the whole Ack batch even though several destination effects already succeeded. Recover their receipts and use current tokens. The [batch fixtures](../examples/transactional/batch_test.go) exercise both histories. If an application needs an atomic business batch, its destination must commit all mutations and receipts together, and an uncertain commit requires reconciling every member.
 
-The [runner adapter fixture](../examples/transactional/runner_test.go) initializes every result as failed before attempting effects. It sets `runner.ResultSucceeded` only after established destination success. An unknown outcome must never become a zero-value success. Terminal failure leaves durable work pending, so the supervisor must notice it instead of waiting forever for `ErrDrained`.
+The [runner adapter fixture](../examples/transactional/runner_test.go) initializes every result as failed before attempting effects. It sets `runner.ResultSucceeded` only after established destination success. An unknown outcome must never become a zero-value success. Terminal failure leaves durable work pending. That fixture uses `sqlite-wal-v1`, so the supervisor must notice the failure instead of waiting forever for `ErrDrained`. On `sqlite-wal-v2`, call `Queue.Fail` for a terminal failure, and the queue delivers the work again after a delay or marks it dead.
 
 This handler body uses the example's `effectRequest` mapping and returns one explicit result per `durable.Delivery`. The fixture also models a lost success observation to test the unresolved path:
 
@@ -144,7 +146,7 @@ for index, delivery := range deliveries {
 return results
 ```
 
-Use the [existing durable example](../examples/durable/main.go) for the supervision lifecycle. `runner.SubmitBatch` transfers its accepted prefix even when it returns an error. Release only the unaccepted suffix that nobody is processing. Keep Ack service alive until workers and terminal callbacks finish. A terminal callback signals the supervisor and returns. It cannot join its own runner. On interruption, stop delivery, cancel and join the feeder and workers, finish callbacks, and then close the queue and destination. Runner success counters do not prove Ack committed.
+Use the [existing durable example](../examples/durable/main.go) for the supervision lifecycle. `runner.SubmitBatch` transfers its accepted prefix even when it returns an error. Release the unaccepted suffix that nobody is processing, and the work that the runner abandons. Keep Ack service alive until workers and terminal callbacks finish. A terminal callback signals the supervisor and returns. It cannot join its own runner. On interruption, stop delivery, cancel and join the feeder and workers, finish callbacks, and then close the queue and destination. Runner success counters do not prove Ack committed.
 
 ## Keep source intent in an outbox
 
@@ -162,7 +164,7 @@ Use `durable.Synchronized` and corresponding synchronized source storage for thi
 
 A crash before source commit leaves neither change nor intent. A crash after source commit leaves an undispatched row. A crash after queue acceptance but before the marker causes an identical resubmission. Concurrent dispatchers may also resubmit identical rows. They must never change the original ID, key, codec, or bytes.
 
-For an `Unknown` submission, use healthy ordered Lookup of the original IDs. `Pending` or `Acknowledged` establishes acceptance for the known immutable entry. `Absent` permits identical resubmission. A lookup error does not advance a marker. If the queue stopped, join and close it, then reconcile through successful offline Inspect before restarting the dispatcher.
+For an `Unknown` submission, use healthy ordered Lookup of the original IDs. `Pending`, `Dead`, `Dropped`, or `Acknowledged` establishes acceptance for the known immutable entry. `Absent` permits identical resubmission. A lookup error does not advance a marker. If the queue stopped, join and close it, then reconcile through successful offline Inspect before restarting the dispatcher.
 
 Do not mark a `Retired` row accepted from that status alone. Retirement includes holes that were never submitted. The fixture refuses Retired because it has no completion-frontier history. An application may advance only when its durable history independently establishes the row's completion or intentional exclusion. Otherwise stop for reconciliation.
 
@@ -184,7 +186,7 @@ Keep destination business state and receipts at one consistent recovery point. P
 
 ## Understand the durability and deployment limits
 
-`Synchronized` uses FULL. Successful queue mutations survive application and system crashes under the queue's documented storage assumptions. `ProcessCrash` uses NORMAL, which permits recent submissions, Acks, and retirement floors to roll back after OS crash or power loss. The possible loss has no bounded time window.
+`Synchronized` uses FULL. Successful queue mutations survive application and system crashes under the queue's documented storage assumptions. `ProcessCrash` uses NORMAL, which permits recent mutations, such as submissions, Acks, failures, and retirement floors, to roll back after OS crash or power loss. The possible loss has no bounded time window.
 
 A lost Ack can redeliver a committed effect, which a retained destination receipt absorbs. A lost sole submission leaves no recoverable intent, which destination idempotency cannot repair. A lost retirement floor can admit old work again, so the floor cannot justify deleting destination receipts. A FULL queue Ack also cannot repair destination success reported before its own storage was durable.
 

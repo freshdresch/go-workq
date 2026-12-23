@@ -61,9 +61,11 @@ func (q *Queue) ackBatchObserved(
 	return result, err
 }
 
-// Release invalidates a current acquired attempt in global handoff order. It has
-// no cancellation ambiguity. Stop processing before calling it. Duplicate Release
-// and Release after Ack are stale. A cutoff before handoff leaves the claim intact.
+// Release gives back a current attempt, so it does not count and the record is ready at once.
+// It runs in global handoff order and has no cancellation ambiguity. Stop processing before
+// calling it. Release after Release, Ack, or Fail is stale. A cutoff before handoff leaves the
+// claim intact. On sqlite-wal-v2 it writes to the store, and a failed write returns
+// [ErrStorage] and stops the session.
 func (q *Queue) Release(token Token) error {
 	ctx := context.Background()
 	slot, err := q.reserve(ctx, &q.progress, fixedCharge, false)

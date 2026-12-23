@@ -6,7 +6,7 @@ Go queues and worker supervision for bounded in-memory work and persistent SQLit
 | --- | --- |
 | [`workq`](workq/README.md) | A bounded in-memory queue with blocking waits and diagnostics |
 | [`runner`](runner/README.md) | Owned workers, retries, processing summaries, and shutdown |
-| [`durable`](durable/README.md) | Persistent delivery, acknowledgments, recovery, and queue maintenance |
+| [`durable`](durable/README.md) | Persistent delivery, acknowledgments, retries, recovery, and queue maintenance |
 | [`workq/wait`](workq/wait) | Public wait strategy values for queue and runner configuration |
 | [`workq/diagnostics`](workq/diagnostics) | Public diagnostic settings and snapshot types |
 

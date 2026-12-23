@@ -4,13 +4,52 @@ Historical v1 software qualification completed on November 3, 2026, for the test
 
 ## Format, policy, and runtime limits
 
-`sqlite-wal-v1` retains its original schema and durable ceilings. `sqlite-wal-v2` removes literal payload and codec ceilings from the schema. It also keeps payload records in a rowid table with a separate index on their IDs, so finding one record does not load its large neighbors. The index costs one small entry for each pending record. Both formats preserve IDs, digests, tokens, and accounting. Open requires an exact policy match. Offline Resize changes policy and can migrate v1 to v2. There is no automatic migration or downgrade. See the [usage guide](README.md) for shrink and Unknown reconciliation rules.
+`sqlite-wal-v1` retains its original schema and durable ceilings. `sqlite-wal-v2` removes literal payload and codec ceilings from the schema. It also keeps payload records in a rowid table with a separate index on their IDs, so finding one record does not load its large neighbors. The index costs one small entry for each pending record. It also stores attempts, due times, and errors, as [retries](#retries-in-sqlite-wal-v2) describes. Both formats preserve IDs, digests, tokens, and accounting. Open requires an exact policy match. Offline Resize changes policy and can migrate v1 to v2. There is no automatic migration or downgrade. See the [usage guide](README.md) for shrink and Unknown reconciliation rules.
 
 V2 requires positive payload, pending item/byte, receipt, producer, and main-file limits. MaxCodec may be zero. Pending bytes must cover one maximum payload, and receipts must cover pending items. Counts fit uint32. Checked `MaxPayload + MaxCodec + 128` must fit the pinned 1,000,000,000-byte SQLite row limit and the connection's effective length limit. The main cap is a positive multiple of 4096, with at most 4,294,967,294 pages. These structural limits do not promise that configured logical capacity fits the main cap or the machine's memory.
 
 Runtime counts and byte budgets are caller-selected, subject to checked arithmetic, allocation representability, and minimum relationships. Delivery.Items can be at most 2^30. DefaultRuntime preserves default counts and raises byte budgets for larger records. SQLite cache rounds down to KiB, with a positive signed-32-bit KiB setting. BusyTimeout rounds down to signed-32-bit milliseconds. Mmap requires exact readback. The pinned Linux backend refuses requests above 2,147,418,112 bytes instead of silently clamping.
 
-The default WALRefusal is 67,108,864 bytes (64 MiB), including when its field is explicitly zero. Require `0 < CheckpointTrigger < WALRefusal <= MaxInt64`. The default trigger is 16 MiB. Cached and current observations prevent a later low sample from bypassing refusal. An observation strictly above the threshold irreversibly stops new delivery and unstarted mutations for that session. Equality is allowed. A crossing commit remains Applied. Healthy Lookup and Release remain available. The threshold reserves no disk and is not a hard file-size or allocated-block cap. It does not apply to offline migration. There is no permanent Ack reserve.
+The default WALRefusal is 67,108,864 bytes (64 MiB), including when its field is explicitly zero. Require `0 < CheckpointTrigger < WALRefusal <= MaxInt64`. The default trigger is 16 MiB. Cached and current observations prevent a later low sample from bypassing refusal. An observation strictly above the threshold irreversibly stops new delivery and unstarted mutations for that session. Equality is allowed. A crossing commit remains Applied. Healthy Lookup, LookupAttempts, ListFailures, and Release remain available. On v2, each Release still appends about one page to the WAL. The threshold reserves no disk and is not a hard file-size or allocated-block cap. It does not apply to offline migration. There is no permanent Ack reserve.
+
+## Retries in sqlite-wal-v2
+
+`sqlite-wal-v1` stores no attempts. In `sqlite-wal-v2`, the `receipts` table has these states:
+
+| State | Meaning | Payload row | Attempt columns | `due_at` |
+| --- | --- | --- | --- | --- |
+| 0 | ready or claimed | yes | set | zero |
+| 1 | acknowledged | no | NULL | NULL |
+| 2 | scheduled | yes | set | nonzero |
+| 3 | dead | yes | set | zero |
+| 4 | dropped | no | NULL | NULL |
+
+`failed_attempts` and `max_attempts` are 4-byte big-endian BLOBs. A `max_attempts` of zero selects the session's maximum. `failed_at` and `due_at` are 8-byte big-endian BLOBs in Unix milliseconds. `started` is the integer 1 while an attempt that Receive returned is unresolved, and 0 otherwise. The columns keep their size while a record is pending. A start or a release changes only `started`, so it needs no new page in the main database, but it still appends to the WAL.
+
+The `failures` table maps an ID to the text of its last error, at most 900 bytes. Only a pending record with a failed attempt can have a row there. A failed attempt without a row was interrupted by the end of its session. The partial index `due_order` finds due records, and `failure_order` lists scheduled and dead records by ID. The metadata table does not store the counts of scheduled and dead records. Each Open counts them while it validates the receipts.
+
+| Transaction | Synchronous mode |
+| --- | --- |
+| A group that holds only starts | NORMAL |
+| Release | NORMAL |
+| Recovery of interrupted attempts in Open | FULL |
+| Other session transactions, including Fail, RetryNow, Drop, and making due records ready | the store's durability |
+
+A start or a release survives an application crash, but a power loss can undo it. A lost start leaves its attempt uncounted, and a lost release counts its attempt once.
+
+Commands for retries reserve these amounts before they run. The group columns count toward `Group.Operations` and `Group.Encoded`.
+
+| Command | Budget | Reserved bytes | Group operations | Group bytes |
+| --- | --- | --- | --- | --- |
+| Start, from Receive | Progress | 384 | 1 for each record | 24 for each record |
+| Fail | Progress | 384 + 2 for each kept byte of error text | 1 | 56 + the kept text |
+| RetryNow, Drop | Ordinary | 384 | 1 | 24 |
+| LookupAttempts | Ordinary | 2,304 | none | none |
+| ListFailures | Ordinary | 256 + 2,048 for each record of the limit | none | none |
+
+If `Progress.Retained` cannot hold 900 bytes of error text, Fail keeps `(Progress.Retained - 384) / 2` bytes. A start that exceeds a group limit runs in a group of its own. LookupAttempts and ListFailures return ErrInvalidInput if their reservation exceeds `Ordinary.Retained`.
+
+One transaction makes at most 256 due records ready, and recovery in Open changes at most 256 records in each transaction. Recovery covers the attempts that the last session left unresolved, at most its `Delivery.Items`, and any records that a lower maximum used up. It checkpoints when the WAL reaches `CheckpointTrigger`. If a reader blocks that checkpoint, the WAL can grow by the rest of the recovery, and a WAL above `WALRefusal` starts the session in maintenance.
 
 ## Parameterized working-memory ledger
 
@@ -23,9 +62,13 @@ A(O * sizeof(command)) + A(P * sizeof(command))
 + A(G * sizeof(groupedCommand))
 ```
 
-Add Ordinary.Retained, Progress.Retained, Delivery.Retained, and Delivery.ReadScratch for admitted work and live delivery storage. Reservations precede input copying and survive abandoned calls until the owner releases them. Receive descriptor allowances are included in delivery accounting. Add fixed queue/store/owner headers, paths, channels, timers, and the 256-by-24-byte cleanup key buffer with allocator rounding. Larger cleanup quotas reuse that buffer in bounded chunks. `layout_test.go` checks the arrays and fixed objects. Its historical 1 MiB fixed-storage and 48 KiB group assertions apply only to the default configuration, not arbitrary runtime counts.
+Add Ordinary.Retained, Progress.Retained, Delivery.Retained, and Delivery.ReadScratch for admitted work and live delivery storage. Reservations precede input copying and survive abandoned calls until the owner releases them. The exception is Fail, which copies up to 900 bytes of error text before it reserves them.
 
-Startup and offline validation run separately from live pools. They transfer codec and payload in chunks, independent of backlog. A column's chunk size is the larger of 32 KiB and 1/16 of the column length, rounded up, so validating a column takes at most 16 chunk queries. Each query reloads at least the whole column inside SQLite. One driver source and one Scan copy of a chunk can coexist, so allow two chunks of the largest column plus fixed record, hash, metadata, and schema scratch. Migration transfers at most 256 keys at a time and copies payload rows inside SQLite. The validation traversal can take time proportional to history.
+On both formats, a submission of n entries reserves `256 + A(72n) + A(n) + A(16n) + A(payload bytes)`, plus `A(codec bytes)` for each entry and once more for the largest codec. The 72 bytes are `unsafe.Sizeof(Entry{})`. `Ordinary.Retained` must cover the largest submission that the policy and `Batches` allow, and also the largest Lookup. With 16 KiB payloads, 64-byte codecs, and the default batch limits, its minimum is 4,227,968 bytes.
+
+Receive descriptor allowances are included in delivery accounting. Add fixed queue/store/owner headers, paths, channels, timers, and the 256-by-24-byte cleanup key buffer with allocator rounding. Larger cleanup quotas reuse that buffer in bounded chunks. `layout_test.go` checks the arrays and fixed objects. Its historical 1 MiB fixed-storage and 48 KiB group assertions apply only to the default configuration, not arbitrary runtime counts.
+
+Startup and offline validation run separately from live pools. They transfer codec and payload in chunks, independent of backlog. A column's chunk size is the larger of 32 KiB and 1/16 of the column length, rounded up, so validating a column takes at most 16 chunk queries. Each query reloads at least the whole column inside SQLite. One driver source and one Scan copy of a chunk can coexist, so allow two chunks of the largest column plus fixed record, hash, metadata, and schema scratch. Migration transfers at most 256 payload keys at a time and copies payload rows inside SQLite. It copies all receipts, at most 16,384 in v1, in one statement inside SQLite. The validation traversal can take time proportional to history.
 
 This ledger describes queue-owned algorithmic working storage. It excludes caller input and retained delivery storage, waiting caller lifetimes, diagnostic graphs/formatting, path-resolution temporaries, GC-retained garbage, and native SQLite/pager/integrity/schema allocations. See the [ownership boundaries](README.md) for those exclusions. Cache and mmap are separate backend exposure. Neither this ledger nor acceptance of a representable configuration bounds total RSS.
 

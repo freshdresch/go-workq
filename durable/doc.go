@@ -1,18 +1,18 @@
 // Package durable stores bounded work in SQLite WAL for delivery across process restarts.
-// Applications own encoding, workers, retries, and external effects. The queue supplies
-// stable occurrence IDs, atomic submission and acknowledgement batches, and fenced attempts.
-// It does not provide exactly-once external effects.
+// Applications own encoding, workers, and external effects. The queue supplies stable
+// occurrence IDs, atomic submission and acknowledgement batches, fenced attempts, and, on
+// sqlite-wal-v2, delayed retries. It does not provide exactly-once external effects.
 // See the repository guide durable/external-effects.md for atomic destination
 // receipts, durable HTTP idempotency, source outboxes, and runnable examples.
 //
 // Configure explicit [DurablePolicy] limits, then obtain runtime settings with
 // [DefaultRuntime]. The zero [Config] is invalid. [Synchronized], the default durability,
-// uses SQLite FULL. [ProcessCrash] uses NORMAL, which permits recent successful submissions,
-// acknowledgements, and retirement floors to roll back after OS crash or power loss.
+// uses SQLite FULL. [ProcessCrash] uses NORMAL, which permits recent successful mutations to
+// roll back after OS crash or power loss.
 // Open requires matching persisted policy. Change durability only while offline with
-// [ChangeDurability]. Select sqlite-wal-v2 explicitly for expanded durable limits. Profile
-// identifies storage format, policy defines persistent capacities, and runtime settings define
-// resources for one Open. Historical qualification covers only its measured configurations.
+// [ChangeDurability]. Select sqlite-wal-v2 explicitly for expanded durable limits and retries.
+// Profile identifies storage format, policy defines persistent capacities, and runtime settings
+// define resources for one Open. Historical qualification covers only its measured configurations.
 // [Resize] changes complete policy offline and can migrate v1 to v2, with no downgrade.
 // It uses FULL and needs temporary disk headroom during migration. Shrink must fit physical
 // pages as well as logical usage. Acknowledged history prevents payload/codec limit reductions
@@ -20,7 +20,8 @@
 // retry the identical request while quiescent. An error never establishes the new policy.
 // SQLiteConfig.WALRefusal defaults to 64 MiB, including its explicit zero value.
 // An observation above it irreversibly stops mutations and new delivery for that session.
-// A crossing commit keeps its Applied result. Healthy Lookup and Release remain available.
+// A crossing commit keeps its Applied result. Healthy [Queue.Lookup], [Queue.LookupAttempts],
+// [Queue.ListFailures], and [Queue.Release] remain available.
 // The envelope is not a hard file-size cap. See PROFILE.md for measured resource evidence
 // and deployment qualification limits.
 //
@@ -32,12 +33,19 @@
 //
 // [Queue.Receive] transfers detached bytes and one attempt per ID. Ack only established
 // external success. On an uncertain Ack, reconcile before repeating the effect. There are
-// no visibility leases or automatic retry timers. Stop using an attempt before [Queue.Release]
-// permits redelivery. Tokens fence queue operations, not external effects in old workers.
+// no visibility leases. Stop using an attempt before [Queue.Fail] or [Queue.Release] permits
+// redelivery. Tokens fence queue operations, not external effects in old workers.
 //
-// Stop sources and admission to drain. Keep Ack service alive until workers and their
-// terminal callbacks finish, then close the queue. For an interrupted service, stop delivery,
-// cancel and join workers, then close. [Queue.Close] does not complete pending work. Its
+// On sqlite-wal-v2, [Queue.Fail] counts a failed attempt. The record then waits for the delay
+// that [RetryConfig] chooses, or becomes dead if no attempts remain. [Queue.Release] gives an
+// attempt back without counting it. The next [Open] counts an attempt that was still held when
+// the session ended. Dead records keep using capacity. Find them with [Queue.ListFailures], then
+// call [Queue.RetryNow] or [Queue.Drop]. sqlite-wal-v1 counts no attempts and has no delays.
+//
+// Stop sources and admission to drain. A drain waits for scheduled retries, but not for dead
+// records. Keep Ack service alive until workers and their terminal callbacks finish, then close
+// the queue. For an interrupted service, stop delivery, cancel and join workers, release their
+// unfinished attempts, then close. [Queue.Close] does not complete pending work. Its
 // deadline requests abort and still joins resources. Stuck kernel I/O can delay return.
 // Closure reports explicit synchronization failures and errors returned by owned resources.
 // SQLite suppresses some native destructor errors. Cancellation can also hide a concurrent
@@ -51,7 +59,8 @@
 //
 // Bound concurrent callers separately from command and delivery budgets. Waiting calls can
 // retain old queue-created notification channels, plus caller stacks, contexts, and runtime
-// wait state. Those live objects are outside the fixed queue-retained budgets. Queue counters
+// wait state. A caller waiting in [Queue.Fail] can also hold up to 900 bytes of error text.
+// Those live objects are outside the fixed queue-retained budgets. Queue counters
 // do not bound total process memory or caller-retained deliveries.
 //
 // Caller-created input, configuration, and error graphs retained through references also need

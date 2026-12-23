@@ -65,13 +65,16 @@ func (q *Queue) claimLocked(id ID) int {
 }
 
 // Receive acquires up to limit available attempts without waiting to fill the batch.
-// Pending records load in acceptance order, and released records get a share of the loads.
-// Every released record is retried eventually, even under a backlog that never empties,
-// but the wait grows with the number of released records waiting. While the next record
-// does not fit in the free part of DeliveryConfig.Retained, nothing else loads. Finish or
-// release held deliveries without waiting to receive more, or Receive can block forever.
-// Once acquisition wins, it returns deliveries and nil even if cancellation or
-// StopDelivery follows. An error always returns nil deliveries.
+// Ready records load in acceptance order, and those released or retried get a share of the
+// loads. Each of them loads eventually, even under a backlog that never empties, but the wait
+// grows with their number. While the next record does not fit in the free part of
+// DeliveryConfig.Retained, nothing else loads. Acknowledge, fail, or release held deliveries
+// without waiting to receive more, or Receive can block forever.
+//
+// Once acquisition wins, cancellation and StopDelivery no longer stop it. On sqlite-wal-v2,
+// Receive then waits until the start of each attempt commits, and returns [ErrStopped] if the
+// session ends first. An attempt still held when the session ends counts as failed.
+// An error always returns nil deliveries.
 func (q *Queue) Receive(ctx context.Context, limit int) ([]Delivery, error) {
 	return q.receiveObserved(ctx, limit, nil)
 }
@@ -267,7 +270,7 @@ type scanPosition struct {
 
 // deliveryScan chooses which pending record loads next. Only the coordinator uses it.
 type deliveryScan struct {
-	// Every pending record at or behind main is claimed or released.
+	// Every ready record at or behind main is claimed or released.
 	main scanPosition
 	// retry searches for released records in passes, each from the start to retryEnd.
 	retry scanPosition

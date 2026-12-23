@@ -1,6 +1,6 @@
 # Durable work queue
 
-`durable` stores bounded work in SQLite WAL across application restarts. Applications own encoding, source IDs, workers, retry policy, and external effects. The queue has no exactly-once external-effect guarantee. A destination needs idempotency keyed by the source ID or participation in an application transaction.
+`durable` stores bounded work in SQLite WAL across application restarts. Applications own encoding, source IDs, workers, and external effects. With the `sqlite-wal-v2` format, the queue also [retries failed work](#retry-failed-work) after a delay. The queue has no exactly-once external-effect guarantee. A destination needs idempotency keyed by the source ID or participation in an application transaction.
 
 For cooperating destinations, see [applying external effects](external-effects.md). The guide connects atomic receipts, durable HTTP idempotency, source outboxes, and recovery to runnable examples.
 
@@ -19,7 +19,7 @@ bazelisk run //examples/durable -- -directory /path/on/ext4/demo-queue
 
 Use a new directory, or one that this version of the example created. A directory from the earlier v1 example returns ErrConfigMismatch. To keep its history, migrate it with `Resize` to the policy in `exampleConfig`. A new directory has no history, so the records print again.
 
-The [runnable example](../examples/durable/main.go) selects v2 explicitly and submits three fixed source records, prints them, and acknowledges successful writes. Repeating it uses identical IDs and bytes, so acknowledged records do not print again. A crash between printing and Ack can repeat output. Printing is a demonstration effect, not a durable destination receipt.
+The [runnable example](../examples/durable/main.go) selects v2 explicitly and submits three fixed source records, prints them, and acknowledges successful writes. A failed write is tried up to three times, and the command returns an error that describes up to 10 dead records. Repeating it uses identical IDs and bytes, so acknowledged records do not print again. A crash between printing and Ack can repeat output. Printing is a demonstration effect, not a durable destination receipt.
 
 ## Configure explicitly
 
@@ -40,19 +40,19 @@ queue, err := durable.Open(ctx, directory, durable.Config{
 })
 ```
 
-This conservative v1 example preserves the historical logical ceilings. For expanded limits, select `Profile: "sqlite-wal-v2"` explicitly. The format defines storage compatibility, `DurablePolicy` defines persistent capacities, and `RuntimeConfig` defines per-open resources. Qualification describes measured workloads and does not set configuration ceilings. `DefaultRuntime` keeps default counts and raises only byte budgets needed for larger records. It is a sizing helper, not a deployment qualification.
+This conservative v1 example preserves the historical logical ceilings. For expanded limits or retries, select `Profile: "sqlite-wal-v2"` explicitly. The format defines storage compatibility, `DurablePolicy` defines persistent capacities, and `RuntimeConfig` defines per-open resources. Qualification describes measured workloads and does not set configuration ceilings. `DefaultRuntime` keeps default counts and raises only byte budgets needed for larger records. It is a sizing helper, not a deployment qualification.
 
 If a submission would exceed a policy limit, such as `MaxPendingItems`, it returns NotApplied with ErrCapacity and stores nothing. A record larger than about the WAL refusal threshold, 64 MiB by default, can commit and then stop the session from accepting or delivering more work. If the application submits such records, raise `runtime.SQLite.WALRefusal` first.
 
-These numbers are logical ceilings. The [profile manifest](PROFILE.md) gives separate initial process-memory and disk provision recommendations. Zero `Config` is invalid. Runtime zero fields do not request defaults, except `SQLite.WALRefusal`: zero selects 64 MiB. `DefaultRuntime` returns that value explicitly. Set `runtime.SQLite.WALRefusal` to choose another positive threshold greater than `CheckpointTrigger`. Runtime tuning may change on reopen within supported relations. Persisted logical policy and durability must match exactly.
+These numbers are logical ceilings. The [profile manifest](PROFILE.md) gives separate initial process-memory and disk provision recommendations. Zero `Config` is invalid. Runtime zero fields do not request defaults, except `SQLite.WALRefusal`: zero selects 64 MiB. `DefaultRuntime` returns that value explicitly. Set `runtime.SQLite.WALRefusal` to choose another positive threshold greater than `CheckpointTrigger`. Runtime tuning and `Config.Retry` may change on reopen within supported relations. Persisted logical policy and durability must match exactly.
 
-`Synchronized` is the zero/default durability and uses FULL. Applied mutations survive application and system crashes under the storage assumptions. `ProcessCrash` explicitly selects NORMAL. Recent Applied submissions, Acks, and retirement floors can disappear after OS crash or power loss. There is no bounded loss window. NORMAL retains atomic batches and application-crash recovery. Initialization and token epochs use FULL in both modes.
+`Synchronized` is the zero/default durability and uses FULL. Applied mutations survive application and system crashes under the storage assumptions. `ProcessCrash` explicitly selects NORMAL. Recent Applied mutations, such as submissions, Acks, failures, and retirement floors, can disappear after OS crash or power loss. There is no bounded loss window. NORMAL retains atomic batches and application-crash recovery. Initialization, token epochs, and the recovery of interrupted attempts use FULL in both modes. The records of started and released attempts use NORMAL in both modes, so a power loss can undo one.
 
-The main database cap excludes WAL and filesystem overhead. The checkpoint trigger permits one group's overshoot and is not a hard WAL cap. An observed WAL length above the effective `WALRefusal` irreversibly stops new delivery and unstarted mutations for the session. A crossing commit remains Applied, and healthy Lookup and Release remain available. SQLite cache and mmap settings are not total-memory limits. Caller inputs, worker allocations, retained delivery bytes, native SQLite allocations, and runtime overhead require separate provision. There is no perpetual Ack reserve or hard RSS promise.
+The main database cap excludes WAL and filesystem overhead. The checkpoint trigger permits one group's overshoot and is not a hard WAL cap. An observed WAL length above the effective `WALRefusal` irreversibly stops new delivery and unstarted mutations for the session. A crossing commit remains Applied, and healthy Lookup, LookupAttempts, ListFailures, and Release remain available. SQLite cache and mmap settings are not total-memory limits. Caller inputs, worker allocations, retained delivery bytes, native SQLite allocations, and runtime overhead require separate provision. There is no perpetual Ack reserve or hard RSS promise.
 
-When the main database is full, the Submit, Ack, or retirement that needs another page returns NotApplied with ErrStorage, not ErrCapacity, and the session stops. To recover, close the queue, call `Resize` with a larger `DatabaseLimit`, and reopen with the new policy.
+When the main database is full, a mutation that needs another page returns NotApplied with ErrStorage, not ErrCapacity, and the session stops. On v2, the session also stops if a scheduled record cannot become ready, and Open returns ErrStorage if it has no room to reschedule interrupted attempts. To recover, close the queue, call `Resize` with a larger `DatabaseLimit`, and reopen with the new policy.
 
-Concurrent callers need an application limit. Waiting calls can retain old queue-created change notification channels, plus caller stacks, contexts, and runtime wait state. The queue roots one current notification generation, but paused callers can keep distinct closed generations live. These live caller-lifetime objects are outside the fixed queue-retained budgets. A channel measured 112 bytes on Go 1.27.3 linux/amd64. That measurement is build-specific. Queue counters do not bound this overhead, caller-retained deliveries, backend allocations, GC garbage, or total process memory.
+Concurrent callers need an application limit. Waiting calls can retain old queue-created change notification channels, plus caller stacks, contexts, and runtime wait state. A caller waiting in Fail can also hold up to 900 bytes of error text. The queue roots one current notification generation, but paused callers can keep distinct closed generations live. These live caller-lifetime objects are outside the fixed queue-retained budgets. A channel measured 112 bytes on Go 1.27.3 linux/amd64. That measurement is build-specific. Queue counters do not bound this overhead, caller-retained deliveries, backend allocations, GC garbage, or total process memory.
 
 Caller-created input, configuration, and error graphs can remain live through queue references. Their backing storage is outside queue-created allocation budgets. For example, Abort retains the full supplied cause so Wait and errors.Is/errors.As preserve its identity and details. Applications must bound the size and lifetime of those objects. The capped Snapshot cause detail still counts. Error-reporting graphs and formatting have the separate boundary below. Exclusion from the ledger does not mean referenced memory is free.
 
@@ -76,21 +76,85 @@ A failed Ack does not authorize repeating the external effect. Reconcile the ID 
 
 ## Own attempts and shutdown
 
-Receive returns detached bytes and a fenced token. A nonempty acquisition returns nil error even if cancellation races afterward. Only the owner may use the attempt. There are no visibility leases or automatic retry timers. Stop processing before Release permits another attempt. Poison work remains pending until the application establishes success or changes its policy.
+Receive returns detached bytes and a fenced token. Once it acquires a record, later cancellation does not stop it. Only the owner may use the attempt. There are no visibility leases. Stop processing before Fail or Release permits another attempt. On v2, Receive commits the start of each attempt before it returns, and Release also writes, so a full disk can stop the session in either call. On v1, neither writes, and work that always fails remains pending until the application establishes success.
 
-Pending records load for delivery in acceptance order, and released records get a share of the loads. Every released record is retried eventually, even under a backlog that never empties, but the wait grows with the number of released records waiting. If the next record, new or released, does not fit in the free part of `Delivery.Retained`, nothing else loads until an Ack or Release frees enough space for it. A consumer must therefore finish or release the deliveries it holds without waiting to receive more. Raise `Delivery.Retained` to hold more large records at once.
+Ready records load for delivery in acceptance order, and released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number. If the next record does not fit in the free part of `Delivery.Retained`, nothing else loads until an Ack, Fail, or Release frees enough space for it. A consumer must therefore acknowledge, fail, or release the deliveries it holds without waiting to receive more. Raise `Delivery.Retained` to hold more large records at once.
 
-The example's feeder holds at most four deliveries per Receive. Runner SubmitBatch transfers only its returned accepted prefix, including on error. The feeder releases only the unaccepted suffix after it stops using those deliveries. Accepted payloads remain with the runner until its terminal callbacks finish. Only established handler success is acknowledged. Failed or abandoned attempts remain pending for recovery.
+The example's feeder holds at most four deliveries per Receive. Runner SubmitBatch transfers only its returned accepted prefix, including on error. The feeder releases only the unaccepted suffix after it stops using those deliveries. Accepted payloads remain with the runner until its terminal callbacks finish. The callback acknowledges only established handler success, calls Fail for failed work, and calls Release for abandoned work.
 
-For graceful drain, stop sources and durable admission, process until ErrDrained, stop delivery, and join the feeder and runner. For interruption, stop delivery, cancel the feeder, abort workers, and join both. Keep durable Ack service alive until all runner callbacks finish, then call Close. An Ack failure signals the supervisor and returns from OnTerminal. A callback must never join its own runner. Runner success counters do not prove durable completion.
+For graceful drain, stop sources and durable admission, process until ErrDrained, stop delivery, and join the feeder and runner. ErrDrained means that every remaining record is dead, so a drain waits for scheduled retries, which can take days. To stop without waiting for them, call StopDelivery. For interruption, stop delivery, cancel the feeder, abort workers, join both, and release unfinished attempts. Keep the queue open until all runner callbacks finish, then call Close. A failed Ack, Fail, or Release signals the supervisor and returns from OnTerminal. A callback must never join its own runner. Runner success counters do not prove durable completion.
 
 Close needs neither pending zero nor all tokens returned. It cuts off handoffs, settles earlier commands, and joins resources. A deadline requests Abort and still waits for the join. Kernel I/O or an uncooperative application worker can delay shutdown. Done/Wait establish queue resource join and lock release. Join old workers before reopening because queue tokens cannot fence external effects in a still-running worker.
 
 Healthy graceful closure performs an explicit checked FULL/TRUNCATE barrier. Closure reports barrier errors and errors actually returned by the driver and owned descriptors. SQLite suppresses some native destructor errors, which the API cannot report. The pinned driver can also hide a concurrent independent SQL failure behind context cancellation. Cancellation alone does not prove storage health. Separately observed errors remain visible. These limits do not weaken a prior FULL commit or successful Inspect barrier. Close does not upgrade NORMAL's public success policy.
 
+## Retry failed work
+
+Resolve every attempt that you do not acknowledge:
+
+- Call `Fail` when you tried the work and it failed. The attempt counts, and the record waits before its next attempt.
+- Call `Release` when you did not try the work, or stopped it because of a shutdown. The attempt does not count, and the record is ready at once.
+
+Stop using the delivery before either call, because another attempt can start. Retries need the `sqlite-wal-v2` format. On `sqlite-wal-v1`, `Fail` and the other retry methods return `ErrUnsupported`, and a nonzero `Config.Retry` or `Entry.MaxAttempts` returns `ErrInvalidInput`. Use [`Resize`](#retirement-and-offline-operations) to migrate.
+
+This function resolves one attempt after its worker returns `workErr`. Pass a context that the shutdown does not cancel. `errRejected` stands for an application error that no retry can fix.
+
+```go
+func resolve(
+    ctx context.Context,
+    queue *durable.Queue,
+    delivery durable.Delivery,
+    workErr error,
+) error {
+    if workErr == nil {
+        _, err := queue.AckBatch(ctx, []durable.Token{delivery.Token})
+        return err
+    }
+    if errors.Is(workErr, context.Canceled) {
+        return queue.Release(delivery.Token)
+    }
+    _, err := queue.Fail(ctx, durable.FailRequest{
+        Token: delivery.Token,
+        Err:   workErr,
+        Final: errors.Is(workErr, errRejected),
+    })
+    return err
+}
+```
+
+After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead, which means that the queue does not deliver it again unless you ask. `Final` makes it dead at once.
+
+To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries. If you lower the session's maximum, the next `Open` makes dead every record that has used it up, unless the record has its own maximum.
+
+An attempt that is still held when the session ends counts as failed, whether the session ended in a crash, a storage error, `Close`, or `Abort`. The next `Open` counts it, stores the error text `attempt interrupted`, and applies the default delay, not your policy. A record that crashes its process on every attempt therefore becomes dead. Release unfinished work before you close the queue.
+
+Due times use the wall clock. If the clock moves back, records wait longer, and `RetryNow` makes them ready.
+
+### Handle dead records
+
+Dead records keep their payloads and stay in the queue until you act. They count toward `MaxPendingItems` and `MaxPendingPayload`, so `SubmitBatch` returns `ErrCapacity` once they fill the queue. `RetireThrough` refuses to cross them.
+
+`Snapshot().Store.Retries` counts the scheduled and dead records. `ListFailures` returns either kind in pages, with the failed attempts and up to 900 bytes of the last error's text. `LookupAttempts` returns the same for one pending record. Then choose:
+
+- `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left gets one more.
+- `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing.
+
+### Resolve an Unknown
+
+If one of these calls returns `Unknown`, do the following:
+
+| Call | Next step |
+| --- | --- |
+| `Fail`, session still running | Call `LookupAttempts`. The failure was recorded if `FailedAttempts` is at least the delivery's `Attempt`. `ErrNotFound` means that the record is no longer pending. |
+| `Fail`, session stopped | Reopen the queue. The attempt counts either way. `LookupAttempts` shows whether the store kept `Final` and the error text. |
+| `RetryNow` | Call `LookupAttempts` before you repeat it, because a repeat can grant another attempt. |
+| `Drop` | Repeat it. |
+
+Do not repeat `Fail` to find out. A second call returns `ErrStaleToken` even if the first one was applied.
+
 ## Retirement and offline operations
 
-Acknowledged receipts continue to consume receipt capacity. Coordinate `RetireThrough` with source retries. A floor retires holes as well as completed IDs and refuses to cross pending work. Bounded cleanup later removes eligible receipts. Producer records consume capacity for the store lifetime. Retirement does not immediately reclaim physical file space or make capacity available.
+Acknowledged receipts continue to consume receipt capacity. Coordinate `RetireThrough` with source retries. A floor retires holes as well as completed IDs and refuses to cross pending work, including scheduled and dead records. Bounded cleanup later removes eligible receipts. Producer records consume capacity for the store lifetime. Retirement does not immediately reclaim physical file space or make capacity available.
 
 When Stopping closes, stop sources and workers and preserve known external outcomes by ID. After joining and closing, address the reported storage condition. Offline calls reject a live owner with ErrInUse and retain the lock until their resources close.
 
@@ -102,7 +166,7 @@ For an offline MaintenanceError, check `WALValid` before reading WALBytes and `C
 
 `Resize(ctx, directory, request)` changes the complete durable policy offline. Obtain the UUID and Expected policy from `Inspect`, copy Expected to Next, then edit the requested limits. Set `Next.Profile = "sqlite-wal-v2"` to migrate v1 explicitly. `Open` never migrates or resizes. Resize supports v1 to v1, v1 to v2, and v2 to v2. It does not support downgrade to v1. Stop and join workers before closing the queue and performing offline operations.
 
-Resize always uses FULL and preserves store identity, records, floors, order, and epoch. A shrink must fit pending work, all retained receipts, and lifetime producers. If any acknowledged receipt remains, decreasing MaxPayload or MaxCodec returns ErrCapacity because its original lengths are no longer available. Coordinate retirement and wait for cleanup before retrying. A lower main cap must fit both recovered page count and physical file length. Free pages still occupy the file. Run bounded `Maintain` calls separately if physical reclamation is needed. Migration temporarily keeps both payload tables, plus the v2 index on IDs, and can need substantial main-file and WAL space. Live-session WALRefusal does not cap offline migration. A larger migration cap followed by Maintain and a separate shrink can provide headroom. Logical capacity never proves physical fit.
+Resize always uses FULL and preserves store identity, records, floors, order, and epoch. A shrink must fit pending work, all retained receipts, and lifetime producers. If any acknowledged receipt remains, decreasing MaxPayload or MaxCodec returns ErrCapacity because its original lengths are no longer available. Coordinate retirement and wait for cleanup before retrying. A lower main cap must fit both recovered page count and physical file length. Free pages still occupy the file. Run bounded `Maintain` calls separately if physical reclamation is needed. Migration temporarily keeps both payload tables, plus the v2 index on IDs, and then both receipt tables. It can need substantial main-file and WAL space. Live-session WALRefusal does not cap offline migration. A larger migration cap followed by Maintain and a separate shrink can provide headroom. Logical capacity never proves physical fit.
 
 After an Unknown Resize, keep the store quiescent and call Inspect. Check the same UUID and the complete policy. Expected means the change did not survive. Next establishes the desired state after Inspect's synchronization barrier. An error or other state requires diagnosis. Never infer success from an error or automatically perform an inverse resize. Retrying the identical request is safe: an already stored Next returns Applied after validation, synchronization, and closure. This establishes desired state, not invocation history. The runnable `ExampleResize` demonstrates this reconciliation and a subsequent Open with DefaultRuntime for the new policy.
 

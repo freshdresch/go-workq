@@ -62,7 +62,7 @@ type Entry struct {
 
 // DurablePolicy contains persistent logical limits and the main database cap.
 // Profile selects storage format, not a resource preset or qualification claim.
-// Select sqlite-wal-v2 for expanded limits. Open requires an exact stored-policy match.
+// Select sqlite-wal-v2 for expanded limits and retries. Open requires an exact stored-policy match.
 // Changes require exclusive offline ownership through [Resize].
 //
 //nolint:revive // DurablePolicy is the agreed public API name.
@@ -196,6 +196,7 @@ type SQLiteConfig struct {
 }
 
 // StoreCounts contains the six transactionally maintained logical counts.
+// PendingItems and PendingPayload include scheduled and dead records.
 type StoreCounts struct {
 	PendingItems     Count
 	PendingPayload   Bytes
@@ -363,8 +364,8 @@ type Status struct {
 }
 
 // Delivery owns detached application bytes and one attempt. Ack only established
-// success, or stop processing before Release. Application retention after transfer
-// is outside queue memory budgets.
+// success, or stop processing before Fail or Release. Application retention after
+// transfer is outside queue memory budgets.
 type Delivery struct {
 	ID      ID
 	Codec   string

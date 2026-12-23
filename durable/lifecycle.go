@@ -80,6 +80,7 @@ func (q *Queue) Done() <-chan struct{} { return q.done }
 
 // Abort requests terminal shutdown without a new explicit checkpoint. Executing
 // storage finishes at a safe boundary. Wait joins and returns the terminal cause.
+// Attempts still held count as failed, as for [Queue.Close].
 func (q *Queue) Abort(cause error) {
 	if cause == nil {
 		cause = ErrStopped
@@ -114,6 +115,8 @@ func (q *Queue) Wait() error {
 
 // Close cuts off handoffs, settles earlier commands, explicitly synchronizes the
 // store, and joins. Context cancellation requests Abort and still waits for join.
+// On sqlite-wal-v2, the next Open counts each attempt still held as failed, so call
+// [Queue.Release] for unfinished work first.
 func (q *Queue) Close(ctx context.Context) error {
 	if ctx == nil {
 		return ErrInvalidInput
