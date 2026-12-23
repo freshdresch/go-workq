@@ -64,6 +64,11 @@ func (q *Queue) claimLocked(id ID) int {
 }
 
 // Receive acquires up to limit available attempts without waiting to fill the batch.
+// Pending records load in acceptance order, and released records get a share of the loads.
+// Every released record is retried eventually, even under a backlog that never empties,
+// but the wait grows with the number of released records waiting. While the next record
+// does not fit in the free part of DeliveryConfig.Retained, nothing else loads. Finish or
+// release held deliveries without waiting to receive more, or Receive can block forever.
 // Once acquisition wins, it returns deliveries and nil even if cancellation or
 // StopDelivery follows. An error always returns nil deliveries.
 func (q *Queue) Receive(ctx context.Context, limit int) ([]Delivery, error) {
@@ -153,15 +158,148 @@ func (q *Queue) drainedLocked() bool {
 // sourceBufferCharge bounds the supported toolchain's noscan byte allocations.
 // Small classes fit A(size), and all classes fit the next 8192-byte page boundary.
 // RawBytes avoids database/sql's otherwise additional scan copy.
-func sourceBufferCharge(size Bytes) Bytes {
-	allowance, _ := allocationCharge(size)
-	return min(allowance, (size+8191)&^8191)
+func sourceBufferCharge(size Bytes) (Bytes, error) {
+	allowance, err := allocationCharge(size)
+	if err != nil {
+		return 0, err
+	}
+	pages, err := checkedAdd(size, 8191)
+	if err != nil {
+		return 0, err
+	}
+	return min(allowance, pages&^8191), nil
 }
 
-func deliveryScratchCharge(payload, codec Bytes) Bytes {
+func deliveryScratchCharge(payload, codec Bytes) (Bytes, error) {
+	payloadCharge, err := sourceBufferCharge(payload)
+	if err != nil {
+		return 0, err
+	}
+	codecCharge, err := sourceBufferCharge(codec)
+	if err != nil {
+		return 0, err
+	}
+	conversion, err := checkedMultiply(codec, 2)
+	if err != nil {
+		return 0, err
+	}
 	// 1024 covers keys, digest, scan destinations and length/hash scalar scratch.
 	// The codec conversion used for hashing can coexist with the source codec.
-	return sourceBufferCharge(payload) + sourceBufferCharge(codec) + 2*codec + 1024
+	charge := Bytes(1024)
+	for _, allowance := range []Bytes{payloadCharge, codecCharge, conversion} {
+		charge, err = checkedAdd(charge, allowance)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return charge, nil
+}
+
+func deliveryCharge(payload, codec Bytes) (Bytes, error) {
+	payloadCharge, err := allocationCharge(payload)
+	if err != nil {
+		return 0, err
+	}
+	codecCharge, err := allocationCharge(codec)
+	if err != nil {
+		return 0, err
+	}
+	charge, err := checkedAdd(payloadCharge, codecCharge)
+	if err != nil {
+		return 0, err
+	}
+	return checkedAdd(charge, 256)
+}
+
+// mainLoadsPerRetry gives released records one load in ten while new records wait.
+const mainLoadsPerRetry = 9
+
+type deliverySide uint8
+
+const (
+	noSide deliverySide = iota
+	mainSide
+	retrySide
+)
+
+// scanPosition is a pending record's key. The zero position precedes every record.
+type scanPosition struct {
+	order [8]byte
+	id    ID
+}
+
+// deliveryScan chooses which pending record loads next. Only the coordinator uses it.
+type deliveryScan struct {
+	// Every pending record at or behind main is claimed or released.
+	main scanPosition
+	// retry searches for released records in passes, each from the start to retryEnd.
+	retry scanPosition
+	// retryEnd is fixed for each pass, because main can advance faster than retry.
+	retryEnd     scanPosition
+	retryWrapped bool
+	released     int
+	mainLoads    int
+	// side stays set until its record loads, so nothing overtakes one waiting for space.
+	side deliverySide
+}
+
+func (s *deliveryScan) addReleased() {
+	s.released++
+	// The search may already have passed this record while it was claimed.
+	s.retryWrapped = false
+}
+
+func (s *deliveryScan) chooseSide() {
+	if s.side != noSide {
+		return
+	}
+	s.side = mainSide
+	if s.released > 0 && s.mainLoads >= mainLoadsPerRetry {
+		s.side = retrySide
+	}
+}
+
+func (s *deliveryScan) advance(position scanPosition) {
+	if s.side == retrySide {
+		s.retry = position
+		return
+	}
+	s.main = position
+}
+
+func (s *deliveryScan) finishLoad(position scanPosition) {
+	s.advance(position)
+	if s.side == retrySide {
+		s.released--
+		s.retryWrapped = false
+		s.mainLoads = 0
+	} else {
+		s.mainLoads++
+	}
+	s.side = noSide
+}
+
+// finishRange moves on from a side with no record left. It is idle if neither has one.
+func (s *deliveryScan) finishRange() (idle bool) {
+	if s.side == mainSide {
+		if s.released == 0 {
+			s.side = noSide
+			return true
+		}
+		s.side = retrySide
+		return false
+	}
+
+	s.retry, s.retryEnd = scanPosition{}, s.main
+	if !s.retryWrapped {
+		s.retryWrapped = true
+		return false
+	}
+	// Unreachable unless the count is wrong. Keeping it would repeat this search forever.
+	s.retryWrapped = false
+	s.released = 0
+	s.side = mainSide
+	return false
 }
 
 func (q *Queue) dispatch(ctx context.Context) error {
@@ -180,93 +318,127 @@ func (q *Queue) dispatch(ctx context.Context) error {
 		}
 		if free < 0 {
 			q.deliveryDirty = false
-			q.scanWrapped = false
 			q.mu.Unlock()
 			return nil
 		}
 		q.mu.Unlock()
-		id, exhausted, err := q.nextDeliveryID(ctx)
+
+		q.scan.chooseSide()
+		position, found, err := q.nextDelivery(ctx)
 		if err != nil {
 			return errors.Join(ErrStorage, err)
 		}
-		if exhausted {
+		if !found {
+			if !q.scan.finishRange() {
+				continue
+			}
 			q.mu.Lock()
-			q.scanOrder, q.scanID = [8]byte{}, [24]byte{}
-			q.deliveryDirty = !q.scanWrapped
-			q.scanWrapped = !q.scanWrapped
+			q.deliveryDirty = false
 			q.mu.Unlock()
 			return nil
 		}
+
 		q.mu.Lock()
-		claimed := q.claimLocked(id) >= 0
+		claimed := q.claimLocked(position.id) >= 0
 		q.mu.Unlock()
 		if claimed {
+			q.scan.advance(position)
 			continue
 		}
-		if err := q.loadDelivery(ctx, free, id); err != nil {
+
+		needsSpace, err := q.loadDelivery(ctx, free, position.id)
+		if err != nil {
 			return err
 		}
+		if needsSpace {
+			// Skipping to smaller records would starve a large one under steady load.
+			// Only an Ack or Release frees space, and both set deliveryDirty again.
+			q.mu.Lock()
+			q.deliveryDirty = false
+			q.mu.Unlock()
+			return nil
+		}
+		q.scan.finishLoad(position)
 	}
 	return nil
 }
 
-func (q *Queue) nextDeliveryID(ctx context.Context) (ID, bool, error) {
+func (q *Queue) nextDelivery(ctx context.Context) (scanPosition, bool, error) {
+	after := q.scan.main
+	if q.scan.side == retrySide {
+		after = q.scan.retry
+	}
+	afterID := encodeID(after.id)
 	var order, encoded []byte
-	err := q.opened.storage.conn.QueryRowContext(ctx, `SELECT accept_order,id FROM receipts
- WHERE state=0 AND (accept_order,id)>(?,?) ORDER BY accept_order,id LIMIT 1`,
-		q.scanOrder[:], q.scanID[:]).Scan(&order, &encoded)
+	err := q.opened.storage.conn.QueryRowContext(ctx, deliveryKeyQuery,
+		after.order[:], afterID[:]).Scan(&order, &encoded)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ID{}, true, nil
+		return scanPosition{}, false, nil
 	}
 	if err != nil {
-		return ID{}, false, err
+		return scanPosition{}, false, err
 	}
 	if len(order) != 8 {
-		return ID{}, false, ErrStorage
+		return scanPosition{}, false, ErrStorage
 	}
 	id, err := decodeID(encoded)
 	if err != nil {
-		return ID{}, false, err
+		return scanPosition{}, false, err
 	}
-	copy(q.scanOrder[:], order)
-	copy(q.scanID[:], encoded)
-	return id, false, nil
+	position := scanPosition{order: [8]byte(order), id: id}
+	pastRetryRange := q.scan.side == retrySide &&
+		bytes.Compare(position.order[:], q.scan.retryEnd.order[:]) > 0
+	if pastRetryRange {
+		return scanPosition{}, false, nil
+	}
+	return position, true, nil
 }
 
-func (q *Queue) loadDelivery(ctx context.Context, index int, id ID) error {
+// loadDelivery reads a pending record into the claim at index and publishes it.
+// It loads nothing and sets needsSpace when the record does not fit in the free
+// part of Delivery.Retained.
+func (q *Queue) loadDelivery(
+	ctx context.Context,
+	index int,
+	id ID,
+) (needsSpace bool, err error) {
 	encoded := encodeID(id)
 	var payloadLength, codecLength int64
-	err := q.opened.storage.conn.QueryRowContext(ctx,
+	err = q.opened.storage.conn.QueryRowContext(ctx,
 		`SELECT length(payload),length(codec) FROM payloads WHERE id=?`,
 		encoded[:]).Scan(&payloadLength, &codecLength)
 	if err != nil {
-		return errors.Join(ErrStorage, err)
+		return false, errors.Join(ErrStorage, err)
 	}
 	if payloadLength < 0 || codecLength < 0 ||
 		Bytes(payloadLength) > q.config.Policy.MaxPayload ||
 		Bytes(codecLength) > q.config.Policy.MaxCodec {
-		return ErrStorage
+		return false, ErrStorage
 	}
-	if deliveryScratchCharge(Bytes(payloadLength), Bytes(codecLength)) >
-		q.config.Runtime.Delivery.ReadScratch {
-		return ErrStorage
+	scratch, err := deliveryScratchCharge(Bytes(payloadLength), Bytes(codecLength))
+	if err != nil {
+		return false, errors.Join(ErrStorage, err)
 	}
-	payloadCharge, _ := allocationCharge(Bytes(payloadLength))
-	codecCharge, _ := allocationCharge(Bytes(codecLength))
-	charge := payloadCharge + codecCharge + 256
+	if scratch > q.config.Runtime.Delivery.ReadScratch {
+		return false, ErrStorage
+	}
+	charge, err := deliveryCharge(Bytes(payloadLength), Bytes(codecLength))
+	if err != nil {
+		return false, errors.Join(ErrStorage, err)
+	}
 	q.mu.Lock()
 	if q.deliveryStopped {
 		q.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	if charge > q.config.Runtime.Delivery.Retained-q.deliveryRetained {
 		q.mu.Unlock()
-		return nil
+		return true, nil
 	}
 	attempt, err := nextIdentity(q.lastAttempt)
 	if err != nil {
 		q.mu.Unlock()
-		return err
+		return false, err
 	}
 	q.lastAttempt = attempt
 	token := encodeToken(q.opened.metadata.uuid, q.opened.metadata.epoch, id, attempt)
@@ -283,15 +455,15 @@ func (q *Queue) loadDelivery(ctx context.Context, index int, id ID) error {
 	defer q.mu.Unlock()
 	if err != nil || q.deliveryStopped {
 		q.clearClaimLocked(index)
-		return err
+		return false, err
 	}
 	q.claims[index].delivery = delivery
 	if err := q.deliveryQueue.TryPush(index); err != nil {
 		q.clearClaimLocked(index)
-		return errors.Join(ErrStorage, err)
+		return false, errors.Join(ErrStorage, err)
 	}
 	q.signalLocked()
-	return nil
+	return false, nil
 }
 
 func (q *Queue) readDelivery(
@@ -334,3 +506,6 @@ func (q *Queue) readDelivery(
 	}
 	return delivery, nil
 }
+
+const deliveryKeyQuery = `SELECT accept_order,id FROM receipts
+ WHERE state=0 AND (accept_order,id)>(?,?) ORDER BY accept_order,id LIMIT 1`

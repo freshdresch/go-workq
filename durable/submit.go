@@ -21,7 +21,14 @@ func (q *Queue) submitBatchObserved(
 	observer commandObserver,
 ) (CommitResult, error) {
 	refused := CommitResult{Decision: NotApplied}
-	allocation, err := q.validateSubmit(entries)
+	if ctx == nil {
+		return refused, ErrInvalidInput
+	}
+	if err := cancellation(ctx); err != nil {
+		return refused, err
+	}
+
+	allocation, err := q.validateSubmit(ctx, entries)
 	if err != nil {
 		return refused, err
 	}
@@ -46,12 +53,20 @@ type submitAllocation struct {
 	charge  Bytes
 }
 
-func (q *Queue) validateSubmit(entries []Entry) (submitAllocation, error) {
+func (q *Queue) validateSubmit(
+	ctx context.Context,
+	entries []Entry,
+) (submitAllocation, error) {
 	if len(entries) > int(q.config.Runtime.Batches.SubmitItems) {
 		return submitAllocation{}, ErrInvalidInput
 	}
 	var encoded, payload, codecs, largestCodec Bytes
 	for index, entry := range entries {
+		// The duplicate scan below is quadratic in a batch limit callers can raise.
+		if err := cancellation(ctx); err != nil {
+			return submitAllocation{}, err
+		}
+
 		codecBytes, payloadBytes := Bytes(len(entry.Codec)), Bytes(len(entry.Payload))
 		if codecBytes > q.config.Policy.MaxCodec || payloadBytes > q.config.Policy.MaxPayload {
 			return submitAllocation{}, ErrInvalidInput
@@ -155,6 +170,15 @@ func (q *Queue) validateStoredSubmit(
 		if err != nil {
 			return storeMetadata{}, nil, err
 		}
+		counts, policy := metadata.counts, metadata.policy
+		if counts.PendingItems >= policy.MaxPendingItems ||
+			counts.Receipts >= policy.MaxReceipts ||
+			counts.PendingPayload > policy.MaxPendingPayload {
+			return storeMetadata{}, nil, ErrCapacity
+		}
+		if Bytes(len(entry.Payload)) > policy.MaxPendingPayload-counts.PendingPayload {
+			return storeMetadata{}, nil, ErrCapacity
+		}
 		metadata.counts.PendingItems++
 		metadata.counts.PendingPayload += Bytes(len(entry.Payload))
 		metadata.counts.Receipts++
@@ -173,16 +197,13 @@ func (q *Queue) validateStoredSubmit(
 				}
 			}
 			if !known {
+				if metadata.counts.Producers >= metadata.policy.MaxProducers {
+					return storeMetadata{}, nil, ErrCapacity
+				}
 				producers = append(producers, entry.ID.Producer)
 				metadata.counts.Producers++
 			}
 		}
-	}
-	counts, policy := metadata.counts, metadata.policy
-	if counts.PendingItems > policy.MaxPendingItems ||
-		counts.PendingPayload > policy.MaxPendingPayload || counts.Receipts > policy.MaxReceipts ||
-		counts.Producers > policy.MaxProducers {
-		return storeMetadata{}, nil, ErrCapacity
 	}
 	return metadata, fresh, nil
 }

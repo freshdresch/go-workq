@@ -120,11 +120,12 @@ func (q *Queue) coordinate() {
 					command := &group.commands[index]
 					if command.err == nil {
 						q.deliveryDirty = true
-						q.scanWrapped = false
 					}
 					q.finishLocked(command.pool, command.slot, command.result, nil, command.err)
 				}
-				commandTurns = min(commandTurns+1, q.config.Runtime.Maintenance.MaxCommandTurns)
+				if commandTurns < q.config.Runtime.Maintenance.MaxCommandTurns {
+					commandTurns++
+				}
 				continue
 			}
 		}
@@ -153,10 +154,11 @@ func (q *Queue) coordinate() {
 		}
 		if err == nil && slot.kind == releaseCommand {
 			q.deliveryDirty = true
-			q.scanWrapped = false
 		}
 		q.finishLocked(pool, slot, result, statuses, err)
-		commandTurns = min(commandTurns+1, q.config.Runtime.Maintenance.MaxCommandTurns)
+		if commandTurns < q.config.Runtime.Maintenance.MaxCommandTurns {
+			commandTurns++
+		}
 	}
 	q.closeDeliveryLocked()
 	for index := range q.claims {
@@ -192,16 +194,14 @@ func (q *Queue) coordinate() {
 }
 
 func (q *Queue) rollbackSubmit(ctx context.Context, cause error) (CommitResult, error) {
-	_, rollbackErr := q.opened.storage.conn.ExecContext(ctx, "ROLLBACK")
-	ended, stateErr := q.opened.storage.autoCommit()
-	err := errors.Join(cause, rollbackErr, stateErr)
-	if rollbackErr == nil && stateErr == nil && ended {
-		q.mu.Lock()
-		q.addCounterLocked(&q.snapshot.Outcomes.Rollbacks, 1)
-		q.mu.Unlock()
-		return CommitResult{Decision: NotApplied}, err
+	if err := q.opened.storage.rollbackBeforeCommit(ctx); err != nil {
+		return CommitResult{Decision: Unknown}, errors.Join(ErrStorage, cause, err)
 	}
-	return CommitResult{Decision: Unknown}, errors.Join(ErrStorage, err)
+
+	q.mu.Lock()
+	q.addCounterLocked(&q.snapshot.Outcomes.Rollbacks, 1)
+	q.mu.Unlock()
+	return CommitResult{Decision: NotApplied}, cause
 }
 
 func (q *Queue) faultLocked(err error, detail CauseInfo) {

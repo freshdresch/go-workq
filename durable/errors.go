@@ -14,7 +14,8 @@ var (
 	ErrStaleToken = errors.New("stale token")
 	// ErrRetired identifies work at or below a committed retirement floor.
 	ErrRetired = errors.New("retired")
-	// ErrCapacity identifies a logical capacity refusal.
+	// ErrCapacity identifies a command that would exceed a logical policy limit, or a
+	// Resize whose requested limits cannot hold the stored records, pages, or file.
 	ErrCapacity = errors.New("capacity")
 	// ErrStopped identifies a session cutoff.
 	ErrStopped = errors.New("stopped")
@@ -24,7 +25,8 @@ var (
 	ErrStorage = errors.New("storage")
 	// ErrInUse identifies an already owned queue directory.
 	ErrInUse = errors.New("in use")
-	// ErrConfigMismatch identifies a persisted policy mismatch.
+	// ErrConfigMismatch identifies a stored policy, durability, or store UUID that
+	// differs from the value the caller supplied.
 	ErrConfigMismatch = errors.New("configuration mismatch")
 	// ErrUnsupported identifies an unrecognized format, profile, or platform.
 	ErrUnsupported = errors.New("unsupported")

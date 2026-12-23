@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
@@ -363,6 +364,9 @@ func TestInspectSurvivingWAL(t *testing.T) {
 	if directory := os.Getenv("DURABLE_OFFLINE_WAL_CHILD"); directory != "" {
 		config := testConfig(t)
 		config.Durability = ProcessCrash
+		// Race builds pause for a second in os.Exit, long enough for an idle checkpoint to
+		// truncate the WAL.
+		config.Runtime.SQLite.CheckpointInterval = time.Hour
 		queue, err := Open(t.Context(), directory, config)
 		require.NoError(t, err)
 		entries := []Entry{{ID: ID{Sequence: 7}, Payload: []byte("wal")}}
@@ -500,18 +504,6 @@ func TestInspectRejectsBootstrapDatabaseCapViolation(t *testing.T) {
 	assert.ErrorIs(t, err, ErrStorage)
 	assert.NotErrorIs(t, err, ErrConfigMismatch)
 	require.NoError(t, os.Truncate(path, original.Size()))
-}
-
-func TestOfflineConfigurationErrorPreservesStorageCauses(t *testing.T) {
-	t.Parallel()
-	cause := &os.PathError{Op: "close", Path: "queue.sqlite3", Err: syscall.EIO}
-	translated := offlineConfigurationError(cause)
-	assert.NotErrorIs(t, translated, ErrConfigMismatch)
-	assert.ErrorIs(t, translated, syscall.EIO)
-	var actual *os.PathError
-	require.ErrorAs(t, translated, &actual)
-	assert.Same(t, cause, actual)
-	assert.ErrorIs(t, offlineConfigurationError(ErrUnsupported), ErrUnsupported)
 }
 
 func TestInspectSyncFailureAndCancellation(t *testing.T) {

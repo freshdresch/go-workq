@@ -320,7 +320,8 @@ func TestRecordValidationClosesEarlierRowsAfterLaterQueryError(t *testing.T) {
 	_, err := storage.conn.ExecContext(t.Context(), "DROP TABLE receipts")
 	require.NoError(t, err)
 	require.NotPanics(t, func() {
-		_, _, err := storage.validateRecords(t.Context(), storeMetadata{policy: testConfig(t).Policy})
+		metadata := storeMetadata{policy: testConfig(t).Policy}
+		_, _, err := storage.validateRecordsObserved(t.Context(), metadata, nil)
 		assert.Error(t, err)
 	})
 }

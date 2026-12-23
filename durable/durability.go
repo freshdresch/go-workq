@@ -81,7 +81,7 @@ func changeDurabilityObserved(
 	}
 	if _, err = opened.storage.conn.ExecContext(boundary,
 		"UPDATE meta SET value=? WHERE key=?", []byte{byte(next)}, metaDurability); err != nil {
-		_, rollbackErr := opened.storage.conn.ExecContext(boundary, "ROLLBACK")
+		rollbackErr := opened.storage.rollbackBeforeCommit(boundary)
 		if rollbackErr != nil {
 			result.Decision = Unknown
 		}
@@ -89,7 +89,7 @@ func changeDurabilityObserved(
 	}
 	result.Decision = Unknown
 	if err = observeOffline(observer, "before-commit", opened); err != nil {
-		_, rollbackErr := opened.storage.conn.ExecContext(boundary, "ROLLBACK")
+		rollbackErr := opened.storage.rollbackBeforeCommit(boundary)
 		if rollbackErr == nil {
 			result.Decision = NotApplied
 		}

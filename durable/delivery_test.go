@@ -78,6 +78,11 @@ func TestAckAtomicValidation(t *testing.T) {
 	result, err := queue.AckBatch(t.Context(), []Token{first.Token, first.Token})
 	assert.ErrorIs(t, err, ErrInvalidInput)
 	assert.Equal(t, NotApplied, result.Decision)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	result, err = queue.AckBatch(ctx, []Token{first.Token, first.Token})
+	assert.ErrorIs(t, err, context.Canceled, "cancellation precedes the duplicate scan")
+	assert.Equal(t, NotApplied, result.Decision)
 	result, err = queue.AckBatch(t.Context(), []Token{first.Token, {}})
 	assert.ErrorIs(t, err, ErrStaleToken)
 	assert.Equal(t, NotApplied, result.Decision)
@@ -144,6 +149,71 @@ func TestDeliveryWindowAndIndependentProgress(t *testing.T) {
 	queue.mu.Lock()
 	queue.clearLocked(&queue.ordinary, reserved)
 	queue.mu.Unlock()
+}
+
+func TestLargeRecordIsNotOvertaken(t *testing.T) {
+	t.Parallel()
+	config := testConfig(t)
+	largest, err := deliveryCharge(config.Policy.MaxPayload, config.Policy.MaxCodec)
+	require.NoError(t, err)
+	config.Runtime.Delivery.Retained = largest
+	queue, _ := openTestQueue(t, config)
+
+	first := Entry{ID: ID{Sequence: 1}}
+	_, err = queue.SubmitBatch(t.Context(), []Entry{first})
+	require.NoError(t, err)
+	held := receiveOne(t, queue)
+	// These loads make a retry due, so the released record competes with the large one.
+	for sequence := range uint64(mainLoadsPerRetry) {
+		_, err = queue.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: 4 + sequence}}})
+		require.NoError(t, err)
+		_, err = queue.AckBatch(t.Context(), []Token{receiveOne(t, queue).Token})
+		require.NoError(t, err)
+	}
+
+	large := Entry{
+		ID:      ID{Sequence: 2},
+		Codec:   string(make([]byte, config.Policy.MaxCodec)),
+		Payload: make([]byte, config.Policy.MaxPayload),
+	}
+	small := Entry{ID: ID{Sequence: 3}}
+	_, err = queue.SubmitBatch(t.Context(), []Entry{large, small})
+	require.NoError(t, err)
+	// The coordinator scans for deliveries before it answers this later command.
+	_, err = queue.Lookup(t.Context(), []ID{small.ID})
+	require.NoError(t, err)
+
+	require.NoError(t, queue.Release(held.Token))
+	for _, expected := range []ID{large.ID, first.ID, small.ID} {
+		delivery := receiveOne(t, queue)
+		require.Equal(t, expected, delivery.ID)
+		_, err = queue.AckBatch(t.Context(), []Token{delivery.Token})
+		require.NoError(t, err)
+	}
+}
+
+func TestReleasedRecordSharesLoadsWithBacklog(t *testing.T) {
+	t.Parallel()
+	config := testConfig(t)
+	config.Runtime.Delivery.Items, config.Runtime.Delivery.ReceiveItems = 1, 1
+	queue, _ := openTestQueue(t, config)
+	entries := make([]Entry, 100)
+	for index := range entries {
+		entries[index].ID.Sequence = uint64(index)
+	}
+	_, err := queue.SubmitBatch(t.Context(), entries)
+	require.NoError(t, err)
+
+	// Every attempt fails, so newly released records keep joining the first one.
+	var attempts []int
+	for load := range 100 {
+		delivery := receiveOne(t, queue)
+		require.NoError(t, queue.Release(delivery.Token))
+		if delivery.ID == entries[0].ID {
+			attempts = append(attempts, load)
+		}
+	}
+	assert.Equal(t, []int{0, 9, 99}, attempts)
 }
 
 type acquisitionGate struct{ acquired, resume chan struct{} }
@@ -218,9 +288,12 @@ func TestStopAndCancellationBeforeAcquisition(t *testing.T) {
 
 func TestDeliveryScratchAndDescriptors(t *testing.T) {
 	assert.Equal(t, uintptr(120), unsafe.Sizeof(Delivery{}))
-	assert.LessOrEqual(t, sourceBufferCharge(16384), Bytes(16384))
+	source, err := sourceBufferCharge(16384)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, source, Bytes(16384))
 	config := testConfig(t)
-	minimum := deliveryScratchCharge(config.Policy.MaxPayload, config.Policy.MaxCodec)
+	minimum, err := deliveryScratchCharge(config.Policy.MaxPayload, config.Policy.MaxCodec)
+	require.NoError(t, err)
 	assert.Equal(t, Bytes(17664), minimum)
 	config.Runtime.Delivery.ReadScratch = minimum - 1
 	assert.ErrorIs(t, validateConfig(config), ErrInvalidInput)
@@ -229,7 +302,7 @@ func TestDeliveryScratchAndDescriptors(t *testing.T) {
 	queue, _ := openTestQueue(t, config)
 	payload := make([]byte, config.Policy.MaxPayload)
 	codec := string(make([]byte, config.Policy.MaxCodec))
-	_, err := queue.SubmitBatch(t.Context(), []Entry{{Payload: payload, Codec: codec}})
+	_, err = queue.SubmitBatch(t.Context(), []Entry{{Payload: payload, Codec: codec}})
 	require.NoError(t, err)
 	delivery := receiveOne(t, queue)
 	assert.Equal(t, payload, delivery.Payload)

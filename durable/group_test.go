@@ -279,7 +279,7 @@ func TestGroupAutomaticRollbackLeavesUnstartedCommandsNotApplied(t *testing.T) {
 	}
 	require.ErrorIs(t, queue.executeGroup(t.Context(), &group), ErrStorage)
 	for _, index := range []int{0, 2} {
-		assert.Equal(t, Unknown, group.commands[index].result.Decision, "command %d", index)
+		assert.Equal(t, NotApplied, group.commands[index].result.Decision, "command %d", index)
 		assert.ErrorIs(t, group.commands[index].err, ErrStorage)
 	}
 	assert.Equal(t, NotApplied, group.commands[1].result.Decision)
@@ -290,6 +290,7 @@ func TestGroupAutomaticRollbackLeavesUnstartedCommandsNotApplied(t *testing.T) {
 		assert.Equal(t, NotApplied, result.result.Decision, "unstarted %s", name)
 		assert.ErrorIs(t, result.err, ErrStorage, "unstarted %s", name)
 	}
+	assert.Equal(t, uint64(1), queue.snapshot.Outcomes.Rollbacks)
 	assert.Equal(t, originalClaim, queue.claims[0])
 	assert.Equal(t, originalMetadata, queue.opened.metadata)
 	storedMetadata, err := queue.opened.storage.readMetadata(t.Context())

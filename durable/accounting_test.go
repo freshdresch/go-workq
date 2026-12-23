@@ -81,7 +81,7 @@ func TestCommandAllocationLayouts(t *testing.T) {
 				entries[index] = Entry{ID: ID{Sequence: uint64(index)},
 					Codec: strings.Repeat("x", codecSize), Payload: make([]byte, index%17)}
 			}
-			allocation, err := queue.validateSubmit(entries)
+			allocation, err := queue.validateSubmit(t.Context(), entries)
 			require.NoError(t, err)
 			assert.Equal(t, expectedSubmit(entries), allocation.charge)
 			copies := copyEntries(entries, allocation.payload)
@@ -100,7 +100,7 @@ func TestCommandAllocationLayouts(t *testing.T) {
 		entries[index] = Entry{ID: ID{Sequence: uint64(index)},
 			Payload: make([]byte, 8000+index%17), Codec: "x"}
 	}
-	allocation, err := queue.validateSubmit(entries)
+	allocation, err := queue.validateSubmit(t.Context(), entries)
 	require.NoError(t, err)
 	assert.Equal(t, expectedSubmit(entries), allocation.charge)
 	for _, count := range []int{0, 1, 7, 8, 9, 255, 256} {

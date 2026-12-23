@@ -21,10 +21,22 @@ func (q *Queue) ackBatchObserved(
 	observer commandObserver,
 ) (CommitResult, error) {
 	refused := CommitResult{Decision: NotApplied}
+	if ctx == nil {
+		return refused, ErrInvalidInput
+	}
+	if err := cancellation(ctx); err != nil {
+		return refused, err
+	}
+
 	if len(tokens) > int(q.config.Runtime.Batches.AckItems) {
 		return refused, ErrInvalidInput
 	}
 	for index, token := range tokens {
+		// The duplicate scan below is quadratic in a batch limit callers can raise.
+		if err := cancellation(ctx); err != nil {
+			return refused, err
+		}
+
 		for previous := range index {
 			if tokens[previous] == token {
 				return refused, ErrInvalidInput
@@ -103,6 +115,7 @@ func (q *Queue) executeRelease(token Token) error {
 		return ErrStaleToken
 	}
 	q.clearClaimLocked(index)
+	q.scan.addReleased()
 	return nil
 }
 

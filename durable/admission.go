@@ -80,9 +80,7 @@ type Queue struct {
 	deliveryQueue    *workq.Queue[int]
 	deliveryRetained Bytes
 	lastAttempt      uint64
-	scanWrapped      bool
-	scanOrder        [8]byte
-	scanID           [24]byte
+	scan             deliveryScan
 	pending          Count
 	receiveSlot      [1]int
 	deliveryObserver deliveryReadObserver

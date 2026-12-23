@@ -66,7 +66,7 @@ func (q *Queue) applyRetirement(
 			return metadata, nil
 		}
 	}
-	if unknown && metadata.counts.Producers == metadata.policy.MaxProducers {
+	if unknown && metadata.counts.Producers >= metadata.policy.MaxProducers {
 		return storeMetadata{}, ErrCapacity
 	}
 	lower := encodeID(ID{Producer: retirement.Producer})
