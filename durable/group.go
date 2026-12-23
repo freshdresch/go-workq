@@ -61,6 +61,21 @@ func (c *command) work() (Count, Bytes) {
 	return 1, 24
 }
 
+// committedGroup describes the last commit that was not only Starts. Its callers are those that
+// it released and those already queued. Without a wait, the two would form groups that take turns.
+type committedGroup struct {
+	callers  int
+	duration time.Duration
+}
+
+// wait is zero after a fast commit, because callers with work of their own seldom return in time.
+func (g committedGroup) wait() time.Duration {
+	if g.duration < time.Millisecond {
+		return 0
+	}
+	return min(g.duration/8, time.Millisecond)
+}
+
 func (g *commandGroup) onlyStarts() bool {
 	for index := range g.count {
 		if g.commands[index].slot.kind != startCommand {
@@ -83,28 +98,23 @@ func (q *Queue) collectGroupLocked(pool *admissionPool, first *command) commandG
 	operations, encoded := first.work()
 	group.commands[0] = groupedCommand{pool: pool, slot: first}
 	group.count, group.operations, group.encoded = 1, operations, encoded
-	if operations >= limits.Operations || encoded >= limits.Encoded {
-		return group
+	delay, expected := limits.MaxDelay, int(limits.Commands)
+	if delay == 0 {
+		delay, expected = q.lastGroup.wait(), q.lastGroup.callers
 	}
-	delay := limits.MaxDelay
 	if first.kind == startCommand {
 		delay = 0
 	}
-	var timer *time.Timer
 	var expired <-chan time.Time
 	if delay > 0 {
-		timer = time.NewTimer(delay)
+		timer := time.NewTimer(delay)
 		defer timer.Stop()
 		expired = timer.C
 	}
 	last := first.sequence
 	for group.count < int(limits.Commands) {
-		select {
-		case <-expired:
-			return group
-		default:
-		}
-		if q.aborting {
+		full := group.operations >= limits.Operations || group.encoded >= limits.Encoded
+		if full || q.aborting {
 			break
 		}
 		pool, next := q.nextAfterLocked(last)
@@ -123,24 +133,17 @@ func (q *Queue) collectGroupLocked(pool *admissionPool, first *command) commandG
 			last = next.sequence
 			continue
 		}
-		if delay == 0 || q.closing {
+		if delay == 0 || group.count >= expected || q.closing {
 			break
 		}
 		changed := q.changed
 		q.mu.Unlock()
 		select {
 		case <-expired:
-			q.mu.Lock()
-			return group
+			delay = 0
 		case <-changed:
-			q.mu.Lock()
 		}
-		// A continuous ready stream must not extend deliberate collection time.
-		select {
-		case <-expired:
-			return group
-		default:
-		}
+		q.mu.Lock()
 	}
 	return group
 }
@@ -290,7 +293,11 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 	q.snapshot.Store.Counts = metadata.counts
 	q.snapshot.Store.Retries = metadata.retries
 	q.addCounterLocked(&q.snapshot.Outcomes.Commits, 1)
-	q.addLatencyLocked(&q.snapshot.CommitLatency, time.Since(commitStarted))
+	duration := time.Since(commitStarted)
+	q.addLatencyLocked(&q.snapshot.CommitLatency, duration)
+	if !onlyStarts {
+		q.lastGroup = committedGroup{callers: q.callersLocked(), duration: duration}
+	}
 	for index := range group.count {
 		command := &group.commands[index]
 		if command.err != nil {

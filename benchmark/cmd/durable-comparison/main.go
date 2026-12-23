@@ -116,6 +116,8 @@ func queueConfig(opts options) (durable.Config, error) {
 		return durable.Config{}, err
 	}
 	tuning.Delivery.ReceiveItems = durable.Count(opts.Batch)
+	// The published campaign used this delay.
+	tuning.Group.MaxDelay = time.Millisecond
 	config := durable.Config{Policy: policy, Runtime: tuning}
 	if opts.Policy == "NORMAL" {
 		config.Durability = durable.ProcessCrash

@@ -181,42 +181,49 @@ func TestCollectionBoundsAndBarriers(t *testing.T) {
 
 func TestCollectionDelay(t *testing.T) {
 	for _, test := range []struct {
-		name        string
-		first       commandKind
-		delay, want time.Duration
+		name                        string
+		first                       commandKind
+		delay, commit, want         time.Duration
+		callers, ready, late, count int
 	}{
-		{"disabled", ackCommand, 0, 0},
-		{"ack", ackCommand, time.Millisecond, time.Millisecond},
-		{"start", startCommand, time.Millisecond, 0},
+		{"lone caller is back", ackCommand, 0, 8 * time.Millisecond, 0, 1, 1, 1, 1},
+		{"all callers are back", ackCommand, 0, 8 * time.Millisecond, 0, 4, 4, 1, 4},
+		{"larger burst", ackCommand, 0, 8 * time.Millisecond, 0, 2, 6, 0, 6},
+		{"ready at the end", ackCommand, 0, 8 * time.Millisecond, time.Millisecond, 3, 1, 5, 6},
+		{"after a fast commit", ackCommand, 0, time.Millisecond - 1, 0, 3, 1, 5, 1},
+		{"part of the commit", ackCommand, 0, 2 * time.Millisecond, time.Millisecond / 4, 3, 1, 0, 1},
+		{"after a slow commit", ackCommand, 0, time.Second, time.Millisecond, 3, 1, 5, 6},
+		{"set delay", ackCommand, time.Millisecond, 0, time.Millisecond, 0, 1, 1, 2},
+		{"full", ackCommand, time.Millisecond, 0, 0, 0, 7, 0, 7},
+		{"start", startCommand, time.Millisecond, 0, 0, 0, 1, 1, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				queue := &Queue{changed: make(chan struct{}), config: Config{Runtime: RuntimeConfig{
-					Group: GroupConfig{Commands: 8, Operations: 8, Encoded: 1000, MaxDelay: test.delay}}}}
-				queue.ordinary.slots = []command{
-					{used: true, handed: true, sequence: 1, kind: test.first},
-					{used: true, sequence: 2, submit: true},
+				limits := GroupConfig{Commands: 8, Operations: 7, Encoded: 1000, MaxDelay: test.delay}
+				queue := &Queue{changed: make(chan struct{}),
+					lastGroup: committedGroup{callers: test.callers, duration: test.commit},
+					config:    Config{Runtime: RuntimeConfig{Group: limits}}}
+				slots := make([]command, test.ready+test.late)
+				for index := range slots {
+					slots[index] = command{used: true, handed: index < test.ready,
+						sequence: uint64(index + 1), kind: ackCommand, tokens: make([]Token, 1)}
 				}
-				producerDone := make(chan struct{})
-				go func() {
-					defer close(producerDone)
-					time.Sleep(time.Millisecond / 2)
+				slots[0].kind, queue.ordinary.slots = test.first, slots
+				timer := time.AfterFunc(time.Millisecond/2, func() {
 					queue.mu.Lock()
-					queue.ordinary.slots[1].handed = true
-					queue.signalLocked()
-					queue.mu.Unlock()
-				}()
+					defer queue.mu.Unlock()
+					// Without a signal, only the end of the delay shows these commands.
+					for index := range slots {
+						slots[index].handed = true
+					}
+				})
+				defer timer.Stop()
 				started := time.Now()
 				queue.mu.Lock()
 				group := queue.collectGroupLocked(&queue.ordinary, &queue.ordinary.slots[0])
 				queue.mu.Unlock()
-				if test.want == 0 {
-					assert.Equal(t, 1, group.count)
-				} else {
-					assert.Equal(t, 2, group.count)
-				}
+				assert.Equal(t, test.count, group.count)
 				assert.Equal(t, test.want, time.Since(started))
-				<-producerDone
 			})
 		})
 	}
@@ -335,4 +342,36 @@ func TestGroupAutomaticRollbackLeavesUnstartedCommandsNotApplied(t *testing.T) {
 	}
 	assert.Equal(t, Pending, statuses[3].Kind)
 	assert.False(t, statuses[4].HasRetirement)
+}
+
+func TestGroupWaitsForReleasedCallers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := groupFixture(t, testConfig(t))
+		require.NoError(t, hookCommits(queue.opened, func() int {
+			time.Sleep(8 * time.Millisecond)
+			return 0
+		}))
+		slots := []command{
+			{used: true, handed: true, sequence: 1, submit: true},
+			{used: true, handed: true, sequence: 2, submit: true, abandoned: true},
+			{used: true, handed: true, sequence: 3, kind: lookupCommand},
+			{used: true, handed: true, sequence: 4, submit: true},
+		}
+		queue.ordinary.slots = slots
+		runGroup(t, queue, &slots[0], &slots[1])
+
+		slots[0], slots[1], slots[2] = command{}, command{}, command{}
+		time.AfterFunc(time.Millisecond/2, func() {
+			queue.mu.Lock()
+			defer queue.mu.Unlock()
+			slots[0] = command{used: true, handed: true, sequence: 5, submit: true}
+			queue.signalLocked()
+		})
+		started := time.Now()
+		queue.mu.Lock()
+		group := queue.collectGroupLocked(&queue.ordinary, &slots[3])
+		queue.mu.Unlock()
+		assert.Equal(t, 2, group.count)
+		assert.Equal(t, time.Millisecond/2, time.Since(started))
+	})
 }

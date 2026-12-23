@@ -167,8 +167,10 @@ type GroupConfig struct {
 	Commands   Count
 	Operations Count
 	Encoded    Bytes
-	// MaxDelay is how long a group waits for more commands. The default is zero, because commands
-	// that arrive during a commit form the next group anyway.
+	// MaxDelay is how long a group waits for more commands. Zero, the default, waits only after a
+	// commit that took at least 1 ms, for the callers that it released, and for at most 1/8 of its
+	// time, up to 1 ms. Linux rounds such a wait up to about 1 ms. One nanosecond turns the wait off,
+	// because it has passed before the wait begins.
 	MaxDelay time.Duration
 }
 
@@ -190,7 +192,7 @@ type MaintenanceConfig struct {
 }
 
 // SQLiteConfig requests finite pager resources and checkpoint scheduling.
-// Mmap, BusyTimeout, and GroupConfig.MaxDelay accept explicit zero values.
+// Mmap and BusyTimeout accept explicit zero values.
 // Cache rounds down to whole KiB and BusyTimeout to whole milliseconds in SQLite.
 type SQLiteConfig struct {
 	// WALRefusal is the observed WAL length above which the session refuses new work.

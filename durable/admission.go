@@ -98,8 +98,10 @@ type Queue struct {
 	nextDue time.Time
 	// oldestDead is when the longest-dead record died, or earlier if that record is no longer
 	// dead. It is zero only without a dead record. Only the coordinator uses it.
-	oldestDead       time.Time
-	deliverable      Count
+	oldestDead  time.Time
+	deliverable Count
+	// Only the coordinator uses lastGroup.
+	lastGroup        committedGroup
 	receiveSlot      [1]int
 	deliveryObserver deliveryReadObserver
 }
@@ -187,6 +189,21 @@ func (p *admissionPool) freeSlot(charge Bytes) *command {
 		}
 	}
 	return nil
+}
+
+// callersLocked counts the callers that wait for a commit.
+func (q *Queue) callersLocked() int {
+	callers := 0
+	for _, pool := range []*admissionPool{&q.ordinary, &q.progress} {
+		for index := range pool.slots {
+			slot := &pool.slots[index]
+			waiting := slot.handed && !slot.finished && !slot.abandoned
+			if waiting && slot.mutation() {
+				callers++
+			}
+		}
+	}
+	return callers
 }
 
 func (q *Queue) clearLocked(pool *admissionPool, slot *command) {
