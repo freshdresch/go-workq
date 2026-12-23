@@ -226,6 +226,7 @@ The first row that applies decides what happens to the record:
 | --- | --- |
 | returned nil | is acknowledged, even if the context of the handler had ended |
 | panicked | failed this attempt, with a `*worker.PanicError` |
+| called `runtime.Goexit`, such as through `t.FailNow` | failed this attempt, and `Run` stops with an error |
 | returned an error that wraps `worker.Final` | is dead, even if attempts remain |
 | returned an error that wraps `worker.Snooze` | waits for the given delay, and the attempt does not count |
 | returned an error after a stop had canceled its context | is [released](#stop-the-workers), so it is ready again and the attempt does not count |
@@ -289,7 +290,7 @@ Before you act on a dead record, check the destination, because a dead record do
 
 An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `Expired`, and a record that you dropped as `Dropped`. No method lists expired records, so look them up by ID. `Snapshot().Outcomes.Expired` counts the records that have expired in this session, and `ListFailures` no longer has their error text. If you need them, save the count before the session ends and the text while the record is dead.
 
-Expiry runs between commands or at the next `CheckpointInterval`, so it can come slightly late. It continues after `StopAdmission` and `StopDelivery`, and stops when the session needs maintenance.
+Expiry runs between commands or at the next `CheckpointInterval`, so it can come slightly late. It continues after `StopAdmission` and `StopDelivery`, and stops when the session needs maintenance. After `StopDelivery`, scheduled records stay scheduled even when they are due.
 
 The period also runs while the store is closed, and records that passed it expire as soon as the store opens. To rescue them after a long outage:
 

@@ -143,6 +143,9 @@ func startStoreObserved(
 		if err := opened.recoverAttempts(ctx, config); err != nil {
 			return nil, err
 		}
+	} else if _, err := opened.checkpointLargeWAL(ctx, config); err != nil {
+		// Without this, a WAL above WALRefusal would put the new session into maintenance.
+		return nil, err
 	}
 	if observer != nil {
 		observer.Observe(startupBeforeEpoch)

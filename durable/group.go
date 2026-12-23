@@ -235,7 +235,13 @@ func (q *Queue) clearAttemptLocked(token Token) {
 
 func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 	if err := q.beforeWrite(ctx); err != nil {
-		group.fail(0, CommitResult{Decision: NotApplied}, err)
+		refusal := err
+		if !describeCause(err).Storage {
+			q.mu.Lock()
+			refusal = errors.Join(ErrStopped, q.terminal)
+			q.mu.Unlock()
+		}
+		group.fail(0, CommitResult{Decision: NotApplied}, refusal)
 		return err
 	}
 	q.mu.Lock()

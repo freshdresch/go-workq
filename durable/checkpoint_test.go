@@ -81,6 +81,7 @@ func TestPinnedReaderStopsWritesAndPreservesReconciliation(t *testing.T) {
 	}
 	result, err := queue.SubmitBatch(t.Context(), nil)
 	require.ErrorIs(t, err, ErrMaintenanceRequired)
+	require.ErrorIs(t, err, ErrStopped, "the refusal that ends the session is a cutoff too")
 	assert.Equal(t, NotApplied, result.Decision)
 	<-queue.Stopping()
 	assert.Equal(t, MaintenanceRequired, queue.Snapshot().State)
@@ -576,6 +577,31 @@ func TestPinnedReaderClosePreservesMaintenanceCategoryAndJoins(t *testing.T) {
 	require.NoError(t, tx.Rollback())
 	reopened, err := Open(t.Context(), directory, config)
 	require.NoError(t, err, "completed join released the permanent lock")
+	require.NoError(t, reopened.Close(t.Context()))
+}
+
+func TestOpenAfterCrashShrinksLargeWAL(t *testing.T) {
+	config := v2Config(t, ProcessCrash)
+	queue, directory := openTestQueue(t, config)
+	submitSequences(t, queue, 200)
+	// The files of a killed process, whose SQLite never emptied the WAL.
+	killed := t.TempDir()
+	require.NoError(t, os.Chmod(killed, 0o700))
+	for _, name := range []string{"queue.sqlite3", "queue.sqlite3-wal", "LOCK"} {
+		data, err := os.ReadFile(filepath.Join(directory, name))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(killed, name), data, 0o600))
+	}
+	wal, err := os.Stat(filepath.Join(killed, "queue.sqlite3-wal"))
+	require.NoError(t, err)
+
+	config.Runtime.SQLite.WALRefusal = Bytes(wal.Size()) - 1
+	config.Runtime.SQLite.CheckpointTrigger = Bytes(wal.Size()) / 2
+	reopened, err := Open(t.Context(), killed, config)
+	require.NoError(t, err)
+	_, err = reopened.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: 200}}})
+	require.NoError(t, err)
+	assert.Equal(t, Count(201), reopened.Snapshot().Store.Counts.PendingItems)
 	require.NoError(t, reopened.Close(t.Context()))
 }
 

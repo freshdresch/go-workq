@@ -17,6 +17,7 @@ import (
 // Handler processes one attempt. Returning nil acknowledges the record, even if ctx has ended.
 // Any other error fails the attempt, unless it wraps [Snooze] or a stop had already canceled ctx.
 // A panic also fails it, and the process continues, so data that handlers share can be damaged.
+// A call of runtime.Goexit fails it too, and stops Run.
 //
 // The context carries the values of Run's context, but not its cancellation or deadline. It ends
 // when the handler returns. If it ends earlier, its cause is [context.DeadlineExceeded] after
