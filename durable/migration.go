@@ -12,19 +12,23 @@ const migrationCopyQuery = `INSERT INTO payloads(id,codec,payload,payload_length
  SELECT id,codec,payload,payload_length FROM migration_payloads WHERE id=?`
 
 func (s *validatedStore) migratePayloads(ctx context.Context, observer offlineObserver) error {
-	for _, step := range []struct {
-		query string
-		stage string
-	}{
-		{"ALTER TABLE payloads RENAME TO migration_payloads", "migration-renamed"},
-		{payloadDDLV2, "migration-created"},
-	} {
-		if _, err := s.storage.conn.ExecContext(ctx, step.query); err != nil {
-			return classifySQLError(err)
-		}
-		if err := observeOffline(observer, step.stage, s); err != nil {
-			return err
-		}
+	// SQLite reports an interrupted RENAME as a generic error that looks like a storage
+	// failure. The statement is short because it changes only the schema, so it finishes,
+	// and the next statement notices cancellation.
+	if _, err := s.storage.conn.ExecContext(
+		context.WithoutCancel(ctx),
+		"ALTER TABLE payloads RENAME TO migration_payloads",
+	); err != nil {
+		return classifySQLError(err)
+	}
+	if err := observeOffline(observer, "migration-renamed", s); err != nil {
+		return err
+	}
+	if _, err := s.storage.conn.ExecContext(ctx, payloadDDLV2); err != nil {
+		return classifySQLError(err)
+	}
+	if err := observeOffline(observer, "migration-created", s); err != nil {
+		return err
 	}
 	// The empty BLOB precedes every valid 24-byte ID, including the all-zero ID.
 	lower := []byte{}
