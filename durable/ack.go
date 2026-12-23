@@ -141,7 +141,7 @@ func (q *Queue) validateAck(
 		if err != nil {
 			return StoreCounts{}, errors.Join(ErrStorage, err)
 		}
-		if state == 1 {
+		if state == receiptAcknowledged {
 			if !bytes.Equal(stored, token.bytes[:]) {
 				return StoreCounts{}, ErrStaleToken
 			}

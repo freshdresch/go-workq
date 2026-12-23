@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -265,15 +266,25 @@ func TestDrainIgnoresDeadRecords(t *testing.T) {
 	directory, config := failedRecordFixture(t, makeDead)
 	queue, err := Open(t.Context(), directory, config)
 	require.NoError(t, err)
+	_, err = queue.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: 2}}})
+	require.NoError(t, err)
+	_, err = queue.AckBatch(t.Context(), []Token{receiveOne(t, queue).Token})
+	require.NoError(t, err)
 	queue.StopAdmission()
-	_, err = queue.Receive(t.Context(), 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err = queue.Receive(ctx, 1)
 	assert.ErrorIs(t, err, ErrDrained)
 	require.NoError(t, queue.Close(t.Context()))
 }
 
 func TestDroppedReceiptIsCleanedUp(t *testing.T) {
 	directory, config := failedRecordFixture(t, makeDropped+
-		"; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)")
+		"; INSERT INTO receipts SELECT zeroblob(24),digest,4,x'0000000000000002',"+
+		"NULL,NULL,NULL,NULL,NULL,NULL FROM receipts"+
+		"; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)"+
+		"; UPDATE meta SET value=x'0000000000000002' WHERE key IN (9,12)")
+	config.Runtime.Maintenance.CleanupRows = 1
 	inspection, err := Inspect(t.Context(), directory, []ID{{Sequence: 1}})
 	require.NoError(t, err)
 	assert.Equal(t, Dropped, inspection.Statuses[0].Kind)
@@ -283,11 +294,14 @@ func TestDroppedReceiptIsCleanedUp(t *testing.T) {
 	_, err = queue.RetireThrough(t.Context(), [16]byte{}, 1)
 	require.NoError(t, err)
 	// Ordered Lookups give the coordinator the turns that cleanup needs.
-	for range 2 * config.Runtime.Maintenance.MaxCommandTurns {
+	for range 3 * config.Runtime.Maintenance.MaxCommandTurns {
 		_, err := queue.Lookup(t.Context(), nil)
 		require.NoError(t, err)
 	}
 	assert.Zero(t, queue.Snapshot().Store.Counts.Receipts)
+	require.NoError(t, queue.Close(t.Context()))
+	queue, err = Open(t.Context(), directory, config)
+	require.NoError(t, err)
 	require.NoError(t, queue.Close(t.Context()))
 }
 
