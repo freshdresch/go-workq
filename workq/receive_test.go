@@ -360,6 +360,45 @@ func TestReceiveClosedDrainedBeatsDoneContext(t *testing.T) {
 	}
 }
 
+// checkedContext runs hook at one check of the context by the caller.
+type checkedContext struct {
+	context.Context
+	remaining int
+	hook      func()
+}
+
+func (c *checkedContext) Done() <-chan struct{} {
+	c.remaining--
+	if c.remaining == 0 {
+		c.hook()
+	}
+	return c.Context.Done()
+}
+
+func TestReceiveCloseBeatsLaterCancel(t *testing.T) {
+	for _, strategy := range []WaitStrategy{{Spins: 1}, {Yields: 1}, {NeverPark: true}} {
+		t.Run(fmt.Sprintf("%+v", strategy), func(t *testing.T) {
+			queue, err := New[int](1, WithConsumerWait(strategy))
+			require.NoError(t, err)
+			canceled, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx := &checkedContext{Context: canceled, remaining: 1, hook: func() {
+				assert.NoError(t, queue.Push(t.Context(), 7))
+				queue.Close()
+				cancel()
+			}}
+
+			received := make([]int, 1)
+			count, err := queue.Receive(ctx, received)
+			require.NoError(t, err)
+			assert.Equal(t, 1, count)
+			assert.Equal(t, []int{7}, received)
+			_, err = queue.Receive(ctx, received)
+			assert.ErrorIs(t, err, ErrClosed)
+		})
+	}
+}
+
 func TestConsumeDoneContextBeatsClosedDrained(t *testing.T) {
 	for _, engineCase := range engineCases() {
 		t.Run(engineCase.name, func(t *testing.T) {

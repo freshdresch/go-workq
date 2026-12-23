@@ -75,6 +75,11 @@ func (q *Queue[T]) spinForItems(
 			return received, true, err
 		}
 		if poll%contextCheckInterval == 0 && isDone(ctx) {
+			// Close and then a cancel can both come after the load above, and the close wins.
+			if q.consumers.load().closed() {
+				received, err = q.drainCheck(recording, dst)
+				return received, true, err
+			}
 			return 0, true, ctx.Err()
 		}
 		if received = q.dequeueAttempt(recording, PhaseSpin, dst); received > 0 {
@@ -156,9 +161,14 @@ func (q *Queue[T]) pollRegistered(
 	}
 	if isDone(ctx) {
 		q.leaveConsumerPolling(recording)
+		// As in spinForItems, a close that came before the cancel wins.
+		closed := q.consumers.load().closed()
 		err = ctx.Err()
 		q.flushConsumerProbe(recording)
-		return 0, true, err
+		if closed {
+			received, err = q.drainCheck(recording, dst)
+		}
+		return received, true, err
 	}
 	q.flushConsumerProbe(recording)
 	return 0, false, nil

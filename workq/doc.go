@@ -2,10 +2,11 @@
 // of consumers acquire them. Each acquired item goes to one consumer. Both sides work in
 // batches. A caller that finds no items or no room spins briefly and then, by default, parks.
 //
-// The queue is built on the fixed-capacity ring buffers in this module, which never wait. In the
-// ring/frontier queues, concurrent callers on one side finish in any order, and the other side
-// sees a caller's work once every earlier caller on that side has finished. The ring/dpdk queues
-// follow DPDK's rte_ring. This package adds blocking calls, parking, shutdown, and backpressure.
+// The queue is built on the fixed-capacity ring buffers of
+// github.com/freshdresch/go-data-structures, which never wait. In its ring/frontier queues,
+// concurrent callers on one side finish in any order, and the other side sees a caller's work
+// once every earlier caller on that side has finished. Its ring/dpdk queues follow DPDK's
+// rte_ring. This package adds blocking calls, parking, shutdown, and backpressure.
 //
 // # Ownership and completion
 //
@@ -50,7 +51,8 @@
 //
 // Public diagnostics values belong to workq/diagnostics, and the wait-policy value belongs to
 // workq/wait as Strategy. This package retains its existing type aliases and constant forwards.
-// Executable lifecycle, observability, and overload recipes live under workq/examples.
+// Executable lifecycle, observability, and overload recipes live in the examples directory of
+// this repository.
 //
 // # Engine selection
 //
@@ -106,8 +108,8 @@
 // ctx it receives, so the stage's handlers are the next stage's producers. Close the first queue
 // after its outside producers return. Wait until every Consume on it has returned, for example
 // with a sync.WaitGroup, and only then close the next queue. Closing every queue at once breaks
-// the rule for every queue after the first. The pipeline example in workq/examples/lifecycle
-// shows this order.
+// the rule for every queue after the first. The pipeline example in examples/lifecycle shows this
+// order.
 //
 // # Queues that feed themselves
 //
@@ -140,7 +142,7 @@
 // local stack, so no push can be in flight. The owner's count, and adding each producer's count
 // before the producer starts, stop a handler from closing the queue after the first seeder's
 // work is done but before a second seeder has counted itself. The self-feeding example in
-// workq/examples/lifecycle shows the pattern.
+// examples/lifecycle shows the pattern.
 //
 // On failure, record the cause and cancel peers and seeders. Do not decrement failed or abandoned
 // items merely to force zero. Still release owner and seeder lifetime counts as described above,
