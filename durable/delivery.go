@@ -64,6 +64,11 @@ func (q *Queue) claimLocked(id ID) int {
 }
 
 // Receive acquires up to limit available attempts without waiting to fill the batch.
+// Pending records load in acceptance order, except that a released record may wait
+// until every later pending record has loaded. A record that does not fit in the
+// free part of DeliveryConfig.Retained waits, and so do the records after it. Finish
+// or release held deliveries without waiting to receive more, or Receive can block
+// forever.
 // Once acquisition wins, it returns deliveries and nil even if cancellation or
 // StopDelivery follows. An error always returns nil deliveries.
 func (q *Queue) Receive(ctx context.Context, limit int) ([]Delivery, error) {
@@ -227,6 +232,7 @@ func (q *Queue) dispatch(ctx context.Context) error {
 			return nil
 		}
 		q.mu.Unlock()
+		previousOrder, previousID := q.scanOrder, q.scanID
 		id, exhausted, err := q.nextDeliveryID(ctx)
 		if err != nil {
 			return errors.Join(ErrStorage, err)
@@ -245,8 +251,19 @@ func (q *Queue) dispatch(ctx context.Context) error {
 		if claimed {
 			continue
 		}
-		if err := q.loadDelivery(ctx, free, id); err != nil {
+		needsSpace, err := q.loadDelivery(ctx, free, id)
+		if err != nil {
 			return err
+		}
+		if needsSpace {
+			// Skipping to smaller records would starve a large one under steady load.
+			// Only an Ack or Release frees space, and both set deliveryDirty again.
+			q.mu.Lock()
+			q.scanOrder, q.scanID = previousOrder, previousID
+			q.deliveryDirty = false
+			q.scanWrapped = false
+			q.mu.Unlock()
+			return nil
 		}
 	}
 	return nil
@@ -274,44 +291,51 @@ func (q *Queue) nextDeliveryID(ctx context.Context) (ID, bool, error) {
 	return id, false, nil
 }
 
-func (q *Queue) loadDelivery(ctx context.Context, index int, id ID) error {
+// loadDelivery reads a pending record into the claim at index and publishes it.
+// It loads nothing and sets needsSpace when the record does not fit in the free
+// part of Delivery.Retained.
+func (q *Queue) loadDelivery(
+	ctx context.Context,
+	index int,
+	id ID,
+) (needsSpace bool, err error) {
 	encoded := encodeID(id)
 	var payloadLength, codecLength int64
-	err := q.opened.storage.conn.QueryRowContext(ctx,
+	err = q.opened.storage.conn.QueryRowContext(ctx,
 		`SELECT length(payload),length(codec) FROM payloads WHERE id=?`,
 		encoded[:]).Scan(&payloadLength, &codecLength)
 	if err != nil {
-		return errors.Join(ErrStorage, err)
+		return false, errors.Join(ErrStorage, err)
 	}
 	if payloadLength < 0 || codecLength < 0 ||
 		Bytes(payloadLength) > q.config.Policy.MaxPayload ||
 		Bytes(codecLength) > q.config.Policy.MaxCodec {
-		return ErrStorage
+		return false, ErrStorage
 	}
 	scratch, err := deliveryScratchCharge(Bytes(payloadLength), Bytes(codecLength))
 	if err != nil {
-		return errors.Join(ErrStorage, err)
+		return false, errors.Join(ErrStorage, err)
 	}
 	if scratch > q.config.Runtime.Delivery.ReadScratch {
-		return ErrStorage
+		return false, ErrStorage
 	}
 	charge, err := deliveryCharge(Bytes(payloadLength), Bytes(codecLength))
 	if err != nil {
-		return errors.Join(ErrStorage, err)
+		return false, errors.Join(ErrStorage, err)
 	}
 	q.mu.Lock()
 	if q.deliveryStopped {
 		q.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	if charge > q.config.Runtime.Delivery.Retained-q.deliveryRetained {
 		q.mu.Unlock()
-		return nil
+		return true, nil
 	}
 	attempt, err := nextIdentity(q.lastAttempt)
 	if err != nil {
 		q.mu.Unlock()
-		return err
+		return false, err
 	}
 	q.lastAttempt = attempt
 	token := encodeToken(q.opened.metadata.uuid, q.opened.metadata.epoch, id, attempt)
@@ -328,15 +352,15 @@ func (q *Queue) loadDelivery(ctx context.Context, index int, id ID) error {
 	defer q.mu.Unlock()
 	if err != nil || q.deliveryStopped {
 		q.clearClaimLocked(index)
-		return err
+		return false, err
 	}
 	q.claims[index].delivery = delivery
 	if err := q.deliveryQueue.TryPush(index); err != nil {
 		q.clearClaimLocked(index)
-		return errors.Join(ErrStorage, err)
+		return false, errors.Join(ErrStorage, err)
 	}
 	q.signalLocked()
-	return nil
+	return false, nil
 }
 
 func (q *Queue) readDelivery(

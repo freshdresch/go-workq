@@ -151,6 +151,40 @@ func TestDeliveryWindowAndIndependentProgress(t *testing.T) {
 	queue.mu.Unlock()
 }
 
+func TestLargeRecordIsNotOvertaken(t *testing.T) {
+	t.Parallel()
+	config := testConfig(t)
+	largest, err := deliveryCharge(config.Policy.MaxPayload, config.Policy.MaxCodec)
+	require.NoError(t, err)
+	config.Runtime.Delivery.Retained = largest
+	queue, _ := openTestQueue(t, config)
+
+	first := Entry{ID: ID{Sequence: 1}}
+	_, err = queue.SubmitBatch(t.Context(), []Entry{first})
+	require.NoError(t, err)
+	held := receiveOne(t, queue)
+
+	large := Entry{
+		ID:      ID{Sequence: 2},
+		Codec:   string(make([]byte, config.Policy.MaxCodec)),
+		Payload: make([]byte, config.Policy.MaxPayload),
+	}
+	small := Entry{ID: ID{Sequence: 3}}
+	_, err = queue.SubmitBatch(t.Context(), []Entry{large, small})
+	require.NoError(t, err)
+	// The coordinator scans for deliveries before it answers this later command.
+	_, err = queue.Lookup(t.Context(), []ID{small.ID})
+	require.NoError(t, err)
+
+	require.NoError(t, queue.Release(held.Token))
+	for _, expected := range []ID{large.ID, small.ID, first.ID} {
+		delivery := receiveOne(t, queue)
+		require.Equal(t, expected, delivery.ID)
+		_, err = queue.AckBatch(t.Context(), []Token{delivery.Token})
+		require.NoError(t, err)
+	}
+}
+
 type acquisitionGate struct{ acquired, resume chan struct{} }
 
 func (g *acquisitionGate) Acquired() {

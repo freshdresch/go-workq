@@ -292,7 +292,10 @@ func TestDeliveryReadErrorReclaimsSnapshotReservation(t *testing.T) {
 	gate := &deliveryReadGate{entered: make(chan struct{}), resume: make(chan struct{})}
 	queue.deliveryObserver = gate
 	completed := make(chan error, 1)
-	go func() { completed <- queue.loadDelivery(t.Context(), 0, ID{}) }()
+	go func() {
+		_, err := queue.loadDelivery(t.Context(), 0, ID{})
+		completed <- err
+	}()
 	<-gate.entered
 	assert.Equal(t, Count(1), queue.Snapshot().Delivery.Unpublished)
 	close(gate.resume)
