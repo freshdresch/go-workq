@@ -205,12 +205,6 @@ func (q *Queue) validateStoredSubmit(
 			}
 		}
 	}
-	counts, policy := metadata.counts, metadata.policy
-	if counts.PendingItems > policy.MaxPendingItems ||
-		counts.PendingPayload > policy.MaxPendingPayload || counts.Receipts > policy.MaxReceipts ||
-		counts.Producers > policy.MaxProducers {
-		return storeMetadata{}, nil, ErrCapacity
-	}
 	return metadata, fresh, nil
 }
 

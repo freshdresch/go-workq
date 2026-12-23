@@ -69,12 +69,6 @@ func (q *Queue) applyRetirement(
 	if unknown && metadata.counts.Producers >= metadata.policy.MaxProducers {
 		return storeMetadata{}, ErrCapacity
 	}
-	if has == 0 && metadata.counts.RetiredProducers >= metadata.policy.MaxProducers {
-		return storeMetadata{}, ErrCapacity
-	}
-	if cleanup == 0 && metadata.counts.CleanupMarkers >= metadata.policy.MaxProducers {
-		return storeMetadata{}, ErrCapacity
-	}
 	lower := encodeID(ID{Producer: retirement.Producer})
 	upper := encodeID(retirement)
 	var pending int
