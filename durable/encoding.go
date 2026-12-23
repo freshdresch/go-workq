@@ -29,7 +29,9 @@ const (
 	schemaVersion     uint64 = 1
 	profileVersion    uint64 = 1
 	accountingVersion uint64 = 1
-	digestDomain             = "workq/durable/sqlite-wal-v1/entry\x00"
+	// Both formats use this value, because migration keeps stored digests. Changing it
+	// would make every existing record fail validation.
+	digestDomain = "workq/durable/sqlite-wal-v1/entry\x00"
 )
 
 func encodeUint64(value uint64) [8]byte {

@@ -86,6 +86,10 @@ settings are not total-memory limits. Caller inputs, worker allocations, retaine
 bytes, native SQLite allocations, and runtime overhead require separate provision. There is no
 perpetual Ack reserve or hard RSS promise.
 
+When the main database is full, the Submit, Ack, or retirement that needs another page returns
+NotApplied with ErrStorage, not ErrCapacity, and the session stops. To recover, close the queue,
+call `Resize` with a larger `DatabaseLimit`, and reopen with the new policy.
+
 Concurrent callers need an application limit. Waiting calls can retain old queue-created change
 notification channels, plus caller stacks, contexts, and runtime wait state. The queue roots one
 current notification generation, but paused callers can keep distinct closed generations live.

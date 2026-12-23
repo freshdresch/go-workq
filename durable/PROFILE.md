@@ -25,10 +25,11 @@ is a positive multiple of 4096, with at most 4,294,967,294 pages. These structur
 promise that configured logical capacity fits the main cap or the machine's memory.
 
 Runtime counts and byte budgets are caller-selected, subject to checked arithmetic, allocation
-representability, and minimum relationships. DefaultRuntime preserves default counts and raises
-byte budgets for larger records. SQLite cache rounds down to KiB, with a positive signed-32-bit
-KiB setting. BusyTimeout rounds down to signed-32-bit milliseconds. Mmap requires exact readback.
-The pinned Linux backend refuses requests above 2,147,418,112 bytes instead of silently clamping.
+representability, and minimum relationships. Delivery.Items can be at most 2^30. DefaultRuntime
+preserves default counts and raises byte budgets for larger records. SQLite cache rounds down to
+KiB, with a positive signed-32-bit KiB setting. BusyTimeout rounds down to signed-32-bit
+milliseconds. Mmap requires exact readback. The pinned Linux backend refuses requests above
+2,147,418,112 bytes instead of silently clamping.
 
 The default WALRefusal is 67,108,864 bytes (64 MiB), including when its field is explicitly zero.
 Require `0 < CheckpointTrigger < WALRefusal <= MaxInt64`. The default trigger is 16 MiB.
