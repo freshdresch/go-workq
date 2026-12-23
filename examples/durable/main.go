@@ -1,4 +1,4 @@
-// Durable demonstrates a bounded feeder from SQLite to caller-owned runner workers.
+// Durable submits fixed source records to a durable queue and processes them with a worker.
 package main
 
 import (
@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/freshdresch/go-workq/durable"
-	"github.com/freshdresch/go-workq/runner"
+	"github.com/freshdresch/go-workq/durable/worker"
 )
 
 func main() {
@@ -55,8 +55,12 @@ func run(
 	if err != nil {
 		return err
 	}
-	// supervise joins the feeder and every callback before this closes Ack service.
 	defer func() { err = errors.Join(err, queue.Close(context.Background())) }()
+	return processSource(ctx, queue, stdout)
+}
+
+// processSource returns nil only if every source record was acknowledged, now or by an earlier run.
+func processSource(ctx context.Context, queue *durable.Queue, output io.Writer) error {
 	entries := sourceEntries()
 	result, err := queue.SubmitBatch(ctx, entries)
 	if err != nil {
@@ -66,13 +70,22 @@ func run(
 		)
 	}
 	queue.StopAdmission()
-	if err := supervise(ctx, queue, printRecords(stdout)); err != nil {
+	err = worker.Run(ctx, queue, worker.Config{
+		// One worker makes the output writer single-owner.
+		Workers: 1,
+		Handler: printRecord(output),
+	})
+	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("interrupted, so records can remain: %w", err)
+	}
+
 	if err := checkAcknowledged(ctx, queue, entries); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(stdout, "all source records acknowledged")
+	_, err = fmt.Fprintln(output, "all source records acknowledged")
 	return err
 }
 
@@ -146,154 +159,10 @@ func sourceEntries() []durable.Entry {
 	}
 }
 
-func printRecords(output io.Writer) func(context.Context, []durable.Delivery) []runner.Result {
-	return func(ctx context.Context, batch []durable.Delivery) []runner.Result {
-		results := make([]runner.Result, len(batch))
-		for index, delivery := range batch {
-			if err := ctx.Err(); err != nil {
-				results[index] = runner.PeerCanceled(ctx)
-				continue
-			}
-			// Printing is a demonstration effect and can repeat after a crash before Ack.
-			_, err := fmt.Fprintf(output, "%d: %s\n", delivery.ID.Sequence, delivery.Payload)
-			if err != nil {
-				results[index] = runner.Result{State: runner.ResultFailed, Err: err}
-			}
-		}
-		return results
-	}
-}
-
-func supervise(
-	ctx context.Context,
-	queue *durable.Queue,
-	handler func(context.Context, []durable.Delivery) []runner.Result,
-) error {
-	// One worker makes the example's output writer single-owner. The caller owns its runner.
-	failures := make(chan error, 1)
-	workers, err := runner.New(runner.Config[durable.Delivery]{
-		Capacity: 4, Workers: 1, Handler: handler,
-		OnTerminal: terminalCallback(queue, failures),
-		// One failed record must not stop the others. The queue retries it.
-		FailureMode: runner.Continue,
-	})
-	if err != nil {
+func printRecord(output io.Writer) worker.Handler {
+	return func(_ context.Context, delivery durable.Delivery) error {
+		// Printing is a demonstration effect and can repeat, such as after a crash before the Ack.
+		_, err := fmt.Fprintf(output, "%d: %s\n", delivery.ID.Sequence, delivery.Payload)
 		return err
 	}
-	feedCtx, stopFeeder := context.WithCancel(ctx)
-	defer stopFeeder()
-	feederDone := make(chan error, 1)
-	go func() { feederDone <- feed(feedCtx, queue, workers) }()
-	var cause error
-	feederJoined := false
-	select {
-	case cause = <-feederDone:
-		feederJoined = true
-	case cause = <-failures:
-	case <-workers.Aborting():
-		cause = workers.AbortCause()
-	case <-queue.Stopping():
-		cause = errors.New("durable queue stopped, reconcile source IDs")
-	case <-ctx.Done():
-		cause = ctx.Err()
-	}
-	queue.StopDelivery()
-	stopFeeder()
-	if cause != nil {
-		workers.Abort(cause)
-	}
-	if !feederJoined {
-		cause = errors.Join(cause, <-feederDone)
-	}
-	// Keep the queue open through every terminal callback, including abort cleanup.
-	err = workers.Shutdown(context.Background())
-	if workers.AbortCause() == nil {
-		// Only handler failures remain, and the queue recorded each of them.
-		return cause
-	}
-	return errors.Join(cause, err)
-}
-
-func terminalCallback(
-	queue *durable.Queue,
-	failures chan<- error,
-) func(durable.Delivery, runner.ItemOutcome) error {
-	return func(delivery durable.Delivery, outcome runner.ItemOutcome) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		err := resolve(ctx, queue, delivery.Token, outcome)
-		if err == nil {
-			return nil
-		}
-		failure := fmt.Errorf(
-			"source sequence %d, reconcile before repeating effect: %w",
-			delivery.ID.Sequence, err,
-		)
-		// Never join this callback's own runner. The supervisor owns shutdown.
-		select {
-		case failures <- failure:
-		default:
-		}
-		return failure
-	}
-}
-
-// resolve requires that the handler has returned, so nothing still uses the attempt.
-func resolve(
-	ctx context.Context,
-	queue *durable.Queue,
-	token durable.Token,
-	outcome runner.ItemOutcome,
-) error {
-	switch outcome.State {
-	case runner.TerminalSucceeded:
-		result, err := queue.AckBatch(ctx, []durable.Token{token})
-		if err != nil {
-			return fmt.Errorf("ack (%s): %w", result.Decision, err)
-		}
-	case runner.TerminalFailed:
-		result, err := queue.Fail(ctx, durable.FailRequest{Token: token, Err: outcome.Err})
-		if err != nil {
-			return fmt.Errorf("fail (%s): %w", result.Decision, err)
-		}
-	case runner.TerminalAbandoned:
-		if err := queue.Release(token); err != nil {
-			return fmt.Errorf("release: %w", err)
-		}
-	}
-	return nil
-}
-
-func feed(
-	ctx context.Context,
-	queue *durable.Queue,
-	workers *runner.Runner[durable.Delivery],
-) error {
-	for {
-		deliveries, err := queue.Receive(ctx, 4)
-		if errors.Is(err, durable.ErrDrained) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if _, err := transfer(ctx, queue, workers, deliveries); err != nil {
-			return err
-		}
-	}
-}
-
-func transfer(
-	ctx context.Context,
-	queue *durable.Queue,
-	workers *runner.Runner[durable.Delivery],
-	deliveries []durable.Delivery,
-) (int, error) {
-	accepted, err := workers.SubmitBatch(ctx, deliveries)
-	// The accepted prefix belongs to the runner even on error. Only the suffix is ours.
-	for _, delivery := range deliveries[accepted:] {
-		err = errors.Join(err, queue.Release(delivery.Token))
-	}
-	// SubmitBatch returned and the suffix is no longer in use before Release permits redelivery.
-	return accepted, err
 }

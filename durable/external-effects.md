@@ -11,7 +11,7 @@ Two examples show the same inventory adjustment across different destination bou
 
 Both start with quantity 10 and apply +3, -1, and +2. After completion, persistent quantity is 14 and the adjustment count is 3. Replay preserves those totals. Their READMEs give Go and Bazel commands, restart instructions, and a deliberate stop between destination commit and Ack.
 
-The [printing example](../examples/durable/main.go) remains useful for runner supervision. Its output can repeat after a crash between printing and Ack. Printing has no durable receipt and is outside the effect guarantee described here.
+The [printing example](../examples/durable/main.go) shows how to process a queue with `worker.Run`. Its output can repeat after a crash between printing and Ack. Printing has no durable receipt and is outside the effect guarantee described here.
 
 ## Assign identity when the source records intent
 
@@ -146,7 +146,7 @@ for index, delivery := range deliveries {
 return results
 ```
 
-Use the [existing durable example](../examples/durable/main.go) for the supervision lifecycle. `runner.SubmitBatch` transfers its accepted prefix even when it returns an error. Release the unaccepted suffix that nobody is processing, and the work that the runner abandons. Keep Ack service alive until workers and terminal callbacks finish. A terminal callback signals the supervisor and returns. It cannot join its own runner. On interruption, stop delivery, cancel and join the feeder and workers, finish callbacks, and then close the queue and destination. Runner success counters do not prove Ack committed.
+The [batch example](../examples/batches/main.go) reports whole batches without a runner. If you use one, the guide to [your own loop](README.md#write-your-own-loop) lists what to avoid with canceled handlers, panics, and the limit on retained failures. `runner.SubmitBatch` transfers its accepted prefix even when it returns an error. Release the unaccepted suffix that nobody is processing, and the work that the runner abandons. Keep Ack service alive until workers and terminal callbacks finish. A terminal callback returns its error, which aborts the runner. It cannot join its own runner. On interruption, stop delivery, cancel and join the feeder and workers, finish callbacks, and then close the queue and destination. Runner success counters do not prove Ack committed.
 
 ## Keep source intent in an outbox
 

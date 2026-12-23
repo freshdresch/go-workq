@@ -1,10 +1,84 @@
 # Durable work queue
 
-`durable` stores bounded work in SQLite WAL across application restarts. Applications own encoding, source IDs, workers, and external effects. With the `sqlite-wal-v2` format, the queue also [retries failed work](#retry-failed-work) after a delay, [runs work later](#run-work-later), and can [remove old receipts](#remove-receipts-automatically) on its own. The queue has no exactly-once external-effect guarantee. A destination needs idempotency keyed by the source ID or participation in an application transaction.
+`durable` stores bounded work in SQLite WAL across application restarts. Applications own encoding, source IDs, and external effects. With the `sqlite-wal-v2` format, the queue also [retries failed work](#retry-failed-work) after a delay, [runs work later](#run-work-later), and can [remove old receipts](#remove-receipts-automatically) on its own. The queue has no exactly-once external-effect guarantee. A destination needs idempotency keyed by the source ID or participation in an application transaction.
 
 For cooperating destinations, see [applying external effects](external-effects.md). The guide connects atomic receipts, durable HTTP idempotency, source outboxes, and recovery to runnable examples.
 
 The implementation recognizes `sqlite-wal-v1` and `sqlite-wal-v2` storage formats. The historical v1 configuration used a 64 MiB WAL refusal threshold. Its finite software qualification, production comparison, and independent library review completed on November 3, 2026, for the tested Linux amd64 build on WSL2 local ext4. The [profile manifest](PROFILE.md) records the qualification scope and initial deployment provision. The [benchmark report](../benchmark/workq/durable.md) records resource and performance measurements.
+
+## Process records
+
+`worker.Run` receives records, calls a handler for each one, and reports the result to the queue. It needs the `sqlite-wal-v2` format. This function runs 16 handlers at a time. `send` and `errRejected` stand for the application's own effect and for an error that no retry can fix:
+
+```go
+import (
+    "context"
+    "errors"
+    "log/slog"
+    "time"
+
+    "github.com/freshdresch/go-workq/durable"
+    "github.com/freshdresch/go-workq/durable/worker"
+)
+
+func process(ctx context.Context, queue *durable.Queue) error {
+    return worker.Run(ctx, queue, worker.Config{
+        Workers:     16,
+        Timeout:     time.Minute,
+        StopTimeout: 20 * time.Second,
+        Handler: func(ctx context.Context, delivery durable.Delivery) error {
+            err := send(ctx, delivery.ID, delivery.Payload)
+            if errors.Is(err, errRejected) {
+                return worker.Final(err)
+            }
+            return err
+        },
+        OnFailure: func(ctx context.Context, failure worker.Failure) {
+            slog.WarnContext(
+                ctx, "record failed",
+                "sequence", failure.Delivery.ID.Sequence,
+                "err", failure.Err,
+                "dead", failure.Result.Dead,
+                "released", failure.Released,
+            )
+        },
+    })
+}
+```
+
+**A handler can run again after its effect succeeded, such as after a crash before the Ack.** Give the destination the record's ID as an idempotency key, as [applying external effects](external-effects.md) describes. The handler must not use `Delivery.Token`.
+
+The first row that applies decides what happens to the record:
+
+| The handler | The record |
+| --- | --- |
+| returned nil | is acknowledged, even if the handler's context had ended |
+| panicked | failed this attempt, with a `*worker.PanicError` |
+| returned an error that wraps `worker.Final` | is dead, even if attempts remain |
+| returned an error that wraps `worker.Snooze` | waits for the given delay, and the attempt does not count |
+| returned an error after a stop had canceled its context | is [released](#stop-the-workers), so it is ready again and the attempt does not count |
+| returned any other error | failed this attempt, and [waits for a retry or is dead](#retry-failed-work) |
+
+After a panic, the process continues, so data that handlers share can be damaged. To stop instead, cancel `ctx` from `OnFailure`, let `Run` return, and exit. The queue stores the text of an error or a panic value, which can hold sensitive data. If a method of the error or the retry policy panics, the record is dead at once, and `HandlerErr` in the `*worker.PanicError` holds the original error. `OnFailure` does not see attempts that the end of a session interrupted. `ListFailures` finds those.
+
+The context of a handler ends when the handler returns. Work that must outlive the handler needs a context of its own.
+
+The queue's `Delivery` limits can keep some workers idle. `Delivery.Items` is the most records that can be loaded at once, 256 by default. `Delivery.Retained` limits their memory, 4 MiB by default, and counts about twice the size of each payload. With the defaults and payloads of 64 KiB, 31 of 200 workers were busy. For many workers or large payloads, raise both in the `RuntimeConfig`.
+
+### Stop the workers
+
+To stop, cancel `ctx`. `Run` then takes no new records and waits for the running handlers. After `StopTimeout`, it cancels their contexts with the cause `worker.ErrStopping`. Without a `StopTimeout`, it waits for as long as they run. `StopDelivery` does the same as canceling `ctx`. **Close the queue only after `Run` returns.** Only a stop by `ctx` or `StopDelivery`, or [maintenance](#retirement-and-offline-operations), releases an interrupted attempt. If `Close`, `Abort`, or a fault ends the session first, the queue refuses the release, and the next `Open` counts the attempt as failed.
+
+- **Set `StopTimeout` longer than a handler normally takes.** An attempt that a stop cancels does not count, so work that is canceled at every restart never finishes and never becomes dead.
+- Return from the handler when its context ends. `Run` cannot end a handler that ignores it, and waits for it. A retry policy that blocks also blocks `Run`.
+
+To finish the remaining work instead, call `StopAdmission`. `Run` returns once the queue is drained. That includes scheduled retries, which can take days, but not dead records, and not records that wait after `Entry.RunAt` or a snooze, have no failed attempt, and are not due yet.
+
+`Run` returns nil after a stop or a drain. The queue is drained only if `ctx.Err()` is nil and the channel from `DeliveryStopped` is still open. If the queue itself stops, because of `Close`, `Abort`, a fault, or maintenance, `Run` cancels the handlers at once and returns the queue's error. The returned error also holds a `*worker.ResultError` for each handler whose result the queue did not confirm. Reconcile those records before you repeat their effects.
+
+Several calls to `Run` can share a queue. Each gets any of its records, so every handler must accept every kind of record. If your handlers work on batches, [write your own loop](#write-your-own-loop).
+
+`Snapshot().BacklogSince` is when the next record that delivery has not loaded yet became ready, or zero without one. Its age shows how far delivery is behind. Claimed records do not count, and neither do those that delivery must go back to, because they were released, retried, or came due after it had loaded later ones. For one record, `LookupAttempts` returns the same time as `ReadyAt`.
 
 ## Build and run
 
@@ -39,7 +113,7 @@ bazelisk run //examples/durable -- -directory /path/on/local/disk/demo-queue
 
 Use a new directory, or one that this version of the example created. A directory from the earlier v1 example returns ErrConfigMismatch. To keep its history, migrate it with `Resize` to the policy in `exampleConfig`. A new directory has no history, so the records print again.
 
-The [runnable example](../examples/durable/main.go) selects v2 explicitly and submits three fixed source records, prints them, and acknowledges successful writes. A failed write is tried up to three times, and when no more work remains, the command returns an error that describes each record that was not acknowledged. Repeating it uses identical IDs and bytes, so acknowledged records do not print again. A crash between printing and Ack can repeat output. Printing is a demonstration effect, not a durable destination receipt. The command cannot retry or drop a dead record, which expires after 7 days. To start over, use a new directory.
+The [runnable example](../examples/durable/main.go) selects v2 explicitly and submits three fixed source records, prints them with `worker.Run`, and acknowledges successful writes. A failed write is tried up to three times, and when no more work remains, the command returns an error that describes each record that was not acknowledged. Repeating it uses identical IDs and bytes, so acknowledged records do not print again. A crash between printing and Ack can repeat output. Printing is a demonstration effect, not a durable destination receipt. The command cannot retry or drop a dead record, which expires after 7 days. To start over, use a new directory.
 
 ## Configure explicitly
 
@@ -47,7 +121,7 @@ Choose durable limits for the application, then request runtime defaults:
 
 ```go
 policy := durable.DurablePolicy{
-    Profile: "sqlite-wal-v1", MaxPayload: 16 << 10, MaxCodec: 64,
+    Profile: "sqlite-wal-v2", MaxPayload: 16 << 10, MaxCodec: 64,
     MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
     MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 }
@@ -60,7 +134,7 @@ queue, err := durable.Open(ctx, directory, durable.Config{
 })
 ```
 
-This conservative v1 example preserves the historical logical ceilings. For expanded limits or retries, select `Profile: "sqlite-wal-v2"` explicitly. The format defines storage compatibility, `DurablePolicy` defines persistent capacities, and `RuntimeConfig` defines per-open resources. Qualification describes measured workloads and does not set configuration ceilings. `DefaultRuntime` keeps default counts and raises only byte budgets needed for larger records. It is a sizing helper, not a deployment qualification.
+`sqlite-wal-v1` does not allow higher limits than these and supports neither retries nor `worker.Run`, so choose it only for a store that must keep that format. The format defines storage compatibility, `DurablePolicy` defines persistent capacities, and `RuntimeConfig` defines per-open resources. Qualification describes measured workloads and does not set configuration ceilings. `DefaultRuntime` keeps default counts and raises only byte budgets needed for larger records. It is a sizing helper, not a deployment qualification.
 
 If a submission would exceed a policy limit, such as `MaxPendingItems`, it returns NotApplied with ErrCapacity and stores nothing. A submission that does not fit in the database does the same. A record larger than about the WAL refusal threshold, 64 MiB by default, can commit and then stop the session from accepting or delivering more work. If the application submits such records, raise `runtime.SQLite.WALRefusal` first.
 
@@ -98,23 +172,31 @@ Healthy ordered `Lookup` settles earlier handoffs. It returns current state, not
 
 A failed Ack does not authorize repeating the external effect. Reconcile the ID or retry the same current token in a healthy session. After reopen, receive a fresh token and consult the destination's durable idempotency record before repeating an effect.
 
-## Own attempts and shutdown
+## Write your own loop
 
-Receive returns detached bytes and a fenced token. Once it acquires a record, later cancellation does not stop it. Only the owner may use the attempt. There are no visibility leases. Stop processing before Fail, Snooze, or Release permits another attempt. On v2, Receive commits the start of each attempt before it returns, and Release also writes, so a full disk can stop the session in either call. On v1, neither writes, and work that always fails remains pending until the application establishes success.
+`worker.Run` handles everything in this section for you. Write a loop of your own if your handlers work on batches, or if you use `sqlite-wal-v1`. A mistake in such a loop loses or repeats work, so start from the [batch example](../examples/batches/main.go). It receives a batch, calls the handler, and reports the result before it receives the next one. A crash therefore costs only the attempts of the batch in the handler, and a successful batch needs one Ack commit instead of one for each record. An error fails every record of a batch, so one bad record can use up the attempts of the others. To avoid that, report each record on its own if the handler can tell which one failed.
+
+The example needs `sqlite-wal-v2`, because `Fail` is unsupported on `sqlite-wal-v1`. A loop on v1 has two choices for a failed record. It can call `Release`, which delivers the record again without a delay and without a limit on attempts. Or it can stop and report the error, and the record stays pending for the next session.
+
+Receive returns detached bytes and a fenced token for each record. It returns at most `Delivery.ReceiveItems` records, even if you pass a larger limit. Once it acquires a record, later cancellation does not stop it. Only the owner may use the attempt. There are no visibility leases. Stop processing before Fail, Snooze, or Release permits another attempt. On v2, Receive commits the start of each attempt before it returns, and Release also writes, so a full disk can stop the session in either call. On v1, neither writes, and work that always fails remains pending until the application establishes success.
 
 Ready records load for delivery in acceptance order, and released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number. If the next record does not fit in the free part of `Delivery.Retained`, nothing else loads until an Ack, Fail, Snooze, or Release frees enough space for it. A consumer must therefore acknowledge, fail, snooze, or release the deliveries it holds without waiting to receive more. Raise `Delivery.Retained` to hold more large records at once.
 
-On v2, `Snapshot().BacklogSince` is when the next record that delivery has not loaded yet became ready, or zero without one. Its age shows how far delivery is behind. Claimed records do not count, and neither do those that delivery must go back to, because they were released, retried, or came due after it had loaded later ones. For one record, `LookupAttempts` returns the same time as `ReadyAt`.
+You can also join the queue with [`runner`](../runner/README.md), but it holds more records than its handlers use. A feeder goroutine calls Receive and passes the deliveries to the runner's `SubmitBatch`. That call transfers only its returned accepted prefix, including on error. The feeder releases only the unaccepted suffix after it stops using those deliveries. Accepted payloads remain with the runner until its terminal callbacks finish. While the feeder waits in `SubmitBatch`, it does not notice that the queue stopped, so another goroutine must watch `Stopping` and abort the runner. The callback acknowledges only established handler success, calls Fail for failed work, and calls Release for abandoned work. If an Ack, Fail, or Release fails, return the error from `OnTerminal`, which aborts the runner. A callback must never join its own runner. Runner success counters do not prove durable completion.
 
-The example's feeder holds at most four deliveries per Receive. Runner SubmitBatch transfers only its returned accepted prefix, including on error. The feeder releases only the unaccepted suffix after it stops using those deliveries. Accepted payloads remain with the runner until its terminal callbacks finish. The callback acknowledges only established handler success, calls Fail for failed work, and calls Release for abandoned work.
+With `runner`, avoid these mistakes:
 
-For graceful drain, stop sources and durable admission, process until ErrDrained, stop delivery, and join the feeder and runner. ErrDrained means that every remaining record is dead, or is not due yet after `Entry.RunAt` or `Snooze` and has no failed attempt. A later session delivers the waiting ones. A drain does deliver those that are already due, and it waits for scheduled retries, which can take days. To stop without waiting for them, call StopDelivery. For interruption, stop delivery, cancel the feeder, abort workers, join both, and release unfinished attempts. Keep the queue open until all runner callbacks finish, then call Close. A failed Ack, Fail, or Release signals the supervisor and returns from OnTerminal. A callback must never join its own runner. Runner success counters do not prove durable completion.
+- If an abort interrupts a handler, it must return `runner.PeerCanceled(ctx)` for its records. `ctx.Err()` is an ordinary failure and costs an attempt, and `runner.WholeBatch` turns every error into one.
+- The runner does not recover panics. A panic ends the process, and every record that the feeder and the runner hold loses an attempt, not only the one that caused it. Recover inside the handler.
+- `Wait` and `Shutdown` return at most `ErrorLimit` failures, 16 by default, and handler failures count too. Record each result that the queue did not confirm on your own.
+
+For graceful drain, stop sources and durable admission, process until ErrDrained, and join your workers. ErrDrained means that every remaining record is dead, or is not due yet after `Entry.RunAt` or `Snooze` and has no failed attempt. A later session delivers the waiting ones. A drain does deliver those that are already due, and it waits for scheduled retries, which can take days. To stop without waiting for them, call StopDelivery. The channel from `DeliveryStopped` closes once Receive takes no more records, for this or any other reason, so a goroutine that is not in Receive also notices the stop. For interruption, stop delivery, cancel and join your workers, and release unfinished attempts. Keep the queue open until every worker and callback has finished, then call Close.
 
 Close needs neither pending zero nor all tokens returned. It cuts off handoffs, settles earlier commands, and joins resources. A deadline requests Abort and still waits for the join. Kernel I/O or an uncooperative application worker can delay shutdown. Done/Wait establish queue resource join and lock release. Join old workers before reopening because queue tokens cannot fence external effects in a still-running worker.
 
 Healthy graceful closure performs an explicit checked FULL/TRUNCATE barrier. Closure reports barrier errors and errors actually returned by the driver and owned descriptors. SQLite suppresses some native destructor errors, which the API cannot report. The pinned driver can also hide a concurrent independent SQL failure behind context cancellation. Cancellation alone does not prove storage health. Separately observed errors remain visible. These limits do not weaken a prior FULL commit or successful Inspect barrier. Close does not upgrade NORMAL's public success policy.
 
-## Retry failed work
+### Resolve each attempt
 
 Resolve every attempt that you do not acknowledge:
 
@@ -122,7 +204,7 @@ Resolve every attempt that you do not acknowledge:
 - Call `Snooze` when the work cannot run yet, such as when a service asks you to wait. The attempt does not count, and the record waits for the delay that you choose.
 - Call `Release` when you did not try the work, or stopped it because of a shutdown. The attempt does not count, and the record is ready at once.
 
-Stop using the delivery before any of these calls, because another attempt can start. Retries need the `sqlite-wal-v2` format. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`, and a nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, or `Entry.RunAt` returns `ErrInvalidInput`. Use [`Resize`](#retirement-and-offline-operations) to migrate.
+Stop using the delivery before any of these calls, because another attempt can start.
 
 This function resolves one attempt after its worker returns `workErr`. `shutdown` is the context that stops the workers, and `ctx` must outlive it. Work that returns `context.Canceled` for any other reason failed. If it were released, it would be delivered again at once and never run out of attempts. `errRejected` stands for an application error that no retry can fix.
 
@@ -150,11 +232,15 @@ func resolve(
 }
 ```
 
-After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead, which means that the queue does not deliver it again unless you ask. `Final` makes it dead at once.
+## Retry failed work
+
+Retries need the `sqlite-wal-v2` format. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`, and a nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, or `Entry.RunAt` returns `ErrInvalidInput`. Use [`Resize`](#retirement-and-offline-operations) to migrate.
+
+After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead, which means that the queue does not deliver it again unless you ask. `worker.Final`, or `Final` in a `FailRequest`, makes it dead at once.
 
 To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries. If you lower the session's maximum, the next `Open` makes dead every record that has used it up, unless the record has its own maximum. Raising the maximum again does not revive them. Call `RetryNow` for each one before it [expires](#handle-dead-records).
 
-An attempt that is still held when the session ends counts as failed, whether the session ended in a crash, a storage error, `Close`, or `Abort`. The next `Open` counts it, stores the error text `attempt interrupted`, and applies the default delay, not your policy. A record that crashes its process on every attempt therefore becomes dead. Release unfinished work before you close the queue.
+An attempt that is still held when the session ends counts as failed, whether the session ended in a crash, a storage error, `Close`, or `Abort`. The next `Open` counts it, stores the error text `attempt interrupted`, and applies the default delay, not your policy. A record that crashes its process on every attempt therefore becomes dead. Before you close the queue, wait until `worker.Run` has returned, or release the unfinished work of your own loop.
 
 Due times and the retention of dead records use the wall clock. If the clock moves back, records wait longer, and `RetryNow` makes them ready. If it moves forward, retries come early, and dead records expire early. **If it jumps forward by more than the retention period, every dead record expires at once, and nothing can undo that.**
 
@@ -203,7 +289,7 @@ Do not repeat `Fail` to find out. A second call returns `ErrStaleToken` even if 
 
 `Entry.RunAt` sets the earliest time of the first delivery. Until then the record is scheduled, also across restarts. Zero, or a time that has passed, means now. A repeated submission keeps the first accepted time. To change the time, drop the record and submit it under a new ID. `RetryNow` runs it at once.
 
-`Snooze` puts off a record that was already delivered. It keeps the number of failed attempts and the last error, and nothing limits how often you can snooze a record. This call waits as long as a service asked for:
+`Snooze` puts off a record that was already delivered. In a handler, return `worker.Snooze(retryAfter)`. It keeps the number of failed attempts and the last error, and nothing limits how often you can snooze a record. In a loop of your own, this call waits as long as a service asked for:
 
 ```go
 _, err := queue.Snooze(ctx, durable.SnoozeRequest{Token: delivery.Token, Delay: retryAfter})

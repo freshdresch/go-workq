@@ -5,7 +5,10 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/freshdresch/go-workq/examples/durable",
     visibility = ["//visibility:private"],
-    deps = ["//durable", "//runner"],
+    deps = [
+        "//durable",
+        "//durable/worker",
+    ],
 )
 
 go_binary(
@@ -20,7 +23,6 @@ go_test(
     embed = [":durable_lib"],
     deps = [
         "//durable",
-        "//runner",
         "@com_github_stretchr_testify//assert:assert",
         "@com_github_stretchr_testify//require:require",
     ],
