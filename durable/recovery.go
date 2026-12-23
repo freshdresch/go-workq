@@ -166,22 +166,13 @@ func (s *store) settleRecord(ctx context.Context, record recoveredRecord) (state
 
 	failed := record.failed + 1
 	now := time.Now()
-	failedAt, dueAt := storedMillis(now), encodeUint64(0)
+	var dueAt time.Time
 	state = receiptDead
 	if failed < record.maximum {
 		state = receiptScheduled
-		dueAt = storedMillis(dueTime(now, defaultRetryDelay(failed)))
+		dueAt = dueTime(now, defaultRetryDelay(failed))
 	}
-	if err := s.changeOne(
-		ctx,
-		`UPDATE receipts SET state=?,failed_attempts=?,failed_at=?,due_at=?,started=0
- WHERE id=? AND state=0 AND started=1`,
-		state,
-		binary.BigEndian.AppendUint32(nil, uint32(failed)),
-		failedAt[:],
-		dueAt[:],
-		record.id,
-	); err != nil {
+	if err := s.failAttempt(ctx, record.id, failed, now, dueAt); err != nil {
 		return 0, err
 	}
 	// A failed attempt without an error row was interrupted.

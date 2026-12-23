@@ -285,6 +285,10 @@ func (s *deliveryScan) addReleased() {
 	s.retryWrapped = false
 }
 
+func (s *deliveryScan) passed(order []byte) bool {
+	return bytes.Compare(order, s.main.order[:]) <= 0
+}
+
 func (s *deliveryScan) chooseSide() {
 	if s.side != noSide {
 		return
@@ -388,7 +392,7 @@ func (q *Queue) dispatch(ctx context.Context) error {
 		}
 		if needsSpace {
 			// Skipping to smaller records would starve a large one under steady load.
-			// Only an Ack or Release frees space, and both set deliveryDirty again.
+			// Only an Ack, Fail, or Release frees space, and each sets deliveryDirty again.
 			q.mu.Lock()
 			q.deliveryDirty = false
 			q.mu.Unlock()

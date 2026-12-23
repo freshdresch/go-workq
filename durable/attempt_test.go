@@ -125,10 +125,10 @@ func TestPoisonRecordDies(t *testing.T) {
 		}
 		assert.Equal(t, RetryCounts{Scheduled: 1}, queue.Snapshot().Store.Retries)
 		require.NoError(t, queue.Close(t.Context()))
-		// Nothing moves due records yet, so this edit stands in for the end of the delay.
+		// Making the record due already stands in for the delay.
 		// The insert fails if the last recovery kept the older error.
 		editStore(t, directory, `INSERT INTO failures SELECT id,x'21' FROM receipts WHERE state=2;
- UPDATE receipts SET state=0,due_at=zeroblob(8) WHERE state=2`)
+ UPDATE receipts SET due_at=x'0000000000000001' WHERE state=2`)
 		reopen()
 	}
 	assert.Equal(t, RetryCounts{Dead: 1}, queue.Snapshot().Store.Retries)
@@ -417,7 +417,10 @@ func TestAckNeedsAStartAndItsOwnDurability(t *testing.T) {
 	checkMode(synchronousFull)
 }
 
-func TestDefaultRetryDelay(t *testing.T) {
+func TestRetryDelayAndDueTime(t *testing.T) {
 	assert.InDelta(t, 625*time.Second, defaultRetryDelay(5), float64(63*time.Second))
 	assert.Equal(t, time.Duration(math.MaxInt64), defaultRetryDelay(math.MaxUint32))
+	now := time.UnixMilli(5).Add(time.Nanosecond)
+	assert.Equal(t, time.UnixMilli(6), dueTime(now, 0))
+	assert.True(t, dueTime(now, math.MaxInt64).After(now))
 }

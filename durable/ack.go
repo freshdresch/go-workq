@@ -131,41 +131,53 @@ func (q *Queue) releaseClaimLocked(index int) {
 	q.scan.addReleased()
 }
 
+// currentAttempt finds the claim of a live token. SQL includes earlier commands in this
+// group, while claims stay unchanged until the outer commit.
+func (q *Queue) currentAttempt(
+	ctx context.Context,
+	token Token,
+) (attempt Delivery, acknowledged bool, err error) {
+	id, err := q.tokenID(token)
+	if err != nil {
+		return Delivery{}, false, err
+	}
+	var state, started int
+	var stored []byte
+	query := receiptQueriesForProfile(q.opened.metadata.policy.Profile).claimed
+	err = q.opened.storage.conn.QueryRowContext(ctx, query, token.bytes[24:48]).
+		Scan(&state, &stored, &started)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Delivery{}, false, ErrStaleToken
+	}
+	if err != nil {
+		return Delivery{}, false, errors.Join(ErrStorage, err)
+	}
+	if state == receiptAcknowledged && bytes.Equal(stored, token.bytes[:]) {
+		return Delivery{}, true, nil
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	index := q.currentClaimLocked(id, token)
+	if index < 0 || state != receiptReady || started != 1 {
+		return Delivery{}, false, ErrStaleToken
+	}
+	return q.claims[index].delivery, false, nil
+}
+
 func (q *Queue) validateAck(
 	ctx context.Context,
 	tokens []Token,
 	counts StoreCounts,
 ) (_ StoreCounts, live []bool, err error) {
-	claimed := receiptQueriesForProfile(q.opened.metadata.policy.Profile).claimed
 	live = make([]bool, len(tokens))
 	for index, token := range tokens {
-		id, err := q.tokenID(token)
+		_, acknowledged, err := q.currentAttempt(ctx, token)
 		if err != nil {
 			return StoreCounts{}, nil, err
 		}
-		// SQL includes earlier acknowledgments in this group, while claims stay
-		// unchanged until the outer commit establishes their completion.
-		var state, started int
-		var stored []byte
-		err = q.opened.storage.conn.QueryRowContext(ctx, claimed, token.bytes[24:48]).
-			Scan(&state, &stored, &started)
-		if errors.Is(err, sql.ErrNoRows) {
-			return StoreCounts{}, nil, ErrStaleToken
-		}
-		if err != nil {
-			return StoreCounts{}, nil, errors.Join(ErrStorage, err)
-		}
-		if state == receiptAcknowledged {
-			if !bytes.Equal(stored, token.bytes[:]) {
-				return StoreCounts{}, nil, ErrStaleToken
-			}
+		if acknowledged {
 			continue
-		}
-		q.mu.Lock()
-		current := q.currentClaimLocked(id, token) >= 0
-		q.mu.Unlock()
-		if !current || state != receiptReady || started != 1 {
-			return StoreCounts{}, nil, ErrStaleToken
 		}
 		var length int64
 		err = q.opened.storage.conn.QueryRowContext(ctx,

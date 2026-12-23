@@ -34,7 +34,11 @@ type commandGroup struct {
 }
 
 func (c *command) mutation() bool {
-	return c.submit || c.kind == ackCommand || c.kind == retireCommand || c.kind == startCommand
+	switch c.kind {
+	case ackCommand, retireCommand, startCommand, failCommand:
+		return true
+	}
+	return c.submit
 }
 
 func (c *command) work() (Count, Bytes) {
@@ -50,6 +54,9 @@ func (c *command) work() (Count, Bytes) {
 	}
 	if c.kind == startCommand {
 		return Count(len(c.deliveries)), 24 * Bytes(len(c.deliveries))
+	}
+	if c.kind == failCommand {
+		return 1, 56 + Bytes(len(c.failure.text))
 	}
 	return 1, 24
 }
@@ -166,6 +173,9 @@ func (q *Queue) applyCommand(
 	if slot.kind == startCommand {
 		return metadata, q.applyStart(ctx, slot.deliveries)
 	}
+	if slot.kind == failCommand {
+		return q.applyFail(ctx, slot, metadata)
+	}
 	counts, live, err := q.validateAck(ctx, slot.tokens, metadata.counts)
 	if err != nil {
 		return storeMetadata{}, err
@@ -191,6 +201,13 @@ func (g *commandGroup) fail(attempted int, result CommitResult, err error) {
 	}
 }
 
+func (q *Queue) clearAttemptLocked(token Token) {
+	id, _ := decodeID(token.bytes[24:48])
+	if index := q.currentClaimLocked(id, token); index >= 0 {
+		q.clearClaimLocked(index)
+	}
+}
+
 func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 	if err := q.beforeWrite(ctx); err != nil {
 		group.fail(0, CommitResult{Decision: NotApplied}, err)
@@ -204,17 +221,7 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			observer.BeforeExecute()
 		}
 	}
-	defer func() {
-		// Observe even failed groups. A fault remains terminal regardless of this sample.
-		if err := q.sampleStorage(ctx); err != nil {
-			detail := describeCause(err)
-			q.mu.Lock()
-			if detail.Storage {
-				q.faultLocked(err, detail)
-			}
-			q.mu.Unlock()
-		}
-	}()
+	defer q.sampleOrFault(ctx)
 	storage := q.opened.storage
 	onlyStarts := group.onlyStarts()
 	durability := q.config.Durability
@@ -266,18 +273,22 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 	q.opened.metadata = metadata
 	q.mu.Lock()
 	q.snapshot.Store.Counts = metadata.counts
+	q.snapshot.Store.Retries = metadata.retries
 	q.addCounterLocked(&q.snapshot.Outcomes.Commits, 1)
 	q.addLatencyLocked(&q.snapshot.CommitLatency, time.Since(commitStarted))
 	for index := range group.count {
 		command := &group.commands[index]
-		if command.err != nil || command.slot.kind != ackCommand {
+		if command.err != nil {
 			continue
 		}
-		for _, token := range command.slot.tokens {
-			id, _ := decodeID(token.bytes[24:48])
-			if claim := q.currentClaimLocked(id, token); claim >= 0 {
-				q.clearClaimLocked(claim)
+		switch command.slot.kind {
+		case ackCommand:
+			for _, token := range command.slot.tokens {
+				q.clearAttemptLocked(token)
 			}
+		case failCommand:
+			q.clearAttemptLocked(command.slot.token)
+			q.expectDue(command.slot.failure.result.RetryAt)
 		}
 	}
 	q.mu.Unlock()

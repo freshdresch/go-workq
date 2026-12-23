@@ -103,6 +103,31 @@ type Config struct {
 type RetryConfig struct {
 	// MaxAttempts includes the first attempt. Zero means 25.
 	MaxAttempts Count
+	// Policy chooses each delay. Nil means DefaultRetryPolicy.
+	Policy RetryPolicy
+}
+
+// RetryPolicy chooses how long a failed record waits. It must support concurrent calls.
+// Zero retries at once, and a negative delay selects the default.
+type RetryPolicy interface {
+	RetryDelay(attempt FailedAttempt) time.Duration
+}
+
+// FailedAttempt describes the failure that a RetryPolicy chooses a delay for.
+type FailedAttempt struct {
+	ID ID
+	// Attempt starts at 1.
+	Attempt     Count
+	MaxAttempts Count
+	Err         error
+}
+
+// DefaultRetryPolicy waits n^4 seconds after n failed attempts, with 10% jitter either way.
+type DefaultRetryPolicy struct{}
+
+// RetryDelay returns the default delay.
+func (DefaultRetryPolicy) RetryDelay(attempt FailedAttempt) time.Duration {
+	return defaultRetryDelay(attempt.Attempt)
 }
 
 // RuntimeConfig bounds independently reserved work and SQLite tuning for one Open.
@@ -214,6 +239,24 @@ func (d Decision) String() string {
 
 // CommitResult accompanies mutation errors to distinguish noncommit from uncertainty.
 type CommitResult struct{ Decision Decision }
+
+// FailRequest reports the failure of one current attempt.
+type FailRequest struct {
+	Token Token
+	// Err must not be nil. The store keeps at most 900 bytes of its text.
+	Err error
+	// Final makes the record dead even if attempts remain.
+	Final bool
+}
+
+// FailResult describes a failure that the store recorded. With an error, only Decision is set.
+type FailResult struct {
+	Decision Decision
+	Attempt  Count
+	Dead     bool
+	// RetryAt is zero when Dead is set.
+	RetryAt time.Time
+}
 
 // StatusKind describes the committed state of an ID.
 type StatusKind uint8

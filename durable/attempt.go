@@ -103,16 +103,37 @@ func defaultRetryDelay(failed Count) time.Duration {
 	return time.Duration(nanoseconds)
 }
 
+// dueTime rounds up to a whole millisecond, the precision of the store.
 func dueTime(now time.Time, delay time.Duration) time.Time {
-	due := now.Add(delay)
-	whole := due.Truncate(time.Millisecond)
-	if whole.Before(due) {
-		return whole.Add(time.Millisecond)
-	}
-	return whole
+	due := now.Add(delay).Add(time.Millisecond - 1)
+	return time.UnixMilli(max(due.UnixMilli(), 1))
 }
 
 // storedMillis stores a clock before 1970 as 1, because zero means no time.
 func storedMillis(at time.Time) [8]byte {
 	return encodeUint64(uint64(max(at.UnixMilli(), 1)))
+}
+
+// failAttempt counts an attempt that started. A zero dueAt makes the record dead.
+func (s *store) failAttempt(
+	ctx context.Context,
+	id []byte,
+	failed Count,
+	failedAt, dueAt time.Time,
+) error {
+	state, due := receiptDead, encodeUint64(0)
+	if !dueAt.IsZero() {
+		state, due = receiptScheduled, storedMillis(dueAt)
+	}
+	stored := storedMillis(failedAt)
+	return s.changeOne(
+		ctx,
+		`UPDATE receipts SET state=?,failed_attempts=?,failed_at=?,due_at=?,started=0
+ WHERE id=? AND state=0 AND started=1`,
+		state,
+		binary.BigEndian.AppendUint32(nil, uint32(failed)),
+		stored[:],
+		due[:],
+		id,
+	)
 }

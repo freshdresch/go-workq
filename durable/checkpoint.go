@@ -57,6 +57,17 @@ func (q *Queue) sampleStorage(ctx context.Context) error {
 	return q.checkEnvelopeLocked(wal)
 }
 
+func (q *Queue) sampleOrFault(ctx context.Context) {
+	err := q.sampleStorage(ctx)
+	detail := describeCause(err)
+	if !detail.Storage {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.faultLocked(err, detail)
+}
+
 func (q *Queue) checkEnvelopeLocked(wal Bytes) error {
 	if wal > q.config.Runtime.SQLite.WALRefusal {
 		return q.enterMaintenanceLocked(WALEnvelopeExceeded)

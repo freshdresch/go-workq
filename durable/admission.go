@@ -29,6 +29,7 @@ const (
 	releaseCommand
 	retireCommand
 	startCommand
+	failCommand
 )
 
 type command struct {
@@ -44,6 +45,7 @@ type command struct {
 	tokens     []Token
 	token      Token
 	deliveries []Delivery
+	failure    *failure
 	retirement ID
 	entries    []Entry
 	ids        []ID
@@ -83,6 +85,9 @@ type Queue struct {
 	deliveryRetained Bytes
 	lastAttempt      uint64
 	scan             deliveryScan
+	// nextDue is when the first scheduled record is due, or zero without one. Only the
+	// coordinator uses it.
+	nextDue          time.Time
 	deliverable      Count
 	receiveSlot      [1]int
 	deliveryObserver deliveryReadObserver

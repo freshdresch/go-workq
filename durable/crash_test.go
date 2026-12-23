@@ -155,6 +155,13 @@ func TestCrashChild(t *testing.T) {
 		queue := holdAttempt(t, request.Directory)
 		observer.stop("applied")
 		require.NoError(t, queue.Close(t.Context()))
+	case "start", "release", "fail", "due", "recover":
+		_, err := runAttempt(t, request.Directory, request.Operation, func() int {
+			observer.stop("before-commit")
+			return 0
+		})
+		require.NoError(t, err)
+		observer.stop("applied")
 	case "policy":
 		next := ProcessCrash
 		if request.Durability == ProcessCrash {
@@ -354,6 +361,19 @@ func TestProcessCrashGroups(t *testing.T) {
 					checkCrashGroup(t, request, ready)
 				})
 			}
+		}
+	}
+}
+
+func TestProcessCrashAttempts(t *testing.T) {
+	for operation, want := range attemptOperations {
+		for phase, row := range map[string]string{"before-commit": want.before, "applied": want.after} {
+			t.Run(operation+"/"+phase, func(t *testing.T) {
+				request := newCrashFixture(t, crashRequest{Operation: operation, Phase: phase})
+				seedAttempt(t, request.Directory, operation, Synchronized)
+				killCrashChild(t, request)
+				assert.Equal(t, row, attemptRow(t, request.Directory))
+			})
 		}
 	}
 }

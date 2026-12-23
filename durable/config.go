@@ -145,7 +145,8 @@ func validateConfig(config Config) error {
 	if config.Durability > ProcessCrash {
 		return fmt.Errorf("durability %d: %w", config.Durability, ErrInvalidInput)
 	}
-	if config.Policy.Profile != profileSQLiteWALV2 && config.Retry.MaxAttempts != 0 {
+	retries := config.Retry.MaxAttempts != 0 || config.Retry.Policy != nil
+	if retries && config.Policy.Profile != profileSQLiteWALV2 {
 		return fmt.Errorf("retries on %s: %w", config.Policy.Profile, ErrInvalidInput)
 	}
 	runtime := config.Runtime

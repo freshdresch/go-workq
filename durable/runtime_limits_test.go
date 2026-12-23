@@ -318,6 +318,9 @@ func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
 			{"ready recovery", recoverReadyQuery, "SEARCH receipts USING INDEX pending_order", key},
 			{"scheduled recovery", recoverScheduledQuery,
 				"SEARCH receipts USING INDEX failure_order", key},
+			{"next due", nextDueQuery, "SCAN receipts USING COVERING INDEX due_order", nil},
+			{"move due", moveDueQuery, "SEARCH receipts USING COVERING INDEX due_order",
+				[]any{make([]byte, 8), dueBatch}},
 		}...)
 	}
 	for _, tc := range cases {

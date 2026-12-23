@@ -13,17 +13,7 @@ func (q *Queue) cleanupTurn(ctx context.Context) error {
 	if err := q.beforeWrite(ctx); err != nil {
 		return err
 	}
-	defer func() {
-		if err := q.sampleStorage(ctx); err != nil {
-			detail := describeCause(err)
-			if !detail.Storage {
-				return
-			}
-			q.mu.Lock()
-			q.faultLocked(err, detail)
-			q.mu.Unlock()
-		}
-	}()
+	defer q.sampleOrFault(ctx)
 	storage := q.opened.storage
 	if err := storage.begin(ctx, q.config.Durability); err != nil {
 		return err

@@ -32,17 +32,26 @@ func (q *Queue) coordinate() {
 	ctx := context.Background()
 	ticker := time.NewTicker(q.config.Runtime.SQLite.CheckpointInterval)
 	defer ticker.Stop()
-	if err := q.sampleStorage(ctx); err != nil {
+	q.sampleOrFault(ctx)
+	if err := q.readNextDue(ctx); err != nil {
 		detail := describeCause(err)
 		q.mu.Lock()
-		if detail.Storage {
-			q.faultLocked(err, detail)
-		}
+		q.faultLocked(err, detail)
 		q.mu.Unlock()
 	}
 	q.mu.Lock()
 	var commandTurns Count
 	for {
+		// Moving one batch in each turn starves neither the commands nor the due records.
+		if q.movesAllowedLocked() && !time.Now().Before(q.nextDue) {
+			q.mu.Unlock()
+			err := q.moveDueRecords(ctx)
+			detail := describeCause(err)
+			q.mu.Lock()
+			if err != nil && !detail.Maintenance {
+				q.faultLocked(err, detail)
+			}
+		}
 		if q.deliveryDirty && !q.deliveryStopped {
 			q.mu.Unlock()
 			err := q.dispatch(ctx)
@@ -76,10 +85,11 @@ func (q *Queue) coordinate() {
 			if q.deliveryDirty && !q.deliveryStopped {
 				continue
 			}
-			changed := q.changed
+			changed, due := q.changed, q.dueTimerLocked()
 			q.mu.Unlock()
 			select {
 			case <-changed:
+			case <-due:
 			case <-ticker.C:
 				q.mu.Lock()
 				healthy := !q.aborting && !q.maintenance && !q.closing
@@ -245,7 +255,7 @@ func (q *Queue) finishLocked(
 		}
 	}
 	slot.tokens, slot.entries, slot.ids, slot.observer = nil, nil, nil, nil
-	slot.deliveries = nil
+	slot.deliveries, slot.failure = nil, nil
 	slot.result, slot.statuses, slot.err = result, statuses, err
 	slot.finished = true
 	if slot.abandoned {
