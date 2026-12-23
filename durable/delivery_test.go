@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -102,6 +103,71 @@ func TestAckAtomicValidation(t *testing.T) {
 	result, err = queue.AckBatch(t.Context(), []Token{first.Token, second.Token})
 	require.NoError(t, err)
 	assert.Equal(t, Applied, result.Decision)
+}
+
+func TestReceiveLimitIsAnUpperBound(t *testing.T) {
+	t.Parallel()
+	config := testConfig(t)
+	config.Runtime.Delivery.ReceiveItems = 2
+	queue, _ := openTestQueue(t, config)
+	_, err := queue.SubmitBatch(t.Context(), []Entry{
+		{ID: ID{Sequence: 1}}, {ID: ID{Sequence: 2}}, {ID: ID{Sequence: 3}},
+	})
+	require.NoError(t, err)
+	waitDeliveryState(t, queue, func(queue *Queue) bool {
+		return queue.snapshot.Delivery.Claims == 3 && queue.claims[2].delivery.Payload != nil
+	})
+	deliveries, err := queue.Receive(t.Context(), math.MaxInt)
+	require.NoError(t, err)
+	assert.Len(t, deliveries, 2)
+	for _, limit := range []int{0, -1} {
+		_, err = queue.Receive(t.Context(), limit)
+		assert.ErrorIs(t, err, ErrInvalidInput)
+	}
+}
+
+func TestDeliveryStoppedClosesForEveryReason(t *testing.T) {
+	t.Parallel()
+	for name, stop := range map[string]func(*testing.T, *Queue){
+		"StopDelivery": func(_ *testing.T, queue *Queue) { queue.StopDelivery() },
+		"Close":        func(t *testing.T, queue *Queue) { assert.NoError(t, queue.Close(t.Context())) },
+		"Abort":        func(_ *testing.T, queue *Queue) { queue.Abort(nil) },
+		"maintenance": func(t *testing.T, queue *Queue) {
+			entries := make([]Entry, 32)
+			for index := range entries {
+				entries[index] = Entry{ID: ID{Sequence: uint64(index)}, Payload: make([]byte, 16<<10)}
+			}
+			_, err := queue.SubmitBatch(t.Context(), entries)
+			assert.NoError(t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			config := testConfig(t)
+			config.Runtime.SQLite.CheckpointTrigger, config.Runtime.SQLite.WALRefusal = 1, 256<<10
+			queue, err := Open(t.Context(), filepath.Join(t.TempDir(), "queue"), config)
+			require.NoError(t, err)
+			select {
+			case <-queue.DeliveryStopped():
+				t.Fatal("closed before the stop")
+			default:
+			}
+
+			stop(t, queue)
+			<-queue.DeliveryStopped()
+			_, err = queue.Receive(t.Context(), 1)
+			assert.ErrorIs(t, err, ErrStopped)
+			select {
+			case <-queue.Stopping():
+				assert.NotEqual(t, "StopDelivery", name)
+			default:
+				assert.Equal(t, "StopDelivery", name)
+			}
+			// A later reason must not close the channel again.
+			queue.StopDelivery()
+			_ = queue.Close(context.Background())
+		})
+	}
 }
 
 func waitDeliveryState(t *testing.T, queue *Queue, predicate func(*Queue) bool) {

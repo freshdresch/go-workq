@@ -20,7 +20,8 @@ func groupFixture(t *testing.T, config Config) *Queue {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, opened.close()) })
 	return &Queue{opened: opened, config: config, changed: make(chan struct{}),
-		claims: make([]claim, config.Runtime.Delivery.Items)}
+		noDelivery: make(chan struct{}),
+		claims:     make([]claim, config.Runtime.Delivery.Items)}
 }
 
 func runGroup(t *testing.T, queue *Queue, commands ...*command) commandGroup {

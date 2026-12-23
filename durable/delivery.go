@@ -24,7 +24,10 @@ func (q *Queue) StopDelivery() {
 }
 
 func (q *Queue) stopDeliveryLocked() {
-	q.deliveryStopped = true
+	if !q.deliveryStopped {
+		q.deliveryStopped = true
+		close(q.noDelivery)
+	}
 	q.signalLocked()
 }
 
@@ -64,7 +67,9 @@ func (q *Queue) claimLocked(id ID) int {
 	return -1
 }
 
-// Receive acquires up to limit available attempts without waiting to fill the batch.
+// Receive acquires up to limit available attempts without waiting to fill the batch. It never
+// returns more than DeliveryConfig.ReceiveItems, even if limit is larger. A limit that is not
+// positive returns [ErrInvalidInput].
 // Ready records load in acceptance order, and those released or retried get a share of the
 // loads. Each of them loads eventually, even under a backlog that never empties, but the wait
 // grows with their number. While the next record does not fit in the free part of
@@ -91,9 +96,10 @@ func (q *Queue) receiveObserved(
 	limit int,
 	observer receiveObserver,
 ) ([]Delivery, error) {
-	if ctx == nil || limit <= 0 || limit > int(q.config.Runtime.Delivery.ReceiveItems) {
+	if ctx == nil || limit <= 0 {
 		return nil, ErrInvalidInput
 	}
+	limit = min(limit, int(q.config.Runtime.Delivery.ReceiveItems))
 	q.mu.Lock()
 	for {
 		if err := cancellation(ctx); err != nil {

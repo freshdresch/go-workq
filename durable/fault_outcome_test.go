@@ -244,6 +244,7 @@ func runFaultOutcome(t *testing.T, mode string) {
 	unblock()
 	outcome := <-resultReady
 	joined := queue.Wait()
+	<-queue.DeliveryStopped()
 	require.NoError(t, observer.setupErr)
 	assert.Equal(t, Closed, queue.Snapshot().State)
 	wantFault := mode != "abort" && mode != "close-hidden"

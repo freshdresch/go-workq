@@ -190,8 +190,9 @@ type GroupConfig struct {
 // DeliveryConfig bounds claims, receive descriptors, and one read scratch buffer.
 // Items can be at most 2^30. Raising Retained lets more large records be held at once.
 type DeliveryConfig struct {
-	Items        Count
-	Retained     Bytes
+	Items    Count
+	Retained Bytes
+	// ReceiveItems is the most records that one Receive returns.
 	ReceiveItems Count
 	ScanRows     Count
 	ReadScratch  Bytes
