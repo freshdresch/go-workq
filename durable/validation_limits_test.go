@@ -180,6 +180,7 @@ func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
 	const noPending = "; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)"
 	const twoRetired = "; UPDATE meta SET value=x'0000000000000002' WHERE key=14"
 	const twoMarkers = "; UPDATE meta SET value=x'0000000000000002' WHERE key=15"
+	const makeAcknowledged = makeFinished + ",state=1,ack_token="
 	const noMarkers = "; UPDATE meta SET value=zeroblob(8) WHERE key=15"
 	checkRejectedStatements(t, v2Config(t, Synchronized), []string{
 		"UPDATE receipts SET state=5",
@@ -193,7 +194,7 @@ func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
 		"UPDATE receipts SET state_at=x'0000000000000001'",
 		"UPDATE receipts SET started=1,failed_attempts=x'ffffffff',failed_at=x'0000000000000001'",
 		makeDead + ",started=1",
-		makeDead + ",ack_token=zeroblob(56)",
+		makeDead + ",ack_token=zeroblob(16)",
 		makeDead + ",failed_at=x'8000000000000000'",
 		makeScheduled + ",state_at=zeroblob(8)",
 		makeDead + ",state_at=zeroblob(8)",
@@ -205,7 +206,11 @@ func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
 		makeExpired + retired + ",cleanup_needed=0" + noPending + twoRetired + noMarkers,
 		makeExpired + ",max_attempts=zeroblob(4)" + noPending,
 		makeExpired + failure + noPending,
-		makeExpired + ",ack_token=zeroblob(56)" + noPending,
+		makeExpired + ",ack_token=zeroblob(16)" + noPending,
+		makeAcknowledged + "zeroblob(56)" + noPending,
+		makeAcknowledged + "x'00000000000000000000000000000001'" + noPending,
+		makeAcknowledged + "x'ffffffffffffffff0000000000000001'" + noPending,
+		makeAcknowledged + "x'00000000000000010000000000000000'" + noPending,
 		"INSERT INTO failures SELECT id,x'' FROM receipts",
 		makeDead + "; INSERT INTO failures SELECT id,zeroblob(901) FROM receipts",
 		"INSERT INTO failures VALUES(zeroblob(24),x'')",

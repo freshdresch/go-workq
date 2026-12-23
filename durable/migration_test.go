@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -59,6 +60,9 @@ func migrationFixture(t *testing.T, config Config, count, payloadSize int) strin
 	return queue.opened.owner.path
 }
 
+// fullToken matches a printed 56-byte token and captures the epoch and the attempt number.
+var fullToken = regexp.MustCompile(`\[(?:\d+ ){16}((?:\d+ ){8})(?:\d+ ){24}((?:\d+ ){7}\d+)\]`)
+
 func migrationRecords(t *testing.T, directory string) []string {
 	t.Helper()
 	var records []string
@@ -73,7 +77,7 @@ func migrationRecords(t *testing.T, directory string) []string {
 			const zeros = "[0 0 0 0] [0 0 0 0] [0 0 0 0 0 0 0 0] [0 0 0 0 0 0 0 0] 0]"
 			row = strings.Replace(row, " "+zeros, "]", 1)
 			row = strings.Replace(row, " <nil> <nil> <nil> <nil> <nil>]", "]", 1)
-			records = append(records, row)
+			records = append(records, fullToken.ReplaceAllString(row, "[$1$2]"))
 		}
 	}
 	return records
@@ -145,6 +149,47 @@ func TestMigrationPreservesHistoryAndRetries(t *testing.T) {
 			require.NoError(t, queue.Close(t.Context()))
 		})
 	}
+}
+
+func TestMigrationKeepsEveryTokenByte(t *testing.T) {
+	queue, directory := openTestQueue(t, testConfig(t))
+	submitSequences(t, queue, 16)
+	for range 16 {
+		_, err := queue.AckBatch(t.Context(), []Token{receiveOne(t, queue).Token})
+		require.NoError(t, err)
+	}
+	require.NoError(t, queue.Close(t.Context()))
+
+	opened, err := openOffline(t.Context(), directory)
+	require.NoError(t, err)
+	_, err = opened.storage.conn.ExecContext(t.Context(),
+		"UPDATE meta SET value=x'ffffffffffffffff' WHERE key=?", metaEpoch)
+	require.NoError(t, err)
+	var want []byte
+	for value := range 256 {
+		want = append(want, byte(value))
+	}
+	for sequence := range 16 {
+		id, part := ID{Sequence: uint64(sequence)}, want[sequence*16:]
+		epoch, attempt := binary.BigEndian.Uint64(part), binary.BigEndian.Uint64(part[8:])
+		token, key := encodeToken(opened.metadata.uuid, epoch, id, attempt), encodeID(id)
+		_, err = opened.storage.conn.ExecContext(t.Context(),
+			"UPDATE receipts SET ack_token=? WHERE id=?", token.bytes[:], key[:])
+		require.NoError(t, err)
+	}
+	require.NoError(t, opened.close())
+
+	request := resizeRequest(t, directory)
+	request.Next.Profile = profileSQLiteWALV2
+	_, err = Resize(t.Context(), directory, request)
+	require.NoError(t, err)
+	opened, err = openOffline(t.Context(), directory)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, opened.close()) }()
+	var stored string
+	require.NoError(t, opened.storage.conn.QueryRowContext(t.Context(),
+		"SELECT group_concat(hex(ack_token),'' ORDER BY id) FROM receipts").Scan(&stored))
+	assert.Equal(t, fmt.Sprintf("%X", want), stored)
 }
 
 func TestMigrationCancellationRollsBack(t *testing.T) {

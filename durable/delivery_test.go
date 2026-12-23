@@ -21,11 +21,20 @@ func receiveOne(t *testing.T, queue *Queue) Delivery {
 }
 
 func TestDeliveryRoundTrip(t *testing.T) {
-	for _, durability := range []Durability{Synchronized, ProcessCrash} {
-		t.Run(durability.String(), func(t *testing.T) {
+	for _, test := range []struct {
+		profile    ProfileID
+		durability Durability
+	}{
+		{profileSQLiteWALV1, Synchronized},
+		{profileSQLiteWALV1, ProcessCrash},
+		{profileSQLiteWALV2, Synchronized},
+		{profileSQLiteWALV2, ProcessCrash},
+	} {
+		t.Run(fmt.Sprintf("%s/%s", test.profile, test.durability), func(t *testing.T) {
 			t.Parallel()
 			config := testConfig(t)
-			config.Durability = durability
+			config.Policy.Profile = test.profile
+			config.Durability = test.durability
 			queue, directory := openTestQueue(t, config)
 			entry := Entry{ID: ID{Sequence: 1}, Codec: "raw", Payload: []byte("payload")}
 			result, err := queue.SubmitBatch(t.Context(), []Entry{entry})

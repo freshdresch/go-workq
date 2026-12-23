@@ -11,8 +11,10 @@ const migrationKeysQuery = `SELECT id FROM migration_payloads
 const migrationCopyQuery = `INSERT INTO payloads(id,codec,payload,payload_length)
  SELECT id,codec,payload,payload_length FROM migration_payloads WHERE id=?`
 
+// The || operator returns TEXT but copies every byte, so the CAST restores the exact BLOB.
 const migrationReceiptsQuery = `INSERT INTO receipts
- SELECT id,digest,state,accept_order,ack_token,
+ SELECT id,digest,state,accept_order,
+ CAST(substr(ack_token,17,8)||substr(ack_token,49,8) AS BLOB),
  CASE state WHEN 0 THEN zeroblob(4) END,CASE state WHEN 0 THEN zeroblob(4) END,
  CASE state WHEN 0 THEN zeroblob(8) END,CASE state WHEN 0 THEN zeroblob(8) END,
  CASE state WHEN 0 THEN 0 END

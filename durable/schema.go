@@ -48,7 +48,7 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
  state_at BLOB,
  started INTEGER,
  CHECK((state<>1 AND ack_token IS NULL) OR
-  (state=1 AND typeof(ack_token)='blob' AND length(ack_token)=56)),
+  (state=1 AND typeof(ack_token)='blob' AND length(ack_token)=16)),
  CHECK((state IN (1,4,5) AND failed_attempts IS NULL AND max_attempts IS NULL AND
    failed_at IS NULL AND state_at IS NULL AND started IS NULL) OR
   (state IN (0,2,3) AND
