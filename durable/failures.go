@@ -33,7 +33,8 @@ type failureRead struct {
 
 // LookupAttempts returns the attempts of a record that is ready, scheduled, or dead, and
 // [ErrNotFound] for any other. It runs after every earlier command, like [Queue.Lookup]. It
-// returns [ErrUnsupported] on sqlite-wal-v1.
+// returns [ErrInvalidInput] if RuntimeConfig.Ordinary.Retained is below 2,304 bytes, and
+// [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) LookupAttempts(ctx context.Context, id ID) (AttemptRecord, error) {
 	encoded := encodeID(id)
 	records, err := q.readFailures(ctx, lookupAttemptsQuery, 1, encoded[:])

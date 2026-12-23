@@ -4,6 +4,7 @@ package durable
 
 import (
 	"context"
+	"errors"
 	"math"
 	"path/filepath"
 	"testing"
@@ -283,23 +284,84 @@ func TestFailRetryNowAndDropInOneGroup(t *testing.T) {
 	assert.Equal(t, Count(1), queue.Snapshot().Store.Counts.PendingItems)
 }
 
+func TestRetryNowKeepsLargerRecordMaximum(t *testing.T) {
+	queue, _ := openTestQueue(t, retryConfig(t, 1, time.Hour))
+	_, err := queue.SubmitBatch(t.Context(), []Entry{{MaxAttempts: 3}})
+	require.NoError(t, err)
+	// Attempts remain after the first two failures. The third uses the record up.
+	for failures, maximum := range []Count{3, 3, 4} {
+		failed := Count(failures + 1)
+		assert.Equal(t, failed == 3, failOne(t, queue, FailRequest{}).Dead)
+		_, err := queue.RetryNow(t.Context(), ID{})
+		require.NoError(t, err)
+		record, err := queue.LookupAttempts(t.Context(), ID{})
+		require.NoError(t, err)
+		assert.Equal(t, RecordReady, record.State)
+		assert.Equal(t, []Count{failed, maximum}, []Count{record.FailedAttempts, record.MaxAttempts})
+	}
+}
+
+func TestFailedReadStopsSession(t *testing.T) {
+	faults := map[string]string{
+		"query": "DROP TABLE failures",
+		// SQLite starts a query of this view and then fails on its first row.
+		"row": "DROP TABLE failures; CREATE VIEW failures AS SELECT id," +
+			"abs(-9223372036854775807-1) AS error FROM receipts",
+	}
+	reads := map[string]func(*Queue) error{
+		"lookup": func(queue *Queue) error {
+			_, err := queue.LookupAttempts(t.Context(), ID{})
+			return err
+		},
+		"list": func(queue *Queue) error {
+			_, err := queue.ListFailures(t.Context(), FailureQuery{State: RecordDead, Limit: 1})
+			return err
+		},
+	}
+	for name, read := range reads {
+		for fault, statement := range faults {
+			t.Run(name+"/"+fault, func(t *testing.T) {
+				directory := filepath.Join(t.TempDir(), "queue")
+				queue, err := Open(t.Context(), directory, retryConfig(t, 1, 0))
+				require.NoError(t, err)
+				submitSequences(t, queue, 1)
+				failOne(t, queue, FailRequest{})
+				var setupErr error
+				_, err = queue.submitBatchObserved(t.Context(), nil, beforeExecute(func() {
+					_, setupErr = queue.opened.storage.conn.ExecContext(t.Context(), statement)
+				}))
+				require.NoError(t, errors.Join(err, setupErr))
+
+				assert.ErrorIs(t, read(queue), ErrStorage)
+				assert.ErrorIs(t, queue.Close(t.Context()), ErrStorage)
+			})
+		}
+	}
+}
+
 func TestDropBeforeDueTimeStrandsNothing(t *testing.T) {
-	config := retryConfig(t, 0, 0)
-	config.Retry.Policy = policyFunc(func(attempt FailedAttempt) time.Duration {
-		return time.Second + time.Duration(attempt.ID.Sequence)*200*time.Millisecond
-	})
-	queue, _ := openTestQueue(t, config)
-	submitSequences(t, queue, 2)
-	failOne(t, queue, FailRequest{})
-	failOne(t, queue, FailRequest{})
-	_, err := queue.Drop(t.Context(), ID{})
-	require.NoError(t, err)
-	before := queue.Snapshot().Outcomes.Commits
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	deliveries, err := queue.Receive(ctx, 1)
-	require.NoError(t, err)
-	assert.Equal(t, uint64(1), deliveries[0].ID.Sequence)
-	commits := queue.Snapshot().Outcomes.Commits - before
-	assert.Equal(t, uint64(3), commits, "an empty move, a move, and a Start")
+	queue := groupFixture(t, v2Config(t, Synchronized))
+	runGroup(t, queue, submitCommand(Entry{}, Entry{ID: ID{Sequence: 1}}))
+	var tokens [2]Token
+	for index := range tokens {
+		id := ID{Sequence: uint64(index)}
+		tokens[index] = encodeToken(queue.opened.metadata.uuid, 1, id, uint64(index+1))
+		queue.claims[index] = claim{used: true, acquired: true, delivery: Delivery{
+			ID: id, Token: tokens[index], Attempt: 1, MaxAttempts: 2,
+		}}
+	}
+	startClaims(t, queue)
+	next := &failure{text: []byte{}, delay: time.Hour}
+	runGroup(t, queue,
+		&command{kind: failCommand, token: tokens[0], failure: &failure{text: []byte{}}},
+		&command{kind: failCommand, token: tokens[1], failure: next},
+		&command{kind: dropCommand},
+	)
+	require.True(t, queue.nextDue.Before(next.result.RetryAt), "the dropped record's due time")
+
+	// The coordinator calls this when the dropped record would have been due.
+	require.NoError(t, queue.moveDueRecords(t.Context()))
+	assert.Equal(t, RetryCounts{Scheduled: 1}, queue.Snapshot().Store.Retries)
+	// An earlier time would repeat the move at once, and a later or zero one would delay the record.
+	assert.Equal(t, next.result.RetryAt, queue.nextDue)
 }
