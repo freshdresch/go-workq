@@ -116,7 +116,8 @@ func (q *Queue) RetryNow(ctx context.Context, id ID) (CommitResult, error) {
 // Receive returns the record. A dropped or expired record is Applied without a change. A record
 // that a caller holds or that was acknowledged returns [ErrConflict], a retired one [ErrRetired],
 // and an absent one [ErrNotFound]. Cancellation after handoff can return Unknown, and Drop is
-// safe to repeat. It returns [ErrUnsupported] on sqlite-wal-v1.
+// safe to repeat. While a Fail, Snooze, or RetryNow that returned Unknown still runs, Drop can also
+// return ErrConflict, so repeat it then. It returns [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) Drop(ctx context.Context, id ID) (CommitResult, error) {
 	return q.changeRecord(ctx, dropCommand, id)
 }

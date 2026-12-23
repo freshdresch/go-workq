@@ -142,7 +142,8 @@ type LatencyStats struct {
 	Last  time.Duration
 }
 
-// OutcomeStats contains saturating session counters.
+// OutcomeStats contains saturating session counters. If an earlier Open failed or was killed, it
+// can already have settled interrupted attempts, and then no session counts them.
 type OutcomeStats struct {
 	Commits            uint64
 	Rollbacks          uint64
