@@ -108,7 +108,7 @@ passed their correctness and provenance checks. Each of four cells had ten paire
 repetitions, with alternating policy order. No run failed, was omitted, or was retried.
 
 Four producers submitted to one consumer with 256 outstanding credits each, for a total cap of 1024.
-The runtime used the default 1 ms group delay. ReceiveItems equaled the selected batch limit. Each
+The runtime used a 1 ms group delay. ReceiveItems equaled the selected batch limit. Each
 process warmed up for 100 ms, then admitted measured work for one second. Timing included all
 subsequent acknowledgment, retirement, cleanup, final Close/checkpoint and sampler join.
 Consequently, elapsed time could exceed one second substantially. The workload performed no

@@ -167,7 +167,9 @@ type GroupConfig struct {
 	Commands   Count
 	Operations Count
 	Encoded    Bytes
-	MaxDelay   time.Duration
+	// MaxDelay is how long a group waits for more commands. The default is zero, because commands
+	// that arrive during a commit form the next group anyway.
+	MaxDelay time.Duration
 }
 
 // DeliveryConfig bounds claims, receive descriptors, and one read scratch buffer.
