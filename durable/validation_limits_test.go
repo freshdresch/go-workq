@@ -108,7 +108,8 @@ func TestValidationV1PayloadDigest(t *testing.T) {
 
 func TestValidationBootstrapDoesNotSetCap(t *testing.T) {
 	directory := offlineFixture(t, testConfig(t))
-	storage, err := openStoreConnection(t.Context(), filepath.Join(directory, "queue.sqlite3"), false)
+	path := filepath.Join(directory, "queue.sqlite3")
+	storage, err := openStoreConnection(t.Context(), path, openReadWrite)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, storage.close()) }()
 	capWrites := 0
@@ -123,25 +124,13 @@ func TestValidationBootstrapDoesNotSetCap(t *testing.T) {
 		})
 		return nil
 	}))
-	require.NoError(t, storage.bootstrap(t.Context(), false, 8<<20))
+	require.NoError(t, storage.bootstrap(t.Context(), false, SQLiteConfig{Cache: 8 << 20}))
 	assert.Zero(t, capWrites)
 	settings, err := storage.readSettings(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, int64(-8192), settings.CacheSize)
 	assert.Zero(t, settings.MmapSize)
 	assert.Equal(t, int64(2), settings.Synchronous)
-	metadata, err := storage.readMetadata(t.Context())
-	require.NoError(t, err)
-	config := testConfig(t)
-	config.Policy.DatabaseLimit /= 2
-	err = storage.configureExisting(
-		t.Context(),
-		filepath.Join(directory, "queue.sqlite3"),
-		config,
-		metadata,
-	)
-	assert.ErrorIs(t, err, ErrConfigMismatch)
-	assert.Zero(t, capWrites)
 }
 
 func TestValidationMismatchBeforePhysicalCap(t *testing.T) {

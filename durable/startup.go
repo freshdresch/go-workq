@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -92,7 +94,9 @@ func startStoreObserved(
 	opened := &validatedStore{owner: owner}
 	defer func() {
 		if err != nil {
-			cleanupErr := opened.close()
+			cleanupErr := errors.Join(
+				opened.closeDatabase(), owner.removeCreatedLock(), owner.close(),
+			)
 			err = errors.Join(err, cleanupErr)
 			if cleanupErr != nil {
 				err = errors.Join(err, ErrStorage)
@@ -107,55 +111,27 @@ func startStoreObserved(
 	}
 	create, err := owner.checkContents()
 	if err != nil {
-		return nil, errors.Join(err, owner.removeCreatedLock())
+		return nil, err
 	}
 	path := filepath.Join(owner.path, "queue.sqlite3")
-	flags := os.O_RDWR
 	if create {
-		flags |= os.O_CREATE | os.O_EXCL
-	}
-	opened.main, err = os.OpenFile(path, flags, 0600)
-	if err != nil {
-		return nil, errors.Join(ErrStorage, err)
-	}
-	opened.storage, err = openStoreConnection(ctx, path, create)
-	if err != nil {
-		return nil, err
-	}
-	if err := verifyOwnedDescriptor(opened.main, path); err != nil {
-		return nil, err
-	}
-	if err := opened.storage.bootstrap(ctx, create, config.Runtime.SQLite.Cache); err != nil {
-		return nil, err
-	}
-	if create {
-		if err := opened.storage.configurePolicy(ctx, path, config.Policy); err != nil {
-			return nil, err
-		}
-		if err := opened.storage.initializeObserved(ctx, config, observer); err != nil {
+		if err := opened.createDatabase(ctx, config, observer); err != nil {
 			return nil, err
 		}
 	}
-	started := time.Now()
-	opened.metadata, err = opened.storage.readMetadata(ctx)
+	counts, err := opened.openExisting(ctx, path, config.Runtime.SQLite, &config)
 	if err != nil {
 		return nil, err
 	}
-	profile := opened.metadata.policy.Profile
-	if err := opened.storage.validateSchemaForProfile(ctx, profile); err != nil {
+	if err := owner.removeUnfinished(); err != nil {
 		return nil, err
 	}
-	if err := opened.storage.configureExisting(ctx, path, config, opened.metadata); err != nil {
-		return nil, err
-	}
-	counts, records, err := opened.storage.validateLogicalState(ctx, opened.metadata)
-	if err != nil {
-		return nil, err
-	}
-	opened.metadata.retries, opened.metadata.delayed = counts.retries, counts.delayed
-	opened.validation = ValidationStats{LogicalRecords: records, Duration: time.Since(started)}
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, context.Cause(ctx))
+	}
+	// The database was opened by its path, and the lock does not cover another directory there.
+	if err := owner.verify(); err != nil {
+		return nil, err
 	}
 	if err := opened.recoverAttempts(ctx, config, counts.readyAttempts); err != nil {
 		return nil, err
@@ -182,6 +158,9 @@ func startStoreObserved(
 	if err := opened.synchronizeCreation(observer); err != nil {
 		return nil, err
 	}
+	if err := owner.writeMark(createdMark); err != nil {
+		return nil, err
+	}
 	if err := opened.storage.selectDurability(boundary, config.Durability); err != nil {
 		return nil, err
 	}
@@ -194,23 +173,191 @@ func startStoreObserved(
 	return opened, nil
 }
 
+func (s *validatedStore) openDatabase(ctx context.Context, path string, mode openMode) error {
+	flags := os.O_RDWR
+	if mode == openCreate {
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	var err error
+	s.main, err = os.OpenFile(path, flags, 0600)
+	if err != nil {
+		return errors.Join(ErrStorage, err)
+	}
+	info, err := s.main.Stat()
+	if err != nil {
+		return err
+	}
+	if mode != openCreate && info.Size() == 0 {
+		// SQLite deletes the WAL of an empty database when it opens it.
+		return corrupt("the database queue.sqlite3 is empty")
+	}
+	s.storage, err = openStoreConnection(ctx, path, mode)
+	if err != nil {
+		return err
+	}
+	return verifyOwnedDescriptor(s.main, path)
+}
+
+// createDatabase uses a temporary name until the database is complete, so queue.sqlite3 is never
+// an unfinished file.
+func (s *validatedStore) createDatabase(
+	ctx context.Context,
+	config Config,
+	observer startupObserver,
+) error {
+	s.owner.lockCreated = false
+	if err := s.owner.writeMark(creatingMark); err != nil {
+		return err
+	}
+	if err := syncOwnedDescriptor(s.owner.directory, s.owner.path); err != nil {
+		return err
+	}
+	if err := s.owner.removeUnfinished(); err != nil {
+		return err
+	}
+	temporary := filepath.Join(s.owner.path, "new.sqlite3")
+	if err := s.openDatabase(ctx, temporary, openCreate); err != nil {
+		return err
+	}
+	if err := s.storage.bootstrap(ctx, true, config.Runtime.SQLite); err != nil {
+		return err
+	}
+	if err := s.storage.configurePolicy(ctx, temporary, config.Policy); err != nil {
+		return err
+	}
+	if err := s.storage.initializeObserved(ctx, config, observer); err != nil {
+		return err
+	}
+
+	err := s.storage.close()
+	s.storage = nil
+	if err != nil {
+		return err
+	}
+	// SQLite does not report a close that could not copy the WAL into the database.
+	if _, err := os.Lstat(temporary + "-wal"); !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(corrupt("the new database still has a WAL"), err)
+	}
+	if err := syncOwnedDescriptor(s.main, temporary); err != nil {
+		return err
+	}
+
+	// Files of a restore can have appeared. The link itself refuses an existing queue.sqlite3.
+	if _, err := s.owner.checkContents(); err != nil {
+		return err
+	}
+	if err := s.owner.publishDatabase(); err != nil {
+		return err
+	}
+	if err := s.synchronizeCreation(nil); err != nil {
+		return err
+	}
+	return s.closeDatabase()
+}
+
+// openExisting validates the store on a read-only connection, because that connection cannot
+// copy the WAL into the database or delete it. A refused store therefore keeps its files.
+func (s *validatedStore) openExisting(
+	ctx context.Context,
+	path string,
+	tuning SQLiteConfig,
+	expected *Config,
+) (recordCounts, error) {
+	if err := s.openDatabase(ctx, path, openReadOnly); err != nil {
+		return recordCounts{}, err
+	}
+	if err := s.storage.configureTuning(ctx, tuning); err != nil {
+		return recordCounts{}, err
+	}
+	counts, err := s.validate(ctx, path, expected)
+	if err != nil {
+		return recordCounts{}, err
+	}
+	mark, err := s.owner.readMark()
+	if err != nil {
+		return recordCounts{}, err
+	}
+	// The first Open commits epoch 1 before it replaces this mark and returns.
+	if s.metadata.epoch == 0 && mark != creatingMark {
+		return recordCounts{}, corrupt("the WAL queue.sqlite3-wal is missing or damaged")
+	}
+	err = s.closeDatabase()
+	s.storage, s.main = nil, nil
+	if err != nil {
+		return recordCounts{}, err
+	}
+
+	if err := s.openDatabase(ctx, path, openReadWrite); err != nil {
+		return recordCounts{}, err
+	}
+	if err := s.storage.bootstrap(ctx, false, tuning); err != nil {
+		return recordCounts{}, err
+	}
+	return counts, s.storage.configurePolicy(ctx, path, s.metadata.policy)
+}
+
+// validate accepts any policy and durability if expected is nil.
+func (s *validatedStore) validate(
+	ctx context.Context,
+	path string,
+	expected *Config,
+) (recordCounts, error) {
+	started := time.Now()
+	metadata, err := s.storage.readMetadata(ctx)
+	if err != nil {
+		return recordCounts{}, err
+	}
+	if err := s.storage.validateSchemaForProfile(ctx, metadata.policy.Profile); err != nil {
+		return recordCounts{}, err
+	}
+	if expected != nil && !metadata.matches(*expected) {
+		return recordCounts{}, ErrConfigMismatch
+	}
+	if err := s.storage.configurePolicy(ctx, path, metadata.policy); err != nil {
+		return recordCounts{}, err
+	}
+	counts, records, err := s.storage.validateLogicalState(ctx, metadata)
+	if err != nil {
+		return recordCounts{}, err
+	}
+	metadata.retries, metadata.delayed = counts.retries, counts.delayed
+	s.metadata = metadata
+	s.validation = ValidationStats{LogicalRecords: records, Duration: time.Since(started)}
+	return counts, nil
+}
+
+// unfinishedNames are the only queue files that Open deletes. No caller ever got a queue on them.
+var unfinishedNames = []string{
+	"new.sqlite3", "new.sqlite3-journal", "new.sqlite3-wal", "new.sqlite3-shm",
+}
+
+// checkContents reports whether to create the store, because no file or mark shows an earlier one.
 func (o *directoryOwner) checkContents() (bool, error) {
-	// Only five names are allowed, so six entries always include an unexpected one.
-	entries, err := o.directory.ReadDir(6)
+	mark, err := o.readMark()
+	if err != nil {
+		return false, err
+	}
+	if _, err := o.directory.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	// Only nine names are allowed, so ten entries always include an unexpected one.
+	entries, err := o.directory.ReadDir(10)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
 	}
 	hasMain := false
 	sidecar := ""
 	for _, entry := range entries {
-		switch entry.Name() {
+		switch name := entry.Name(); name {
 		case "queue.sqlite3":
 			hasMain = true
 		case "queue.sqlite3-wal", "queue.sqlite3-shm":
-			sidecar = entry.Name()
+			sidecar = name
 		case "LOCK", ".DS_Store": // The macOS Finder writes .DS_Store into any folder it shows.
 		default:
-			return false, fmt.Errorf("unexpected queue artifact %q: %w", entry.Name(), ErrStorage)
+			if !slices.Contains(unfinishedNames, name) {
+				return false, fmt.Errorf("unexpected queue artifact %q: %w", name, ErrStorage)
+			}
 		}
 		if !entry.Type().IsRegular() {
 			return false, fmt.Errorf("queue artifact %q is not a file: %w", entry.Name(), ErrStorage)
@@ -222,10 +369,69 @@ func (o *directoryOwner) checkContents() (bool, error) {
 	if sidecar != "" {
 		return false, fmt.Errorf("queue artifact %q has no database: %w", sidecar, ErrStorage)
 	}
-	if !o.lockCreated {
-		return false, ErrStorage
+	if mark == createdMark {
+		return false, corrupt("the database queue.sqlite3 is missing")
 	}
 	return true, nil
+}
+
+// LOCK holds one of these marks, or it is empty.
+const (
+	creatingMark = "creating\n"
+	createdMark  = "created\n"
+)
+
+func (o *directoryOwner) readMark() (string, error) {
+	var buffer [len(creatingMark) + 1]byte
+	count, err := o.lock.ReadAt(buffer[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	switch mark := string(buffer[:count]); mark {
+	case "", creatingMark, createdMark:
+		return mark, nil
+	case strings.Repeat("\x00", len(creatingMark)), strings.Repeat("\x00", len(createdMark)):
+		return "", nil // A power loss before the sync can leave zeros.
+	}
+	return "", corrupt("unexpected content in LOCK")
+}
+
+// writeMark also syncs an existing mark, because an earlier Open may have stopped before that.
+func (o *directoryOwner) writeMark(mark string) error {
+	current, err := o.readMark()
+	if err != nil {
+		return err
+	}
+	if current != mark {
+		// A crash between these two calls leaves an empty LOCK, never a mix of two marks.
+		if err := o.lock.Truncate(0); err != nil {
+			return err
+		}
+		if _, err := o.lock.WriteAt([]byte(mark), 0); err != nil {
+			return err
+		}
+	}
+	return syncOwnedDescriptor(o.lock, filepath.Join(o.path, "LOCK"))
+}
+
+func (o *directoryOwner) removeUnfinished() error {
+	for _, name := range unfinishedNames {
+		if err := o.root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// publishDatabase uses a link, because a rename could replace a store that has just appeared.
+func (o *directoryOwner) publishDatabase() error {
+	if err := o.verify(); err != nil {
+		return err
+	}
+	if err := o.root.Link("new.sqlite3", "queue.sqlite3"); err != nil {
+		return err
+	}
+	return o.root.Remove("new.sqlite3")
 }
 
 // removeCreatedLock must run under the lock. A concurrent Open that already opened the removed
@@ -237,7 +443,7 @@ func (o *directoryOwner) removeCreatedLock() error {
 	if err := o.verify(); err != nil {
 		return err
 	}
-	return os.Remove(filepath.Join(o.path, "LOCK"))
+	return o.root.Remove("LOCK")
 }
 
 func (s *store) initializeObserved(
@@ -353,6 +559,10 @@ func (s *validatedStore) synchronizeCreation(observer startupObserver) error {
 }
 
 func (s *validatedStore) close() error {
+	return errors.Join(s.closeDatabase(), s.owner.close())
+}
+
+func (s *validatedStore) closeDatabase() error {
 	var err error
 	if s.storage != nil {
 		err = s.storage.close()
@@ -360,7 +570,7 @@ func (s *validatedStore) close() error {
 	if s.main != nil {
 		err = errors.Join(err, s.main.Close())
 	}
-	return errors.Join(err, s.owner.close())
+	return err
 }
 
 func classifyStartupError(err error) error {

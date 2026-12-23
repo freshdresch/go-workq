@@ -212,6 +212,8 @@ func (c *Controller) role(path string) (string, string, error) {
 	switch path {
 	case filepath.Join(c.root, "queue.sqlite3"):
 		return "main", "queue.sqlite3", nil
+	case filepath.Join(c.root, "new.sqlite3"):
+		return "main", "new.sqlite3", nil
 	case filepath.Join(c.root, "queue.sqlite3-wal"):
 		return "wal", "queue.sqlite3-wal", nil
 	case filepath.Join(c.root, "queue.sqlite3-journal"):
@@ -388,7 +390,7 @@ func (c *Controller) Arm(
 	if c.fault != nil || occurrence == 0 || (phase != "before" && phase != "after") {
 		return ErrObservation
 	}
-	if !slices.Contains([]string{"main", "wal", "journal", "directory", "parent"}, role) {
+	if !slices.Contains([]string{"main", "wal", "journal", "lock", "directory", "parent"}, role) {
 		return ErrObservation
 	}
 	valid := false

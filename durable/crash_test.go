@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -485,7 +486,10 @@ func TestProcessCrashOfflineBoundaries(t *testing.T) {
 		operation string
 		phases    []string
 	}{
-		{"initialize", []string{"before-initialize", "during-initialize", "after-initialize"}},
+		{"initialize", []string{
+			"before-initialize", "during-initialize", "after-initialize",
+			"before-epoch", "after-parent-sync",
+		}},
 		{"epoch", []string{"before-epoch", "during-epoch", "after-epoch"}},
 		{"maintain", []string{"before-step", "after-vacuum", "after-step"}},
 		{"policy", []string{"before-mutation", "before-commit", "after-commit"}},
@@ -514,18 +518,20 @@ func TestProcessCrashOfflineBoundaries(t *testing.T) {
 					}
 					killCrashChild(t, request)
 					after, err := Inspect(t.Context(), request.Directory, nil)
-					incomplete := tc.operation == "initialize" && phase != "after-initialize"
-					if incomplete {
-						require.ErrorIs(t, err, ErrUnsupported)
-						assert.Equal(t, Inspection{}, after)
-						// Interrupted initialization must not be silently replaced by a fresh queue.
+					if tc.operation == "initialize" {
 						config := testConfig(t)
 						config.Durability = durability
-						queue, openErr := Open(t.Context(), request.Directory, config)
-						assert.Nil(t, queue)
-						assert.ErrorIs(t, openErr, ErrUnsupported)
-						_, statErr := os.Stat(filepath.Join(request.Directory, "queue.sqlite3"))
-						require.NoError(t, statErr)
+						if strings.HasSuffix(phase, "-initialize") {
+							require.ErrorIs(t, err, ErrStorage, "Inspect must not finish it")
+							assert.Equal(t, Inspection{}, after)
+							config.Policy.MaxProducers--
+						} else {
+							require.NoError(t, err)
+							assert.Equal(t, StoreCounts{}, after.Store.Counts)
+						}
+						queue, err := Open(t.Context(), request.Directory, config)
+						require.NoError(t, err, "the next Open must finish the creation")
+						require.NoError(t, queue.Close(t.Context()))
 						return
 					}
 					require.NoError(t, err)
@@ -538,10 +544,6 @@ func TestProcessCrashOfflineBoundaries(t *testing.T) {
 						}
 					}
 					assert.Equal(t, wantDurability, after.Store.Durability)
-					if tc.operation == "initialize" {
-						assert.Equal(t, StoreCounts{}, after.Store.Counts)
-						return
-					}
 					assert.Equal(t, before.Store.UUID, after.Store.UUID)
 					assert.Equal(t, before.Store.Counts, after.Store.Counts)
 					wantEpoch := before.Store.Epoch

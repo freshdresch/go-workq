@@ -127,41 +127,14 @@ func openOffline(ctx context.Context, directory string) (result *validatedStore,
 		return nil, err
 	}
 	if create {
-		return nil, ErrStorage
+		return nil, corrupt("the database queue.sqlite3 is missing")
 	}
 	path := filepath.Join(owner.path, "queue.sqlite3")
-	opened.main, err = os.OpenFile(path, os.O_RDWR, 0)
+	tuning := SQLiteConfig{Cache: offlineCacheBytes, BusyTimeout: 5 * time.Second}
+	_, err = opened.openExisting(ctx, path, tuning, nil)
 	if err != nil {
 		return nil, err
 	}
-	opened.storage, err = openStoreConnection(ctx, path, false)
-	if err != nil {
-		return nil, err
-	}
-	if err := opened.storage.bootstrap(ctx, false, offlineCacheBytes); err != nil {
-		return nil, err
-	}
-	if err := verifyOwnedDescriptor(opened.main, path); err != nil {
-		return nil, err
-	}
-	started := time.Now()
-	metadata, err := opened.storage.readMetadata(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := opened.storage.validateSchemaForProfile(ctx, metadata.policy.Profile); err != nil {
-		return nil, err
-	}
-	if err := opened.storage.configurePolicy(ctx, path, metadata.policy); err != nil {
-		return nil, err
-	}
-	counts, records, err := opened.storage.validateLogicalState(ctx, metadata)
-	if err != nil {
-		return nil, err
-	}
-	metadata.retries, metadata.delayed = counts.retries, counts.delayed
-	opened.metadata = metadata
-	opened.validation = ValidationStats{LogicalRecords: records, Duration: time.Since(started)}
 	if err := owner.verify(); err != nil {
 		return nil, err
 	}
