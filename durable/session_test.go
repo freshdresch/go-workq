@@ -456,7 +456,7 @@ func TestSubmitArenaReservation(t *testing.T) {
 	charge := queue.ordinary.retained
 	queue.mu.Unlock()
 	assert.GreaterOrEqual(t, charge, Bytes(9472), "payload allocation alone")
-	assert.Equal(t, Bytes(16896), charge, "complete rounded reservation")
+	assert.Equal(t, Bytes(16960), charge, "complete rounded reservation")
 	cancel()
 	assert.ErrorIs(t, <-response, context.Canceled)
 	queue.mu.Lock()
@@ -476,7 +476,7 @@ func TestTightRetainedBudgetWaitsForRelease(t *testing.T) {
 	config.Runtime.Batches.SubmitItems = 1
 	config.Runtime.Batches.SubmitEncoded = 88 + 8193
 	config.Runtime.Batches.LookupItems = 1
-	config.Runtime.Ordinary.Retained = 16896
+	config.Runtime.Ordinary.Retained = 16960
 	queue, _ := openTestQueue(t, config)
 	entered, release := make(chan struct{}), make(chan struct{})
 	first := make(chan error, 1)
@@ -493,7 +493,7 @@ func TestTightRetainedBudgetWaitsForRelease(t *testing.T) {
 		second <- err
 	}()
 	awaitWaiters(t, queue, 1, 0)
-	assert.Equal(t, Bytes(16896), queue.Snapshot().Ordinary.Retained)
+	assert.Equal(t, Bytes(16960), queue.Snapshot().Ordinary.Retained)
 	close(release)
 	require.NoError(t, <-first)
 	require.NoError(t, <-second)

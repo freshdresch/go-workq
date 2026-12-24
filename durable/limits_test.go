@@ -92,10 +92,10 @@ func TestMaximumSubmitChargeHugeCounts(t *testing.T) {
 		name                          string
 		payload, codec, encoded, want Bytes
 	}{
-		{"empty", 0, 0, math.MaxUint64, 226*count + 258},
-		{"payload", 1, 0, math.MaxUint64, 228*count + 260},
-		{"codec", 0, 1, math.MaxUint64, 242*count + 274},
-		{"encodedBound", 0, 0, 88, 496},
+		{"empty", 0, 0, math.MaxUint64, 290*count + 258},
+		{"payload", 1, 0, math.MaxUint64, 292*count + 260},
+		{"codec", 0, 1, math.MaxUint64, 306*count + 274},
+		{"encodedBound", 0, 0, 88, 560},
 		{"noRecord", 0, 0, 87, commandBase},
 	} {
 		t.Run(test.name, func(t *testing.T) {

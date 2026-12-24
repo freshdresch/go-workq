@@ -74,8 +74,9 @@ func (p *pool) watch(receiving, handling context.Context) {
 // receive hands records to free workers until ctx ends or the queue delivers no more.
 func (p *pool) receive(ctx context.Context) error {
 	free := p.config.Workers
+	drained := false
 	for {
-		if free == 0 {
+		if free == 0 || drained {
 			select {
 			case <-ctx.Done():
 				return nil
@@ -93,8 +94,13 @@ func (p *pool) receive(ctx context.Context) error {
 			// ctx may have ended, and a canceled release would leave the records held.
 			return p.release(context.WithoutCancel(ctx), deliveries)
 		}
-		if errors.Is(err, durable.ErrDrained) {
+		drained = errors.Is(err, durable.ErrDrained)
+		if drained && free == p.config.Workers {
 			return nil
+		}
+		if drained {
+			// OnFailure of a running handler can drop a dead record, which unblocks the next one.
+			continue
 		}
 		if err != nil {
 			return err

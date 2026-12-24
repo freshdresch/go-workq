@@ -102,14 +102,14 @@ func cutText(text string, limit int) string {
 
 // unresolvedAttempt refuses a token that is no longer current or that was acknowledged.
 func (q *Queue) unresolvedAttempt(ctx context.Context, token Token) (Delivery, error) {
-	attempt, acknowledged, err := q.currentAttempt(ctx, token)
+	attempt, acknowledged, err := q.findAttempt(ctx, token)
 	if err != nil {
 		return Delivery{}, err
 	}
 	if acknowledged {
 		return Delivery{}, ErrStaleToken
 	}
-	return attempt, nil
+	return attempt.Delivery, nil
 }
 
 func (q *Queue) applyFail(

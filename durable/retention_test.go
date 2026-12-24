@@ -186,7 +186,7 @@ func TestFullDatabaseStoresNewPeriods(t *testing.T) {
 	config := periodsConfig(t, 0, 0)
 	config.Policy.DatabaseLimit = 1 << 20
 	queue, directory := openTestQueue(t, config)
-	fillDatabase(t, queue, 1000)
+	fillDatabase(t, queue, 1000, 0)
 	require.NoError(t, queue.Close(t.Context()))
 	_, err := Maintain(t.Context(), directory)
 	require.NoError(t, err)

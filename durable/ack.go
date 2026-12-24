@@ -51,9 +51,12 @@ func (q *Queue) ackBatchObserved(
 			}
 		}
 	}
+	charge, err := ackCharge(Bytes(len(tokens)))
+	if err != nil {
+		return refused, err
+	}
 	// No command may need less room than a Start, or it could get in where a waiting Start cannot.
-	charge := max(fixedCharge, 256+128*Bytes(len(tokens)))
-	slot, err := q.reserve(ctx, &q.progress, charge, false)
+	slot, err := q.reserve(ctx, &q.progress, max(fixedCharge, charge), false)
 	if err != nil {
 		return refused, err
 	}
@@ -140,47 +143,62 @@ func (q *Queue) releaseClaimLocked(index int) {
 	q.scan.addReleased()
 }
 
-// currentAttempt finds the claim of a live token. SQL includes earlier commands in this
+// currentAttempt is an attempt that its caller has not resolved, and the key of its record.
+type currentAttempt struct {
+	Delivery
+	key serialKey
+}
+
+// findAttempt finds the claim of a live token. SQL includes earlier commands in this
 // group, while claims stay unchanged until the outer commit.
-func (q *Queue) currentAttempt(
+func (q *Queue) findAttempt(
 	ctx context.Context,
 	token Token,
-) (attempt Delivery, acknowledged bool, err error) {
+) (attempt currentAttempt, acknowledged bool, err error) {
 	id, err := q.tokenID(token)
 	if err != nil {
-		return Delivery{}, false, err
+		return currentAttempt{}, false, err
 	}
 	var state, started int
-	var stored []byte
+	var stored, encodedKey []byte
 	format := q.opened.metadata.policy.Format
 	query := receiptQueriesForFormat(format).claimed
 	err = q.opened.storage.conn.QueryRowContext(ctx, query, token.bytes[24:48]).
-		Scan(&state, &stored, &started)
+		Scan(&state, &stored, &started, &encodedKey)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Delivery{}, false, ErrStaleToken
+		return currentAttempt{}, false, ErrStaleToken
 	}
 	if err != nil {
-		return Delivery{}, false, errors.Join(ErrStorage, err)
+		return currentAttempt{}, false, errors.Join(ErrStorage, err)
 	}
 	if state == receiptAcknowledged && bytes.Equal(stored, storedToken(format, token)) {
-		return Delivery{}, true, nil
+		return currentAttempt{}, true, nil
+	}
+	key, err := decodeSerialKey(encodedKey)
+	if err != nil {
+		return currentAttempt{}, false, err
 	}
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	index := q.currentClaimLocked(id, token)
 	if index < 0 || state != receiptReady || started != 1 {
-		return Delivery{}, false, ErrStaleToken
+		return currentAttempt{}, false, ErrStaleToken
 	}
-	return q.claims[index].delivery, false, nil
+	return currentAttempt{Delivery: q.claims[index].delivery, key: key}, false, nil
 }
 
-// ackWork is what an Ack must delete for one token.
-type ackWork uint8
+// ackWork is what an Ack must do for one token.
+type ackWork struct {
+	kind ackKind
+	key  serialKey
+}
+
+type ackKind uint8
 
 const (
 	// ackDuplicate marks an exact duplicate, which changes nothing.
-	ackDuplicate ackWork = iota
+	ackDuplicate ackKind = iota
 	// ackFirstAttempt has no error row.
 	ackFirstAttempt
 	ackRetry
@@ -193,7 +211,7 @@ func (q *Queue) validateAck(
 ) (_ StoreCounts, work []ackWork, err error) {
 	work = make([]ackWork, len(tokens))
 	for index, token := range tokens {
-		attempt, acknowledged, err := q.currentAttempt(ctx, token)
+		attempt, acknowledged, err := q.findAttempt(ctx, token)
 		if err != nil {
 			return StoreCounts{}, nil, err
 		}
@@ -204,9 +222,9 @@ func (q *Queue) validateAck(
 		if err != nil {
 			return StoreCounts{}, nil, err
 		}
-		work[index] = ackFirstAttempt
+		work[index] = ackWork{kind: ackFirstAttempt, key: attempt.key}
 		if attempt.Attempt > 1 {
-			work[index] = ackRetry
+			work[index].kind = ackRetry
 		}
 	}
 	return counts, work, nil
@@ -245,12 +263,17 @@ func (s *store) deleteWork(ctx context.Context, id []byte, failedBefore bool) er
 	return err
 }
 
-func (q *Queue) applyAck(ctx context.Context, tokens []Token, work []ackWork) error {
+func (q *Queue) applyAck(
+	ctx context.Context,
+	slot *command,
+	work []ackWork,
+	metadata storeMetadata,
+) (storeMetadata, error) {
 	format := q.opened.metadata.policy.Format
 	queries := receiptQueriesForFormat(format)
 	finishedAt := storedMillis(ceilMillis(time.Now()))
-	for index, token := range tokens {
-		if work[index] == ackDuplicate {
+	for index, token := range slot.tokens {
+		if work[index].kind == ackDuplicate {
 			continue
 		}
 		arguments := []any{storedToken(format, token), token.bytes[24:48]}
@@ -259,13 +282,17 @@ func (q *Queue) applyAck(ctx context.Context, tokens []Token, work []ackWork) er
 		}
 		err := q.opened.storage.changeOne(ctx, queries.acknowledge, arguments...)
 		if err != nil {
-			return err
+			return storeMetadata{}, err
 		}
-		failedBefore := work[index] == ackRetry
+		failedBefore := work[index].kind == ackRetry
 		err = q.opened.storage.deleteWork(ctx, token.bytes[24:48], failedBefore)
 		if err != nil {
-			return err
+			return storeMetadata{}, err
+		}
+		metadata, err = slot.promoted.promoteNext(ctx, q.opened.storage, work[index].key, metadata)
+		if err != nil {
+			return storeMetadata{}, err
 		}
 	}
-	return nil
+	return metadata, nil
 }

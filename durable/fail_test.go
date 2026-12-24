@@ -206,7 +206,7 @@ func TestFailureSurvivesReopen(t *testing.T) {
 		{"empty", 1 << 20, "", ""},
 		{"valid UTF-8", 1 << 20, "a" + strings.Repeat("é", 600), "a" + strings.Repeat("é", 449)},
 		{"other text", 1 << 20, strings.Repeat("\xff", 1000), strings.Repeat("\xff", maxErrorBytes)},
-		{"small budget", fixedCharge + 10, "abcdefgh", "abcde"},
+		{"small budget", 480, strings.Repeat("a", 50), strings.Repeat("a", 48)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config := retryConfig(t, 0, time.Hour)

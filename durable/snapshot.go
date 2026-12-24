@@ -20,6 +20,10 @@ type StoreInfo struct {
 	// Delayed counts the scheduled records without a failed attempt. Counts.PendingItems includes
 	// them.
 	Delayed Count
+	// Blocked counts the records that wait for an earlier one with the same Entry.SerialKey.
+	// Counts.PendingItems includes them. If Retries.Dead is also above zero, a dead record may have
+	// stopped its key.
+	Blocked Count
 	// ReceiptRetention and DeadRetention are the stored periods, or 7 days for one that no session
 	// has set. They are negative if receipts or dead records stay forever, which is always so on
 	// sqlite-wal-v1. A session with Config.PauseRetention shows them but does not apply them.
@@ -267,9 +271,11 @@ type Snapshot struct {
 	Overflow        bool
 	// BacklogSince is when the next record that delivery has not loaded became ready, or zero
 	// without one. Its age is how far delivery is behind. Claimed records do not count, and neither
-	// do those that delivery must go back to, because they were released, retried, or came due
-	// after it had loaded later ones. It can be about two CheckpointIntervals old, and it no longer
-	// changes after StopDelivery. It is always zero on sqlite-wal-v1.
+	// do those that delivery must go back to, because they were released, retried, or blocked, or came
+	// due after it had loaded later ones. With serial keys, the age can be too small, because the
+	// next record may have been unblocked a moment ago while records behind it have been ready for
+	// longer. BacklogSince can be about two CheckpointIntervals old, and it no longer changes after
+	// StopDelivery. It is always zero on sqlite-wal-v1.
 	BacklogSince time.Time
 }
 
@@ -320,6 +326,7 @@ func (q *Queue) cacheCountsLocked() {
 	q.snapshot.Store.Counts = metadata.counts
 	q.snapshot.Store.Retries = metadata.retries
 	q.snapshot.Store.Delayed = metadata.delayed
+	q.snapshot.Store.Blocked = metadata.blocked
 }
 
 func poolStats(pool *admissionPool) AdmissionStats {

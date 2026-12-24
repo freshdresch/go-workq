@@ -248,7 +248,7 @@ func TestLargeRecordIsNotOvertaken(t *testing.T) {
 	require.NoError(t, err)
 	held := receiveOne(t, queue)
 	// These loads make a retry due, so the released record competes with the large one.
-	for sequence := range uint64(mainLoadsPerRetry) {
+	for sequence := range uint64(loadsPerRetry) {
 		_, err = queue.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: 4 + sequence}}})
 		require.NoError(t, err)
 		_, err = queue.AckBatch(t.Context(), []Token{receiveOne(t, queue).Token})

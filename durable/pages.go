@@ -19,7 +19,7 @@ const (
 	// textMargin exceeds what one error text and its failure can need.
 	textMargin = 8
 
-	// An entry changes at most 8 B-trees, and one insert needs a few pages in each.
+	// An entry changes at most 9 B-trees, and one insert needs a few pages in each.
 	pagesPerEntry     = 64
 	pagesPerOperation = 8
 	// encodedPerPage allows for the headers of overflow pages and for pointer-map pages.
@@ -60,10 +60,10 @@ func newRecordFloor(pending, producers uint64, limit Bytes) uint64 {
 
 // filledPages counts only the full pages of each fresh entry, because the rest can go into free
 // space in existing pages.
-func filledPages(entries []Entry, fresh []bool) uint64 {
+func filledPages(entries []Entry, roles []entryRole) uint64 {
 	var pages uint64
 	for index, entry := range entries {
-		if fresh[index] {
+		if roles[index] != entryRepeated {
 			pages += uint64(len(entry.Codec)+len(entry.Payload)) / uint64(pageSize)
 		}
 	}

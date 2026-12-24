@@ -9,20 +9,29 @@ import (
 
 const expiryBatch = 256
 
-const findExpiredQuery = `SELECT id FROM receipts
+const findExpiredQuery = `SELECT id,serial_key FROM receipts
  WHERE state=3 AND state IN (2,3) AND state_at<=? ORDER BY state_at,id LIMIT ?`
 
-func (q *Queue) refreshOldestDead(ctx context.Context) (err error) {
-	q.oldestDead = time.Time{}
-	if q.opened.metadata.retries.Dead == 0 {
-		return nil
+func (q *Queue) refreshOldestDead(ctx context.Context) error {
+	var oldest time.Time
+	if q.opened.metadata.retries.Dead > 0 {
+		var err error
+		oldest, err = q.opened.storage.earliestStateAt(ctx, receiptDead)
+		if err != nil {
+			return err
+		}
 	}
-	q.oldestDead, err = q.opened.storage.earliestStateAt(ctx, receiptDead)
-	return err
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.oldestDead = oldest
+	// The old time may have held back the end of a drain.
+	q.signalLocked()
+	return nil
 }
 
-// expectDead ignores a zero time, which a scheduled record has.
-func (q *Queue) expectDead(deadAt time.Time) {
+// expectDeadLocked ignores a zero time, which a scheduled record has.
+func (q *Queue) expectDeadLocked(deadAt time.Time) {
 	if deadAt.IsZero() {
 		return
 	}
@@ -31,12 +40,19 @@ func (q *Queue) expectDead(deadAt time.Time) {
 	}
 }
 
-func (q *Queue) expiryDue(now time.Time) bool {
-	retention := q.opened.metadata.effectiveRetention().dead
+// nextExpiry returns when the longest-dead record expires, or zero if none does. It uses the period
+// in the snapshot, because only the coordinator can read opened.metadata.
+func (q *Queue) nextExpiry() time.Time {
+	retention := q.snapshot.Store.DeadRetention
 	if q.config.PauseRetention || retention < 0 || q.oldestDead.IsZero() {
-		return false
+		return time.Time{}
 	}
-	return !now.Before(q.oldestDead.Add(retention))
+	return q.oldestDead.Add(retention)
+}
+
+func (q *Queue) expiryDue(now time.Time) bool {
+	next := q.nextExpiry()
+	return !next.IsZero() && !now.Before(next)
 }
 
 // expireDeadRecords expires one batch of dead records.
@@ -50,30 +66,37 @@ func (q *Queue) expireDeadRecords(ctx context.Context) error {
 		return nil
 	}
 
+	var promoted promotions
 	return q.commitMaintenance(
 		ctx,
 		func() (storeMetadata, error) {
-			return q.expireThrough(ctx, now.Add(-q.opened.metadata.effectiveRetention().dead))
+			cutoff := now.Add(-q.opened.metadata.effectiveRetention().dead)
+			return q.expireThrough(ctx, cutoff, &promoted)
 		},
 		func(previous storeMetadata) {
 			expired := previous.retries.Dead - q.opened.metadata.retries.Dead
 			q.addCounterLocked(&q.snapshot.Outcomes.Expired, uint64(expired))
+			q.publishPromotionsLocked(promoted)
 		},
 	)
 }
 
 // expireThrough expires the records that died at or before cutoff, oldest first, within one batch.
-func (q *Queue) expireThrough(ctx context.Context, cutoff time.Time) (storeMetadata, error) {
+// It adds the records that took their places to promoted.
+func (q *Queue) expireThrough(
+	ctx context.Context,
+	cutoff time.Time,
+	promoted *promotions,
+) (storeMetadata, error) {
 	storage := q.opened.storage
-	ids, err := storage.findExpired(ctx, cutoff)
+	records, err := storage.findExpired(ctx, cutoff)
 	if err != nil {
 		return storeMetadata{}, err
 	}
 	metadata := q.opened.metadata
 	before := metadata.counts.PendingPayload
-	for _, id := range ids {
-		dead := waitingRecord{id: id, state: receiptDead, failed: true}
-		metadata, err = storage.endRecord(ctx, dead, receiptExpired, metadata)
+	for _, dead := range records {
+		metadata, err = storage.endRecord(ctx, dead, receiptExpired, metadata, promoted)
 		if err != nil {
 			return storeMetadata{}, err
 		}
@@ -84,13 +107,29 @@ func (q *Queue) expireThrough(ctx context.Context, cutoff time.Time) (storeMetad
 	return metadata, nil
 }
 
-func (s *store) findExpired(ctx context.Context, cutoff time.Time) ([][]byte, error) {
+func (s *store) findExpired(
+	ctx context.Context,
+	cutoff time.Time,
+) (records []waitingRecord, err error) {
 	latest := storedMillis(cutoff)
 	rows, err := s.conn.QueryContext(ctx, findExpiredQuery, latest[:], expiryBatch)
 	if err != nil {
 		return nil, err
 	}
-	return scanIDs(rows)
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		record := waitingRecord{state: receiptDead, failed: true}
+		var encodedKey []byte
+		if err := rows.Scan(&record.id, &encodedKey); err != nil {
+			return nil, err
+		}
+		record.key, err = decodeSerialKey(encodedKey)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+	}
+	return records, rows.Err()
 }
 
 func scanIDs(rows *sql.Rows) (ids [][]byte, err error) {

@@ -5,6 +5,7 @@ package durable
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,11 +17,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fillDatabase submits records from sequence 0 and returns the first one that did not fit.
-func fillDatabase(t *testing.T, queue *Queue, payload int) Entry {
+// fillDatabase submits records from sequence 0 and returns the first one that did not fit. Unless
+// keys is zero, that many serial keys take turns.
+func fillDatabase(t *testing.T, queue *Queue, payload int, keys uint64) Entry {
 	t.Helper()
 	entry := Entry{Payload: make([]byte, payload)}
 	for {
+		if keys > 0 {
+			entry.SerialKey = fmt.Sprint(entry.ID.Sequence % keys)
+		}
 		result, err := queue.SubmitBatch(t.Context(), []Entry{entry})
 		if err != nil {
 			require.ErrorIs(t, err, ErrCapacity)
@@ -41,7 +46,7 @@ func TestFullDatabaseFinishesItsWork(t *testing.T) {
 	_, err = queue.AckBatch(t.Context(), []Token{receiveOne(t, queue).Token})
 	require.NoError(t, err)
 
-	refused := fillDatabase(t, queue, 1000)
+	refused := fillDatabase(t, queue, 1000, 0)
 	total := refused.ID.Sequence
 	_, err = queue.SubmitBatch(t.Context(), []Entry{{Payload: refused.Payload}})
 	require.NoError(t, err, "identical retry")
@@ -154,6 +159,31 @@ func TestFullDatabaseKeepsReserveWhenRecordsFailInFallingOrder(t *testing.T) {
 	assert.Greater(t, lowest, reservePages(pending, 1)/3, "%d records", pending)
 }
 
+func TestFullDatabaseFinishesRecordsOfKeys(t *testing.T) {
+	config := retryConfig(t, 0, time.Hour)
+	config.Durability = ProcessCrash
+	config.Policy.DatabaseLimit = 1 << 20
+	queue, _ := openTestQueue(t, config)
+	const keys = 300
+	total := fillDatabase(t, queue, 0, keys).ID.Sequence
+	require.Greater(t, total, uint64(2*keys))
+
+	// Each record fails, which adds rows, and then ends, which promotes the next one of its key.
+	long := errors.New(strings.Repeat("x", maxErrorBytes))
+	for sequence := range total {
+		delivery := receiveSequence(t, queue, sequence)
+		_, err := queue.Fail(t.Context(), FailRequest{Token: delivery.Token, Err: long})
+		require.NoError(t, err)
+		if sequence%keys != keys-1 && sequence != total-1 {
+			continue
+		}
+		for head := sequence - sequence%keys; head <= sequence; head++ {
+			dropSequence(t, queue, head)
+		}
+	}
+	assert.Zero(t, queue.Snapshot().Store.Counts.PendingItems)
+}
+
 func TestSubmissionThatDoesNotFitLeavesItsGroup(t *testing.T) {
 	config := testConfig(t)
 	config.Policy.DatabaseLimit = 128 * pageSize
@@ -233,7 +263,7 @@ func TestPageRequirements(t *testing.T) {
 		{Codec: "c", Payload: make([]byte, 2*pageSize-2)},
 		{Payload: make([]byte, pageSize)},
 	}
-	assert.Equal(t, uint64(1), filledPages(entries, []bool{true, false}))
+	assert.Equal(t, uint64(1), filledPages(entries, []entryRole{entryFresh, entryRepeated}))
 }
 
 func TestErrorTextNeedsRoomAboveTheReserve(t *testing.T) {

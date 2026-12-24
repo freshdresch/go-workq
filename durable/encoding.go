@@ -33,6 +33,7 @@ const (
 	receiptDead         = 3
 	receiptDropped      = 4
 	receiptExpired      = 5
+	receiptBlocked      = 6
 
 	// The failures table repeats this limit in its CHECK.
 	maxErrorBytes = 900

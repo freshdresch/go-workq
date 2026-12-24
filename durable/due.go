@@ -72,11 +72,23 @@ func (q *Queue) maybeDueLocked() bool {
 	return !q.nextDue.IsZero() && !q.nextDue.After(ceilMillis(time.Now()))
 }
 
+// dueTimerLocked also wakes a drain for an expiry, which otherwise waits for the ticker.
 func (q *Queue) dueTimerLocked() <-chan time.Time {
-	if !q.awaitingDueLocked() {
+	if q.deliveryStopped {
 		return nil
 	}
-	return time.After(min(time.Until(q.nextDue), maxDueWait))
+	next := q.nextDue
+	if q.admissionStopped && q.snapshot.Store.Blocked > 0 {
+		expiry := q.nextExpiry()
+		sooner := next.IsZero() || expiry.Before(next)
+		if !expiry.IsZero() && sooner {
+			next = expiry
+		}
+	}
+	if next.IsZero() {
+		return nil
+	}
+	return time.After(min(time.Until(next), maxDueWait))
 }
 
 // moveDueRecords makes one batch of due records ready and finds the next due time.

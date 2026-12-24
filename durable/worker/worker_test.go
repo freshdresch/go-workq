@@ -313,6 +313,35 @@ func TestRecordReceivedDuringStopIsReleased(t *testing.T) {
 	assert.Equal(t, durable.Count(1), <-attempts)
 }
 
+func TestDrainContinuesAfterOnFailureDropsDeadHead(t *testing.T) {
+	t.Parallel()
+	const records = 5
+	queue := openRetryQueue(t, 0)
+	entries := make([]durable.Entry, records)
+	for index := range entries {
+		entries[index] = durable.Entry{ID: recordID(index + 1), SerialKey: "account"}
+	}
+	_, err := queue.SubmitBatch(t.Context(), entries)
+	require.NoError(t, err)
+	queue.StopAdmission()
+	var handled []uint64
+	require.NoError(t, worker.Run(t.Context(), queue, worker.Config{
+		Workers: 2,
+		// The key orders the calls, so they need no lock.
+		Handler: func(_ context.Context, delivery durable.Delivery) error {
+			handled = append(handled, delivery.ID.Sequence)
+			return worker.Final(errRefused)
+		},
+		OnFailure: func(ctx context.Context, failure worker.Failure) {
+			// The queue is drained until the Drop, and the idle worker makes Run receive again.
+			time.Sleep(10 * time.Millisecond)
+			_, err := queue.Drop(ctx, failure.Delivery.ID)
+			assert.NoError(t, err)
+		},
+	}))
+	assert.Equal(t, []uint64{1, 2, 3, 4, 5}, handled)
+}
+
 func TestConcurrentRunsShareQueue(t *testing.T) {
 	t.Parallel()
 	const records = 200
