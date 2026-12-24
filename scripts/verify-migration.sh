@@ -99,6 +99,7 @@ case "${1:-}" in
             //workq/internal/diagnostics:diagnostics_test //runner:runner_test \
             //durable:durable_test //durable:durable_fault_test \
             //durable/internal/sqlitefault:sqlitefault_test //durable/worker:worker_test \
+            //durable/outbox:outbox_test \
             //examples/batches:batches_test \
             //examples/durable:durable_test //examples/idempotency:idempotency_test \
             //examples/transactional:transactional_test //examples/lifecycle:lifecycle_test \

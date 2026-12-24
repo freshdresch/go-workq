@@ -5,6 +5,7 @@ filegroup(
     name = "libraries",
     srcs = [
         "//durable",
+        "//durable/outbox",
         "//durable/worker",
         "//runner",
         "//workq",

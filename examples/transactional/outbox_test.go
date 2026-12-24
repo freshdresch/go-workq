@@ -22,21 +22,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/freshdresch/go-workq/durable"
+	"github.com/freshdresch/go-workq/durable/outbox"
 )
 
 const outboxBatchLimit = 4
-
-var errOutboxRetired = errors.New("outbox has no completion frontier for retired occurrence")
 
 type outboxIntent struct {
 	entry  durable.Entry
 	key    []byte
 	amount int64
-}
-
-type outboxQueue interface {
-	SubmitBatch(context.Context, []durable.Entry) (durable.SubmitResult, error)
-	Lookup(context.Context, []durable.ID) ([]durable.Status, error)
 }
 
 func openOutbox(t *testing.T, path string) *sql.DB {
@@ -64,7 +58,7 @@ func openOutbox(t *testing.T, path string) *sql.DB {
  CREATE TABLE IF NOT EXISTS outbox(
   sequence BLOB PRIMARY KEY, key BLOB NOT NULL, producer BLOB NOT NULL,
   codec TEXT NOT NULL, payload BLOB NOT NULL,
-  handed_off INTEGER NOT NULL DEFAULT 0 CHECK(handed_off IN (0,1))
+  settled INTEGER NOT NULL DEFAULT 0 CHECK(settled IN (0,1)), refused TEXT
  );`)
 	require.NoError(t, err)
 	return database
@@ -125,80 +119,48 @@ func commitOutboxIntent(
 	return transaction.Commit()
 }
 
-func scanOutbox(
+// outboxSource is the outbox.Source over the table. Its hooks can be nil.
+type outboxSource struct {
+	database *sql.DB
+	// onStage runs before and after the transaction of Settle, and before its commit.
+	onStage func(stage string)
+	// onEmpty runs when no row is left.
+	onEmpty func()
+}
+
+func (s outboxSource) Unsettled(
 	ctx context.Context,
-	database *sql.DB,
-) (intents []outboxIntent, err error) {
-	rows, err := database.QueryContext(ctx, `
- SELECT sequence, key, producer, codec, payload FROM outbox
- WHERE handed_off = 0 ORDER BY sequence LIMIT ?`, outboxBatchLimit)
+	limit int,
+) (entries []durable.Entry, err error) {
+	rows, err := s.database.QueryContext(ctx, `
+ SELECT sequence, producer, codec, payload FROM outbox
+ WHERE settled = 0 ORDER BY sequence LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if closeErr := rows.Close(); closeErr != nil {
-			intents = nil
-			err = errors.Join(err, closeErr)
-		}
-	}()
+	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
-		var intent outboxIntent
+		var entry durable.Entry
 		var sequence, producer []byte
-		if err := rows.Scan(&sequence, &intent.key, &producer,
-			&intent.entry.Codec, &intent.entry.Payload); err != nil {
+		if err := rows.Scan(&sequence, &producer, &entry.Codec, &entry.Payload); err != nil {
 			return nil, err
 		}
 		if len(sequence) != 8 || len(producer) != 16 {
 			return nil, errors.New("invalid persisted outbox identity")
 		}
-		intent.entry.ID.Sequence = binary.BigEndian.Uint64(sequence)
-		copy(intent.entry.ID.Producer[:], producer)
-		intents = append(intents, intent)
+		entry.ID.Sequence = binary.BigEndian.Uint64(sequence)
+		copy(entry.ID.Producer[:], producer)
+		entries = append(entries, entry)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	if len(entries) == 0 && s.onEmpty != nil {
+		s.onEmpty()
 	}
-	return intents, nil
+	return entries, rows.Err()
 }
 
-func establishOutboxAcceptance(
-	ctx context.Context,
-	queue outboxQueue,
-	entry durable.Entry,
-) error {
-	for range maxAttempts {
-		result, err := queue.SubmitBatch(ctx, []durable.Entry{entry})
-		if result.Decision == durable.Applied {
-			return err
-		}
-		if result.Decision != durable.Unknown {
-			return fmt.Errorf("outbox submission %s: %w", result.Decision, err)
-		}
-		statuses, err := queue.Lookup(ctx, []durable.ID{entry.ID})
-		if err != nil {
-			return err
-		}
-		switch statuses[0].Kind {
-		case durable.StatusPending, durable.StatusAcknowledged:
-			return nil
-		case durable.StatusAbsent:
-		case durable.StatusRetired:
-			// Real applications need durable completion frontier history to accept this status.
-			return errOutboxRetired
-		default:
-			return errors.New("unresolved outbox acceptance")
-		}
-	}
-	return errors.New("outbox submission attempts exhausted")
-}
-
-func markOutboxHandoff(
-	ctx context.Context,
-	database *sql.DB,
-	sequence uint64,
-	beforeCommit func(),
-) (err error) {
-	transaction, err := database.BeginTx(context.WithoutCancel(ctx), nil)
+func (s outboxSource) Settle(ctx context.Context, results []outbox.Result) (err error) {
+	s.reach("queue-accepted")
+	transaction, err := s.database.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -208,38 +170,66 @@ func markOutboxHandoff(
 			err = errors.Join(err, rollbackErr)
 		}
 	}()
-	_, err = transaction.ExecContext(ctx,
-		"UPDATE outbox SET handed_off = 1 WHERE sequence = ?", outboxSequence(sequence))
-	if err != nil {
-		return err
-	}
-	if beforeCommit != nil {
-		beforeCommit()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return transaction.Commit()
-}
-
-func dispatchOutbox(ctx context.Context, database *sql.DB, queue outboxQueue) error {
-	intents, err := scanOutbox(ctx, database)
-	if err != nil {
-		return err
-	}
-	for _, intent := range intents {
-		if err := establishOutboxAcceptance(ctx, queue, intent.entry); err != nil {
-			return err
+	for _, result := range results {
+		var refused sql.NullString
+		if result.Refused != nil {
+			refused = sql.NullString{String: result.Refused.Error(), Valid: true}
 		}
-		if err := markOutboxHandoff(ctx, database, intent.entry.ID.Sequence, nil); err != nil {
+		_, err := transaction.ExecContext(ctx, `
+ UPDATE outbox SET settled = 1, refused = ? WHERE producer = ? AND sequence = ? AND settled = 0`,
+			refused, result.ID.Producer[:], outboxSequence(result.ID.Sequence))
+		if err != nil {
 			return err
 		}
 	}
+	s.reach("before-marker-commit")
+	if err := transaction.Commit(); err != nil {
+		return err
+	}
+	s.reach("after-marker-commit")
 	return nil
 }
 
-// This oracle uses an independent connection and includes handed-off rows, which remain retained.
-func assertOutboxRows(t *testing.T, path string, handedOff int, expected ...outboxIntent) {
+func (s outboxSource) reach(stage string) {
+	if s.onStage != nil {
+		s.onStage(stage)
+	}
+}
+
+func openOutboxQueue(t *testing.T, directory string) *durable.Queue {
+	t.Helper()
+	config := exampleConfig()
+	config.Policy.Format = durable.FormatV2
+	queue, err := durable.Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })
+	return queue
+}
+
+// relayOutbox runs a relay until the table has no unsettled row.
+func relayOutbox(t *testing.T, database *sql.DB, queue *durable.Queue) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.NoError(t, runOutbox(ctx, t, queue, outboxSource{database: database, onEmpty: cancel}))
+}
+
+func runOutbox(
+	ctx context.Context,
+	t *testing.T,
+	queue *durable.Queue,
+	source outbox.Source,
+) error {
+	return outbox.Run(ctx, queue, outbox.Config{
+		Source: source, BatchItems: outboxBatchLimit,
+		OnProblem: func(_ context.Context, problem outbox.Problem) {
+			t.Errorf("outbox problem %s of row %d: %v", problem.Kind, problem.ID.Sequence, problem.Err)
+		},
+	})
+}
+
+// This oracle uses an independent connection and includes settled rows, which remain retained.
+func assertOutboxRows(t *testing.T, path string, settled int, expected ...outboxIntent) {
 	t.Helper()
 	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
 	database, err := sql.Open("sqlite3", uri.String())
@@ -256,7 +246,7 @@ func assertOutboxRows(t *testing.T, path string, handedOff int, expected ...outb
 		var amount int64
 		var marked int
 		err := database.QueryRow(`
- SELECT s.amount, o.key, o.producer, o.codec, o.payload, o.handed_off
+ SELECT s.amount, o.key, o.producer, o.codec, o.payload, o.settled
  FROM source_changes s JOIN outbox o USING(sequence) WHERE sequence = ?`,
 			outboxSequence(intent.entry.ID.Sequence)).Scan(&amount, &key, &producer,
 			&codec, &payload, &marked)
@@ -266,7 +256,7 @@ func assertOutboxRows(t *testing.T, path string, handedOff int, expected ...outb
 		assert.Equal(t, intent.entry.ID.Producer[:], producer)
 		assert.Equal(t, intent.entry.Codec, codec)
 		assert.Equal(t, intent.entry.Payload, payload)
-		assert.Equal(t, handedOff, marked)
+		assert.Equal(t, settled, marked)
 	}
 }
 
@@ -305,251 +295,34 @@ func finishOutbox(
 	assertRecoveryDestination(t, destination, quantity, receipts...)
 }
 
-func TestOutboxBoundedScanFindsLowerLateSequence(t *testing.T) {
+func TestOutboxFindsLowerLateSequence(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	path := filepath.Join(root, "source.sqlite")
 	database := openOutbox(t, path)
-	queue := openRecoveryQueue(t, filepath.Join(root, "queue"))
+	queue := openOutboxQueue(t, filepath.Join(root, "queue"))
 	// Allocation precedes the higher IDs, but its SQLite write transaction starts later.
 	lower := newOutboxIntent(t, 1)
-	var higher []outboxIntent
-	for sequence := uint64(2); sequence <= 6; sequence++ {
-		intent := newOutboxIntent(t, sequence)
+	intents := []outboxIntent{newOutboxIntent(t, ^uint64(0))}
+	for sequence := uint64(2); sequence <= outboxBatchLimit+1; sequence++ {
+		intents = append(intents, newOutboxIntent(t, sequence))
+	}
+	for _, intent := range intents {
 		require.NoError(t, commitOutboxIntent(t.Context(), database, intent, nil))
-		higher = append(higher, intent)
 	}
-	require.NoError(t, dispatchOutbox(t.Context(), database, queue))
-	for _, intent := range higher[:outboxBatchLimit] {
-		assertQueueStatus(t, queue, intent.entry.ID, durable.StatusPending)
-	}
-	assertQueueStatus(t, queue, higher[4].entry.ID, durable.StatusAbsent)
+	relayOutbox(t, database, queue)
+	assertOutboxRows(t, path, 1, intents...)
+
 	require.NoError(t, commitOutboxIntent(t.Context(), database, lower, nil))
-	require.NoError(t, dispatchOutbox(t.Context(), database, queue))
-	all := append(higher, lower)
-	assertOutboxRows(t, path, 1, all...)
-	finishOutbox(t, queue, filepath.Join(root, "inventory.sqlite"), all...)
-}
-
-// lostOutboxReply models lost observations, not native SQLite or queue storage faults.
-// Skipping one invocation models an Unknown operation that did not commit.
-type lostOutboxReply struct {
-	queue     *durable.Queue
-	skip      bool
-	lost      bool
-	lookupErr error
-}
-
-func (q *lostOutboxReply) SubmitBatch(
-	ctx context.Context,
-	entries []durable.Entry,
-) (durable.SubmitResult, error) {
-	if q.lost {
-		return q.queue.SubmitBatch(ctx, entries)
-	}
-	q.lost = true
-	if !q.skip {
-		result, err := q.queue.SubmitBatch(ctx, entries)
-		if err != nil {
-			return result, err
-		}
-	}
-	return durable.SubmitResult{Decision: durable.Unknown}, io.ErrUnexpectedEOF
-}
-
-func (q *lostOutboxReply) Lookup(
-	ctx context.Context,
-	ids []durable.ID,
-) ([]durable.Status, error) {
-	if q.lookupErr != nil {
-		return nil, q.lookupErr
-	}
-	return q.queue.Lookup(ctx, ids)
-}
-
-func TestOutboxUnknownHandoff(t *testing.T) {
-	for _, history := range []durable.StatusKind{
-		durable.StatusAbsent, durable.StatusPending, durable.StatusAcknowledged, durable.StatusRetired,
-	} {
-		t.Run(history.String(), func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			path := filepath.Join(root, "source.sqlite")
-			database := openOutbox(t, path)
-			queue := openRecoveryQueue(t, filepath.Join(root, "queue"))
-			intent := newOutboxIntent(t, 1)
-			require.NoError(t, commitOutboxIntent(t.Context(), database, intent, nil))
-			destination := filepath.Join(root, "inventory.sqlite")
-			if history == durable.StatusAcknowledged {
-				submitRecoveryEntry(t, queue, intent.entry)
-				finishOutbox(t, queue, destination, intent)
-			}
-			if history == durable.StatusRetired {
-				result, err := queue.RetireThrough(t.Context(), intent.entry.ID.Producer, 1)
-				require.NoError(t, err)
-				require.Equal(t, durable.Applied, result.Decision)
-			}
-			lost := &lostOutboxReply{queue: queue,
-				skip: history == durable.StatusAbsent || history == durable.StatusRetired}
-			err := dispatchOutbox(t.Context(), database, lost)
-			if history == durable.StatusRetired {
-				require.ErrorIs(t, err, errOutboxRetired)
-				assertOutboxRows(t, path, 0, intent)
-				store := openRecoveryStore(t, destination)
-				assertRecoveryDestination(t, destination, 10)
-				require.NoError(t, store.Close())
-				// Operator recovery uses the original identity in a fresh queue, not a new effect key.
-				require.NoError(t, queue.Close(t.Context()))
-				queue = openRecoveryQueue(t, filepath.Join(root, "recovered-queue"))
-				require.NoError(t, dispatchOutbox(t.Context(), database, queue))
-			} else {
-				require.NoError(t, err)
-			}
-			assertOutboxRows(t, path, 1, intent)
-			if history != durable.StatusAcknowledged {
-				assertQueueStatus(t, queue, intent.entry.ID, durable.StatusPending)
-				finishOutbox(t, queue, destination, intent)
-			}
-			assertQueueStatus(t, queue, intent.entry.ID, durable.StatusAcknowledged)
-		})
-	}
-}
-
-func TestOutboxErrorsDoNotMarkHandoff(t *testing.T) {
-	for _, failure := range []string{"submit", "lookup", "marker"} {
-		t.Run(failure, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			path := filepath.Join(root, "source.sqlite")
-			database := openOutbox(t, path)
-			directory := filepath.Join(root, "queue")
-			queue := openRecoveryQueue(t, directory)
-			intent := newOutboxIntent(t, 1)
-			require.NoError(t, commitOutboxIntent(t.Context(), database, intent, nil))
-			var handoff outboxQueue = queue
-			switch failure {
-			case "submit":
-				require.NoError(t, queue.Close(t.Context()))
-			case "lookup":
-				handoff = &lostOutboxReply{queue: queue, lookupErr: io.ErrUnexpectedEOF}
-			case "marker":
-				_, err := database.Exec(`CREATE TRIGGER refuse_marker BEFORE UPDATE ON outbox
-     BEGIN SELECT RAISE(ABORT, 'marker unavailable'); END`)
-				require.NoError(t, err)
-			}
-			require.Error(t, dispatchOutbox(t.Context(), database, handoff))
-			assertOutboxRows(t, path, 0, intent)
-			destination := filepath.Join(root, "inventory.sqlite")
-			store := openRecoveryStore(t, destination)
-			assertRecoveryDestination(t, destination, 10)
-			require.NoError(t, store.Close())
-			if failure == "submit" {
-				queue = openRecoveryQueue(t, directory)
-				assertQueueStatus(t, queue, intent.entry.ID, durable.StatusAbsent)
-			} else {
-				assertQueueStatus(t, queue, intent.entry.ID, durable.StatusPending)
-			}
-			if failure == "marker" {
-				_, err := database.Exec("DROP TRIGGER refuse_marker")
-				require.NoError(t, err)
-			}
-			require.NoError(t, dispatchOutbox(t.Context(), database, queue))
-			assertOutboxRows(t, path, 1, intent)
-			finishOutbox(t, queue, destination, intent)
-		})
-	}
-}
-
-type gatedOutboxQueue struct {
-	queue   *durable.Queue
-	entered chan<- durable.Entry
-	release <-chan struct{}
-}
-
-func (q *gatedOutboxQueue) SubmitBatch(
-	ctx context.Context,
-	entries []durable.Entry,
-) (durable.SubmitResult, error) {
-	select {
-	case q.entered <- entries[0]:
-	case <-ctx.Done():
-		return durable.SubmitResult{Decision: durable.NotApplied}, ctx.Err()
-	}
-	select {
-	case <-q.release:
-	case <-ctx.Done():
-		return durable.SubmitResult{Decision: durable.NotApplied}, ctx.Err()
-	}
-	return q.queue.SubmitBatch(ctx, entries)
-}
-
-func (q *gatedOutboxQueue) Lookup(
-	ctx context.Context,
-	ids []durable.ID,
-) ([]durable.Status, error) {
-	return q.queue.Lookup(ctx, ids)
-}
-
-func TestOutboxConcurrentDispatchersPreserveMapping(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	path := filepath.Join(root, "source.sqlite")
-	first := openOutbox(t, path)
-	second := openOutbox(t, path)
-	queue := openRecoveryQueue(t, filepath.Join(root, "queue"))
-	intent := newOutboxIntent(t, ^uint64(0))
-	require.NoError(t, commitOutboxIntent(t.Context(), first, intent, nil))
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	entered := make(chan durable.Entry)
-	release := make(chan struct{})
-	gated := &gatedOutboxQueue{queue: queue, entered: entered, release: release}
-	firstDone := make(chan error, 1)
-	secondDone := make(chan error, 1)
-	go func() { firstDone <- dispatchOutbox(ctx, first, gated) }()
-	go func() { secondDone <- dispatchOutbox(ctx, second, gated) }()
-	completions := []<-chan error{firstDone, secondDone}
-	joined := 0
-	t.Cleanup(func() {
-		cancel()
-		for _, done := range completions[joined:] {
-			select {
-			case err := <-done:
-				if err != nil {
-					assert.ErrorIs(t, err, context.Canceled)
-				}
-			case <-time.After(5 * time.Second):
-				t.Error("dispatcher did not join")
-			}
-		}
-	})
-	for range 2 {
-		select {
-		case entry := <-entered:
-			assert.Equal(t, intent.entry, entry)
-		case <-ctx.Done():
-			t.Fatal("dispatchers did not both scan the unmarked intent")
-		}
-	}
-	assertOutboxRows(t, path, 0, intent)
-	close(release)
-	for _, done := range completions {
-		select {
-		case err := <-done:
-			joined++
-			require.NoError(t, err)
-		case <-ctx.Done():
-			t.Fatal("dispatcher did not finish before deadline")
-		}
-	}
-	assertOutboxRows(t, path, 1, intent)
-	assertQueueStatus(t, queue, intent.entry.ID, durable.StatusPending)
-	finishOutbox(t, queue, filepath.Join(root, "inventory.sqlite"), intent)
+	relayOutbox(t, database, queue)
+	intents = append(intents, lower)
+	assertOutboxRows(t, path, 1, intents...)
+	finishOutbox(t, queue, filepath.Join(root, "inventory.sqlite"), intents...)
 }
 
 func TestOutboxCrashRecovery(t *testing.T) {
 	for _, stage := range []string{
-		"before-source-commit", "after-source-commit", "queue-accepted",
+		"before-source-commit", "after-source-commit", "queue-accepted", "job-finished",
 		"before-marker-commit", "after-marker-commit",
 	} {
 		t.Run(stage, func(t *testing.T) {
@@ -558,7 +331,7 @@ func TestOutboxCrashRecovery(t *testing.T) {
 			path := filepath.Join(root, "source.sqlite")
 			directory := filepath.Join(root, "queue")
 			database := openOutbox(t, path)
-			queue := openRecoveryQueue(t, directory)
+			queue := openOutboxQueue(t, directory)
 			require.NoError(t, database.Close())
 			require.NoError(t, queue.Close(t.Context()))
 			destination := filepath.Join(root, "inventory.sqlite")
@@ -566,13 +339,21 @@ func TestOutboxCrashRecovery(t *testing.T) {
 			require.NoError(t, store.Close())
 			killOutboxChild(t, root, stage)
 			database = openOutbox(t, path)
-			queue = openRecoveryQueue(t, directory)
+			queue = openOutboxQueue(t, directory)
 			intent := newOutboxIntent(t, 1)
+			if stage == "job-finished" {
+				assertOutboxRows(t, path, 0, intent)
+				relayOutbox(t, database, queue)
+				assertOutboxRows(t, path, 1, intent)
+				assertQueueStatus(t, queue, intent.entry.ID, durable.StatusAcknowledged)
+				assert.Zero(t, queue.Snapshot().Store.Counts.PendingItems, "the job does not run again")
+				return
+			}
 			assertRecoveryDestination(t, destination, 10)
 			if stage == "before-source-commit" {
 				assertOutboxRows(t, path, 0)
 				assertQueueStatus(t, queue, intent.entry.ID, durable.StatusAbsent)
-				require.NoError(t, dispatchOutbox(t.Context(), database, queue))
+				relayOutbox(t, database, queue)
 				assertQueueStatus(t, queue, intent.entry.ID, durable.StatusAbsent)
 				return
 			}
@@ -586,7 +367,7 @@ func TestOutboxCrashRecovery(t *testing.T) {
 				status = durable.StatusAbsent
 			}
 			assertQueueStatus(t, queue, intent.entry.ID, status)
-			require.NoError(t, dispatchOutbox(t.Context(), database, queue))
+			relayOutbox(t, database, queue)
 			assertOutboxRows(t, path, 1, intent)
 			finishOutbox(t, queue, destination, intent)
 			assertOutboxRows(t, path, 1, intent)
@@ -620,18 +401,20 @@ func TestOutboxCrashChild(t *testing.T) {
 		t.Fatal("parent released crash point instead of killing child")
 	}
 	database := openOutbox(t, filepath.Join(root, "source.sqlite"))
-	queue := openRecoveryQueue(t, filepath.Join(root, "queue"))
+	queue := openOutboxQueue(t, filepath.Join(root, "queue"))
 	intent := newOutboxIntent(t, 1)
 	require.NoError(t, commitOutboxIntent(t.Context(), database, intent, func() {
 		stop("before-source-commit")
 	}))
 	stop("after-source-commit")
-	require.NoError(t, establishOutboxAcceptance(t.Context(), queue, intent.entry))
-	stop("queue-accepted")
-	require.NoError(t, markOutboxHandoff(t.Context(), database, intent.entry.ID.Sequence, func() {
-		stop("before-marker-commit")
-	}))
-	stop("after-marker-commit")
+	source := outboxSource{database: database, onStage: func(current string) {
+		stop(current)
+		if current == "queue-accepted" && stage == "job-finished" {
+			finishOutbox(t, queue, filepath.Join(root, "inventory.sqlite"), intent)
+			stop(stage)
+		}
+	}}
+	require.NoError(t, runOutbox(t.Context(), t, queue, source))
 	t.Fatal("child did not reach requested crash stage")
 }
 

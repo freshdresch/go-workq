@@ -33,6 +33,7 @@ go_test(
     embed = [":transactional_lib"],
     deps = [
         "//durable",
+        "//durable/outbox",
         "//examples/internal/inventory",
         "//runner",
         "@com_github_stretchr_testify//assert:assert",

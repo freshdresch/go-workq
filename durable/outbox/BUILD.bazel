@@ -1,0 +1,29 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "outbox",
+    srcs = [
+        "doc.go",
+        "outbox.go",
+        "relay.go",
+    ],
+    importpath = "github.com/freshdresch/go-workq/durable/outbox",
+    visibility = ["//visibility:public"],
+    deps = ["//durable"],
+)
+
+go_test(
+    name = "outbox_test",
+    srcs = [
+        "example_test.go",
+        "outbox_test.go",
+    ],
+    deps = [
+        ":outbox",
+        "//durable",
+        "//durable/worker",
+        "@com_github_mattn_go_sqlite3//:go-sqlite3",
+        "@com_github_stretchr_testify//assert:assert",
+        "@com_github_stretchr_testify//require:require",
+    ],
+)
