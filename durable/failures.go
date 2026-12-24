@@ -129,12 +129,13 @@ func (q *Queue) RetryNow(ctx context.Context, id ID) (CommitResult, error) {
 
 // Drop gives up on a pending record that no caller holds. It deletes the payload and the error, and
 // keeps the receipt, so submitting the same entry again changes nothing. After Applied, no Receive
-// returns the record. If the record blocked another one, that one takes its place. A dropped or
-// expired record is Applied without a change. A record that a caller holds or that was acknowledged
-// returns [ErrConflict], a retired one [ErrRetired], and an absent one [ErrNotFound]. Cancellation
-// after handoff can return Unknown, and Drop is safe to repeat. If RetryNow follows a Fail or
-// Snooze of the same record before that has returned, Drop can return ErrConflict although nobody
-// holds the record. Repeat it then. Drop returns [ErrUnsupported] on sqlite-wal-v1.
+// returns the record. If the record blocked another one, that one takes its place. If submissions
+// were skipped because of the record, Drop withdraws them too. A dropped or expired record is
+// Applied without a change. A record that a caller holds or that was acknowledged returns
+// [ErrConflict], a retired one [ErrRetired], and an absent one [ErrNotFound]. Cancellation after
+// handoff can return Unknown, and Drop is safe to repeat. If RetryNow follows a Fail or Snooze of
+// the same record before that has returned, Drop can return ErrConflict although nobody holds the
+// record. Repeat it then. Drop returns [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) Drop(ctx context.Context, id ID) (CommitResult, error) {
 	return q.changeRecord(ctx, dropCommand, id)
 }
@@ -400,7 +401,7 @@ func (s *store) endRecord(
 	err = s.changeOne(
 		ctx,
 		`UPDATE receipts SET state=?,failed_attempts=NULL,max_attempts=NULL,failed_at=NULL,
- state_at=?,started=NULL,serial_key=NULL,priority=0
+ state_at=?,started=NULL,serial_key=NULL,priority=0,absorbs_equal=0
  WHERE id=? AND state=?`,
 		end,
 		finishedAt[:],

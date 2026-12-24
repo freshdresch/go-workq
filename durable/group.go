@@ -170,7 +170,7 @@ func (q *Queue) applyCommand(
 	storage := q.opened.storage
 	if slot.submit {
 		now := time.Now()
-		next, roles, producers, err := q.validateStoredSubmit(
+		plan, err := q.validateStoredSubmit(
 			ctx,
 			slot.entries,
 			slot.keys,
@@ -181,23 +181,27 @@ func (q *Queue) applyCommand(
 			return storeMetadata{}, err
 		}
 		insert := func() error {
-			if err := storage.insertProducers(ctx, producers); err != nil {
+			if err := storage.insertProducers(ctx, plan.producers); err != nil {
 				return err
 			}
-			return storage.insertFresh(ctx, slot.entries, slot.keys, roles, now, next)
+			return storage.insertFresh(ctx, slot.entries, slot.keys, plan.roles, now, plan.metadata)
 		}
-		storesNew := next.counts.Receipts > metadata.counts.Receipts
+		storesNew := plan.metadata.counts.Receipts > metadata.counts.Receipts
 		if nearLimit && storesNew {
-			err = storage.insertNew(ctx, next, filledPages(slot.entries, roles), insert)
+			filled := filledPages(slot.entries, plan.roles)
+			err = storage.insertNew(ctx, plan.metadata, filled, insert)
 		} else {
 			err = insert()
 		}
 		if err != nil {
 			return storeMetadata{}, err
 		}
-		slot.dueAt = earliestDue(slot.entries, roles, now)
-		slot.readyLanes = readyLanes(slot.entries, roles, now)
-		return next, nil
+		slot.dueAt = earliestDue(slot.entries, plan.roles, now)
+		slot.readyLanes = readyLanes(slot.entries, plan.roles, now)
+		if len(plan.skipped) > 0 {
+			*slot.skipped = plan.skipped
+		}
+		return plan.metadata, nil
 	}
 	if slot.kind == retireCommand {
 		return q.applyRetirement(ctx, slot.retirement, metadata, nearLimit)
@@ -337,6 +341,10 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 		command := &group.commands[index]
 		if command.err != nil {
 			continue
+		}
+		if command.slot.skipped != nil {
+			skipped := uint64(len(*command.slot.skipped))
+			q.addCounterLocked(&q.snapshot.Outcomes.Skipped, skipped)
 		}
 		q.expectDueLocked(command.slot.dueAt)
 		for each, ready := range command.slot.readyLanes {

@@ -69,6 +69,49 @@ func TestFaultSynchronizedCommitUsesFullSync(t *testing.T) {
 	assert.NotContains(t, checkpoint, 2, "an ordinary sync")
 }
 
+// If a power loss undid the release of a record but not its start, Open would make the record dead,
+// although a skip relies on it.
+func TestFaultSkipProtectsTheWaitingRecord(t *testing.T) {
+	if !inFaultChild(t) {
+		return
+	}
+	root, controller := attachFault(t)
+	config := retryConfig(t, 1, 0)
+	queue, err := Open(t.Context(), root, config)
+	require.NoError(t, err)
+	require.Nil(t, submitFlagged(t, queue, flagged(0, "w")))
+	held := receiveOne(t, queue)
+	// This commit syncs the start, and nothing but the skip syncs the release.
+	submitEntries(t, queue, Entry{ID: ID{Sequence: 2}})
+	releaseHeld(t, queue, held.Token)
+	require.Len(t, submitFlagged(t, queue, flagged(1, "w")), 1)
+
+	var written, synced int64
+	for _, event := range controller.Events() {
+		if event.Role != "wal" || event.Phase != "after" {
+			continue
+		}
+		switch event.Operation {
+		case "native-write":
+			written = max(written, event.Offset+event.Length)
+		case "native-sync":
+			synced = written
+		}
+	}
+	files := readFiles(t, root)
+	delete(files, "queue.sqlite3-shm")
+	files["queue.sqlite3-wal"] = files["queue.sqlite3-wal"][:synced]
+	require.NoError(t, queue.Close(t.Context()))
+	faultController.Store(nil)
+	survived := t.TempDir()
+	writeFiles(t, survived, files)
+	queue, err = Open(t.Context(), survived, config)
+	require.NoError(t, err)
+	assert.Zero(t, queue.Snapshot().Outcomes.Dead)
+	receiveSequence(t, queue, 0)
+	require.NoError(t, queue.Close(t.Context()))
+}
+
 func syncFlags(events []sqlitefault.Event, role string) []int {
 	var flags []int
 	for _, event := range events {

@@ -215,7 +215,7 @@ func runFaultOutcome(t *testing.T, mode string) {
 			if shutdown {
 				batch = nil
 			}
-			result, err = queue.submitBatchObserved(t.Context(), batch, observer)
+			result, err = decisionOf(queue.submitBatchObserved(t.Context(), batch, observer))
 		}
 		resultReady <- faultOutcomeResult{result: result, err: err}
 	}()
@@ -227,7 +227,7 @@ func runFaultOutcome(t *testing.T, mode string) {
 	if !shutdown {
 		go func() {
 			third := []Entry{{ID: ID{Sequence: 3}}}
-			result, err := queue.submitBatchObserved(t.Context(), third, nil)
+			result, err := decisionOf(queue.submitBatchObserved(t.Context(), third, nil))
 			unstarted <- faultOutcomeResult{result: result, err: err}
 		}()
 		waitQueueSequence(t, queue, sequence+1)

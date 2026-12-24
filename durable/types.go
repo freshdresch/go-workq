@@ -110,6 +110,21 @@ type Entry struct {
 	// change the order within a SerialKey, so use one priority for each key. A repeated submission
 	// keeps the first accepted value. It must be PriorityNormal on sqlite-wal-v1.
 	Priority Priority
+	// SkipIfWaiting skips the entry if equal work already waits, so that many changes of the same
+	// thing need one record. Equal work has the same Codec, Payload, and SerialKey, and was also
+	// submitted with SkipIfWaiting. The record must be pending, neither held nor dead, at least as
+	// urgent, and with a SerialKey the last pending one of it. After a failure that leaves a record
+	// one attempt, it no longer counts, whatever the maximum of a later session. SubmitResult.Skipped
+	// lists the skipped entries. They leave no receipt, so Lookup reports StatusAbsent for them.
+	//
+	// Store the change before you submit, give each change a new ID, and name only the work in
+	// Payload. Every attempt must read the current state from the beginning. Do not use Delivery.ID
+	// as an idempotency key for the effect, because a later attempt can carry a newer state under the
+	// same ID.
+	//
+	// It must be false with RunAt and on sqlite-wal-v1. A repeated submission keeps the first
+	// accepted value.
+	SkipIfWaiting bool
 	// RunAt is the earliest time of the first delivery, rounded up to a millisecond. Zero or a
 	// time that has passed means now. A repeated submission keeps the first accepted value. To
 	// change it, drop the record and submit it under a new ID. A time that 64 bits of milliseconds
@@ -361,8 +376,25 @@ func (d Decision) String() string {
 type CommitResult struct{ Decision Decision }
 
 // SubmitResult says what one SubmitBatch did. Applied means that the queue has every entry, from
-// this call or an earlier one. After NotApplied, an earlier call can still have stored them.
-type SubmitResult struct{ Decision Decision }
+// this call or an earlier one, except those in Skipped. After NotApplied, an earlier call can still
+// have stored them.
+type SubmitResult struct {
+	Decision Decision
+	// Skipped lists the entries that Entry.SkipIfWaiting made redundant, in the order of the batch.
+	// It is nil without one and with every error.
+	Skipped []SkippedEntry
+}
+
+// SkippedEntry is an entry that was not stored, because a waiting record will do its work.
+type SkippedEntry struct {
+	ID ID
+	// WaitingID is that record, which can be an earlier entry of the same batch. If several qualify,
+	// it is a ready one, or else the one that is due first.
+	WaitingID ID
+	// DueAt is when that record is due. It is zero if the record is ready or blocked. If you cannot
+	// wait that long, call RetryNow with WaitingID.
+	DueAt time.Time
+}
 
 // ReleaseResult says whether this call gave the attempt back.
 type ReleaseResult struct{ Decision Decision }
@@ -485,7 +517,8 @@ const (
 	// StatusUnknown never appears in a successful Lookup.
 	StatusUnknown StatusKind = iota
 	// StatusAbsent has no receipt and is above any retirement floor. On sqlite-wal-v2, it can also
-	// be finished work whose receipt was removed after Config.ReceiptRetention, 7 days by default.
+	// be finished work whose receipt was removed after Config.ReceiptRetention, 7 days by default, or
+	// an entry that was skipped because of Entry.SkipIfWaiting.
 	StatusAbsent
 	// StatusPending is accepted work that remains an obligation, including scheduled and blocked
 	// work. LookupRecord tells them apart.

@@ -127,7 +127,7 @@ func TestAbortAndIndependentSampleClosureFault(t *testing.T) {
 			[]Entry{{}},
 			executionGate{entered: entered, release: resume},
 		)
-		completed <- response{result, err}
+		completed <- response{CommitResult{Decision: result.Decision}, err}
 	}()
 	<-entered
 	require.NoError(t, queue.opened.main.Close())

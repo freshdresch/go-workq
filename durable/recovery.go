@@ -138,7 +138,7 @@ func (s *store) settleRecord(
 	if !dead {
 		dueAt = ceilMillis(now.Add(defaultRetryDelay(failed)))
 	}
-	if err := s.failAttempt(ctx, record.id, failed, now, dueAt); err != nil {
+	if err := s.failAttempt(ctx, record.id, failed, record.maximum, now, dueAt); err != nil {
 		return false, err
 	}
 	// A failed attempt without an error row was interrupted.

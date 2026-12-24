@@ -173,6 +173,8 @@ type OutcomeStats struct {
 	Expired uint64
 	// ReceiptsRemoved counts the receipts that went after Config.ReceiptRetention.
 	ReceiptsRemoved uint64
+	// Skipped counts the entries that Entry.SkipIfWaiting made redundant.
+	Skipped uint64
 }
 
 // DiskStats describes the last completed physical observation. Unknown allocated

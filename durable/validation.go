@@ -378,7 +378,7 @@ func (s *store) validateRecordsObserved(
 		if format == FormatV2 {
 			columns = append(columns, &attempts.failed, &attempts.maximum, &attempts.failedAt,
 				&attempts.stateAt, &attempts.started, &attempts.acceptedAt, &attempts.key,
-				&attempts.priority, &attempts.errorLength)
+				&attempts.priority, &attempts.absorbsEqual, &attempts.errorLength)
 		}
 		if err := rows.Scan(columns...); err != nil {
 			return counts, records, err
@@ -553,7 +553,7 @@ func (m storeMetadata) validateStoredToken(key, stored []byte) error {
 type attemptColumns struct {
 	failed, maximum, failedAt, stateAt, acceptedAt, key []byte
 	started, errorLength                                sql.NullInt64
-	priority                                            int64
+	priority, absorbsEqual                              int64
 }
 
 func (a attemptColumns) scanDestinations() int {
@@ -583,7 +583,8 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	}
 	if !pending {
 		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil &&
-			!a.started.Valid && !a.errorLength.Valid && a.key == nil && a.priority == 0
+			!a.started.Valid && !a.errorLength.Valid && a.key == nil && a.priority == 0 &&
+			a.absorbsEqual == 0
 		if !empty {
 			return corrupt("attempts of a finished record")
 		}
@@ -616,6 +617,10 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	}
 	if a.priority < int64(PriorityLow) || a.priority > int64(PriorityHigh) {
 		return corrupt("priority")
+	}
+	validFlag := a.absorbsEqual == 0 || (a.absorbsEqual == 1 && state != receiptDead)
+	if !validFlag {
+		return corrupt("flag for equal work")
 	}
 	if state == receiptBlocked {
 		if a.key == nil || failed != 0 || stateAt < acceptedAt {
@@ -800,5 +805,6 @@ const validationAttemptColumns = `
  CASE WHEN serial_key IS NULL THEN NULL
  WHEN typeof(serial_key)='blob' AND length(serial_key)=16 THEN serial_key ELSE x'00' END,
  CASE WHEN typeof(priority)='integer' THEN priority ELSE 8 END,
+ CASE WHEN typeof(absorbs_equal)='integer' THEN absorbs_equal ELSE -1 END,
  (SELECT CASE WHEN typeof(error)='blob' THEN length(error) ELSE -1 END
  FROM failures WHERE failures.id=receipts.id)`

@@ -2,6 +2,8 @@
 
 `durable` can deliver an operation again after its destination already committed it. Make that retry safe by giving the destination a stable operation key and an atomic way to record both the effect and its receipt. A matching retry returns the original result. Acknowledge the queue only after establishing that destination success.
 
+**Do not use the ID of a record with `Entry.SkipIfWaiting` as the operation key.** Such a record stands for every change up to the start of its attempt. After a failed attempt whose effect happened, a second attempt can carry a newer state under the same ID, and the destination would refuse it as a repeat. The effect must overwrite the target with the current state, or deduplicate by the version of the state that it read. The guide to the queue describes [such work](README.md#skip-work-that-already-waits).
+
 Read this guide if a handler changes anything outside the queue, such as a database, another service, or an email. If you use `worker.Run`, returning nil from the handler acknowledges the record, and returning an error makes the queue retry it later, until its attempts run out or the error wraps `worker.Final`. The fragments below call the queue directly, because the examples use loops of their own.
 
 This gives at most one committed effect per key when every destination writer follows the protocol and storage preserves its records. Eventual completion also needs retained intent, retries, available capacity, and a destination that eventually resolves the operation. Only with both properties can an application call the operation exactly once. Handlers can execute repeatedly, and destination commit and queue acknowledgment remain separate transactions.
@@ -21,7 +23,7 @@ The [printing example](../examples/durable/main.go) shows how to process a queue
 
 An effect key identifies a logical business operation, across every delivery attempt and restart. Include the destination contract or tenant, source stream incarnation, durable operation ID, and effect name. Several effects from one source occurrence need separate effect names.
 
-The examples derive the operation ID from `durable.ID`. Their [request mapping](../examples/transactional/source.go) uses the delivery's original codec and bytes:
+The examples derive the operation ID from `durable.ID`, which is wrong for [records with `SkipIfWaiting`](README.md#skip-work-that-already-waits). Their [request mapping](../examples/transactional/source.go) uses the delivery's original codec and bytes:
 
 ```go
 request := inventory.Request{
@@ -110,7 +112,7 @@ Keep the logical key, queue ID, destination outcome, and queue decision separate
 | Queue `StatusAcknowledged` | Do not apply the effect again. |
 | Queue `StatusDead` | Resolve the original key at the destination, then call `RetryNow` to deliver the work again or `Drop` to give up on it. The record becomes `StatusExpired` when its period ends, 7 days by default. |
 | Queue `StatusDropped` or `StatusExpired` | Do not resubmit, because the queue ignores the entry while it keeps the receipt. Neither status proves that no effect happened. On `sqlite-wal-v2`, the status becomes `StatusAbsent` when the queue removes the receipt, after 7 days by default. A submission then runs the work again. |
-| Queue `StatusAbsent` | Resubmit original bytes if retained source intent says the operation is owed. On `sqlite-wal-v2`, the work can also have finished before the queue removed its receipt, after 7 days by default, so resolve the original key at the destination first. |
+| Queue `StatusAbsent` | Resubmit original bytes if retained source intent says the operation is owed. On `sqlite-wal-v2`, the work can also have finished before the queue removed its receipt, after 7 days by default, so resolve the original key at the destination first. An entry with `SkipIfWaiting` can also have been skipped. If your records say so, treat it as done, and otherwise submit it again. |
 | Queue `StatusRetired` | Respect the replay barrier. A retired hole does not prove an effect happened. |
 | Lookup or inspection error | Preserve uncertainty and stop dependent progress. |
 
@@ -157,12 +159,12 @@ Use `durable.Synchronized` and corresponding synchronized source storage for thi
 1. Assign the stable identity and serialize the immutable request before committing source intent.
 2. In one source transaction, write the business change and its complete outbox row.
 3. On each bounded dispatcher pass, select undispatched rows, for example at most four rows ordered by sequence with `handed_off = 0`. Build `durable.Entry` values from their stored bytes.
-4. Call `Queue.SubmitBatch`. Establish acceptance for each row before advancing its marker.
+4. Call `Queue.SubmitBatch`. Establish acceptance for each row before advancing its marker. A row whose entry is in `SubmitResult.Skipped` counts as accepted, because a waiting record will do its work.
 5. In a separate source transaction, set `handed_off = 1` for those established accepted rows.
 
 A crash before source commit leaves neither change nor intent. A crash after source commit leaves an undispatched row. A crash after queue acceptance but before the marker causes an identical resubmission. Concurrent dispatchers may also resubmit identical rows. They must never change the original ID, key, codec, or bytes.
 
-For an `Unknown` submission, use healthy ordered Lookup of the original IDs. `StatusPending`, `StatusDead`, `StatusDropped`, `StatusExpired`, or `StatusAcknowledged` establishes acceptance for the known immutable entry. `StatusAbsent` permits identical resubmission. On `sqlite-wal-v2`, it does so only while `Config.ReceiptRetention`, 7 days by default, cannot have ended since the submission. A lookup error does not advance a marker. If the queue stopped, join and close it, then reconcile through successful offline Inspect before restarting the dispatcher.
+For an `Unknown` submission, use healthy ordered Lookup of the original IDs. `StatusPending`, `StatusDead`, `StatusDropped`, `StatusExpired`, or `StatusAcknowledged` establishes acceptance for the known immutable entry. `StatusAbsent` permits identical resubmission. It is also the status of an entry with `SkipIfWaiting` that was skipped, and submitting that entry again only costs an extra run. For other entries on `sqlite-wal-v2`, it permits resubmission only while `Config.ReceiptRetention`, 7 days by default, cannot have ended since the submission. A lookup error does not advance a marker. If the queue stopped, join and close it, then reconcile through successful offline Inspect before restarting the dispatcher.
 
 Do not mark a `StatusRetired` row accepted from that status alone. Retirement includes holes that were never submitted. The fixture refuses `StatusRetired` because it has no completion-frontier history. An application may advance only when its durable history independently establishes the row's completion or intentional exclusion. Otherwise stop for reconciliation.
 

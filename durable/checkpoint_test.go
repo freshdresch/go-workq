@@ -160,9 +160,9 @@ func TestPostCommitPressurePreservesApplied(t *testing.T) {
 	deliveries, err := queue.Receive(t.Context(), 1)
 	require.NoError(t, err)
 	entry := Entry{ID: ID{Sequence: 2}, Payload: make([]byte, 16384)}
-	result, err := queue.submitBatchObserved(
+	result, err := decisionOf(queue.submitBatchObserved(
 		t.Context(), []Entry{entry}, crossEnvelopeAfterCommit{queue: queue},
-	)
+	))
 	require.NoError(t, err)
 	assert.Equal(t, Applied, result.Decision)
 	<-queue.Stopping()

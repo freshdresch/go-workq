@@ -73,6 +73,9 @@ type command struct {
 	entries    []Entry
 	// keys holds the hash of each entry's SerialKey.
 	keys []serialKey
+	// skipped is where the coordinator leaves the skipped entries of a submission. It is nil if no
+	// entry has SkipIfWaiting. The caller reads it only after a success.
+	skipped *[]SkippedEntry
 	// promoted is what the coordinator publishes after the commit of an Ack or a Drop.
 	promoted promotions
 	// dueAt is the earliest due time of the records that a submission or Snooze scheduled, or zero.

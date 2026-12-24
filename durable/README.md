@@ -2,7 +2,7 @@
 
 `durable` is a job queue for one process. It keeps jobs in a SQLite database, so they survive a restart. You choose an ID and a byte encoding for each job. The package `durable/worker` calls your handler for each job, retries failures, and waits for running handlers when it stops.
 
-**A job can run more than once, such as after a crash between its effect and the report to the queue. Make its effects safe to repeat.** Give the destination the ID of the job as an idempotency key, or write the effect and a receipt for it in one transaction of the destination. [Applying external effects](external-effects.md) shows both, with runnable examples.
+**A job can run more than once, such as after a crash between its effect and the report to the queue. Make its effects safe to repeat.** Give the destination the ID of the job as an idempotency key, or write the effect and a receipt for it in one transaction of the destination. [Applying external effects](external-effects.md) shows both, with runnable examples. Only [work that skips repeats](#skip-work-that-already-waits) must not use its ID for this.
 
 To run jobs, read the [quick start](#quick-start), [submit records](#submit-records), and [process records](#process-records). Read the other sections when you need them:
 
@@ -11,6 +11,7 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 - [Run work later](#run-work-later) or on a schedule
 - [Run records in order](#run-records-in-order), one at a time for each key
 - [Set priorities](#set-priorities), so that urgent records do not wait for the others
+- [Skip work that already waits](#skip-work-that-already-waits), so that many changes of one thing need one record
 - [Operate a store](#operate-a-store): monitoring, backup and restore, upgrades, and offline changes
 - [Write your own loop](#write-your-own-loop) in place of `worker.Run`
 
@@ -18,7 +19,7 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 
 | Term | Meaning |
 | --- | --- |
-| Record | One job. You submit it as a `durable.Entry` with an ID, a codec, and a payload. With a `SerialKey`, it also [runs in order](#run-records-in-order) with the other records of that key. Its [`Priority`](#set-priorities) says how urgent it is. |
+| Record | One job. You submit it as a `durable.Entry` with an ID, a codec, and a payload. With a `SerialKey`, it also [runs in order](#run-records-in-order) with the other records of that key. Its [`Priority`](#set-priorities) says how urgent it is. With `SkipIfWaiting`, the queue [skips the entry](#skip-work-that-already-waits) if an equal record already waits. |
 | ID | A producer and a sequence. The producer is 16 bytes that name a source, such as a table, a stream, or a schedule. The sequence is the position of the record in that source, a 64-bit number. |
 | Payload and codec | Your bytes, and your own label for their encoding. The queue stores both and returns them, but interprets neither. |
 | Attempt | One delivery of a record to a handler. |
@@ -173,7 +174,7 @@ bazelisk run //examples/durable -- -directory /path/on/local/disk/demo-queue
 
 | Result | Meaning |
 | --- | --- |
-| `Applied`, nil | The queue has every entry under the selected durability, from this call or an earlier one. A record can still be waiting, or already be finished or dead. `Lookup` tells you. |
+| `Applied`, nil | The queue has every entry under the selected durability, from this call or an earlier one, except those in `Skipped`. Only an entry with [`SkipIfWaiting`](#skip-work-that-already-waits) can be there. A record can still be waiting, or already be finished or dead. `Lookup` tells you. |
 | `NotApplied`, error | This call changed nothing. An earlier call can still have stored the records. |
 | `Unknown`, error | The call can still run, or it may have committed. Keep the IDs, and [find out](#resolve-an-unknown). |
 
@@ -200,7 +201,7 @@ A record larger than about 64 MiB can commit and then [stop the session](#when-a
 
 ### Withdraw a record
 
-`Drop` withdraws a pending record that no caller holds, such as an order that was canceled before its processing began. If it returns `Applied`, no later `Receive` or handler gets the record. If a handler already holds the record, `Drop` returns `ErrConflict`, and only the holder can stop the work. Once that attempt is released, snoozed, or failed, `Drop` works again.
+`Drop` withdraws a pending record that no caller holds, such as an order that was canceled before its processing began. If it returns `Applied`, no later `Receive` or handler gets the record. If a handler already holds the record, `Drop` returns `ErrConflict`, and only the holder can stop the work. Once that attempt is released, snoozed, or failed, `Drop` works again. If submissions were [skipped](#skip-work-that-already-waits) because of the record, `Drop` withdraws them too.
 
 ## Process records
 
@@ -216,7 +217,7 @@ func handle(ctx context.Context, delivery durable.Delivery) error {
 }
 ```
 
-**The handler can run again after its effect succeeded, such as after a crash before the Ack.** Pass the ID to the destination as an idempotency key, as `send` does here. `Run` settles the record, so the delivery that a handler gets has no `Token`.
+**The handler can run again after its effect succeeded, such as after a crash before the Ack.** Pass the ID to the destination as an idempotency key, as `send` does here, unless the record was submitted with [`SkipIfWaiting`](#skip-work-that-already-waits). `Run` settles the record, so the delivery that a handler gets has no `Token`.
 
 The first row that applies decides what happens to the record:
 
@@ -259,7 +260,7 @@ If the queue itself stops, because of `Close`, `Abort`, a fault, or [maintenance
 
 ## Retry failed work
 
-Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, `Entry.RunAt`, `Entry.SerialKey`, or `Entry.Priority` returns `ErrInvalidInput`, and so does `Config.PauseRetention`. To migrate, use [`Resize`](#change-the-limits-or-the-format).
+Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, `Entry.RunAt`, `Entry.SerialKey`, `Entry.Priority`, or `Entry.SkipIfWaiting` returns `ErrInvalidInput`, and so does `Config.PauseRetention`. To migrate, use [`Resize`](#change-the-limits-or-the-format).
 
 After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead. `worker.Final` makes it dead at once.
 
@@ -311,6 +312,7 @@ With `RetireThrough(producer, n)`, you promise that the source will not submit a
 
 - It returns `ErrConflict` if a record up to `n` is still pending. Scheduled and dead records are pending too, so give work with long delays a producer of its own.
 - It covers expired records, and `Lookup` then reports `StatusRetired` in place of `StatusExpired`. If the source must know about them, retry or drop its dead records and look for `StatusExpired` before you retire, because a dead record can expire in between.
+- It does not refuse IDs whose entries were [skipped](#skip-work-that-already-waits), although their work can still wait under another ID.
 - A producer with a retirement floor counts toward `MaxProducers` for the life of the store.
 
 ### Remove receipts automatically
@@ -480,6 +482,75 @@ A tenth of the loaded records, rounded up, and at least the last one of each pri
 - A repeated submission keeps the first priority. To change it, drop the record and submit it under a new ID. `Priority` in the result of `LookupRecord` and `ListRecords` shows it.
 - Alert on the backlog of the priorities that matter to you, with [`BacklogByPriority`](#monitor-the-queue). A backlog of low records is normal under load.
 
+## Skip work that already waits
+
+A source can submit the same piece of work many times, such as "rebuild the index of customer 42" after every change. Set `SkipIfWaiting`, and the queue keeps one record that has not started yet instead of hundreds. It needs the format `sqlite-wal-v2`, and it cannot be combined with `RunAt`:
+
+```go
+entry := durable.Entry{
+    ID:            durable.ID{Producer: source, Sequence: change},
+    Payload:       []byte("customer 42"),
+    SkipIfWaiting: true,
+}
+```
+
+The queue skips the entry if an equal record waits. After the last submission that is not a repeat, an attempt of an equal record starts from the beginning, unless you drop the waiting record or it expires. An attempt can count although no handler ran, if the process ends right after its start. A waiting record counts as equal if all of these are true:
+
+- It has the same codec, payload, and `SerialKey`, and it was also submitted with `SkipIfWaiting`. Its ID differs. Entries with other bytes are different work, so the payload must name the work and nothing else, such as the customer without a time or a trace ID.
+- It is ready, scheduled, or blocked. A record that a handler holds does not count, because the handler may already have read the old state. A dead record does not count either, not even after `RetryNow`.
+- Its priority is at least that of the new entry.
+- It has not failed yet, or its last failure left it more than one attempt. The maximum at that failure decides, even if a later session has another one.
+- With a `SerialKey`, it is the last pending record of its key. Equal work that alternates with other work of the key is therefore stored each time, because the order requires it.
+
+A skipped entry leaves no record and no receipt, so submissions of equal work alone cannot fill the queue, and a skip succeeds even when it is full. Work that keeps failing with few attempts can still add one record each time a record reaches its last attempt. `Skipped` in the result lists each skipped entry with the ID of the record that made it redundant. That record can be an earlier entry of the same batch. `MaxAttempts` of a skipped entry has no effect.
+
+**Every attempt must read the current state from the beginning**, also after a failure or a snooze. A handler that continues from saved progress, or that only polls an external job, misses changes.
+
+**Do not use `Delivery.ID` as an idempotency key for this work.** After a failed attempt whose effect happened, a second attempt can carry a newer state under the same ID, and the destination would refuse it as a repeat. The effect must overwrite the target with the current state, or deduplicate by the version of the state that it read.
+
+In the source:
+
+- Store the change before you submit. The handler must read the state from a place that already has the change, not from a cache or a replica that lags.
+- Give each change a new ID from the same producer. With an ID that names the work, such as "customer 42", every later submission would be a repeat, and its change would be lost.
+- Treat a skip as done in your own records. `Lookup` reports `StatusAbsent` for a skipped ID. If you submit the same ID again later, the queue can accept it, and the work runs once more. A source that submits all its IDs again at every start gets such extra runs.
+- To know when the work is done, follow `WaitingID`, not the skipped ID.
+
+A new change can have to wait for a record that failed or was snoozed before. After 23 failures, that is about 3.2 days with the default delays, and after a snooze, it is as long as the handler chose. `DueAt` says when the waiting record is due, and is zero if the record is ready or blocked. If that is too far away, call `RetryNow`, as this function does:
+
+```go
+// submitChange submits an entry with SkipIfWaiting whose work must not wait longer than longest for
+// an earlier record that failed or was snoozed.
+func submitChange(
+    ctx context.Context,
+    queue *durable.Queue,
+    entry durable.Entry,
+    longest time.Duration,
+) error {
+    result, err := queue.SubmitBatch(ctx, []durable.Entry{entry})
+    if err != nil {
+        return err
+    }
+    for _, skipped := range result.Skipped {
+        if time.Until(skipped.DueAt) <= longest {
+            continue
+        }
+        _, err := queue.RetryNow(ctx, skipped.WaitingID)
+        if err != nil && !errors.Is(err, durable.ErrConflict) {
+            return err
+        }
+    }
+    return nil
+}
+```
+
+`ErrConflict` means that an attempt has started and finished meanwhile, which serves the change, or that someone dropped the record, which withdraws the change too.
+
+- **Two equal records can run at the same time**, one that is held and one that was accepted after it started. To prevent that, set a `SerialKey`. Then drop dead records, because [a dead one stops the key](#run-records-in-order).
+- **`Drop` of a waiting record also withdraws the submissions that were skipped because of it.** The same holds for a dead record that is dropped or expires. To keep the work, first submit it again under a new ID, which the queue accepts because a dead record does not count, and then drop the dead one.
+- Without a serial key, about one more equal record waits than handlers have held at the same time, because a held record that is released, snoozed, or failed waits beside a newer one. Each higher priority, each record with one attempt left, and each dead record that you retried can add one.
+- With `Synchronized`, a skip survives a power loss like any submission, and so does the record that it relies on. With `ProcessCrash`, a power loss can undo that record, and `Lookup` cannot tell a source that a skipped entry lost it. A restored backup has the same effect with both settings.
+- A repeated submission with another value of `SkipIfWaiting` keeps the first one.
+
 ## Operate a store
 
 ### Monitor the queue
@@ -496,6 +567,7 @@ Three calls show the state of the queue. `Snapshot` returns cached counts for th
 | `Store.ReceiptRetention`, `Store.DeadRetention` | [The stored periods](#how-the-store-keeps-the-periods), negative for forever |
 | `RetentionPaused` | The session applies neither period. A service should not run this way for long. |
 | `Outcomes.Expired`, `Outcomes.ReceiptsRemoved` | Expired records and removed receipts in this session |
+| `Outcomes.Skipped` | Entries in this session that were [skipped](#skip-work-that-already-waits), because equal work already waited |
 | `BacklogSince` | How far delivery is behind |
 | `BacklogByPriority` | The same for each [priority](#set-priorities). Alert on those that matter to you. |
 
@@ -588,7 +660,7 @@ While the session runs, take the next step in the table. `Lookup`, `LookupRecord
 
 | Call | Next step |
 | --- | --- |
-| `SubmitBatch` | Call `Lookup`, or repeat the submission with the same IDs and bytes. |
+| `SubmitBatch` | Call `Lookup`, or repeat the submission with the same IDs and bytes. If an entry has `SkipIfWaiting`, repeat the submission, because `StatusAbsent` can also mean that the entry was [skipped](#skip-work-that-already-waits). |
 | `AckBatch`, session still running | Call `Lookup`, or repeat the Ack with the same token. |
 | `AckBatch`, session stopped | Reopen the queue. If the record is still pending, receive it again, and check the destination before you repeat the effect. |
 | `Fail`, session still running | Call `LookupRecord`. The failure was recorded if `FailedAttempts` is at least the delivery's `Attempt`. `ErrNotFound` means that the record is no longer pending. |

@@ -58,12 +58,12 @@ func newRecordFloor(pending, producers uint64, limit Bytes) uint64 {
 	return reservePages(pending, producers) + min(textRoom, uint64(limit/pageSize)/textRoomShare)
 }
 
-// filledPages counts only the full pages of each fresh entry, because the rest can go into free
-// space in existing pages.
+// filledPages counts only the full pages of each entry that is stored anew, because the rest can go
+// into free space in existing pages.
 func filledPages(entries []Entry, roles []entryRole) uint64 {
 	var pages uint64
 	for index, entry := range entries {
-		if roles[index] != entryRepeated {
+		if roles[index].storedAnew() {
 			pages += uint64(len(entry.Codec)+len(entry.Payload)) / uint64(pageSize)
 		}
 	}

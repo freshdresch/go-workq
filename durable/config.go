@@ -302,6 +302,7 @@ func runtimeWorkingCharge(runtime RuntimeConfig) (Bytes, error) {
 		{Bytes(runtime.Batches.SubmitItems), Bytes(unsafe.Sizeof(Entry{}))},
 		{Bytes(runtime.Batches.SubmitItems), 1},
 		{Bytes(runtime.Batches.SubmitItems), 16},
+		{Bytes(runtime.Batches.SubmitItems), Bytes(unsafe.Sizeof(SkippedEntry{}))},
 		{Bytes(runtime.Batches.AckItems), Bytes(unsafe.Sizeof(Token{}))},
 		{Bytes(runtime.Batches.LookupItems), Bytes(unsafe.Sizeof(ID{}))},
 		{Bytes(runtime.Batches.LookupItems), Bytes(unsafe.Sizeof(Status{}))},
