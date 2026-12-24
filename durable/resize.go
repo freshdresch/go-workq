@@ -57,8 +57,8 @@ func resizeObserved(
 	if err = validatePolicy(request.Next); err != nil {
 		return result, err
 	}
-	if request.Expected.Profile == FormatV2 &&
-		request.Next.Profile == FormatV1 {
+	if request.Expected.Format == FormatV2 &&
+		request.Next.Format == FormatV1 {
 		return result, ErrUnsupported
 	}
 	opened, err := openOffline(ctx, directory)
@@ -135,7 +135,7 @@ func resizeObserved(
 		}
 		return result, errors.Join(cause, rollbackErr)
 	}
-	if request.Expected.Profile != request.Next.Profile {
+	if request.Expected.Format != request.Next.Format {
 		if err = opened.migrate(ctx, observer); err != nil {
 			return rollback(err)
 		}
@@ -153,7 +153,7 @@ func resizeObserved(
 	if err = opened.checkResizeSize(ctx, request.Next.DatabaseLimit); err != nil {
 		return rollback(err)
 	}
-	if err = opened.storage.validateSchemaForProfile(ctx, request.Next.Profile); err != nil {
+	if err = opened.storage.validateSchemaForFormat(ctx, request.Next.Format); err != nil {
 		return rollback(err)
 	}
 	if err = observeOffline(observer, "before-commit", opened); err != nil {
@@ -192,7 +192,7 @@ func resizeObserved(
 	return result, nil
 }
 
-func (s *validatedStore) checkResizeUsage(ctx context.Context, next DurablePolicy) error {
+func (s *validatedStore) checkResizeUsage(ctx context.Context, next Policy) error {
 	counts := s.metadata.counts
 	for _, usage := range []struct {
 		name          string

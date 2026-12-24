@@ -26,8 +26,8 @@ func submitAndAcknowledge() (err error) {
 	defer func() {
 		err = errors.Join(err, os.RemoveAll(directory))
 	}()
-	policy := durable.DurablePolicy{
-		Profile: durable.FormatV2, MaxPayload: 16 << 10, MaxCodec: 64,
+	policy := durable.Policy{
+		Format: durable.FormatV2, MaxPayload: 16 << 10, MaxCodec: 64,
 		MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
 		MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 	}
@@ -84,8 +84,8 @@ func resizeAndReopen() (err error) {
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(directory)) }()
 	ctx := context.Background()
-	policy := durable.DurablePolicy{
-		Profile: durable.FormatV1, MaxPayload: 16 << 10, MaxCodec: 64,
+	policy := durable.Policy{
+		Format: durable.FormatV1, MaxPayload: 16 << 10, MaxCodec: 64,
 		MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
 		MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 	}
@@ -102,7 +102,7 @@ func resizeAndReopen() (err error) {
 		return err
 	}
 	next := inspection.Store.Policy
-	next.Profile = durable.FormatV2
+	next.Format = durable.FormatV2
 	next.MaxPendingItems = 10000
 	next.MaxPendingPayload = 64 << 20
 	next.MaxReceipts = 20000
@@ -145,6 +145,6 @@ func resizeAndReopen() (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, queue.Close(ctx)) }()
-	fmt.Println(queue.Snapshot().Store.Policy.Profile, queue.Snapshot().Store.Policy.MaxPendingItems)
+	fmt.Println(queue.Snapshot().Store.Policy.Format, queue.Snapshot().Store.Policy.MaxPendingItems)
 	return nil
 }

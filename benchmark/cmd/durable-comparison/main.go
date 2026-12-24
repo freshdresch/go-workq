@@ -106,8 +106,8 @@ func validateOptions(opts options) error {
 }
 
 func queueConfig(opts options) (durable.Config, error) {
-	policy := durable.DurablePolicy{
-		Profile: durable.FormatV1, MaxPayload: 4096, MaxCodec: 16,
+	policy := durable.Policy{
+		Format: durable.FormatV1, MaxPayload: 4096, MaxCodec: 16,
 		MaxPendingItems: 1024, MaxPendingPayload: 4 << 20,
 		MaxReceipts: 8192, MaxProducers: 4, DatabaseLimit: 1 << 30,
 	}

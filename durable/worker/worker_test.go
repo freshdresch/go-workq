@@ -39,10 +39,10 @@ func retryAfter(delay time.Duration) retryPolicy {
 	return func() time.Duration { return delay }
 }
 
-func queueConfig(t *testing.T, profile durable.ProfileID) durable.Config {
+func queueConfig(t *testing.T, format durable.Format) durable.Config {
 	t.Helper()
-	policy := durable.DurablePolicy{
-		Profile: profile, MaxPayload: 16 << 10, MaxCodec: 64,
+	policy := durable.Policy{
+		Format: format, MaxPayload: 16 << 10, MaxCodec: 64,
 		MaxPendingItems: 1000, MaxPendingPayload: 1 << 20,
 		MaxReceipts: 1000, MaxProducers: 4, DatabaseLimit: 64 << 20,
 	}

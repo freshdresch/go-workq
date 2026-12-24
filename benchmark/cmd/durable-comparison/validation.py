@@ -31,7 +31,7 @@ def expected_config(policy, batch):
     return {
         "Durability": 0 if policy == "FULL" else 1,
         "Policy": {
-            "Profile": "sqlite-wal-v1", "MaxPayload": 4096, "MaxCodec": 16,
+            "Format": "sqlite-wal-v1", "MaxPayload": 4096, "MaxCodec": 16,
             "MaxPendingItems": 1024, "MaxPendingPayload": 4 << 20,
             "MaxReceipts": 8192, "MaxProducers": 4, "DatabaseLimit": 1 << 30,
         },

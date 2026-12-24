@@ -17,7 +17,7 @@ func TestFixedQueuePolicy(t *testing.T) {
 	config := exampleConfig()
 	queue, err := durable.Open(t.Context(), filepath.Join(t.TempDir(), "queue"), config)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage profile unsupported: %v", err)
+		t.Skipf("queue storage format unsupported: %v", err)
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })

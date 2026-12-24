@@ -343,8 +343,8 @@ func TestClientMalformedReceiptLeavesQueuePending(t *testing.T) {
 	t.Parallel()
 	request := adjustmentRequest(1, 3)
 	_, body := splitResultReceipt(t, request)
-	policy := durable.DurablePolicy{
-		Profile: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
+	policy := durable.Policy{
+		Format: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
 		MaxPendingItems: 16, MaxPendingPayload: 16384,
 		MaxReceipts: 64, MaxProducers: 4, DatabaseLimit: 64 << 20,
 	}
@@ -354,7 +354,7 @@ func TestClientMalformedReceiptLeavesQueuePending(t *testing.T) {
 		durable.Config{Policy: policy, Durability: durable.Synchronized},
 	)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage profile unsupported: %v", err)
+		t.Skipf("queue storage format unsupported: %v", err)
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })

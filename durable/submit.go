@@ -93,10 +93,10 @@ func (q *Queue) validateSubmit(
 			)
 		}
 		needsV2 := entry.MaxAttempts != 0 || !entry.RunAt.IsZero()
-		if needsV2 && q.config.Policy.Profile != FormatV2 {
+		if needsV2 && q.config.Policy.Format != FormatV2 {
 			return submitAllocation{}, fmt.Errorf(
 				"entry %d: MaxAttempts or RunAt on %s: %w",
-				index, q.config.Policy.Profile, ErrInvalidInput,
+				index, q.config.Policy.Format, ErrInvalidInput,
 			)
 		}
 		if !storable(entry.RunAt) {
@@ -326,7 +326,7 @@ func (s *store) insertFresh(
 			continue
 		}
 		order := metadata.lastOrder - uint64(countFreshAfter(fresh, index))
-		if err := s.insertEntry(ctx, metadata.policy.Profile, entry, now, order); err != nil {
+		if err := s.insertEntry(ctx, metadata.policy.Format, entry, now, order); err != nil {
 			return errors.Join(ErrStorage, err)
 		}
 	}
@@ -335,7 +335,7 @@ func (s *store) insertFresh(
 
 func (s *store) insertEntry(
 	ctx context.Context,
-	profile ProfileID,
+	format Format,
 	entry Entry,
 	now time.Time,
 	order uint64,
@@ -344,7 +344,7 @@ func (s *store) insertEntry(
 	digest := entryDigest(entry.Codec, entry.Payload)
 	encodedOrder := encodeUint64(order)
 	receipt := []any{encoded[:], digest[:], encodedOrder[:]}
-	if profile == FormatV2 {
+	if format == FormatV2 {
 		acceptedAt := storedMillis(now)
 		state, stateAt := receiptReady, acceptedAt
 		if due := entry.firstDue(now); !due.IsZero() {
@@ -353,7 +353,7 @@ func (s *store) insertEntry(
 		maximum := binary.BigEndian.AppendUint32(nil, uint32(entry.MaxAttempts))
 		receipt = append(receipt, maximum, state, stateAt[:], acceptedAt[:])
 	}
-	insert := receiptQueriesForProfile(profile).insert
+	insert := receiptQueriesForFormat(format).insert
 	if _, err := s.conn.ExecContext(ctx, insert, receipt...); err != nil {
 		return err
 	}

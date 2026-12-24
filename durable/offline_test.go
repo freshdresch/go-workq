@@ -246,7 +246,7 @@ func logicalOfflineSnapshot(t *testing.T, directory string) []string {
 	require.NoError(t, err)
 	var snapshot []string
 	tables := []string{"meta", "producers", "receipts", "payloads"}
-	if opened.metadata.policy.Profile == FormatV2 {
+	if opened.metadata.policy.Format == FormatV2 {
 		tables = append(tables, "failures", "retention")
 	}
 	for _, table := range tables {

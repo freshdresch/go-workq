@@ -42,7 +42,7 @@ func (q *Queue) updateBacklogLocked(ctx context.Context) {
 // before it is claimed or counted as released.
 func (q *Queue) unloadedLocked() bool {
 	metadata := q.opened.metadata
-	if metadata.policy.Profile != FormatV2 {
+	if metadata.policy.Format != FormatV2 {
 		return false
 	}
 	ready := metadata.deliverableItems() - metadata.retries.Scheduled

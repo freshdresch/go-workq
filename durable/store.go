@@ -152,7 +152,7 @@ func (s *store) configureTuning(ctx context.Context, tuning SQLiteConfig) error 
 	return nil
 }
 
-func (s *store) configurePolicy(ctx context.Context, path string, policy DurablePolicy) error {
+func (s *store) configurePolicy(ctx context.Context, path string, policy Policy) error {
 	if err := s.validateBackendRowLimit(policy); err != nil {
 		return err
 	}
@@ -310,7 +310,7 @@ func classifySQLError(err error) error {
 	return errors.Join(ErrStorage, err)
 }
 
-func (s *store) validateBackendRowLimit(policy DurablePolicy) error {
+func (s *store) validateBackendRowLimit(policy Policy) error {
 	row, err := payloadRowLimit(policy)
 	if err != nil {
 		return err

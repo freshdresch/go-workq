@@ -44,7 +44,7 @@ var (
 	// ErrConfigMismatch identifies a stored policy, durability, or store UUID that
 	// differs from the value the caller supplied.
 	ErrConfigMismatch = errors.New("configuration mismatch")
-	// ErrUnsupported identifies an unrecognized format, profile, or platform.
+	// ErrUnsupported identifies an unrecognized format or platform.
 	ErrUnsupported = errors.New("unsupported")
 	// ErrMaintenanceRequired identifies an irreversible session pressure stop.
 	ErrMaintenanceRequired = errors.New("maintenance required")

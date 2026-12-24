@@ -28,8 +28,8 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 | Receipt | What the queue keeps about an ID, also after the record has finished. Because of it, submitting the same record again changes nothing. By default, the receipt of a finished record goes after 7 days on `sqlite-wal-v2`. |
 | Retirement floor | A sequence that you set for a producer. No ID up to it is accepted again, so the queue can delete their receipts. |
 | Session | The time from `Open` to the end of `Close` or `Abort`. |
-| Format | The layout of the stored data, `sqlite-wal-v1` or `sqlite-wal-v2`. `DurablePolicy.Profile` selects it, with the constant `FormatV1` or `FormatV2`. |
-| Limits | The other fields of `DurablePolicy`, such as `MaxReceipts`. |
+| Format | The layout of the stored data, `sqlite-wal-v1` or `sqlite-wal-v2`. `Policy.Format` selects it, with the constant `FormatV1` or `FormatV2`. |
+| Limits | The other fields of `Policy`, such as `MaxReceipts`. |
 | WAL | The write-ahead log of SQLite, in the file `queue.sqlite3-wal`. It can hold the newest records. |
 
 ## Guarantees and requirements
@@ -85,8 +85,8 @@ func run() (err error) {
     // After the first signal, a second one ends the program at once.
     context.AfterFunc(ctx, stop)
 
-    policy := durable.DurablePolicy{
-        Profile: durable.FormatV2, MaxPayload: 16 << 10, MaxCodec: 64,
+    policy := durable.Policy{
+        Format: durable.FormatV2, MaxPayload: 16 << 10, MaxCodec: 64,
         MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
         MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
     }
@@ -154,7 +154,7 @@ The first start prints the three orders, in any order. A second start within 7 d
 
 **Watch for dead records.** A record is dead after 25 failed attempts, or at once if its handler returns `worker.Final`. After 7 days more, the queue deletes its payload for good. [Handle dead records](#handle-dead-records) shows how to notice them in time and how to keep them longer.
 
-The store keeps the limits and the durability, and every later `Open` must pass the same values. It also keeps the periods for receipts and dead records, which `Open` can change. The other settings belong to one session. The comments of `DurablePolicy` explain each limit. The program leaves out `Config.Runtime`, so the queue uses the defaults for its limits. **To change a runtime setting, start from the result of `DefaultRuntime(policy)`.** `Open` uses a `RuntimeConfig` with some fields set as it is, and refuses most fields that are still zero. Choose `sqlite-wal-v1` only for a store that must keep that format. It does not allow higher limits than those above, and it supports neither retries, delayed work, automatic removal of receipts, nor `worker.Run`.
+The store keeps the limits and the durability, and every later `Open` must pass the same values. It also keeps the periods for receipts and dead records, which `Open` can change. The other settings belong to one session. The comments of `Policy` explain each limit. The program leaves out `Config.Runtime`, so the queue uses the defaults for its limits. **To change a runtime setting, start from the result of `DefaultRuntime(policy)`.** `Open` uses a `RuntimeConfig` with some fields set as it is, and refuses most fields that are still zero. Choose `sqlite-wal-v1` only for a store that must keep that format. It does not allow higher limits than those above, and it supports neither retries, delayed work, automatic removal of receipts, nor `worker.Run`.
 
 `Open` creates the queue directory with mode 0700 if it does not exist. It does not create the parent directory, and returns `ErrStorage` if that is missing. The resolved path of the directory can be at most 490 bytes. Only one owner at a time can have a directory open. Any other `Open` returns `ErrInUse`, also in the same process.
 
@@ -493,7 +493,7 @@ If a `MaintenanceError` comes back, read `WALBytes` only if `WALValid` is set, a
 
 1. Stop and join the workers, and close the queue.
 2. Call `Inspect`. Use its `Store.UUID` as `UUID`, and its `Store.Policy` as `Expected`.
-3. Copy `Expected` to `Next`, and edit the limits. To migrate from v1, set `Next.Profile` to `durable.FormatV2`. A migration back to v1 is not supported.
+3. Copy `Expected` to `Next`, and edit the limits. To migrate from v1, set `Next.Format` to `durable.FormatV2`. A migration back to v1 is not supported.
 4. Call `Resize`.
 5. Open the queue with the new limits. If you set `Config.Runtime`, start again from what `DefaultRuntime` returns for them.
 

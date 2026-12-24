@@ -23,7 +23,7 @@ const (
 // It preserves default counts and raises byte budgets only as required by record limits.
 // Large records can cross the default WAL refusal threshold after commitment.
 // It only computes sizes and does not check that the machine has the memory or the disk.
-func DefaultRuntime(policy DurablePolicy) (RuntimeConfig, error) {
+func DefaultRuntime(policy Policy) (RuntimeConfig, error) {
 	if err := validatePolicy(policy); err != nil {
 		return RuntimeConfig{}, err
 	}
@@ -77,18 +77,18 @@ func DefaultRuntime(policy DurablePolicy) (RuntimeConfig, error) {
 	return runtime, nil
 }
 
-func validateProfile(profile ProfileID) error {
-	if profile != FormatV1 && profile != FormatV2 {
-		return fmt.Errorf("profile %q: %w", profile, ErrUnsupported)
+func validateFormat(format Format) error {
+	if format != FormatV1 && format != FormatV2 {
+		return fmt.Errorf("format %q: %w", format, ErrUnsupported)
 	}
 	return nil
 }
 
-func validatePolicy(policy DurablePolicy) error {
-	if err := validateProfile(policy.Profile); err != nil {
+func validatePolicy(policy Policy) error {
+	if err := validateFormat(policy.Format); err != nil {
 		return err
 	}
-	if policy.Profile == FormatV2 {
+	if policy.Format == FormatV2 {
 		return validatePolicyV2(policy)
 	}
 	valid := policy.MaxPayload > 0 && policy.MaxPayload <= maxPayload &&
@@ -105,7 +105,7 @@ func validatePolicy(policy DurablePolicy) error {
 	return nil
 }
 
-func validatePolicyV2(policy DurablePolicy) error {
+func validatePolicyV2(policy Policy) error {
 	valid := policy.MaxPayload > 0 && policy.MaxPendingItems > 0 &&
 		policy.MaxPendingPayload >= policy.MaxPayload &&
 		policy.MaxReceipts >= policy.MaxPendingItems && policy.MaxProducers > 0 &&
@@ -125,7 +125,7 @@ func validatePolicyV2(policy DurablePolicy) error {
 	return err
 }
 
-func payloadRowLimit(policy DurablePolicy) (Bytes, error) {
+func payloadRowLimit(policy Policy) (Bytes, error) {
 	record, err := checkedAdd(policy.MaxPayload, policy.MaxCodec)
 	if err != nil {
 		return 0, err
@@ -145,18 +145,18 @@ func validateConfig(config Config) error {
 	}
 	retry := config.Retry
 	retries := retry.MaxAttempts != 0 || retry.Policy != nil || retry.DeadRetention != 0
-	if retries && config.Policy.Profile != FormatV2 {
-		return fmt.Errorf("retries on %s: %w", config.Policy.Profile, ErrInvalidInput)
+	if retries && config.Policy.Format != FormatV2 {
+		return fmt.Errorf("retries on %s: %w", config.Policy.Format, ErrInvalidInput)
 	}
 	if retry.DeadRetention > 0 && retry.DeadRetention < minimumRetention {
 		return fmt.Errorf("dead retention %v: %w", retry.DeadRetention, ErrInvalidInput)
 	}
 	retention := config.ReceiptRetention
-	if retention != 0 && config.Policy.Profile != FormatV2 {
-		return fmt.Errorf("receipt retention on %s: %w", config.Policy.Profile, ErrInvalidInput)
+	if retention != 0 && config.Policy.Format != FormatV2 {
+		return fmt.Errorf("receipt retention on %s: %w", config.Policy.Format, ErrInvalidInput)
 	}
-	if config.PauseRetention && config.Policy.Profile != FormatV2 {
-		return fmt.Errorf("retention pause on %s: %w", config.Policy.Profile, ErrInvalidInput)
+	if config.PauseRetention && config.Policy.Format != FormatV2 {
+		return fmt.Errorf("retention pause on %s: %w", config.Policy.Format, ErrInvalidInput)
 	}
 	if retention > 0 && retention < minimumRetention {
 		return fmt.Errorf("receipt retention %v: %w", retention, ErrInvalidInput)

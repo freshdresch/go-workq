@@ -5,7 +5,7 @@
 //
 // # Getting started
 //
-// Choose a [DurablePolicy], and call [Open]. Use [FormatV2] for a new store. The policy and the
+// Choose a [Policy], and call [Open]. Use [FormatV2] for a new store. The policy and the
 // [Durability] are stored, and each later Open must pass the same values. The runtime settings have
 // defaults. To change some, start from [DefaultRuntime]. Submit records with [Queue.SubmitBatch],
 // and process them with the package durable/worker, or in a loop of your own with [Queue.Receive].

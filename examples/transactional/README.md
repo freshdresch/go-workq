@@ -75,7 +75,7 @@ Stop and preserve a failed destination and its WAL. Use a fresh destination path
 
 ## Retention and limits
 
-The queue uses `Synchronized` with profile `sqlite-wal-v1`, a 64 MiB database limit, 16 pending items, 16,384 pending payload bytes, 64 receipts, four producers, 1,024-byte payloads, and 64-byte codecs. The destination uses WAL and FULL synchronization, a 250 ms busy timeout, and 64 permanent receipts. It refuses new keys at capacity while still resolving existing keys. Queue retirement and cleanup do not remove destination receipts and do not establish a safe destination expiration time.
+The queue uses `Synchronized` with format `sqlite-wal-v1`, a 64 MiB database limit, 16 pending items, 16,384 pending payload bytes, 64 receipts, four producers, 1,024-byte payloads, and 64-byte codecs. The destination uses WAL and FULL synchronization, a 250 ms busy timeout, and 64 permanent receipts. It refuses new keys at capacity while still resolving existing keys. Queue retirement and cleanup do not remove destination receipts and do not establish a safe destination expiration time.
 
 Keep the destination's receipts and business state at one consistent recovery point. Restoring an older destination can lose effects that the queue already acknowledged. Disaster recovery needs an application replay policy beyond this example. Untrusted paths and another writer replacing symlinks are outside this private-directory ownership model.
 

@@ -40,8 +40,8 @@ func sourceIDs() []durable.ID {
 }
 
 func exampleConfig() durable.Config {
-	policy := durable.DurablePolicy{
-		Profile: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
+	policy := durable.Policy{
+		Format: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
 		MaxPendingItems: 16, MaxPendingPayload: 16384,
 		MaxReceipts: 64, MaxProducers: 4, DatabaseLimit: 64 << 20,
 	}

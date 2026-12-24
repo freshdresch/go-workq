@@ -183,7 +183,7 @@ func TestSubmissionThatDoesNotFitLeavesItsGroup(t *testing.T) {
 	assert.Equal(t, NotApplied, group.commands[1].result.Decision)
 	assert.NoError(t, group.commands[2].err)
 	ids := []ID{old[0].ID, old[1].ID, large[0].ID}
-	statuses, err := queue.opened.storage.lookup(t.Context(), config.Policy.Profile, ids)
+	statuses, err := queue.opened.storage.lookup(t.Context(), config.Policy.Format, ids)
 	require.NoError(t, err)
 	assert.Equal(t, StatusAcknowledged, statuses[0].Kind)
 	assert.Equal(t, StatusAcknowledged, statuses[1].Kind)
@@ -221,7 +221,7 @@ func TestPageRequirements(t *testing.T) {
 
 		group := commandGroup{commands: []groupedCommand{{slot: test.command}}, count: 1}
 		metadata := storeMetadata{
-			policy: DurablePolicy{DatabaseLimit: limit},
+			policy: Policy{DatabaseLimit: limit},
 			counts: StoreCounts{PendingItems: test.pending, Producers: test.producers},
 		}
 		enough := pageUse{total: test.limitPages - test.skip}
@@ -242,7 +242,7 @@ func TestErrorTextNeedsRoomAboveTheReserve(t *testing.T) {
 	require.NoError(t, err)
 	for available, want := range map[uint64]string{32 + 8: "failed", 32 + 7: textNotStored} {
 		limit := Bytes(use.total-use.free+available) * pageSize
-		metadata := storeMetadata{policy: DurablePolicy{DatabaseLimit: limit}}
+		metadata := storeMetadata{policy: Policy{DatabaseLimit: limit}}
 		text, err := storage.textToStore(t.Context(), []byte("failed"), metadata)
 		require.NoError(t, err)
 		assert.Equal(t, want, string(text), "%d pages available", available)

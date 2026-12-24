@@ -15,7 +15,7 @@ import (
 
 type storeMetadata struct {
 	uuid       UUID
-	policy     DurablePolicy
+	policy     Policy
 	durability Durability
 	epoch      uint64
 	lastOrder  uint64
@@ -40,7 +40,7 @@ func (m storeMetadata) checkConfig(config Config) error {
 }
 
 // policyDifferences uses reflection, so that it cannot miss a field.
-func policyDifferences(stored, given DurablePolicy) []string {
+func policyDifferences(stored, given Policy) []string {
 	var differences []string
 	storedFields, givenFields := reflect.ValueOf(stored), reflect.ValueOf(given)
 	for index := range storedFields.NumField() {
@@ -108,8 +108,8 @@ func (s *store) validateLogicalStateObserved(
 
 func corrupt(reason string) error { return fmt.Errorf("%s: %w", reason, ErrStorage) }
 
-func (s *store) validateSchemaForProfile(ctx context.Context, profile ProfileID) (err error) {
-	ddl, err := schemaForProfile(profile)
+func (s *store) validateSchemaForFormat(ctx context.Context, format Format) (err error) {
+	ddl, err := schemaForFormat(format)
 	if err != nil {
 		return err
 	}
@@ -246,7 +246,7 @@ func (s *store) readMetadata(ctx context.Context) (_ storeMetadata, err error) {
 		}
 		expected := 8
 		switch key {
-		case metaProfile:
+		case metaFormat:
 			expected = 13
 		case metaUUID:
 			expected = 16
@@ -266,8 +266,8 @@ func (s *store) readMetadata(ctx context.Context) (_ storeMetadata, err error) {
 	if count != len(values) {
 		return storeMetadata{}, corrupt("missing metadata")
 	}
-	profile := ProfileID(values[metaProfile-1])
-	version, err := schemaVersionForProfile(profile)
+	format := Format(values[metaFormat-1])
+	version, err := schemaVersionForFormat(format)
 	if err != nil {
 		return storeMetadata{}, err
 	}
@@ -277,17 +277,17 @@ func (s *store) readMetadata(ctx context.Context) (_ storeMetadata, err error) {
 		supported uint64
 	}{
 		{"schema", metaSchema, version},
-		{"profile", metaProfileVersion, 1},
+		{"format", metaFormatVersion, 1},
 		{"accounting", metaAccountingVersion, 1},
 	} {
 		if found := binary.BigEndian.Uint64(values[field.key-1]); found != field.supported {
 			return storeMetadata{}, fmt.Errorf(
 				"%s version %d of %s, but this build supports %d: %w",
-				field.name, found, profile, field.supported, ErrUnsupported,
+				field.name, found, format, field.supported, ErrUnsupported,
 			)
 		}
 	}
-	policy, err := decodePolicy(ProfileID(values[metaProfile-1]), values[metaPolicy-1])
+	policy, err := decodePolicy(Format(values[metaFormat-1]), values[metaPolicy-1])
 	if err != nil {
 		return storeMetadata{}, err
 	}
@@ -321,9 +321,9 @@ func (s *store) validateRecordsObserved(
 	observer validationObserver,
 ) (_ recordCounts, records uint64, err error) {
 	var counts recordCounts
-	profile := metadata.policy.Profile
+	format := metadata.policy.Format
 	lastState := receiptAcknowledged
-	if profile == FormatV2 {
+	if format == FormatV2 {
 		lastState = receiptExpired
 	}
 	rows, err := s.conn.QueryContext(ctx, validationProducersQuery)
@@ -363,7 +363,7 @@ func (s *store) validateRecordsObserved(
 	if err := rows.Close(); err != nil {
 		return counts, records, err
 	}
-	rows, err = s.conn.QueryContext(ctx, receiptQueriesForProfile(profile).validate)
+	rows, err = s.conn.QueryContext(ctx, receiptQueriesForFormat(format).validate)
 	if err != nil {
 		return counts, records, err
 	}
@@ -374,7 +374,7 @@ func (s *store) validateRecordsObserved(
 		var state int
 		var attempts attemptColumns
 		columns := []any{&key, &digest, &state, &order, &token}
-		if profile == FormatV2 {
+		if format == FormatV2 {
 			columns = append(columns, &attempts.failed, &attempts.maximum, &attempts.failedAt,
 				&attempts.stateAt, &attempts.started, &attempts.acceptedAt, &attempts.errorLength)
 		}
@@ -415,7 +415,7 @@ func (s *store) validateRecordsObserved(
 				return counts, records, corrupt("retirement relationship")
 			}
 		}
-		if profile == FormatV2 {
+		if format == FormatV2 {
 			if err := attempts.validate(state, pending); err != nil {
 				return counts, records, err
 			}
@@ -498,7 +498,7 @@ func (s *store) validateRecordsObserved(
 	if payloadCount != uint64(counts.PendingItems) {
 		return counts, records, corrupt("payload relationship")
 	}
-	if profile != FormatV2 {
+	if format != FormatV2 {
 		return counts, records, nil
 	}
 	var storedErrors uint64
@@ -515,7 +515,7 @@ func (s *store) validateRecordsObserved(
 
 func (m storeMetadata) validateStoredToken(key, stored []byte) error {
 	length := 56
-	if m.policy.Profile == FormatV2 {
+	if m.policy.Format == FormatV2 {
 		length = 16
 	}
 	if len(stored) != length {
@@ -523,7 +523,7 @@ func (m storeMetadata) validateStoredToken(key, stored []byte) error {
 	}
 
 	epochBytes, attemptBytes := stored[:8], stored[length-8:]
-	if m.policy.Profile != FormatV2 {
+	if m.policy.Format != FormatV2 {
 		if !bytes.Equal(stored[:16], m.uuid[:]) || !bytes.Equal(stored[24:48], key) {
 			return corrupt("ack token identity")
 		}
@@ -607,7 +607,7 @@ func (a attemptColumns) validate(state int, pending bool) error {
 func (s *store) validatePayloadObserved(
 	ctx context.Context,
 	key, digest []byte,
-	policy DurablePolicy,
+	policy Policy,
 	observer validationObserver,
 ) (int, error) {
 	var codecLength, payloadLength, storedLength int

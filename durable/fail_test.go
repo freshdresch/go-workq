@@ -521,7 +521,7 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 		// Expiry adds no timer, so a command must wake the coordinator.
 		_, _ = queue.Lookup(t.Context(), nil)
 		snapshot := queue.Snapshot()
-		return snapshot.Store.Retries == RetryCounts{} || snapshot.State != Active
+		return snapshot.Store.Retries == RetryCounts{} || snapshot.State != StateActive
 	}, 10*time.Second, time.Millisecond)
 	queue.mu.Lock()
 	defer queue.mu.Unlock()

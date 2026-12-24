@@ -121,7 +121,7 @@ func openRecoveryQueue(t *testing.T, directory string) *durable.Queue {
 	config := exampleConfig()
 	queue, err := durable.Open(t.Context(), directory, config)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage profile unsupported: %v", err)
+		t.Skipf("queue storage format unsupported: %v", err)
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() {

@@ -13,7 +13,7 @@ import (
 
 func TestCanceledRelease(t *testing.T) {
 	for _, config := range []Config{testConfig(t), v2Config(t, Synchronized)} {
-		t.Run(string(config.Policy.Profile), func(t *testing.T) {
+		t.Run(string(config.Policy.Format), func(t *testing.T) {
 			queue, _ := openTestQueue(t, config)
 			submitSequences(t, queue, 1)
 			held := receiveOne(t, queue)

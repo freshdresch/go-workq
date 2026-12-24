@@ -59,7 +59,7 @@ func (q *Queue) deleteRetiredReceipts(ctx context.Context) (storeMetadata, error
 		}
 	}
 	var exists int
-	queries := receiptQueriesForProfile(metadata.policy.Profile)
+	queries := receiptQueriesForFormat(metadata.policy.Format)
 	err = conn.QueryRowContext(ctx, queries.hasCleanup, lower[:], upper[:]).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := conn.ExecContext(ctx,
@@ -84,7 +84,7 @@ func (q *Queue) deleteRetiredReceiptChunk(
 	var keys [256][24]byte
 	rows, err := q.opened.storage.conn.QueryContext(
 		ctx,
-		receiptQueriesForProfile(q.opened.metadata.policy.Profile).findCleanup,
+		receiptQueriesForFormat(q.opened.metadata.policy.Format).findCleanup,
 		lower[:],
 		upper[:],
 		limit,

@@ -157,15 +157,15 @@ var receiptQueriesV2 = receiptQueries{
 	status:     "SELECT state,accepted_at,state_at FROM receipts WHERE id=?",
 }
 
-func receiptQueriesForProfile(profile ProfileID) *receiptQueries {
-	if profile == FormatV2 {
+func receiptQueriesForFormat(format Format) *receiptQueries {
+	if format == FormatV2 {
 		return &receiptQueriesV2
 	}
 	return &receiptQueriesV1
 }
 
-func schemaForProfile(profile ProfileID) (string, error) {
-	switch profile {
+func schemaForFormat(format Format) (string, error) {
+	switch format {
 	case FormatV1:
 		return schemaDDL, nil
 	case FormatV2:
@@ -175,8 +175,8 @@ func schemaForProfile(profile ProfileID) (string, error) {
 	}
 }
 
-func (s *store) createSchemaForProfile(ctx context.Context, profile ProfileID) error {
-	ddl, err := schemaForProfile(profile)
+func (s *store) createSchemaForFormat(ctx context.Context, format Format) error {
+	ddl, err := schemaForFormat(format)
 	if err != nil {
 		return err
 	}

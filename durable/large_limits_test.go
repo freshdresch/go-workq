@@ -12,8 +12,8 @@ import (
 )
 
 func TestLargeLimitsRealAPI(t *testing.T) {
-	policy := DurablePolicy{
-		Profile: "sqlite-wal-v2", MaxPayload: 64 << 10, MaxCodec: 256,
+	policy := Policy{
+		Format: "sqlite-wal-v2", MaxPayload: 64 << 10, MaxCodec: 256,
 		MaxPendingItems: 10000, MaxPendingPayload: 64 << 20,
 		MaxReceipts: 20000, MaxProducers: 512, DatabaseLimit: 2 << 30,
 	}

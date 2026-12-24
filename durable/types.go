@@ -12,14 +12,14 @@ type Bytes uint64
 // Count is a bounded logical item count.
 type Count uint32
 
-// ProfileID identifies a storage and accounting format, [FormatV1] or [FormatV2].
-type ProfileID string
+// Format identifies a storage and accounting format, [FormatV1] or [FormatV2].
+type Format string
 
 const (
 	// FormatV1 is for stores that must keep that format. It has no retries or delayed work.
-	FormatV1 ProfileID = "sqlite-wal-v1"
+	FormatV1 Format = "sqlite-wal-v1"
 	// FormatV2 is the format for a new store.
-	FormatV2 ProfileID = "sqlite-wal-v2"
+	FormatV2 Format = "sqlite-wal-v2"
 )
 
 // Durability selects the persistence guarantee for ordinary transactions.
@@ -84,15 +84,13 @@ type Entry struct {
 	RunAt time.Time
 }
 
-// DurablePolicy contains persistent logical limits and the main database cap.
-// Profile selects storage format, not a resource preset or qualification claim.
+// Policy contains persistent logical limits and the main database cap.
+// Format selects storage format, not a resource preset or qualification claim.
 // Select sqlite-wal-v2 for expanded limits and retries. Open requires an exact stored-policy match.
 // The limits do not promise that the database, the disk, or the memory can hold that much.
 // Changes require exclusive offline ownership through [Resize].
-//
-//nolint:revive // DurablePolicy is the agreed public API name.
-type DurablePolicy struct {
-	Profile    ProfileID
+type Policy struct {
+	Format     Format
 	MaxPayload Bytes
 	MaxCodec   Bytes
 	// MaxPendingItems counts ready, held, scheduled, and dead records.
@@ -113,12 +111,12 @@ type DurablePolicy struct {
 // Obtain UUID and Expected from [Inspect]. Every UUID, including zero, is valid.
 // Next must be a complete valid policy. If Next is already stored, Expected need
 // not match. Otherwise the entire stored policy must equal Expected. In both cases,
-// Expected must be a valid policy, and [Resize] must support the change of profile from
+// Expected must be a valid policy, and [Resize] must support the change of format from
 // Expected to Next.
 type ResizeRequest struct {
 	UUID     UUID
-	Expected DurablePolicy
-	Next     DurablePolicy
+	Expected Policy
+	Next     Policy
 }
 
 // Config separates persistent policy from per-session resources.
@@ -126,7 +124,7 @@ type ResizeRequest struct {
 // change with each Open. The store keeps only ReceiptRetention and RetryConfig.DeadRetention of
 // them.
 type Config struct {
-	Policy     DurablePolicy
+	Policy     Policy
 	Durability Durability
 	// Runtime means [DefaultRuntime] of Policy if all its fields are zero. Otherwise, a zero field
 	// does not request a default, except SQLiteConfig.WALRefusal and GroupConfig.MaxDelay.

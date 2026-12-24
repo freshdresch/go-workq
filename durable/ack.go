@@ -124,7 +124,7 @@ func (q *Queue) executeRelease(ctx context.Context, token Token) (CommitResult, 
 		return refused, ErrStaleToken
 	}
 
-	if q.config.Policy.Profile == FormatV2 {
+	if q.config.Policy.Format == FormatV2 {
 		if result, err := q.commitRelease(ctx, id); err != nil {
 			return result, err
 		}
@@ -152,8 +152,8 @@ func (q *Queue) currentAttempt(
 	}
 	var state, started int
 	var stored []byte
-	profile := q.opened.metadata.policy.Profile
-	query := receiptQueriesForProfile(profile).claimed
+	format := q.opened.metadata.policy.Format
+	query := receiptQueriesForFormat(format).claimed
 	err = q.opened.storage.conn.QueryRowContext(ctx, query, token.bytes[24:48]).
 		Scan(&state, &stored, &started)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -162,7 +162,7 @@ func (q *Queue) currentAttempt(
 	if err != nil {
 		return Delivery{}, false, errors.Join(ErrStorage, err)
 	}
-	if state == receiptAcknowledged && bytes.Equal(stored, storedToken(profile, token)) {
+	if state == receiptAcknowledged && bytes.Equal(stored, storedToken(format, token)) {
 		return Delivery{}, true, nil
 	}
 
@@ -246,15 +246,15 @@ func (s *store) deleteWork(ctx context.Context, id []byte, failedBefore bool) er
 }
 
 func (q *Queue) applyAck(ctx context.Context, tokens []Token, work []ackWork) error {
-	profile := q.opened.metadata.policy.Profile
-	queries := receiptQueriesForProfile(profile)
+	format := q.opened.metadata.policy.Format
+	queries := receiptQueriesForFormat(format)
 	finishedAt := storedMillis(ceilMillis(time.Now()))
 	for index, token := range tokens {
 		if work[index] == ackDuplicate {
 			continue
 		}
-		arguments := []any{storedToken(profile, token), token.bytes[24:48]}
-		if profile == FormatV2 {
+		arguments := []any{storedToken(format, token), token.bytes[24:48]}
+		if format == FormatV2 {
 			arguments = append(arguments, finishedAt[:])
 		}
 		err := q.opened.storage.changeOne(ctx, queries.acknowledge, arguments...)

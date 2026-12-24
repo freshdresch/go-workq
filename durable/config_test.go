@@ -11,9 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func testPolicy() DurablePolicy {
-	return DurablePolicy{
-		Profile: FormatV1, MaxPayload: 16 << 10, MaxCodec: 64,
+func testPolicy() Policy {
+	return Policy{
+		Format: FormatV1, MaxPayload: 16 << 10, MaxCodec: 64,
 		MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
 		MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 	}
@@ -33,7 +33,7 @@ func TestConfigRelationsBeforeOpening(t *testing.T) {
 		name   string
 		change func(*Config)
 	}{
-		{"profile", func(cfg *Config) { cfg.Policy.Profile = "unknown" }},
+		{"format", func(cfg *Config) { cfg.Policy.Format = "unknown" }},
 		{"durability", func(cfg *Config) { cfg.Durability = 2 }},
 		{"pending receipts", func(cfg *Config) { cfg.Policy.MaxReceipts = 4095 }},
 		{"pending bytes", func(cfg *Config) { cfg.Policy.MaxPendingPayload = 1 }},
@@ -100,7 +100,7 @@ func TestRuntimeDefaultsAndExplicitZeros(t *testing.T) {
 	retaining := v2Config(t, Synchronized)
 	retaining.ReceiptRetention = time.Millisecond - 1
 	assert.ErrorIs(t, validateConfig(retaining), ErrInvalidInput)
-	runtime, err := DefaultRuntime(DurablePolicy{})
+	runtime, err := DefaultRuntime(Policy{})
 	assert.ErrorIs(t, err, ErrUnsupported)
 	assert.Equal(t, RuntimeConfig{}, runtime)
 }
@@ -232,15 +232,15 @@ func TestCheckedArithmeticExactLimits(t *testing.T) {
 	assert.Equal(t, Bytes(math.MaxUint64)-15, charge)
 }
 
-func TestProfileWALEnvelope(t *testing.T) {
+func TestFormatWALEnvelope(t *testing.T) {
 	assert.Equal(t, Bytes(67108864), walEnvelopeBytes)
 	assert.Greater(t, walEnvelopeBytes, maxCheckpointTrigger)
 }
 
 func TestZeroRuntimeMeansDefaults(t *testing.T) {
-	for _, format := range []ProfileID{FormatV1, FormatV2} {
+	for _, format := range []Format{FormatV1, FormatV2} {
 		policy := testPolicy()
-		policy.Profile = format
+		policy.Format = format
 		runtime, err := DefaultRuntime(policy)
 		require.NoError(t, err)
 		queue, _ := openTestQueue(t, Config{Policy: policy})

@@ -22,7 +22,7 @@ func runExample(t *testing.T, args []string, output io.Writer) error {
 	t.Helper()
 	err := run(t.Context(), args, nil, nil, output, io.Discard)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage profile unsupported: %v", err)
+		t.Skipf("queue storage format unsupported: %v", err)
 	}
 	return err
 }
@@ -172,7 +172,7 @@ func TestAlreadyCanceledOwnerLeavesSourcePending(t *testing.T) {
 	config := exampleConfig()
 	queue, err := durable.Open(t.Context(), directory, config)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage profile unsupported: %v", err)
+		t.Skipf("queue storage format unsupported: %v", err)
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() {

@@ -428,7 +428,7 @@ func waitCleanup(queue *durable.Queue, timeout time.Duration) error {
 	defer ticker.Stop()
 	for {
 		snapshot := queue.Snapshot()
-		if snapshot.State != durable.Active {
+		if snapshot.State != durable.StateActive {
 			return fmt.Errorf("cleanup state: %s", snapshot.State)
 		}
 		counts := snapshot.Store.Counts

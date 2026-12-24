@@ -815,11 +815,11 @@ func TestStartupExistingParentDescriptorFailure(t *testing.T) {
 	}
 }
 
-func TestStartupStoredProfileErrorCategories(t *testing.T) {
+func TestStartupStoredFormatErrorCategories(t *testing.T) {
 	for _, unknown := range []bool{true, false} {
 		name := "supported-malformed-limits"
 		if unknown {
-			name = "unknown-profile"
+			name = "unknown-format"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -831,7 +831,7 @@ func TestStartupStoredProfileErrorCategories(t *testing.T) {
 			policy := encodePolicy(config.Policy)
 			value := make([]byte, len(policy))
 			if unknown {
-				key = metaProfile
+				key = metaFormat
 				value = []byte("sqlite-wal-v2")
 			}
 			_, err = opened.storage.conn.ExecContext(t.Context(),
@@ -855,7 +855,7 @@ func TestStartupStoredProfileErrorCategories(t *testing.T) {
 				filepath.Join(directory, databaseName), config, false)
 			require.NoError(t, err)
 			if unknown {
-				value = []byte(config.Policy.Profile)
+				value = []byte(config.Policy.Format)
 			} else {
 				value = policy[:]
 			}

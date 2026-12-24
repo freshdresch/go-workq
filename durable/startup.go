@@ -319,7 +319,7 @@ func (s *validatedStore) validate(
 	if err != nil {
 		return recordCounts{}, err
 	}
-	if err := s.storage.validateSchemaForProfile(ctx, metadata.policy.Profile); err != nil {
+	if err := s.storage.validateSchemaForFormat(ctx, metadata.policy.Format); err != nil {
 		return recordCounts{}, err
 	}
 	if expected != nil {
@@ -330,7 +330,7 @@ func (s *validatedStore) validate(
 	if err := s.storage.configurePolicy(ctx, path, metadata.policy); err != nil {
 		return recordCounts{}, err
 	}
-	metadata.retention, err = s.storage.readRetention(ctx, metadata.policy.Profile)
+	metadata.retention, err = s.storage.readRetention(ctx, metadata.policy.Format)
 	if err != nil {
 		return recordCounts{}, err
 	}
@@ -504,10 +504,10 @@ func (s *store) initializeObserved(
 			err = errors.Join(err, rollbackErr)
 		}
 	}()
-	if err := s.createSchemaForProfile(boundary, config.Policy.Profile); err != nil {
+	if err := s.createSchemaForFormat(boundary, config.Policy.Format); err != nil {
 		return err
 	}
-	if config.Policy.Profile == FormatV2 {
+	if config.Policy.Format == FormatV2 {
 		if _, err := s.conn.ExecContext(boundary, insertRetentionQuery); err != nil {
 			return err
 		}
@@ -522,17 +522,17 @@ func (s *store) initializeObserved(
 		encoded := encodeUint64(0)
 		values[i] = encoded[:]
 	}
-	for _, key := range []int{metaSchema, metaProfileVersion, metaAccountingVersion} {
+	for _, key := range []int{metaSchema, metaFormatVersion, metaAccountingVersion} {
 		encoded := encodeUint64(1)
 		values[key-1] = encoded[:]
 	}
-	version, err := schemaVersionForProfile(config.Policy.Profile)
+	version, err := schemaVersionForFormat(config.Policy.Format)
 	if err != nil {
 		return err
 	}
 	encodedVersion := encodeUint64(version)
 	values[metaSchema-1] = encodedVersion[:]
-	values[metaProfile-1] = []byte(config.Policy.Profile)
+	values[metaFormat-1] = []byte(config.Policy.Format)
 	values[metaUUID-1] = uuid[:]
 	values[metaPolicy-1] = policy[:]
 	values[metaDurability-1] = []byte{byte(config.Durability)}

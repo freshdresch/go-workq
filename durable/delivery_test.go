@@ -30,7 +30,7 @@ func releaseHeld(t *testing.T, queue *Queue, token Token) {
 
 func TestDeliveryRoundTrip(t *testing.T) {
 	for _, test := range []struct {
-		profile    ProfileID
+		format     Format
 		durability Durability
 	}{
 		{FormatV1, Synchronized},
@@ -38,10 +38,10 @@ func TestDeliveryRoundTrip(t *testing.T) {
 		{FormatV2, Synchronized},
 		{FormatV2, ProcessCrash},
 	} {
-		t.Run(fmt.Sprintf("%s/%s", test.profile, test.durability), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/%s", test.format, test.durability), func(t *testing.T) {
 			t.Parallel()
 			config := testConfig(t)
-			config.Policy.Profile = test.profile
+			config.Policy.Format = test.format
 			config.Durability = test.durability
 			queue, directory := openTestQueue(t, config)
 			entry := Entry{ID: ID{Sequence: 1}, Codec: "raw", Payload: []byte("payload")}
@@ -403,8 +403,8 @@ func ExampleQueue_Receive() {
 			panic(err)
 		}
 	}()
-	policy := DurablePolicy{
-		Profile: "sqlite-wal-v1", MaxPayload: 16384, MaxCodec: 64,
+	policy := Policy{
+		Format: "sqlite-wal-v1", MaxPayload: 16384, MaxCodec: 64,
 		MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
 		MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 	}

@@ -73,7 +73,7 @@ func resizeFaultRequest(t *testing.T, directory, transition string) ResizeReques
 	request := resizeRequest(t, directory)
 	request.Next.MaxPendingItems--
 	if transition == "migration" {
-		request.Next.Profile = FormatV2
+		request.Next.Format = FormatV2
 	}
 	return request
 }
@@ -83,7 +83,7 @@ func resizeFaultConfig(t *testing.T, transition string, mode Durability) Config 
 	config := testConfig(t)
 	config.Durability = mode
 	if transition == "v2" {
-		config.Policy.Profile = FormatV2
+		config.Policy.Format = FormatV2
 	}
 	return config
 }
@@ -381,7 +381,7 @@ func TestFaultResizeFrameSync(t *testing.T) {
 					faultController.Store(nil)
 					inspection, err := Inspect(t.Context(), directory, nil)
 					require.NoError(t, err)
-					require.Contains(t, []DurablePolicy{request.Expected, request.Next}, inspection.Store.Policy)
+					require.Contains(t, []Policy{request.Expected, request.Next}, inspection.Store.Policy)
 					require.Equal(t, mode, inspection.Store.Durability)
 					checkResizeSnapshot(t, directory, before, inspection.Store.Policy)
 					result, err = Resize(t.Context(), directory, request)

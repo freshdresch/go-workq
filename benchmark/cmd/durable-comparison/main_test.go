@@ -95,7 +95,7 @@ func TestProductionSmoke(t *testing.T) {
 				assert.True(t, report.Valid)
 				assert.Positive(t, report.Measured.Accepted)
 				assert.Equal(t, report.Measured.Accepted, report.Measured.Acknowledged)
-				assert.Equal(t, durable.Closed, report.Final.State)
+				assert.Equal(t, durable.StateClosed, report.Final.State)
 				assert.Zero(t, report.Final.Store.Counts.Receipts)
 				assert.Equal(t, report.Before.Store.Epoch+1, report.Inspection.Store.Epoch)
 			}

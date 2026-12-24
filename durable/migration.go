@@ -73,7 +73,7 @@ func (s *validatedStore) migrate(ctx context.Context, observer offlineObserver) 
 	if err := s.storage.migrateReceipts(ctx); err != nil {
 		return err
 	}
-	version, err := schemaVersionForProfile(FormatV2)
+	version, err := schemaVersionForFormat(FormatV2)
 	if err != nil {
 		return err
 	}
@@ -83,7 +83,7 @@ func (s *validatedStore) migrate(ctx context.Context, observer offlineObserver) 
 		value []byte
 	}{
 		{metaSchema, encoded[:]},
-		{metaProfile, []byte(FormatV2)},
+		{metaFormat, []byte(FormatV2)},
 	} {
 		if _, err := s.storage.conn.ExecContext(
 			ctx,

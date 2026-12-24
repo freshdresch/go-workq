@@ -79,15 +79,15 @@ func TestQueuePrecommitCrashRecovery(t *testing.T) {
 
 func openInventoryQueue(t *testing.T, directory string) *durable.Queue {
 	t.Helper()
-	policy := durable.DurablePolicy{
-		Profile: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
+	policy := durable.Policy{
+		Format: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
 		MaxPendingItems: 16, MaxPendingPayload: 16384,
 		MaxReceipts: 64, MaxProducers: 4, DatabaseLimit: 64 << 20,
 	}
 	config := durable.Config{Policy: policy, Durability: durable.Synchronized}
 	queue, err := durable.Open(t.Context(), directory, config)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage profile unsupported: %v", err)
+		t.Skipf("queue storage format unsupported: %v", err)
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() {

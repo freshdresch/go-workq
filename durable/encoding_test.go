@@ -52,12 +52,12 @@ func TestGoldenEncodings(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, policy, decodedPolicy)
 	assert.Equal(t, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, []int{
-		metaSchema, metaProfile, metaProfileVersion, metaAccountingVersion, metaUUID, metaPolicy,
+		metaSchema, metaFormat, metaFormatVersion, metaAccountingVersion, metaUUID, metaPolicy,
 		metaDurability, metaEpoch, metaLastOrder, metaPendingItems, metaPendingPayload, metaReceipts,
 		metaProducers, metaRetiredProducers, metaCleanupMarkers,
 	})
 	assert.Equal(t, [3]uint64{1, 1, 1}, [3]uint64{
-		schemaVersion, profileVersion, accountingVersion,
+		schemaVersion, formatVersion, accountingVersion,
 	})
 }
 

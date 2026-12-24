@@ -157,7 +157,7 @@ func (q *Queue) receiveObserved(
 			q.mu.Unlock()
 			return nil, ErrDrained
 		}
-		needsStart := q.config.Policy.Profile == FormatV2 && q.loadedLocked() > 0
+		needsStart := q.config.Policy.Format == FormatV2 && q.loadedLocked() > 0
 		blocked = needsStart && q.progress.freeSlot(fixedCharge) == nil
 		if blocked {
 			q.blockedStarts++
@@ -190,7 +190,7 @@ func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command,
 	if available == 0 {
 		return nil, nil, nil
 	}
-	if q.config.Policy.Profile == FormatV2 {
+	if q.config.Policy.Format == FormatV2 {
 		if q.lastSequence == math.MaxUint64 {
 			return nil, nil, ErrExhausted
 		}
@@ -603,7 +603,7 @@ func (q *Queue) readDelivery(
 	payloadLength, codecLength int64,
 ) (Delivery, error) {
 	encoded := encodeID(id)
-	query := receiptQueriesForProfile(q.config.Policy.Profile).deliver
+	query := receiptQueriesForFormat(q.config.Policy.Format).deliver
 	rows, err := q.opened.storage.conn.QueryContext(ctx, query, encoded[:])
 	if err != nil {
 		return Delivery{}, errors.Join(ErrStorage, err)

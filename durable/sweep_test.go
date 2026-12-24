@@ -102,7 +102,7 @@ func TestSweepKeepsPendingYoungAndRetired(t *testing.T) {
 
 func TestSweepBeforeCleanupKeepsTheMarker(t *testing.T) {
 	config := expandedRuntime(t)
-	config.Policy.Profile = FormatV2
+	config.Policy.Format = FormatV2
 	config.ReceiptRetention = time.Hour
 	queue := retiredChunkFixture(t, config)
 	require.NoError(t, queue.sweepReceipts(t.Context()))
@@ -260,18 +260,18 @@ func TestSweepTurnRemovesWhatWasAccepted(t *testing.T) {
 func TestOnlyRefusalThatReceiptsCauseHurriesTheSweep(t *testing.T) {
 	for _, test := range []struct {
 		name   string
-		change func(*DurablePolicy)
+		change func(*Policy)
 		hurry  bool
 	}{
-		{"pending items", func(policy *DurablePolicy) { policy.MaxPendingItems = 1 }, false},
-		{"pending payload", func(policy *DurablePolicy) {
+		{"pending items", func(policy *Policy) { policy.MaxPendingItems = 1 }, false},
+		{"pending payload", func(policy *Policy) {
 			policy.MaxPayload, policy.MaxPendingPayload = 1, 1
 		}, false},
-		{"receipts", func(policy *DurablePolicy) {
+		{"receipts", func(policy *Policy) {
 			policy.MaxPendingItems, policy.MaxReceipts = 1, 1
 		}, true},
-		{"producers", func(policy *DurablePolicy) { policy.MaxProducers = 1 }, true},
-		{"pages", func(policy *DurablePolicy) { policy.DatabaseLimit = 40 * pageSize }, true},
+		{"producers", func(policy *Policy) { policy.MaxProducers = 1 }, true},
+		{"pages", func(policy *Policy) { policy.DatabaseLimit = 40 * pageSize }, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config := v2Config(t, Synchronized)

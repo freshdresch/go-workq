@@ -272,7 +272,7 @@ func checkResizeImage(t *testing.T, boundary resizeImageBoundary) {
 	if resizeFrameSyncImage(boundary.Mode) {
 		require.Contains(
 			t,
-			[]DurablePolicy{boundary.Request.Expected, boundary.Request.Next},
+			[]Policy{boundary.Request.Expected, boundary.Request.Next},
 			inspection.Store.Policy,
 		)
 		expected = inspection.Store.Policy
@@ -301,19 +301,19 @@ func checkResizeSnapshot(
 	t *testing.T,
 	root string,
 	before crashLogicalSnapshot,
-	expected DurablePolicy,
+	expected Policy,
 ) {
 	t.Helper()
 	metadata := maps.Clone(before.metadata)
 	policy := encodePolicy(expected)
 	metadata[metaPolicy] = policy[:]
-	version, err := schemaVersionForProfile(expected.Profile)
+	version, err := schemaVersionForFormat(expected.Format)
 	require.NoError(t, err)
 	schema := encodeUint64(version)
 	metadata[metaSchema] = schema[:]
-	metadata[metaProfile] = []byte(expected.Profile)
+	metadata[metaFormat] = []byte(expected.Format)
 	receipts := slices.Clone(before.receipts)
-	if expected.Profile == FormatV2 {
+	if expected.Format == FormatV2 {
 		for i, receipt := range receipts {
 			receipts[i] = quotedFullToken.ReplaceAllString(receipt, "X'$1$2'")
 		}

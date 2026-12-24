@@ -35,12 +35,12 @@ func resizeRecords(t *testing.T, directory string) []string {
 }
 
 func TestResizeGrowthPreservesStateAndRetries(t *testing.T) {
-	for _, profile := range []ProfileID{FormatV1, FormatV2} {
+	for _, format := range []Format{FormatV1, FormatV2} {
 		for _, durability := range []Durability{Synchronized, ProcessCrash} {
-			t.Run(fmt.Sprintf("%s/%s", profile, durability), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/%s", format, durability), func(t *testing.T) {
 				t.Parallel()
 				config := testConfig(t)
-				config.Policy.Profile = profile
+				config.Policy.Format = format
 				config.Policy.MaxPendingItems = 32
 				config.Policy.MaxReceipts = 64
 				config.Policy.DatabaseLimit = 4 << 20
@@ -129,7 +129,7 @@ func TestResizeValidationAndActiveOwner(t *testing.T) {
 			case "next":
 				request.Next.MaxReceipts = 0
 			case "transition":
-				request.Expected.Profile = FormatV2
+				request.Expected.Format = FormatV2
 				category = ErrUnsupported
 			}
 			path := filepath.Join(t.TempDir(), "absent")
@@ -172,22 +172,22 @@ func TestResizeShrinkConstraints(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		ack    bool
-		change func(*DurablePolicy)
+		change func(*Policy)
 	}{
-		{"pending-items", false, func(policy *DurablePolicy) { policy.MaxPendingItems = 1 }},
-		{"pending-bytes", false, func(policy *DurablePolicy) {
+		{"pending-items", false, func(policy *Policy) { policy.MaxPendingItems = 1 }},
+		{"pending-bytes", false, func(policy *Policy) {
 			policy.MaxPayload = 8
 			policy.MaxPendingPayload = 15
 		}},
-		{"receipts", true, func(policy *DurablePolicy) {
+		{"receipts", true, func(policy *Policy) {
 			policy.MaxPendingItems = 1
 			policy.MaxReceipts = 1
 		}},
-		{"lifetime-producers", false, func(policy *DurablePolicy) { policy.MaxProducers = 1 }},
-		{"payload", false, func(policy *DurablePolicy) { policy.MaxPayload = 7 }},
-		{"codec", false, func(policy *DurablePolicy) { policy.MaxCodec = 7 }},
-		{"ack-payload-history", true, func(policy *DurablePolicy) { policy.MaxPayload-- }},
-		{"ack-codec-history", true, func(policy *DurablePolicy) { policy.MaxCodec-- }},
+		{"lifetime-producers", false, func(policy *Policy) { policy.MaxProducers = 1 }},
+		{"payload", false, func(policy *Policy) { policy.MaxPayload = 7 }},
+		{"codec", false, func(policy *Policy) { policy.MaxCodec = 7 }},
+		{"ack-payload-history", true, func(policy *Policy) { policy.MaxPayload-- }},
+		{"ack-codec-history", true, func(policy *Policy) { policy.MaxCodec-- }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

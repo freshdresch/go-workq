@@ -87,7 +87,7 @@ func lookupCharge(count Bytes) (Bytes, error) {
 	return charge, nil
 }
 
-func maximumSubmitCharge(policy DurablePolicy, limits BatchLimits) (Bytes, error) {
+func maximumSubmitCharge(policy Policy, limits BatchLimits) (Bytes, error) {
 	codec, err := allocationCharge(policy.MaxCodec)
 	if err != nil {
 		return 0, err

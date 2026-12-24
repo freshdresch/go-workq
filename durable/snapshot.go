@@ -13,7 +13,7 @@ import (
 type StoreInfo struct {
 	UUID       UUID
 	Epoch      uint64
-	Policy     DurablePolicy
+	Policy     Policy
 	Durability Durability
 	Counts     StoreCounts
 	Retries    RetryCounts
@@ -35,34 +35,34 @@ type StoreInfo struct {
 type OperationalState uint8
 
 const (
-	// Active permits commands under the independent admission and delivery gates.
-	Active OperationalState = iota
-	// MaintenanceRequired permits healthy ordered reads and Release only.
-	MaintenanceRequired
-	// Closing settles admitted commands before releasing resources.
-	Closing
-	// Faulted refuses authoritative reconciliation after storage failure.
-	Faulted
-	// Aborting settles an entered storage boundary and rejects unstarted work.
-	Aborting
-	// Closed means every owned storage resource has joined.
-	Closed
+	// StateActive permits commands under the independent admission and delivery gates.
+	StateActive OperationalState = iota
+	// StateMaintenanceRequired permits healthy ordered reads and Release only.
+	StateMaintenanceRequired
+	// StateClosing settles admitted commands before releasing resources.
+	StateClosing
+	// StateFaulted refuses authoritative reconciliation after storage failure.
+	StateFaulted
+	// StateAborting settles an entered storage boundary and rejects unstarted work.
+	StateAborting
+	// StateClosed means every owned storage resource has joined.
+	StateClosed
 )
 
 // String returns the operational state name.
 func (s OperationalState) String() string {
 	switch s {
-	case Active:
+	case StateActive:
 		return "active"
-	case MaintenanceRequired:
+	case StateMaintenanceRequired:
 		return "maintenance-required"
-	case Closing:
+	case StateClosing:
 		return "closing"
-	case Faulted:
+	case StateFaulted:
 		return "faulted"
-	case Aborting:
+	case StateAborting:
 		return "aborting"
-	case Closed:
+	case StateClosed:
 		return "closed"
 	default:
 		return "unknown"
@@ -282,21 +282,21 @@ func (q *Queue) Snapshot() Snapshot {
 }
 
 func (q *Queue) cacheStateLocked() {
-	if q.snapshot.State == Closed {
+	if q.snapshot.State == StateClosed {
 		return
 	}
-	state := Active
+	state := StateActive
 	if q.maintenance {
-		state = MaintenanceRequired
+		state = StateMaintenanceRequired
 	}
 	if q.closing {
-		state = Closing
+		state = StateClosing
 	}
 	if q.aborting {
-		state = Aborting
+		state = StateAborting
 	}
 	if q.faulted {
-		state = Faulted
+		state = StateFaulted
 	}
 	q.snapshot.State = state
 	q.snapshot.AdmissionStopped = q.admissionStopped

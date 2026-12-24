@@ -39,13 +39,13 @@ func (q *Queue) Lookup(ctx context.Context, ids []ID) ([]Status, error) {
 	return statuses, err
 }
 
-func (s *store) lookup(ctx context.Context, profile ProfileID, ids []ID) ([]Status, error) {
+func (s *store) lookup(ctx context.Context, format Format, ids []ID) ([]Status, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	statuses := make([]Status, len(ids))
 	for index, id := range ids {
-		status, err := s.lookupID(ctx, profile, id)
+		status, err := s.lookupID(ctx, format, id)
 		if err != nil {
 			return nil, classifySQLError(err)
 		}
@@ -54,7 +54,7 @@ func (s *store) lookup(ctx context.Context, profile ProfileID, ids []ID) ([]Stat
 	return statuses, nil
 }
 
-func (s *store) lookupID(ctx context.Context, profile ProfileID, id ID) (Status, error) {
+func (s *store) lookupID(ctx context.Context, format Format, id ID) (Status, error) {
 	status := Status{ID: id, Kind: StatusAbsent}
 	var hasRetirement int
 	var encodedFloor []byte
@@ -82,7 +82,7 @@ func (s *store) lookupID(ctx context.Context, profile ProfileID, id ID) (Status,
 	encoded := encodeID(id)
 	var state int
 	var acceptedAt, stateAt []byte
-	err = s.conn.QueryRowContext(ctx, receiptQueriesForProfile(profile).status, encoded[:]).
+	err = s.conn.QueryRowContext(ctx, receiptQueriesForFormat(format).status, encoded[:]).
 		Scan(&state, &acceptedAt, &stateAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return status, nil

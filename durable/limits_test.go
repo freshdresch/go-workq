@@ -34,7 +34,7 @@ func TestMaximumSubmitChargeEquivalence(t *testing.T) {
 
 func checkMaximumSubmitCharge(t *testing.T, payload, codec Bytes, count Count, encoded Bytes) {
 	t.Helper()
-	policy := DurablePolicy{MaxPayload: payload, MaxCodec: codec}
+	policy := Policy{MaxPayload: payload, MaxCodec: codec}
 	limits := BatchLimits{SubmitItems: count, SubmitEncoded: encoded}
 	want, err := exhaustiveMaximumSubmitCharge(policy, limits)
 	require.NoError(t, err)
@@ -52,7 +52,7 @@ func checkMaximumSubmitCharge(t *testing.T, payload, codec Bytes, count Count, e
 	)
 }
 
-func exhaustiveMaximumSubmitCharge(policy DurablePolicy, limits BatchLimits) (Bytes, error) {
+func exhaustiveMaximumSubmitCharge(policy Policy, limits BatchLimits) (Bytes, error) {
 	codec, err := allocationCharge(policy.MaxCodec)
 	if err != nil {
 		return 0, err
@@ -100,7 +100,7 @@ func TestMaximumSubmitChargeHugeCounts(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			charge, err := maximumSubmitCharge(
-				DurablePolicy{MaxPayload: test.payload, MaxCodec: test.codec},
+				Policy{MaxPayload: test.payload, MaxCodec: test.codec},
 				BatchLimits{SubmitItems: math.MaxUint32, SubmitEncoded: test.encoded},
 			)
 			require.NoError(t, err)

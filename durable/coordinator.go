@@ -153,7 +153,7 @@ func (q *Queue) coordinate() {
 					q.config.Retry.maximum(),
 				)
 			default:
-				statuses, err = q.opened.storage.lookup(ctx, q.config.Policy.Profile, slot.ids)
+				statuses, err = q.opened.storage.lookup(ctx, q.config.Policy.Format, slot.ids)
 			}
 		}
 		detail := describeCause(err)
@@ -196,7 +196,7 @@ func (q *Queue) coordinate() {
 	q.cacheCauseLocked()
 	q.cacheStateLocked()
 	q.snapshot.CurrentGroup = GroupStats{}
-	q.snapshot.State = Closed
+	q.snapshot.State = StateClosed
 	close(q.done)
 	q.signalLocked()
 	q.mu.Unlock()

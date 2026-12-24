@@ -276,7 +276,7 @@ func TestMaintenanceKeepsExpiredRecords(t *testing.T) {
 	queue, err := Open(t.Context(), directory, config)
 	require.NoError(t, err)
 	passMaintenanceTurn(t, queue)
-	assert.Equal(t, MaintenanceRequired, queue.Snapshot().State)
+	assert.Equal(t, StateMaintenanceRequired, queue.Snapshot().State)
 	assert.Equal(t, RetryCounts{Dead: 1}, queue.Snapshot().Store.Retries)
 	require.ErrorIs(t, queue.Close(t.Context()), ErrMaintenanceRequired)
 }

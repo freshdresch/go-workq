@@ -38,7 +38,7 @@ type recordRead struct {
 // It runs after every earlier command, like [Queue.Lookup]. It returns [ErrInvalidInput] if
 // RuntimeConfig.Ordinary.Retained is below 2,304 bytes, and [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) LookupRecord(ctx context.Context, id ID) (Record, error) {
-	if q.config.Policy.Profile != FormatV2 {
+	if q.config.Policy.Format != FormatV2 {
 		return Record{}, ErrUnsupported
 	}
 	encoded := encodeID(id)
@@ -59,7 +59,7 @@ func (q *Queue) LookupRecord(ctx context.Context, id ID) (Record, error) {
 // returns ErrInvalidInput. It returns [ErrUnsupported] on sqlite-wal-v1. A separate tool that opens
 // the store to call this should set Config.PauseRetention, so that no dead record expires.
 func (q *Queue) ListRecords(ctx context.Context, query RecordQuery) ([]Record, error) {
-	if q.config.Policy.Profile != FormatV2 {
+	if q.config.Policy.Format != FormatV2 {
 		return nil, ErrUnsupported
 	}
 	state := receiptScheduled
@@ -137,7 +137,7 @@ func (q *Queue) Drop(ctx context.Context, id ID) (CommitResult, error) {
 
 func (q *Queue) changeRecord(ctx context.Context, kind commandKind, id ID) (CommitResult, error) {
 	refused := CommitResult{Decision: NotApplied}
-	if q.config.Policy.Profile != FormatV2 {
+	if q.config.Policy.Format != FormatV2 {
 		return refused, ErrUnsupported
 	}
 	slot, err := q.reserve(ctx, &q.ordinary, fixedCharge, false)

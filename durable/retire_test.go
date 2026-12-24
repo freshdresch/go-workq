@@ -28,8 +28,8 @@ func TestRetirementFloorsCapacityAndCleanup(t *testing.T) {
 	retired := &command{kind: retireCommand, retirement: ID{Producer: producer, Sequence: 0}}
 	group := runGroup(t, queue, retired)
 	require.NoError(t, group.commands[0].err)
-	profile := config.Policy.Profile
-	status, err := queue.opened.storage.lookupID(t.Context(), profile, ID{Producer: producer})
+	format := config.Policy.Format
+	status, err := queue.opened.storage.lookupID(t.Context(), format, ID{Producer: producer})
 	require.NoError(t, err)
 	assert.Equal(t, StatusRetired, status.Kind)
 	assert.True(t, status.HasRetirement)
@@ -44,7 +44,7 @@ func TestRetirementFloorsCapacityAndCleanup(t *testing.T) {
 	group = runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token, nextToken}},
 		&command{kind: retireCommand, retirement: ID{Producer: producer, Sequence: math.MaxUint64}})
 	require.NoError(t, group.commands[1].err)
-	status, err = queue.opened.storage.lookupID(t.Context(), profile, id)
+	status, err = queue.opened.storage.lookupID(t.Context(), format, id)
 	require.NoError(t, err)
 	assert.Equal(t, StatusRetired, status.Kind, "floor overrides retained receipt")
 	assert.Equal(t, Count(2), queue.opened.metadata.counts.Receipts)

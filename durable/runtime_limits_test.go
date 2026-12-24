@@ -281,7 +281,7 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 			}
 			require.NoError(t, queue.cleanupTurn(t.Context()))
 			if mode == "all" {
-				status, err := queue.opened.storage.lookupID(t.Context(), queue.config.Policy.Profile, id)
+				status, err := queue.opened.storage.lookupID(t.Context(), queue.config.Policy.Format, id)
 				require.NoError(t, err)
 				assert.Equal(t, StatusAcknowledged, status.Kind)
 			}
@@ -293,8 +293,8 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 }
 
 func TestRuntimeIndexedQueryPlans(t *testing.T) {
-	for _, profile := range []ProfileID{FormatV1, FormatV2} {
-		t.Run(string(profile), func(t *testing.T) { checkRuntimeQueryPlans(t, profile) })
+	for _, format := range []Format{FormatV1, FormatV2} {
+		t.Run(string(format), func(t *testing.T) { checkRuntimeQueryPlans(t, format) })
 	}
 }
 
@@ -303,12 +303,12 @@ type queryPlanCase struct {
 	args              []any
 }
 
-func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
+func checkRuntimeQueryPlans(t *testing.T, format Format) {
 	t.Helper()
 	config := expandedRuntime(t)
-	config.Policy.Profile = profile
+	config.Policy.Format = format
 	queue := retiredChunkFixture(t, config)
-	queries := receiptQueriesForProfile(profile)
+	queries := receiptQueriesForFormat(format)
 	runGroup(t, queue, submitCommand(Entry{ID: ID{Producer: [16]byte{1}}}))
 	lower, upper := encodeID(ID{}), encodeID(ID{Sequence: 512})
 	producer := make([]byte, 16)
@@ -327,7 +327,7 @@ func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
 		{"retirement", queries.findPending, "INDEX pending_producer",
 			[]any{lower[:], upper[:]}},
 	}
-	if profile == FormatV2 {
+	if format == FormatV2 {
 		cases = append(cases, []queryPlanCase{
 			{"recovery", recoverQuery, "SEARCH receipts USING INDEX pending_order",
 				[]any{make([]byte, 8), lower[:], recoveryBatch}},

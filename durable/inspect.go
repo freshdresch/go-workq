@@ -70,7 +70,7 @@ func inspectObserved(
 	if err = observeOffline(observer, "after-barrier", opened); err != nil {
 		return Inspection{}, err
 	}
-	statuses, err := opened.storage.lookup(ctx, opened.metadata.policy.Profile, ids)
+	statuses, err := opened.storage.lookup(ctx, opened.metadata.policy.Format, ids)
 	if err != nil {
 		return Inspection{}, err
 	}
