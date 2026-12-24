@@ -7,8 +7,6 @@ import (
 	"math"
 	"sync"
 	"time"
-
-	"github.com/freshdresch/go-workq/workq"
 )
 
 type admissionPool struct {
@@ -47,10 +45,14 @@ const (
 )
 
 type command struct {
-	used       bool
-	handed     bool
-	finished   bool
-	abandoned  bool
+	used      bool
+	handed    bool
+	finished  bool
+	abandoned bool
+	// readyLanes marks the lanes in which a submission stored a ready record.
+	readyLanes [laneCount]bool
+	// priority is that of the record in order.
+	priority   Priority
 	sequence   uint64
 	charge     Bytes
 	handedAt   time.Time
@@ -106,14 +108,22 @@ type Queue struct {
 	terminal         error
 	deliveryStopped  bool
 	// noDelivery closes when deliveryStopped becomes true.
-	noDelivery       chan struct{}
-	deliveryDirty    bool
-	deliveryClosed   bool
-	claims           []claim
-	deliveryQueue    *workq.Queue[int]
+	noDelivery     chan struct{}
+	deliveryDirty  bool
+	deliveryClosed bool
+	claims         []claim
+	// loaded holds the claims that Receive can take, in one line for each lane.
+	loaded           [laneCount]loadedLine
+	receiveTurns     laneTurns
 	deliveryRetained Bytes
 	lastAttempt      uint64
-	scan             deliveryScan
+	// Only the coordinator uses lanes, loadTurns, and searchedAgain.
+	lanes         [laneCount]deliveryScan
+	loadTurns     laneTurns
+	searchedAgain bool
+	// pausedLane is the most urgent active lane when loading paused, or the low lane, which can unload
+	// nothing.
+	pausedLane lane
 	// blockedStarts counts the Receive calls that wait for room for their Start.
 	blockedStarts int
 	// nextDue is when the first scheduled record is due, or earlier if that record is no longer
@@ -131,7 +141,6 @@ type Queue struct {
 	deliverable     Count
 	// Only the coordinator uses lastGroup.
 	lastGroup        committedGroup
-	receiveSlot      [1]int
 	deliveryObserver deliveryReadObserver
 }
 

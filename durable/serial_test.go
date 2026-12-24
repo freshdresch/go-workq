@@ -352,23 +352,23 @@ func TestPromotionsWithinOneGroup(t *testing.T) {
 	startClaims(t, queue)
 	tokens := []Token{queue.claims[0].delivery.Token, queue.claims[1].delivery.Token}
 	// The cursor has passed every record, as after a large backlog.
-	queue.scan.main = scanPosition{order: encodeUint64(100)}
+	queue.lanes[normalLane].main = scanPosition{order: encodeUint64(100)}
 
 	refusals := run(&command{kind: ackCommand, tokens: append([]Token{{}}, tokens...)}, drop(5))
 	assert.ErrorIs(t, refusals[0], ErrStaleToken)
 	assert.NoError(t, refusals[1])
-	assert.Empty(t, queue.scan.listed, "a refused Ack promotes nothing")
+	assert.Empty(t, queue.lanes[normalLane].listed, "a refused Ack promotes nothing")
 	assert.Equal(t, Count(4), queue.opened.metadata.blocked)
 
 	assert.Equal(t, make([]error, 4), run(
 		&command{kind: ackCommand, tokens: tokens}, drop(1), submitCommand(keyed(7, "a")), drop(2),
 	))
 	var listed []uint64
-	for _, position := range queue.scan.listed {
+	for _, position := range queue.lanes[normalLane].listed {
 		listed = append(listed, position.id.Sequence)
 	}
 	assert.Equal(t, []uint64{6, 3}, listed, "records 1 and 2 came and went within the group")
-	assert.Zero(t, queue.scan.released)
+	assert.Zero(t, queue.lanes[normalLane].released)
 	assert.Equal(t, Count(1), queue.opened.metadata.blocked)
 
 	run(drop(3), drop(7), submitCommand(keyed(8, "a")))

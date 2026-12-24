@@ -263,32 +263,23 @@ func normalizeConfig(config Config) (Config, error) {
 	return config, nil
 }
 
-func deliveryRingCapacity(items Count) (int, error) {
-	// The frontier ring accepts powers of two through 2^30.
-	if items == 0 || items > 1<<30 {
-		return 0, ErrInvalidInput
-	}
-	capacity := Bytes(1)
-	for capacity < Bytes(items) {
-		capacity *= 2
-	}
-	return allocationLength(capacity)
-}
+// maxDeliveryItems keeps the index of each claim within a claimLink.
+const maxDeliveryItems = 1 << 30
 
-// runtimeWorkingCharge covers configuration-sized arrays, including the rounded ring.
+// runtimeWorkingCharge covers configuration-sized arrays.
 // Caller-owned results, diagnostics, and SQLite native memory remain separate.
 func runtimeWorkingCharge(runtime RuntimeConfig) (Bytes, error) {
-	capacity, err := deliveryRingCapacity(runtime.Delivery.Items)
-	if err != nil {
-		return 0, err
+	if runtime.Delivery.Items > maxDeliveryItems {
+		return 0, ErrInvalidInput
 	}
 	arrays := []struct{ count, size Bytes }{
 		{Bytes(runtime.Ordinary.Commands), Bytes(unsafe.Sizeof(command{}))},
 		{Bytes(runtime.Progress.Commands), Bytes(unsafe.Sizeof(command{}))},
 		{Bytes(runtime.Delivery.Items), Bytes(unsafe.Sizeof(claim{}))},
+		// Each lane has a list of its own.
 		{Bytes(runtime.Delivery.Items), Bytes(unsafe.Sizeof(scanPosition{}))},
-		{Bytes(capacity), Bytes(unsafe.Sizeof(int(0)))},
-		{Bytes(capacity), 8}, {Bytes(capacity), 8},
+		{Bytes(runtime.Delivery.Items), Bytes(unsafe.Sizeof(scanPosition{}))},
+		{Bytes(runtime.Delivery.Items), Bytes(unsafe.Sizeof(scanPosition{}))},
 		{Bytes(runtime.Group.Commands), Bytes(unsafe.Sizeof(groupedCommand{}))},
 	}
 	var working Bytes
@@ -328,10 +319,11 @@ func runtimeWorkingCharge(runtime RuntimeConfig) (Bytes, error) {
 	total := working
 	for _, budget := range []Bytes{runtime.Ordinary.Retained, runtime.Progress.Retained,
 		runtime.Delivery.Retained, runtime.Delivery.ReadScratch} {
-		total, err = checkedAdd(total, budget)
+		sum, err := checkedAdd(total, budget)
 		if err != nil {
 			return 0, err
 		}
+		total = sum
 	}
 	return working, nil
 }

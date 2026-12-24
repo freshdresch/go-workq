@@ -6,13 +6,17 @@ import (
 	"database/sql"
 	"errors"
 	"math"
-	"slices"
 	"time"
 )
 
 type claim struct {
 	used     bool
 	acquired bool
+	lane     lane
+	// older and newer link the claims of a lane while they are loaded.
+	older, newer claimLink
+	// order is the acceptance order of the record.
+	order    [8]byte
 	delivery Delivery
 	charge   Bytes
 }
@@ -38,14 +42,9 @@ func (q *Queue) closeDeliveryLocked() {
 		return
 	}
 	// Only the coordinator calls this, after its last dispatch operation.
-	q.deliveryQueue.Close()
 	q.deliveryClosed = true
-	for {
-		count, _ := q.deliveryQueue.TryReceive(q.receiveSlot[:])
-		if count == 0 {
-			break
-		}
-		q.clearClaimLocked(q.receiveSlot[0])
+	for q.loadedLocked() > 0 {
+		q.clearClaimLocked(q.takeLoadedLocked())
 	}
 	q.signalLocked()
 }
@@ -60,28 +59,6 @@ func (q *Queue) clearClaimLocked(index int) {
 	q.cacheStateLocked()
 }
 
-// withdrawClaimLocked takes back a loaded claim that no caller acquired. The queue holds the index
-// of each such claim, so one turn through it keeps the order of the others.
-func (q *Queue) withdrawClaimLocked(index int) error {
-	for _, slot := range q.claims {
-		if !slot.used || slot.acquired {
-			continue
-		}
-		count, _ := q.deliveryQueue.TryReceive(q.receiveSlot[:])
-		if count == 0 {
-			return errors.Join(ErrStorage, errors.New("a loaded record is not queued"))
-		}
-		if q.receiveSlot[0] == index {
-			continue
-		}
-		if err := q.deliveryQueue.TryPush(q.receiveSlot[0]); err != nil {
-			return errors.Join(ErrStorage, err)
-		}
-	}
-	q.clearClaimLocked(index)
-	return nil
-}
-
 func (q *Queue) claimLocked(id ID) int {
 	for index := range q.claims {
 		if q.claims[index].used && q.claims[index].delivery.ID == id {
@@ -94,12 +71,15 @@ func (q *Queue) claimLocked(id ID) int {
 // Receive acquires up to limit available attempts without waiting to fill the batch. It never
 // returns more than DeliveryConfig.ReceiveItems, even if limit is larger. A limit that is not
 // positive returns [ErrInvalidInput].
-// Ready records load in acceptance order. A record that was blocked usually loads before those
-// that were accepted later. Those released or retried get a share of the loads. Each of them loads
-// eventually, even under a backlog that never empties, but the wait grows with their number. While
-// the next record does not fit in the free part of DeliveryConfig.Retained, nothing else loads.
-// Acknowledge, fail, snooze, or release held deliveries without waiting to receive more, or Receive
-// can block forever.
+// Records of a higher [Priority] come first, but the others keep a share. Within a priority, ready
+// records load in acceptance order. A record that was blocked usually loads before those that were
+// accepted later. Those released or retried get a share of the loads. Each of them loads
+// eventually, even under a backlog that never empties, but the wait grows with their number.
+//
+// If the next record does not fit in the free part of DeliveryConfig.Retained, the queue makes room
+// with loaded records of lower priorities. If that is not enough, nothing else loads. Acknowledge,
+// fail, snooze, or release held deliveries without waiting to receive more, or Receive can block
+// forever.
 //
 // Once acquisition wins, cancellation and StopDelivery no longer stop it. On sqlite-wal-v2,
 // Receive then waits until the start of each attempt commits, and returns [ErrStopped] if the
@@ -180,17 +160,6 @@ func (q *Queue) receiveObserved(
 	}
 }
 
-// loadedLocked counts the claims that no caller holds, including one whose payload is being read.
-func (q *Queue) loadedLocked() int {
-	loaded := 0
-	for index := range q.claims {
-		if q.claims[index].used && !q.claims[index].acquired {
-			loaded++
-		}
-	}
-	return loaded
-}
-
 // acquireLocked takes up to limit loaded claims. On v2 it also hands off their Start, so no
 // cutoff can come between the two, and it takes nothing while Progress has no room for one.
 func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command, err error) {
@@ -212,20 +181,18 @@ func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command,
 	// descriptor with allocator rounding before acquisition or ownership transfer.
 	deliveries = make([]Delivery, 0, min(limit, available))
 	for len(deliveries) < cap(deliveries) {
-		count, _ := q.deliveryQueue.TryReceive(q.receiveSlot[:])
-		if count == 0 {
-			break
-		}
-		slot := &q.claims[q.receiveSlot[0]]
+		slot := &q.claims[q.takeLoadedLocked()]
 		slot.acquired = true
 		deliveries = append(deliveries, slot.delivery)
 		slot.delivery.Payload = nil
 		slot.delivery.Codec = ""
 	}
-	if len(deliveries) == 0 {
-		return nil, nil, nil
-	}
 	q.cacheStateLocked()
+	// Fewer loaded records leave a smaller share to the lower lanes. The handoff below wakes the
+	// coordinator, because only v2 has several lanes.
+	if q.canUnloadLocked(q.pausedLane) {
+		q.deliveryDirty = true
+	}
 	if start != nil {
 		*start = command{
 			used: true, charge: fixedCharge, kind: startCommand, deliveries: deliveries,
@@ -313,171 +280,6 @@ func deliveryCharge(payload, codec Bytes) (Bytes, error) {
 	return checkedAdd(charge, 256)
 }
 
-// loadsPerRetry gives released records one load in ten while other records wait.
-const loadsPerRetry = 9
-
-type deliverySide uint8
-
-const (
-	noSide deliverySide = iota
-	mainSide
-	retrySide
-	listSide
-)
-
-// scanPosition is a pending record's key. The zero position precedes every record.
-type scanPosition struct {
-	order [8]byte
-	id    ID
-}
-
-func decodePosition(order, encoded []byte) (scanPosition, error) {
-	if len(order) != 8 {
-		return scanPosition{}, ErrStorage
-	}
-	id, err := decodeID(encoded)
-	if err != nil {
-		return scanPosition{}, err
-	}
-	return scanPosition{order: [8]byte(order), id: id}, nil
-}
-
-// deliveryScan chooses which pending record loads next. Only the coordinator uses it.
-type deliveryScan struct {
-	// Every ready record at or behind main is claimed, listed, or released.
-	main scanPosition
-	// listed holds promoted records in the order of their promotions.
-	listed []scanPosition
-	// retry searches for released records in passes, each from the start to retryEnd.
-	retry scanPosition
-	// retryEnd is fixed for each pass, because main can advance faster than retry.
-	retryEnd     scanPosition
-	retryWrapped bool
-	released     int
-	// loads counts the loads since the last one of a released record.
-	loads int
-	// side stays set until its record loads, so nothing overtakes one waiting for space.
-	side deliverySide
-}
-
-func (s *deliveryScan) addReleased() {
-	s.released++
-	// The search may already have passed this record while it was claimed.
-	s.retryWrapped = false
-}
-
-// passed reports whether main can no longer reach a record.
-func (s *deliveryScan) passed(order []byte) bool {
-	return bytes.Compare(order, s.main.order[:]) <= 0
-}
-
-// addReady counts a record that became ready again as released if main cannot reach it.
-func (s *deliveryScan) addReady(order []byte) {
-	if s.passed(order) {
-		s.addReleased()
-	}
-}
-
-// addPromoted lists a ready record that main cannot reach. If the list is full, the record counts
-// as released, which only delays it.
-func (s *deliveryScan) addPromoted(position scanPosition, limit int) {
-	switch {
-	case !s.passed(position.order[:]):
-	case len(s.listed) < limit:
-		s.listed = append(s.listed, position)
-	default:
-		s.addReleased()
-	}
-}
-
-func (s *deliveryScan) listedIndex(order []byte) int {
-	return slices.IndexFunc(s.listed, func(listed scanPosition) bool {
-		return bytes.Equal(listed.order[:], order)
-	})
-}
-
-// removeReady forgets a ready record that ended before it loaded.
-func (s *deliveryScan) removeReady(order []byte) {
-	if !s.passed(order) {
-		return
-	}
-	if index := s.listedIndex(order); index >= 0 {
-		s.listed = slices.Delete(s.listed, index, index+1)
-		return
-	}
-	s.released--
-	// The retry side may have been waiting for this record.
-	if s.released == 0 && s.side == retrySide {
-		s.side = noSide
-	}
-}
-
-func (s *deliveryScan) chooseSide() {
-	if s.side != noSide {
-		return
-	}
-	switch {
-	case s.released > 0 && s.loads >= loadsPerRetry:
-		s.side = retrySide
-	case len(s.listed) > 0:
-		s.side = listSide
-	default:
-		s.side = mainSide
-	}
-}
-
-func (s *deliveryScan) advance(position scanPosition) {
-	switch s.side {
-	case retrySide:
-		s.retry = position
-	case listSide:
-		s.listed = s.listed[1:]
-	default:
-		s.main = position
-	}
-}
-
-func (s *deliveryScan) finishLoad(position scanPosition) {
-	s.advance(position)
-	if s.side == retrySide {
-		s.released--
-		s.retryWrapped = false
-		s.loads = 0
-	} else {
-		s.loads++
-	}
-	s.side = noSide
-}
-
-// finishRange moves on from a side with no record left. It is idle if no side has one.
-func (s *deliveryScan) finishRange() (idle bool) {
-	// Drop can empty the list, and it can take the record that kept main chosen while others joined.
-	chooseAgain := s.side == listSide || (s.side == mainSide && len(s.listed) > 0)
-	if chooseAgain {
-		s.side = noSide
-		return false
-	}
-	if s.side == mainSide {
-		if s.released == 0 {
-			s.side = noSide
-			return true
-		}
-		s.side = retrySide
-		return false
-	}
-
-	s.retry, s.retryEnd = scanPosition{}, s.main
-	if !s.retryWrapped {
-		s.retryWrapped = true
-		return false
-	}
-	// Unreachable unless the count is wrong. Keeping it would repeat this search forever.
-	s.retryWrapped = false
-	s.released = 0
-	s.side = mainSide
-	return false
-}
-
 // dispatch reads in one transaction, because SQLite otherwise locks the WAL for each statement.
 func (q *Queue) dispatch(ctx context.Context) error {
 	storage := q.opened.storage
@@ -501,77 +303,77 @@ func (q *Queue) loadDeliveries(ctx context.Context) error {
 			q.mu.Unlock()
 			return nil
 		}
-		free := -1
-		for index := range q.claims {
-			if !q.claims[index].used {
-				free = index
-				break
-			}
-		}
-		if free < 0 {
-			q.deliveryDirty = false
+		q.wakeMissedLanesLocked()
+		chosen, ok := q.chooseLaneLocked()
+		if !ok {
+			q.pauseLoadingLocked()
 			q.mu.Unlock()
 			return nil
 		}
 		q.mu.Unlock()
 
-		q.scan.chooseSide()
-		position, found, err := q.nextDelivery(ctx)
+		scan := &q.lanes[chosen]
+		scan.chooseSide()
+		position, found, err := q.nextDelivery(ctx, chosen)
 		if err != nil {
 			return errors.Join(ErrStorage, err)
 		}
 		if !found {
-			if !q.scan.finishRange() {
-				continue
-			}
-			q.mu.Lock()
-			q.deliveryDirty = false
-			q.mu.Unlock()
-			return nil
+			scan.active = !scan.finishRange()
+			continue
 		}
 
 		q.mu.Lock()
 		claimed := q.claimLocked(position.id) >= 0
 		q.mu.Unlock()
 		// The search for released records also meets listed ones, whose turn comes from the list.
-		listed := q.scan.side == retrySide && q.scan.listedIndex(position.order[:]) >= 0
+		listed := scan.side == retrySide && scan.listedIndex(position.order[:]) >= 0
 		if claimed || listed {
-			q.scan.advance(position)
+			scan.advance(position)
 			continue
 		}
 
-		needsSpace, err := q.loadDelivery(ctx, free, position.id)
-		if err != nil {
+		loaded, err := q.loadDelivery(ctx, chosen, position)
+		if err != nil || !loaded {
 			return err
 		}
-		if needsSpace {
-			// Skipping to smaller records would starve a large one under steady load.
-			// Only an Ack, Fail, Snooze, Release, or Drop frees space. Each sets deliveryDirty again.
-			q.mu.Lock()
-			q.deliveryDirty = false
-			q.mu.Unlock()
-			return nil
-		}
-		q.scan.finishLoad(position)
+		scan.finishLoad(position)
+		q.loadTurns.count(chosen)
+		q.searchedAgain = false
 	}
 	return nil
 }
 
-func (q *Queue) nextDelivery(ctx context.Context) (scanPosition, bool, error) {
-	if q.scan.side == listSide {
-		if len(q.scan.listed) == 0 {
+// pauseLoadingLocked ends the dispatches until room or another ready record may have appeared.
+func (q *Queue) pauseLoadingLocked() {
+	q.deliveryDirty = false
+	q.pausedLane = q.mostUrgentLane()
+}
+
+func (q *Queue) nextDelivery(ctx context.Context, from lane) (scanPosition, bool, error) {
+	scan := &q.lanes[from]
+	if scan.side == listSide {
+		if len(scan.listed) == 0 {
 			return scanPosition{}, false, nil
 		}
-		return q.scan.listed[0], true, nil
+		return scan.listed[0], true, nil
 	}
-	after := q.scan.main
-	if q.scan.side == retrySide {
-		after = q.scan.retry
+	after := scan.main
+	if scan.side == retrySide {
+		after = scan.retry
 	}
 	afterID := encodeID(after.id)
+	arguments := []any{after.order[:], afterID[:], from.priority()}
+	format := q.config.Policy.Format
+	if format != FormatV2 {
+		arguments = arguments[:2]
+	}
 	var order, encoded []byte
-	err := q.opened.storage.conn.QueryRowContext(ctx, deliveryKeyQuery,
-		after.order[:], afterID[:]).Scan(&order, &encoded)
+	err := q.opened.storage.conn.QueryRowContext(
+		ctx,
+		receiptQueriesForFormat(format).next,
+		arguments...,
+	).Scan(&order, &encoded)
 	if errors.Is(err, sql.ErrNoRows) {
 		return scanPosition{}, false, nil
 	}
@@ -582,22 +384,22 @@ func (q *Queue) nextDelivery(ctx context.Context) (scanPosition, bool, error) {
 	if err != nil {
 		return scanPosition{}, false, err
 	}
-	pastRetryRange := q.scan.side == retrySide &&
-		bytes.Compare(position.order[:], q.scan.retryEnd.order[:]) > 0
+	pastRetryRange := scan.side == retrySide &&
+		bytes.Compare(position.order[:], scan.retryEnd.order[:]) > 0
 	if pastRetryRange {
 		return scanPosition{}, false, nil
 	}
 	return position, true, nil
 }
 
-// loadDelivery reads a pending record into the claim at index and publishes it.
-// It loads nothing and sets needsSpace when the record does not fit in the free
-// part of Delivery.Retained.
+// loadDelivery reads a pending record into a claim and publishes it. It loads nothing if delivery
+// stopped, or if the record does not fit even after unloading records of lower lanes.
 func (q *Queue) loadDelivery(
 	ctx context.Context,
-	index int,
-	id ID,
-) (needsSpace bool, err error) {
+	from lane,
+	position scanPosition,
+) (loaded bool, err error) {
+	id := position.id
 	encoded := encodeID(id)
 	var payloadLength, codecLength int64
 	err = q.opened.storage.conn.QueryRowContext(ctx,
@@ -627,9 +429,18 @@ func (q *Queue) loadDelivery(
 		q.mu.Unlock()
 		return false, nil
 	}
-	if charge > q.config.Runtime.Delivery.Retained-q.deliveryRetained {
+	index, ok := q.makeRoomLocked(from, charge)
+	if !ok {
+		// Skipping to smaller records would starve a large one under steady load.
+		// Only an Ack, Fail, Snooze, Release, or Drop frees space, and a Receive can make an unload
+		// possible. Each sets deliveryDirty again.
+		// Without a claim, a Receive took the record to unload after the choice of the lane. The next
+		// dispatch then chooses again, and it pauses if no lane can load.
+		if index >= 0 {
+			q.pauseLoadingLocked()
+		}
 		q.mu.Unlock()
-		return true, nil
+		return false, nil
 	}
 	attempt, err := nextIdentity(q.lastAttempt)
 	if err != nil {
@@ -638,7 +449,10 @@ func (q *Queue) loadDelivery(
 	}
 	q.lastAttempt = attempt
 	token := encodeToken(q.opened.metadata.uuid, q.opened.metadata.epoch, id, attempt)
-	q.claims[index] = claim{used: true, charge: charge, delivery: Delivery{ID: id, Token: token}}
+	q.claims[index] = claim{
+		used: true, lane: from, order: position.order, charge: charge,
+		delivery: Delivery{ID: id, Token: token},
+	}
 	q.deliveryRetained += charge
 	q.cacheStateLocked()
 	observer := q.deliveryObserver
@@ -654,12 +468,9 @@ func (q *Queue) loadDelivery(
 		return false, err
 	}
 	q.claims[index].delivery = delivery
-	if err := q.deliveryQueue.TryPush(index); err != nil {
-		q.clearClaimLocked(index)
-		return false, errors.Join(ErrStorage, err)
-	}
+	q.addLoadedLocked(index)
 	q.signalLocked()
-	return false, nil
+	return true, nil
 }
 
 func (q *Queue) readDelivery(
@@ -703,6 +514,3 @@ func (q *Queue) readDelivery(
 	}
 	return delivery, nil
 }
-
-const deliveryKeyQuery = `SELECT accept_order,id FROM receipts
- WHERE state=0 AND (accept_order,id)>(?,?) ORDER BY accept_order,id LIMIT 1`

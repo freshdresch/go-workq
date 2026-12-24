@@ -10,10 +10,12 @@ import (
 
 const recoveryBatch = 256
 
-const recoverQuery = `SELECT accept_order,id,failed_attempts,max_attempts FROM receipts
- WHERE state=0 AND started=1 AND (accept_order,id)>(?,?) ORDER BY accept_order,id LIMIT ?`
+const recoverQuery = `SELECT priority,accept_order,id,failed_attempts,max_attempts FROM receipts
+ WHERE state=0 AND started=1 AND (priority,accept_order,id)>(?,?,?)
+ ORDER BY priority,accept_order,id LIMIT ?`
 
 type interruptedRecord struct {
+	priority        Priority
 	order, id       []byte
 	failed, maximum Count
 }
@@ -23,7 +25,7 @@ type interruptedRecord struct {
 func (s *validatedStore) recoverAttempts(ctx context.Context, config Config) error {
 	checkpointBlocked := false
 	// Empty BLOBs precede every key.
-	after := interruptedRecord{order: []byte{}, id: []byte{}}
+	after := interruptedRecord{priority: PriorityLow, order: []byte{}, id: []byte{}}
 	for {
 		records, err := s.storage.findInterrupted(ctx, after, config.Retry.maximum())
 		if err != nil {
@@ -72,7 +74,14 @@ func (s *store) findInterrupted(
 	after interruptedRecord,
 	sessionMaximum Count,
 ) (_ []interruptedRecord, err error) {
-	rows, err := s.conn.QueryContext(ctx, recoverQuery, after.order, after.id, recoveryBatch)
+	rows, err := s.conn.QueryContext(
+		ctx,
+		recoverQuery,
+		after.priority,
+		after.order,
+		after.id,
+		recoveryBatch,
+	)
 	if err != nil {
 		return nil, classifySQLError(err)
 	}
@@ -81,7 +90,8 @@ func (s *store) findInterrupted(
 	for rows.Next() {
 		var record interruptedRecord
 		var failed, maximum []byte
-		if err := rows.Scan(&record.order, &record.id, &failed, &maximum); err != nil {
+		err := rows.Scan(&record.priority, &record.order, &record.id, &failed, &maximum)
+		if err != nil {
 			return nil, classifySQLError(err)
 		}
 		// Validation already checked these lengths.

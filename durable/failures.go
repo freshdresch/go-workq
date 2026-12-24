@@ -17,7 +17,8 @@ const recordCharge Bytes = 2048
 const interruptedText = "attempt interrupted"
 
 const recordColumns = `SELECT r.id,r.state,r.failed_attempts,r.max_attempts,r.failed_at,
- r.state_at,r.accepted_at,r.started,f.error,r.state<>6 AND EXISTS(SELECT 1 FROM receipts b
+ r.state_at,r.accepted_at,r.started,r.priority,f.error,
+ r.state<>6 AND EXISTS(SELECT 1 FROM receipts b
  WHERE b.serial_key=r.serial_key AND b.accept_order>r.accept_order)
  FROM receipts r LEFT JOIN failures f ON f.id=r.id`
 
@@ -175,6 +176,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 	var id, failed, maximum, failedAt, stateAt, acceptedAt []byte
 	var state, started int
 	var blocking bool
+	var priority Priority
 	var text sql.NullString
 	err := rows.Scan(
 		&id,
@@ -185,6 +187,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 		&stateAt,
 		&acceptedAt,
 		&started,
+		&priority,
 		&text,
 		&blocking,
 	)
@@ -194,6 +197,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 	// Validation already checked the state and these lengths.
 	record := Record{
 		State:          RecordReady,
+		Priority:       priority,
 		Held:           started == 1,
 		Blocking:       blocking,
 		FailedAttempts: Count(binary.BigEndian.Uint32(failed)),
@@ -284,9 +288,10 @@ func (q *Queue) applyRetryNow(
 
 	id := encodeID(slot.id)
 	var order, failed []byte
+	var priority Priority
 	err = storage.conn.QueryRowContext(ctx,
-		"SELECT accept_order,failed_attempts FROM receipts WHERE id=?", id[:]).
-		Scan(&order, &failed)
+		"SELECT accept_order,failed_attempts,priority FROM receipts WHERE id=?", id[:]).
+		Scan(&order, &failed, &priority)
 	if err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
@@ -307,7 +312,7 @@ func (q *Queue) applyRetryNow(
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	slot.order = order
+	slot.order, slot.priority = order, priority
 	return metadata.withoutWaiting(state, attempts > 0), nil
 }
 
@@ -331,9 +336,12 @@ func (q *Queue) applyDrop(
 	id := encodeID(slot.id)
 	record := waitingRecord{id: id[:], state: state}
 	var order, encodedKey []byte
-	err = storage.conn.QueryRowContext(ctx,
-		"SELECT accept_order,failed_attempts>zeroblob(4),serial_key FROM receipts WHERE id=?", id[:]).
-		Scan(&order, &record.failed, &encodedKey)
+	err = storage.conn.QueryRowContext(
+		ctx,
+		`SELECT accept_order,failed_attempts>zeroblob(4),serial_key,priority
+ FROM receipts WHERE id=?`,
+		id[:],
+	).Scan(&order, &record.failed, &encodedKey, &slot.priority)
 	if err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
@@ -362,7 +370,9 @@ func (q *Queue) withdrawReady(slot *command, order []byte) error {
 	if q.claims[index].acquired {
 		return stateConflict(slot.id, "held by a caller")
 	}
-	return q.withdrawClaimLocked(index)
+	q.removeLoadedLocked(index)
+	q.clearClaimLocked(index)
+	return nil
 }
 
 // waitingRecord is a pending record that no caller holds.
@@ -390,7 +400,8 @@ func (s *store) endRecord(
 	err = s.changeOne(
 		ctx,
 		`UPDATE receipts SET state=?,failed_attempts=NULL,max_attempts=NULL,failed_at=NULL,
- state_at=?,started=NULL,serial_key=NULL WHERE id=? AND state=?`,
+ state_at=?,started=NULL,serial_key=NULL,priority=0
+ WHERE id=? AND state=?`,
 		end,
 		finishedAt[:],
 		record.id,

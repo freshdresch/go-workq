@@ -67,7 +67,7 @@ var fullToken = regexp.MustCompile(`\[(?:\d+ ){16}((?:\d+ ){8})(?:\d+ ){24}((?:\
 // migratedColumns matches the printed columns that only v2 has. state_at is the migration's time.
 var migratedColumns = regexp.MustCompile(
 	` (\[0 0 0 0\] \[0 0 0 0\] \[(0 ){7}0\]|<nil> <nil> <nil>) \[(\d+ ){7}\d+\] (0|<nil>)` +
-		` \[(0 ){7}0\] <nil>\]$`,
+		` \[(0 ){7}0\] <nil> 0\]$`,
 )
 
 func migrationRecords(t *testing.T, directory string) []string {

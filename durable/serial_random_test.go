@@ -92,6 +92,7 @@ func (m *keyModel) submit() bool {
 	for index := range entries {
 		sequence := first + uint64(index)
 		entries[index] = keyed(sequence, fmt.Sprint(sequence%modelKeys))
+		entries[index].Priority = lane(rand.IntN(int(laneCount))).priority()
 		if rand.IntN(6) == 0 {
 			entries[index].RunAt = time.Now().Add(rand.N(4 * time.Millisecond))
 		}

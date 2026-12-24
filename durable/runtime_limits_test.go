@@ -119,7 +119,6 @@ func TestRuntimeAboveHistoricalLimits(t *testing.T) {
 	assert.Len(t, queue.ordinary.slots, 65)
 	assert.Len(t, queue.progress.slots, 65)
 	assert.Len(t, queue.claims, 513)
-	assert.Equal(t, 1024, queue.deliveryQueue.Capacity())
 	waitDeliveryState(t, queue, func(queue *Queue) bool {
 		return queue.claims[512].delivery.Payload != nil
 	})
@@ -147,7 +146,7 @@ func TestRuntimeRepresentationBoundaries(t *testing.T) {
 		{"busy", func(cfg *Config) {
 			cfg.Runtime.SQLite.BusyTimeout = (math.MaxInt32 + 1) * time.Millisecond
 		}},
-		{"ring", func(cfg *Config) { cfg.Runtime.Delivery.Items = 1<<30 + 1 }},
+		{"delivery items", func(cfg *Config) { cfg.Runtime.Delivery.Items = 1<<30 + 1 }},
 		{"combined", func(cfg *Config) { cfg.Runtime.Ordinary.Retained = math.MaxUint64 }},
 		{"WAL", func(cfg *Config) { cfg.Runtime.SQLite.WALRefusal = math.MaxInt64 + 1 }},
 		{"trigger equality", func(cfg *Config) {
@@ -175,16 +174,8 @@ func TestRuntimeRepresentationBoundaries(t *testing.T) {
 	config.Runtime.Group.MaxDelay = math.MaxInt64
 	config.Runtime.Maintenance.CleanupEncoded = math.MaxUint64
 	require.NoError(t, validateConfig(config))
-	for _, tc := range []struct {
-		items    Count
-		capacity int
-	}{
-		{1, 1}, {256, 256}, {257, 512}, {1 << 30, 1 << 30},
-	} {
-		capacity, err := deliveryRingCapacity(tc.items)
-		require.NoError(t, err)
-		assert.Equal(t, tc.capacity, capacity)
-	}
+	config.Runtime.Delivery.Items = 1 << 30
+	require.NoError(t, validateConfig(config))
 }
 
 func TestRuntimeSQLiteReadbackAndZeroCompatibility(t *testing.T) {
@@ -314,13 +305,21 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 	runGroup(t, queue, submitCommand(Entry{ID: ID{Producer: [16]byte{1}}}))
 	lower, upper := encodeID(ID{}), encodeID(ID{Sequence: 512})
 	producer := make([]byte, 16)
+	next := []any{make([]byte, 8), lower[:]}
+	if format == FormatV2 {
+		next = append(next, PriorityLow)
+	}
 	cases := []queryPlanCase{
 		{"stored producer", queries.stored, "SEARCH p USING PRIMARY KEY (producer=?)",
 			[]any{producer, lower[:]}},
 		{"stored receipt", queries.stored, "SEARCH r USING PRIMARY KEY (id=?)",
 			[]any{producer, lower[:]}},
-		{"delivery", deliveryKeyQuery, "SEARCH receipts USING COVERING INDEX pending_order",
-			[]any{make([]byte, 8), lower[:]}},
+		{"delivery", queries.next, map[Format]string{
+			FormatV1: "SEARCH receipts USING COVERING INDEX pending_order " +
+				"((accept_order,id)>(?,?))",
+			FormatV2: "SEARCH receipts USING COVERING INDEX pending_order " +
+				"(priority=? AND (accept_order,id)>(?,?))",
+		}[format], next},
 		{"producer", cleanupProducerQuery, "cleanup_producers", nil},
 		{"receipts", queries.findCleanup, "SEARCH receipts USING PRIMARY KEY",
 			[]any{lower[:], upper[:], 256}},
@@ -331,8 +330,8 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 	}
 	if format == FormatV2 {
 		cases = append(cases, []queryPlanCase{
-			{"recovery", recoverQuery, "SEARCH receipts USING INDEX pending_order",
-				[]any{make([]byte, 8), lower[:], recoveryBatch}},
+			{"recovery", recoverQuery, "SEARCH receipts USING INDEX pending_order (",
+				[]any{PriorityLow, make([]byte, 8), lower[:], recoveryBatch}},
 			{"earliest", earliestStateAtQuery,
 				"SEARCH receipts USING COVERING INDEX state_order (state=?)", []any{receiptDead}},
 			{"move due", moveDueQuery,
@@ -341,8 +340,9 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 			{"expired", findExpiredQuery,
 				"SEARCH receipts USING INDEX state_order (state=? AND state_at<?)",
 				[]any{make([]byte, 8), expiryBatch}},
-			{"backlog", backlogQuery, "SEARCH receipts USING INDEX pending_order",
-				[]any{make([]byte, 8), lower[:]}},
+			{"backlog", backlogQuery, "SEARCH receipts USING INDEX pending_order " +
+				"(priority=? AND (accept_order,id)>(?,?))",
+				[]any{PriorityLow, make([]byte, 8), lower[:]}},
 			{"order range", orderRangeQuery,
 				"SCAN receipts USING COVERING INDEX sqlite_autoindex_receipts_2", nil},
 			{"sweep start", sweepStartQuery,

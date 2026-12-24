@@ -44,6 +44,9 @@
 // loss. With [ProcessCrash], a power loss can undo recent Acks, so a record can run again after the
 // next one of its key ran. A restored backup does the same with both settings.
 //
+// Entry.Priority puts urgent records before others. The others still get one delivery in ten, so no
+// priority starves another. It needs sqlite-wal-v2.
+//
 // # Shutdown
 //
 // To drain the queue, stop the sources, call [Queue.StopAdmission], and process records until
