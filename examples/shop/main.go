@@ -125,7 +125,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 
 func newHandler(shop *shop, password string) (http.Handler, error) {
 	page, err := statuspage.NewHandler(shop.queue.Durable(), statuspage.Config{
-		Prefix: "/queue", AllowChanges: true, FormatPayload: statuspage.JSON,
+		Prefix: statusPrefix, AllowChanges: true, FormatPayload: statuspage.JSON,
 	})
 	if err != nil {
 		return nil, err
@@ -133,7 +133,7 @@ func newHandler(shop *shop, password string) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.Handle("GET /{$}", handleShop(shop))
 	mux.Handle("POST /orders", handleOrder(shop))
-	mux.Handle("/queue/", requireOperator(password, page))
+	mux.Handle(statusPrefix+"/", requireOperator(password, page))
 	return http.NewCrossOriginProtection().Handler(mux), nil
 }
 

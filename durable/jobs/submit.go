@@ -36,7 +36,9 @@ func (g *generatedIDs) next() durable.ID {
 	return durable.ID{Producer: generatedProducer, Sequence: g.last.Add(1)}
 }
 
-func keyID(key string) durable.ID {
+// KeyID returns the ID that a job with key as Options.Key has, such as for Lookup or Explain of
+// [Queue.Durable]. It does not say whether the queue has such a job.
+func KeyID(key string) durable.ID {
 	hash := sha256.Sum256([]byte(key))
 	return durable.ID{Producer: keyProducer, Sequence: binary.BigEndian.Uint64(hash[:8])}
 }
@@ -45,11 +47,11 @@ func keyID(key string) durable.ID {
 // and LeaveKeyWhenDead win over those of the kind, whose choice applies if they are zero. See
 // [KindOptions] for what a submission can therefore not do.
 type Options struct {
-	// Key makes a submission safe to repeat, because the ID is made from it. While the queue has the
-	// job or its receipt, 7 days after its end by default, a second submission with the key and the
-	// same arguments changes nothing, and one with others returns [durable.ErrConflict]. Use the
-	// name of a request, such as "order-123". All kinds share the keys. Errors show the key, so do
-	// not put a secret into it.
+	// Key makes a submission safe to repeat, because the ID is that of [KeyID]. While the queue
+	// has the job or its receipt, 7 days after its end by default, a second submission with the
+	// key and the same arguments changes nothing, and one with others returns
+	// [durable.ErrConflict]. Use the name of a request, such as "order-123". All kinds share the
+	// keys. Errors show the key, so do not put a secret into it.
 	//
 	// The other options keep the values of the first submission, except that another SerialKey
 	// returns ErrConflict while the job is pending.
@@ -197,7 +199,7 @@ func (q *Queue) entry(request Request) (durable.Entry, error) {
 		)
 	}
 
-	id := keyID(options.Key)
+	id := KeyID(options.Key)
 	if options.Key == "" {
 		id = q.ids.next()
 	}

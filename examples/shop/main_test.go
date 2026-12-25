@@ -88,7 +88,6 @@ var (
 	tagPattern   = regexp.MustCompile(`(<[^>]*>)+`)
 	callsPattern = regexp.MustCompile(`Calls since the start</span><strong>(\d+)<`)
 	mostPattern  = regexp.MustCompile(`Calls at the same time.*at most (\d+) so far`)
-	linkPattern  = regexp.MustCompile(`href="(/queue/records/[^"]+)"`)
 )
 
 // rows returns the customer, the payment, the charges, and the receipt of each order by its number.
@@ -165,14 +164,21 @@ func TestShop(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, response.Body.Close())
 	assert.Equal(t, http.StatusUnauthorized, response.StatusCode)
-	dead := linkPattern.FindAllStringSubmatch(shop.request("GET", "/queue/lists/dead", nil, 200), -1)
-	require.Len(t, dead, 1)
-	record := shop.request("GET", dead[0][1], nil, 200)
+	job := func(number string) string {
+		link := regexp.MustCompile("<code>" + number + `</code>.*?href="(/queue/records/[^"]+)"`)
+		match := link.FindStringSubmatch(shop.request("GET", "/", nil, 200))
+		require.NotNil(t, match, number)
+		return match[1]
+	}
+	assert.Contains(t, shop.request("GET", job("order-3"), nil, 200), "Finished.")
+	refused := job("refused")
+	assert.Contains(t, shop.request("GET", "/queue/lists/dead", nil, 200), refused)
+	record := shop.request("GET", refused, nil, 200)
 	assert.Contains(t, record, "the card was refused")
 	assert.Contains(t, record, "<dt>Limit</dt><dd><bdi>"+paymentLimit)
 
 	// The operator drops the refused job, and the next order of its customer goes on.
-	shop.request("POST", dead[0][1]+"/drop", url.Values{"shown": {"dead 1"}}, 200)
+	shop.request("POST", refused+"/drop", url.Values{"shown": {"dead 1"}}, 200)
 	shop.waitFor(func(rows map[string]string) bool {
 		return rows["blocked"] == "mallory paid 1× sent"
 	})

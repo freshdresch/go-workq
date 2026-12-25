@@ -98,6 +98,36 @@ bazelisk run //examples/shop -- -directory /path/on/local/disk/shop -every 400ms
 
 `queue.Durable()` returns the `*durable.Queue` below, so everything in this guide also works with typed jobs. The other sections use its terms: a job is a [record](#terms), its kind is the codec, and its JSON is the payload.
 
+### Run the queue in a server
+
+In a web server, give `Run` a context that the signal does not end. Otherwise, the jobs stop while the server still answers requests, and a request that waits for its job waits in vain. Stop the HTTP server first and close the queue last, because a closed queue refuses the jobs of the requests that still run. `Close` stops `Run` and waits for the running jobs:
+
+```go
+// serve runs the jobs and the HTTP server until ctx ends, and then stops them in the right order.
+func serve(
+    ctx context.Context,
+    queue *jobs.Queue,
+    server *http.Server,
+    listener net.Listener,
+) error {
+    failed := make(chan error, 2)
+    go func() { failed <- queue.Run(context.WithoutCancel(ctx)) }()
+    go func() { failed <- server.Serve(listener) }()
+
+    var err error
+    select {
+    case <-ctx.Done():
+    case err = <-failed:
+    }
+    closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+    defer cancel()
+    err = errors.Join(err, server.Shutdown(closing))
+    return errors.Join(err, queue.Close())
+}
+```
+
+Here `ctx` is the one from `signal.NotifyContext`. If `Run` or the server fails, `serve` stops the other one too. `Shutdown` waits at most 10 seconds for the requests, and `Close` then waits for the jobs as described above, so give the process enough time to stop. The [tested example](jobs/example_test.go) sends a request that submits a job after the signal, and the [shop](../examples/shop/main.go) stops in the same order.
+
 ## Submit typed jobs
 
 `Submit` stores one job. `SubmitWith` adds options, and `SubmitBatch` stores several jobs or none of them. Submit from anywhere, also from the function of another job, and before, during, or without `Run`. Register each kind first, because `Submit` refuses a kind without a function with `jobs.ErrUnknownKind`.
@@ -122,6 +152,8 @@ To store a job in the transaction of a change in your own database, call `jobs.E
 ### Repeat a submission
 
 Without a `Key`, every call of `Submit` is a new job. With a `Key`, a second submission with the same arguments changes nothing while the queue has the job or its [receipt](#receipts-and-capacity), which it keeps for 7 days after the job has finished. A submission with the same key and other arguments returns `ErrConflict`. Use the name of the request, such as `order-123`. All kinds share the keys, and errors show them, so do not put a secret into a key.
+
+`jobs.KeyID("order-123")` returns the ID of the job with that key, so you need not store the ID. Use it to [look the job up](#find-out-why-a-job-does-not-run) or to link to it on the [status page](#show-a-status-page).
 
 The other options keep the values of the first submission. Only another `SerialKey` returns `ErrConflict` while the job is pending.
 
@@ -760,7 +792,7 @@ jobs.HandleWith(queue, sendWelcome, jobs.KindOptions{LimitName: "mail-api"})
 
 ## Skip work that already waits
 
-A source can submit the same piece of work many times, such as "rebuild the index of customer 42" after every change. Set `SkipIfWaiting`, and the queue keeps one record that has not started yet instead of hundreds. It needs the format `sqlite-wal-v2`, and it cannot be combined with `RunAt`:
+A source can submit the same piece of work many times, such as "rebuild the index of customer 42" after every change. Set `SkipIfWaiting`, and the queue keeps one record that has not started yet instead of hundreds. This helps when the workers are busy. [When workers are free](#skip-more-when-workers-are-free), combine it with a `SerialKey` or a limit. It needs the format `sqlite-wal-v2`, and it cannot be combined with `RunAt`:
 
 ```go
 entry := durable.Entry{
@@ -826,6 +858,35 @@ func submitChange(
 - Without a serial key, about one more equal record waits than handlers have held at the same time, because a held record that is released, snoozed, or failed waits beside a newer one. Each higher priority, each record with one attempt left, and each dead record that you retried can add one.
 - With `Synchronized`, a skip survives a power loss like any submission, and so does the record that it relies on. With `ProcessCrash`, a power loss can undo that record, and `Lookup` cannot tell a source that a skipped entry lost it. A restored backup has the same effect with both settings.
 - A repeated submission with another value of `SkipIfWaiting` keeps the first one.
+
+### Skip more when workers are free
+
+**`SkipIfWaiting` alone skips little while workers are free.** The waiting record starts at once, so the next equal entry finds none, and several run side by side. A `SerialKey` allows one to run and one to wait. A limit with a `Burst` of one also sets how often the work starts. This [test](jobs/skip_test.go) submits the same job 300 times, one every 100 milliseconds, to 16 free workers, and each run takes 450 milliseconds:
+
+| Used with `SkipIfWaiting` | Runs | At the same time |
+| --- | --- | --- |
+| Nothing else | 300 | 5 |
+| A `SerialKey` | 68 | 1 |
+| A limit with `Starts: 1`, `Per: 10 * time.Second`, and `Burst: 1` | 4 | 1 |
+
+For "at most once in ten seconds", use the [limit](#limit-how-often-records-start):
+
+```go
+config := durable.Config{Limits: []durable.Limit{
+    {Name: "report", Starts: 1, Per: 10 * time.Second, Burst: 1},
+}}
+```
+
+```go
+entry := durable.Entry{
+    ID:            durable.ID{Producer: source, Sequence: change},
+    Payload:       []byte("report"),
+    LimitName:     "report",
+    SkipIfWaiting: true,
+}
+```
+
+The first record starts at once. The others are skipped while one waits for its turn, and that one reads the state of the last change. Without `Burst: 1`, two can start at once after a pause. If a run can take longer than ten seconds, also set `MaxRunning: 1`, or two can run side by side. A limit counts all records with its name, so give each piece of work that needs its own ten seconds a limit of its own.
 
 ## Submit jobs with a database transaction
 
@@ -1193,6 +1254,8 @@ mux.Handle("/admin/queue/", requireOperator(password, page))
 ```
 
 With typed jobs, pass `queue.Durable()`. The handler expects the full path of each request, so you do not need `http.StripPrefix`.
+
+Your application can link to a record. Its address is `Prefix + "/records/" + ID.String()`, and [`jobs.KeyID`](#repeat-a-submission) returns the ID of a job with a key. The [shop](../examples/shop/shop.go) links each order to its job this way. After the record has finished, its page says so while the queue has the [receipt](#receipts-and-capacity). Then the address has the status 404.
 
 | Field of `Config` | Effect |
 | --- | --- |

@@ -13,6 +13,10 @@
 // Only one request at a time has the turn, because its commands run between those of the
 // application. The timeouts of the http.Server must limit slow clients.
 //
+// The address of a record is Config.Prefix + "/records/" + ID.String(), so the application can link
+// to it. After the record has finished, the page says so while the queue has its receipt. For a job
+// of durable/jobs with a key, jobs.KeyID returns the ID.
+//
 // The queue cannot know whether a worker process is healthy, or whether a handler for a kind
 // exists, so the page cannot show either.
 package statuspage

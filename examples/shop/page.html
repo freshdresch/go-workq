@@ -29,6 +29,7 @@ th, td { padding: .4rem .8rem; text-align: left; }
 td { border-top: 1px solid var(--line); }
 .refused { color: var(--alert); font-weight: 600; }
 .paid { color: var(--accent); font-weight: 600; }
+td a { color: inherit; }
 code { font-size: .875rem; }
 @media (max-width: 40rem) { th:nth-child(1), td:nth-child(1), th:nth-child(7), td:nth-child(7) { display: none; } th, td { padding: .4rem .3rem; } }
 </style>
@@ -59,7 +60,7 @@ code { font-size: .875rem; }
 <thead><tr><th>Number</th><th>Customer</th><th>Total</th><th>Payment</th><th>Charged</th><th>Receipt</th><th>Reminder</th></tr></thead>
 <tbody>
 {{- range .Orders}}
-<tr><td><code>{{.Number}}</code></td><td>{{.Customer}}</td><td>{{money .Cents}}</td><td class="{{.Status}}">{{.Status}}</td><td>{{if .Charges}}{{.Charges}}×{{else}}no{{end}}</td><td>{{if .ReceiptSent}}sent{{else}}–{{end}}</td><td>{{if .Reminded}}sent{{else}}–{{end}}</td></tr>
+<tr><td><code>{{.Number}}</code></td><td>{{.Customer}}</td><td>{{money .Cents}}</td><td class="{{.Status}}"><a href="{{.JobPath}}">{{.Status}}</a></td><td>{{if .Charges}}{{.Charges}}×{{else}}no{{end}}</td><td>{{if .ReceiptSent}}sent{{else}}–{{end}}</td><td>{{if .Reminded}}sent{{else}}–{{end}}</td></tr>
 {{- else}}
 <tr><td colspan="7">No orders yet.</td></tr>
 {{- end}}

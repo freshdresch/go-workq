@@ -25,6 +25,7 @@ const (
 	maxRunning      = 3
 
 	reminderDelay = 20 * time.Second
+	statusPrefix  = "/queue"
 )
 
 //go:embed schema.sql
@@ -54,6 +55,13 @@ type order struct {
 	Customer string `json:"customer"`
 	Card     string `json:"card"`
 	Cents    int64  `json:"cents"`
+}
+
+func (o order) jobKey() string { return "order-" + o.Number }
+
+// JobPath leads to the job that charges the card.
+func (o order) JobPath() string {
+	return statusPrefix + "/records/" + jobs.KeyID(o.jobKey()).String()
 }
 
 type (
@@ -111,14 +119,14 @@ func (s *shop) save(ctx context.Context, saved order, status string) error {
 func (s *shop) place(ctx context.Context, placed order) error {
 	_, err := s.queue.SubmitBatch(ctx, []jobs.Request{
 		{Args: placed, Options: jobs.Options{
-			Key:       "order-" + placed.Number,
+			Key:       placed.jobKey(),
 			LimitName: paymentLimit,
 			// The orders of a customer are charged in turn, so a refused card stops the later ones until
 			// someone drops its job on the status page.
 			SerialKey: "customer-" + placed.Customer,
 		}},
 		{Args: reminder{Order: placed.Number}, Options: jobs.Options{
-			Key:   "order-" + placed.Number + "/reminder",
+			Key:   placed.jobKey() + "/reminder",
 			RunAt: time.Now().Add(reminderDelay),
 		}},
 	})
