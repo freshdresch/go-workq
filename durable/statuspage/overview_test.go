@@ -19,9 +19,9 @@ var (
 )
 
 // rowsOf returns the text of each table row and tile, with one space between its parts.
-func rowsOf(snapshot durable.Snapshot) (rows []string) {
+func rowsOf(snapshot durable.Snapshot, limits ...durable.LimitStats) (rows []string) {
 	recorder := httptest.NewRecorder()
-	site{changes: true}.page(200, "overview", "Overview", newOverview(snapshot)).
+	site{changes: true}.page(200, "overview", "Overview", newOverview(snapshot, limits)).
 		ServeHTTP(recorder, nil)
 	for _, row := range rowPattern.FindAllString(recorder.Body.String(), -1) {
 		text := tagPattern.ReplaceAllString(row, " ")
@@ -99,6 +99,53 @@ func TestOverviewShowsEachValueInItsRow(t *testing.T) {
 	}
 	snapshot.Store.Policy.MaxProducers, snapshot.Store.Counts.Producers = 2, 2
 	assert.Contains(t, rowsOf(snapshot), "Producers 2 of 2 100%")
+}
+
+func TestOverviewShowsLimits(t *testing.T) {
+	t.Parallel()
+	assert.NotContains(t, strings.Join(rowsOf(durable.Snapshot{}), "\n"), "Next by rate")
+
+	at := func(hour int) time.Time { return time.Date(2026, 12, 24, hour, 0, 0, 0, time.UTC) }
+	limits := []durable.LimitStats{
+		{
+			Limit: durable.Limit{
+				Name: "mail<b>", Starts: 5, Per: time.Second, Burst: 2, MaxRunning: 3,
+			},
+			Configured: true, Ready: 1200, Held: 3,
+			NextStart: at(1), HeldSince: at(2), BacklogSince: at(3),
+		},
+		{
+			Limit:      durable.Limit{Name: "daily", Starts: 1, Per: 24 * time.Hour, Burst: 1},
+			Configured: true, Held: 4,
+		},
+		{Limit: durable.Limit{Name: "open", Unlimited: true}, Configured: true},
+		{Limit: durable.Limit{Name: "gone"}, Ready: 6, BacklogSince: at(4)},
+		{Limit: durable.Limit{Name: "old"}},
+	}
+	rows := rowsOf(durable.Snapshot{}, limits...)
+	pattern := `^mail&lt;b&gt; 5 per 1s, burst 2, at most 3 held 1,200 3 of 3 ` +
+		`2026-12-24 01:00:00 UTC .* 2026-12-24 02:00:00 UTC .* 2026-12-24 03:00:00 UTC `
+	assert.Regexp(t, regexp.MustCompile("(?m)"+pattern), strings.Join(rows, "\n"))
+	assert.Contains(t, rows, "Ready 0 wait for a worker or a limit")
+	assert.Contains(t, rows, "daily 1 per 24h, burst 1 0 4 now none held no backlog")
+	assert.Contains(t, rows, "open unlimited 0 0 now none held no backlog")
+	missing := "(?m)^gone not configured, so its records do not start 6 0 not in this session " +
+		"none held 2026-12-24 04:00:00 UTC "
+	assert.Regexp(t, regexp.MustCompile(missing), strings.Join(rows, "\n"))
+	assert.Contains(t, rows, "old not configured 0 0 not in this session none held no backlog")
+	stopped := rowsOf(durable.Snapshot{DeliveryStopped: true}, limits...)
+	assert.Contains(t, stopped, "open unlimited 0 0 not in this session none held no backlog")
+}
+
+func TestShortDuration(t *testing.T) {
+	t.Parallel()
+	for duration, want := range map[time.Duration]string{
+		100 * time.Millisecond: "100ms", 10 * time.Second: "10s", 90 * time.Second: "1m30s",
+		10 * time.Minute: "10m", 10 * time.Hour: "10h", 90 * time.Minute: "1h30m",
+		time.Hour + time.Second: "1h0m1s",
+	} {
+		assert.Equal(t, want, shortDuration(duration))
+	}
 }
 
 func TestMovedOnMatchesEachRefusalOfARecord(t *testing.T) {

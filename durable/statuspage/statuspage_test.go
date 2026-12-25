@@ -918,6 +918,34 @@ func TestSlowClientsAndFormatsTakeNoTurn(t *testing.T) {
 	})
 }
 
+func TestRecordsWithALimit(t *testing.T) {
+	t.Parallel()
+	directory := filepath.Join(t.TempDir(), "queue")
+	queue := openIn(t, directory, func(config *durable.Config) {
+		config.Limits = []durable.Limit{{Name: "api<", MaxRunning: 1}}
+	})
+	submit(t, queue, 1, 2, durable.Entry{LimitName: "api<"})
+	receive(t, queue)
+	page := newClient(t, queue, statuspage.Config{})
+	body := page.get(recordPath(2), http.StatusOK)
+	assert.Contains(t, body, "The record of the limit that has been held the longest")
+	assert.Contains(t, linksOf(body), recordPath(1))
+	assert.Contains(t, body, "<dt>Limit</dt><dd><bdi>api&lt;</bdi></dd>")
+	assert.NotContains(t, page.get(recordPath(1), http.StatusOK), "held the longest")
+	overview := page.get("/", http.StatusOK)
+	assert.Contains(t, overview, "and neither do those with a limit")
+	assert.NotContains(t, overview, "not configured")
+	numbers := `<td role="cell" data-label="Ready" class="number">%s</td>` +
+		`<td role="cell" data-label="Held" class="number">%s</td>`
+	assert.Contains(t, overview, fmt.Sprintf(numbers, "1", "1 of 1"))
+	require.NoError(t, queue.Close(t.Context()))
+	assert.Contains(t, page.get("/", http.StatusOK), fmt.Sprintf(numbers, "2", "0 of 1"))
+
+	queue = openIn(t, directory, nil)
+	overview = newClient(t, queue, statuspage.Config{}).get("/", http.StatusOK)
+	assert.Contains(t, overview, "<bdi>api&lt;</bdi> <strong>not configured")
+}
+
 func TestStoppedQueue(t *testing.T) {
 	t.Parallel()
 	queue := open(t, nil)
