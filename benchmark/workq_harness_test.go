@@ -339,20 +339,21 @@ func TestProcessCPU(t *testing.T) {
 	if !ok {
 		t.Skip("processCPU is not available on this platform")
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		spinWork(50 * time.Millisecond)
-	}()
-	<-done
-	after, ok := processCPU()
-	require.True(t, ok)
-	assert.GreaterOrEqual(t, after-before, 30*time.Millisecond, "CPU time of a busy loop")
+	// On a loaded machine, the loop gets only a part of a CPU.
+	const want = 30 * time.Millisecond
+	deadline := time.Now().Add(10 * time.Second)
+	for used := time.Duration(0); used < want; {
+		require.True(t, time.Now().Before(deadline), "CPU time of a busy loop: %v", used)
+		spinWork(time.Millisecond)
+		after, ok := processCPU()
+		require.True(t, ok)
+		used = after - before
+	}
 
 	before, ok = processCPU()
 	require.True(t, ok)
 	time.Sleep(50 * time.Millisecond)
-	after, ok = processCPU()
+	after, ok := processCPU()
 	require.True(t, ok)
 	assert.Less(t, after-before, 20*time.Millisecond, "CPU time of a sleep")
 }

@@ -1,7 +1,7 @@
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
-github.com/freshdresch/go-data-structures v0.0.0-20261103091550-0af75a87ce83 h1:YjdENb30nBqt6mqRtkEiCsYNjn/UCa21fizeu5Y9Z2A=
-github.com/freshdresch/go-data-structures v0.0.0-20261103091550-0af75a87ce83/go.mod h1:ga2GD9b41Jwx4rYYCL8524dkOSpz+bo5rWpVUlKHAYs=
+github.com/freshdresch/go-data-structures v0.1.0 h1:ZTAL0sFw7PIDwWa2b1/9/RjooUXR8QWXvdY60EdN+94=
+github.com/freshdresch/go-data-structures v0.1.0/go.mod h1:H7cXh1Gg1ON8ZllX957Te/bnzSoYo3+TcKhkH7FoQO0=
 github.com/mattn/go-sqlite3 v1.14.52 h1:wVbm2Qnf4OXkqhBTSPuCRZDRnxfbVrrmiCEroVdog8U=
 github.com/mattn/go-sqlite3 v1.14.52/go.mod h1:6JTjA44L93a0QCyJef5YvlPoKXntQPjzWv5gtm9sB6w=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=

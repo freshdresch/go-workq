@@ -409,7 +409,8 @@ type LimitStats struct {
 	// Configured is false if the session does not have the limit but the store has records for it or
 	// needs its rate. No record of it starts, and a drain does not wait for them.
 	Configured bool
-	// Ready counts the ready records that no caller holds.
+	// Ready counts the ready records that no caller holds. After the end of the session, it includes
+	// those that a caller still had.
 	Ready Count
 	// Held counts the records that callers hold.
 	Held Count
