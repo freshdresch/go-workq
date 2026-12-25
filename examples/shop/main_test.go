@@ -135,13 +135,13 @@ func TestShop(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "shop")
 	shop := openShop(t, directory)
 	shop.order("refused", "mallory", refusedCard)
-	want := map[string]string{"refused": "mallory refused no –", "blocked": "mallory open no –"}
+	want := map[string]string{"refused": "mallory refused no –", "later": "mallory paid 1× sent"}
 	for index := range 12 {
 		number, customer := fmt.Sprintf("order-%d", index), fmt.Sprintf("customer-%d", index)
 		shop.order(number, customer, "card_good")
 		want[number] = customer + " paid 1× sent"
 	}
-	shop.order("blocked", "mallory", "card_good")
+	shop.order("later", "mallory", "card_good")
 	shop.order("order-3", "customer-3", "card_good") // The visitor clicked twice.
 	shop.waitFor(func(rows map[string]string) bool {
 		return strings.Contains(fmt.Sprint(rows), "paid 1× sent")
@@ -151,13 +151,13 @@ func TestShop(t *testing.T) {
 
 	shop = openShop(t, directory)
 	shop.waitFor(func(rows map[string]string) bool {
-		return strings.Count(fmt.Sprint(rows), "sent") == 12 && rows["refused"] == want["refused"]
+		return strings.Count(fmt.Sprint(rows), "sent") == 13 && rows["refused"] == want["refused"]
 	})
 	shop.order("order-3", "customer-3", "card_good") // Also after a restart, this is the same order.
 	assert.Equal(t, want, shop.rows())
 	require.Eventually(t, func() bool {
 		page := shop.request("GET", "/", nil, 200)
-		return strings.Contains(page, "€144.00</strong><span class=\"quiet\">from 12 paid orders")
+		return strings.Contains(page, "€156.00</strong><span class=\"quiet\">from 13 paid orders")
 	}, time.Minute, 20*time.Millisecond)
 
 	response, err := http.Get(shop.address + "/queue/")
@@ -177,11 +177,6 @@ func TestShop(t *testing.T) {
 	assert.Contains(t, record, "the card was refused")
 	assert.Contains(t, record, "<dt>Limit</dt><dd><bdi>"+paymentLimit)
 
-	// The operator drops the refused job, and the next order of its customer goes on.
-	shop.request("POST", refused+"/drop", url.Values{"shown": {"dead 1"}}, 200)
-	shop.waitFor(func(rows map[string]string) bool {
-		return rows["blocked"] == "mallory paid 1× sent"
-	})
 	shop.checkCalls()
 	shop.stop()
 }

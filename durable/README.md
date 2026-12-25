@@ -82,6 +82,8 @@ A second start within 7 days prints nothing, because the [`Key`](#repeat-a-submi
 
 By default, 16 functions run at the same time, and the context of each attempt ends after 1 minute. A stop waits 20 seconds before it cancels the functions that still run. An attempt that a stop canceled does not count, and the next start runs the job again. `Workers`, `Timeout`, and `StopTimeout` in `jobs.Config` change this. **If you raise `Timeout`, raise `StopTimeout` too**, or a long job is canceled at every restart and never finishes. If you raise `Workers` above about 30 or submit payloads above 64 KiB, also raise `Delivery.Retained`, as [process records](#process-records) explains.
 
+**You need few of the options at first.** `jobs.Config` needs only `OnFailure`, and its defaults suit most services. Give a job a [`Key`](#repeat-a-submission) if its submission can be repeated, such as after a restart or from another job. Then add only what your work needs: [a limit for the kind](#set-the-limit-of-a-kind) if the jobs call an API that allows a certain rate, and a [`SerialKey`](#run-records-in-order) if two jobs for the same thing must not run at once. Leave all other options at zero until you have a reason to set them.
+
 The [runnable example](../examples/jobs/main.go) is a similar program that takes the users as arguments:
 
 ```sh
@@ -89,7 +91,7 @@ go run ./examples/jobs -directory /path/on/local/disk/welcome-queue 42 43
 bazelisk run //examples/jobs -- -directory /path/on/local/disk/welcome-queue 42 43
 ```
 
-The [shop](../examples/shop/main.go) shows how the features work together. It is a small web server that charges cards through a payment API with a [limit](#limit-how-often-records-start), sends receipts and reminders, and has the [status page](#show-a-status-page). With `-every`, it places orders by itself, so there is something to see at once. It prints its address and the password of the status page:
+The [shop](../examples/shop/main.go) shows how the features work together. It is a small web server that charges cards through a payment API with a [limit](#limit-how-often-records-start), sends receipts and reminders, and has the [status page](#show-a-status-page). A refused card makes its job dead, and the later orders of the customer [still run](#let-later-records-run). With `-every`, it places orders by itself, so there is something to see at once. It prints its address and the password of the status page:
 
 ```sh
 go run ./examples/shop -directory /path/on/local/disk/shop -every 400ms
@@ -126,7 +128,7 @@ func serve(
 }
 ```
 
-Here `ctx` is the one from `signal.NotifyContext`. If `Run` or the server fails, `serve` stops the other one too. `Shutdown` waits at most 10 seconds for the requests, and `Close` then waits for the jobs as described above, so give the process enough time to stop. The [tested example](jobs/example_test.go) sends a request that submits a job after the signal, and the [shop](../examples/shop/main.go) stops in the same order.
+Here `ctx` is the one from `signal.NotifyContext`. If `Run` or the server fails, `serve` stops the other one too. `Shutdown` waits at most 10 seconds for the requests, and `Close` then waits for the jobs as described above, so give the process enough time to stop. If you use [`RelayOutbox`](#relay-typed-jobs), start it like `Run`. `Close` stops both, so close your own database after the queue. The [tested example](jobs/example_test.go) sends a request that submits a job after the signal, and the [shop](../examples/shop/main.go) stops in the same order.
 
 ## Submit typed jobs
 
@@ -861,7 +863,7 @@ func submitChange(
 
 ### Skip more when workers are free
 
-**`SkipIfWaiting` alone skips little while workers are free.** The waiting record starts at once, so the next equal entry finds none, and several run side by side. A `SerialKey` allows one to run and one to wait. A limit with a `Burst` of one also sets how often the work starts. This [test](jobs/skip_test.go) submits the same job 300 times, one every 100 milliseconds, to 16 free workers, and each run takes 450 milliseconds:
+**`SkipIfWaiting` alone skips little while workers are free.** The waiting record starts at once, so the next equal entry finds none, and several run side by side. A `SerialKey` allows one to run and one to wait, but a dead record stops it unless you also set [`LeaveKeyWhenDead`](#let-later-records-run). A limit with a `Burst` of one also sets how often the work starts. This [test](jobs/skip_test.go) submits the same job 300 times, one every 100 milliseconds, to 16 free workers, and each run takes 450 milliseconds:
 
 | Used with `SkipIfWaiting` | Runs | At the same time |
 | --- | --- | --- |
@@ -886,7 +888,7 @@ entry := durable.Entry{
 }
 ```
 
-The first record starts at once. The others are skipped while one waits for its turn, and that one reads the state of the last change. Without `Burst: 1`, two can start at once after a pause. If a run can take longer than ten seconds, also set `MaxRunning: 1`, or two can run side by side. A limit counts all records with its name, so give each piece of work that needs its own ten seconds a limit of its own.
+The first record starts at once. The others are skipped while one waits for its turn, and that one reads the state of the last change. Without `Burst: 1`, two can start at once after a pause. If a run can take longer than ten seconds, also set `MaxRunning: 1`, or two can run side by side. A limit counts all records with its name, so give each piece of work that needs its own ten seconds a limit of its own. With typed jobs, you can [name the limit for the kind](#set-the-limit-of-a-kind).
 
 ## Submit jobs with a database transaction
 

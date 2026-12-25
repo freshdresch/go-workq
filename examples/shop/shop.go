@@ -91,7 +91,10 @@ type shop struct {
 }
 
 func (s *shop) handleJobs() {
-	jobs.Handle(s.queue, s.charge)
+	// No payment can forget the limit, and a refused card does not stop later orders of the customer.
+	jobs.HandleWith(s.queue, s.charge, jobs.KindOptions{
+		LimitName: paymentLimit, LeaveKeyWhenDead: true,
+	})
 	jobs.Handle(s.queue, func(ctx context.Context, job jobs.Job[receipt]) error {
 		return s.mark(ctx, "UPDATE orders SET receipt_sent=1 WHERE number=?", job.Args.Order)
 	})
@@ -119,11 +122,8 @@ func (s *shop) save(ctx context.Context, saved order, status string) error {
 func (s *shop) place(ctx context.Context, placed order) error {
 	_, err := s.queue.SubmitBatch(ctx, []jobs.Request{
 		{Args: placed, Options: jobs.Options{
-			Key:       placed.jobKey(),
-			LimitName: paymentLimit,
-			// The orders of a customer are charged in turn, so a refused card stops the later ones until
-			// someone drops its job on the status page.
-			SerialKey: "customer-" + placed.Customer,
+			// The orders of a customer are charged in turn.
+			Key: placed.jobKey(), SerialKey: "customer-" + placed.Customer,
 		}},
 		{Args: reminder{Order: placed.Number}, Options: jobs.Options{
 			Key:   placed.jobKey() + "/reminder",
