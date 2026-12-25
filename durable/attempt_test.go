@@ -75,8 +75,13 @@ func TestOnlyHeldDeliveryCostsAnAttempt(t *testing.T) {
 
 			queue, err := Open(t.Context(), request.Directory, v2Config(t, Synchronized))
 			require.NoError(t, err)
-			after := time.Now()
-			assert.Equal(t, RetryCounts{Scheduled: 1}, queue.Snapshot().Store.Retries)
+			// The record is due after a second, so a check behind the slower steps could miss it.
+			record, err := queue.LookupRecord(t.Context(), ID{})
+			require.NoError(t, err)
+			assert.Equal(t, RecordScheduled, record.State)
+			assert.Equal(t, Count(1), record.FailedAttempts)
+			assert.WithinRange(t, record.DueAt,
+				before.Add(900*time.Millisecond), time.Now().Add(1101*time.Millisecond))
 			for range 2 {
 				delivery := receiveOne(t, queue)
 				assert.NotZero(t, delivery.ID.Sequence)
@@ -86,18 +91,6 @@ func TestOnlyHeldDeliveryCostsAnAttempt(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.NoError(t, queue.Close(t.Context()))
-
-			opened, err := openOffline(t.Context(), request.Directory)
-			require.NoError(t, err)
-			defer func() { assert.NoError(t, opened.close()) }()
-			var failed, due []byte
-			require.NoError(t, opened.storage.conn.QueryRowContext(t.Context(),
-				"SELECT failed_attempts,state_at FROM receipts WHERE state=2").Scan(&failed, &due))
-			assert.Equal(t, []byte{0, 0, 0, 1}, failed)
-			millis, err := decodeUint64(due)
-			require.NoError(t, err)
-			dueAt := time.UnixMilli(int64(millis))
-			assert.WithinRange(t, dueAt, before.Add(900*time.Millisecond), after.Add(1101*time.Millisecond))
 		})
 	}
 }
@@ -118,13 +111,15 @@ func TestPoisonRecordDies(t *testing.T) {
 		assert.Zero(t, poison.ID.Sequence)
 		assert.Equal(t, attempt+1, poison.Attempt)
 		reopen()
+		// The poison is due after a second, so this must come before the slower steps.
+		retries := queue.Snapshot().Store.Retries
 		later := receiveOne(t, queue)
 		assert.Equal(t, uint64(1), later.ID.Sequence)
 		releaseHeld(t, queue, later.Token)
 		if attempt+1 == config.Retry.MaxAttempts {
 			break
 		}
-		assert.Equal(t, RetryCounts{Scheduled: 1}, queue.Snapshot().Store.Retries)
+		assert.Equal(t, RetryCounts{Scheduled: 1}, retries)
 		require.NoError(t, queue.Close(t.Context()))
 		// Making the record due already stands in for the delay.
 		// The insert fails if the last recovery kept the older error.
