@@ -3,7 +3,7 @@ module github.com/freshdresch/go-workq/benchmark
 go 1.25.5
 
 require (
-	github.com/freshdresch/go-data-structures v0.0.0-20261103091550-0af75a87ce83
+	github.com/freshdresch/go-data-structures v0.1.0
 	github.com/freshdresch/go-workq v0.0.0
 	github.com/mattn/go-sqlite3 v1.14.52
 	github.com/stretchr/testify v1.9.0
