@@ -159,7 +159,7 @@ func (s *store) readPayload(ctx context.Context, id ID, limit Bytes) (_ Payload,
 // record with no attempts left runs once more and keeps its maximum. At the largest count of
 // failed attempts, RetryNow returns [ErrCapacity]. A dead record with Entry.LeaveKeyWhenDead gets
 // a new place in the order of acceptance, so it goes to the end of the line of its key and behind
-// all waiting records of its priority. It is blocked while other records of the key wait or run,
+// the ready records of its priority. It is blocked while other records of the key wait or run,
 // and it then does not expire. This can return [ErrExhausted]. A ready or held record, and a
 // blocked one that was retried like this, is Applied without a change. Any other blocked record
 // returns [ErrConflict], and so does an acknowledged, dropped, or expired one. A retired one

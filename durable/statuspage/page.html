@@ -191,7 +191,7 @@
 {{- range .Rows}}
 <tr role="row">
 {{- if $select}}<td role="cell" data-label="Select"><label class="check"><input type="checkbox" name="record" value="{{.ID}} {{shown .Record}}" aria-label="Select record {{.ID}}"></label></td>{{end -}}
-<td role="cell" data-label="ID">{{template "id" ($.Link .ID)}}</td><td role="cell" data-label="Kind"><span>{{template "kind" .Codec}}{{if .StopsKey}} <strong>stops its serial key</strong>{{end}}</span></td><td role="cell" data-label="Priority">{{.Priority}}</td><td role="cell" data-label="Failed attempts" class="number">{{.FailedAttempts}} of {{.MaxAttempts}}</td><td role="cell" data-label="{{$timeName}}">{{template "when" (when $.Now .Time)}}</td></tr>
+<td role="cell" data-label="ID">{{template "id" ($.Link .ID)}}</td><td role="cell" data-label="Kind"><span>{{template "kind" .Codec}}{{if .StopsKey}}, <strong>stops its serial key</strong>{{end}}</span></td><td role="cell" data-label="Priority">{{.Priority}}</td><td role="cell" data-label="Failed attempts" class="number">{{.FailedAttempts}} of {{.MaxAttempts}}</td><td role="cell" data-label="{{$timeName}}">{{template "when" (when $.Now .Time)}}</td></tr>
 {{- end}}
 </tbody>
 </table>

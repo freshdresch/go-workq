@@ -515,7 +515,7 @@ List, retry, and drop records from the service itself, such as in an admin endpo
 
 Before you act on a dead record, check the destination, because a dead record does not prove that its work had no effect. The session can end after the work succeeds but before its Ack commits. Then choose:
 
-- `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left runs once more, and is dead again if that attempt fails. A dead record that has [left its key](#let-later-records-run) counts as newly accepted instead. It goes behind all waiting records of its priority. While other records of its key wait or run, it is blocked, and otherwise it is ready at once.
+- `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left runs once more, and is dead again if that attempt fails. A dead record that has [left its key](#let-later-records-run) counts as newly accepted instead. It goes behind the ready records of its priority. While other records of its key wait or run, it is blocked, and otherwise it is ready at once.
 - `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing.
 
 An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `StatusExpired`, and a record that you dropped as `StatusDropped`. No method lists expired records, so look them up by ID. `Snapshot().Outcomes.Expired` counts the records that have expired in this session, and the list of dead records no longer has their error text. If you need them, save the count before the session ends and the text while the record is dead.
@@ -683,7 +683,7 @@ entry := durable.Entry{
 
 - The next record becomes ready, or scheduled if its `RunAt` is still ahead, in the transaction that makes the first one dead. This also holds after `worker.Final` and after a crash during the last attempt, which `OnFailure` does not see.
 - The dead record stays until you retry or drop it, or until it [expires](#handle-dead-records). Still alert on `Store.Retries.Dead`, because `Store.StoppedKeys` does not count it.
-- **`RetryNow` puts the dead record at the end of the line of its key**, because later records may have run. It counts as newly accepted, so it also goes behind all waiting records of its priority, which can take long under a large backlog. It is blocked while other records of the key wait or run, and a blocked record does not expire. If one of those is dead and stops the key, the retried record waits for it too. If it dies again, it leaves again.
+- **`RetryNow` puts the dead record at the end of the line of its key**, because later records may have run. It counts as newly accepted, so it also goes behind the ready records of its priority, which can take long under a large backlog. It is blocked while other records of the key wait or run, and a blocked record does not expire. If one of those is dead and stops the key, the retried record waits for it too. If it dies again, it leaves again.
 - Each record decides for itself, and one without the field still stops the key. Use the same value and the same [priority](#set-priorities) for all records of a key.
 - Without a `SerialKey`, the field means nothing, so a function that builds all your entries can always set it. A repeated submission keeps the first value.
 - With [`SkipIfWaiting`](#skip-work-that-already-waits), only records with the same value count as equal, and a dead record that you retried makes no entry redundant.

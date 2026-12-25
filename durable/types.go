@@ -133,7 +133,7 @@ type Entry struct {
 	// earlier one, such as the steps of a process or the changes of a balance.
 	//
 	// RetryNow then puts the dead record at the end of the line of its key, because later records may
-	// have run. It gets a new place in the order of acceptance, so it also goes behind all waiting
+	// have run. It gets a new place in the order of acceptance, so it also goes behind the ready
 	// records of its priority, which can be a large backlog. If it dies again, it leaves again. Each
 	// record decides for itself, so use the same value for all records of a key. It means nothing
 	// without a SerialKey. A repeated submission keeps the first accepted value. It must be false on
