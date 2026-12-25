@@ -21,7 +21,8 @@ import (
 // The context carries the values of Run's context, but not its cancellation or deadline. It ends
 // when the handler returns. If it ends earlier, its cause is [context.DeadlineExceeded] after
 // Config.Timeout, [ErrStopping] after Config.StopTimeout, or the error of a queue that stopped.
-// A handler that ignores its canceled context blocks Run. The handler must not use Delivery.Token.
+// A handler that ignores its canceled context blocks Run. Run settles the record, so the delivery
+// that the handler gets has no Token.
 type Handler func(ctx context.Context, delivery durable.Delivery) error
 
 // Config configures [Run].
@@ -61,7 +62,8 @@ type Failure struct {
 // returns nil after ctx is canceled, after StopDelivery, and when the queue is drained after
 // StopAdmission. After a nil, the queue is drained only if ctx.Err is nil and the channel from
 // DeliveryStopped is open. If the queue stops, Run cancels the handlers and returns the queue's
-// error. The error also holds a [*ResultError] for each result that the queue did not confirm.
+// error. The error also holds a [*ResultError] for each result that the queue did not confirm. Its
+// text names all of them, and errors.As finds only the first.
 //
 // A canceled ctx only stops new work. Running handlers continue until Config.StopTimeout. A
 // drain waits for scheduled retries, which can take days.

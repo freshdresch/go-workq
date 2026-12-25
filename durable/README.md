@@ -46,7 +46,7 @@ func process(ctx context.Context, queue *durable.Queue) error {
 }
 ```
 
-**A handler can run again after its effect succeeded, such as after a crash before the Ack.** Give the destination the record's ID as an idempotency key, as [applying external effects](external-effects.md) describes. The handler must not use `Delivery.Token`.
+**A handler can run again after its effect succeeded, such as after a crash before the Ack.** Give the destination the record's ID as an idempotency key, as [applying external effects](external-effects.md) describes. `Run` settles the record, so the delivery that a handler gets has no `Token`.
 
 The first row that applies decides what happens to the record:
 
@@ -74,7 +74,7 @@ To stop, cancel `ctx`. `Run` then takes no new records and waits for the running
 
 To finish the remaining work instead, call `StopAdmission`. `Run` returns once the queue is drained. That includes scheduled retries, which can take days, but not dead records, and not records that wait after `Entry.RunAt` or a snooze, have no failed attempt, and are not due yet.
 
-`Run` returns nil after a stop or a drain. The queue is drained only if `ctx.Err()` is nil and the channel from `DeliveryStopped` is still open. If the queue itself stops, because of `Close`, `Abort`, a fault, or maintenance, `Run` cancels the handlers at once and returns the queue's error. The returned error also holds a `*worker.ResultError` for each handler whose result the queue did not confirm. Reconcile those records before you repeat their effects.
+`Run` returns nil after a stop or a drain. The queue is drained only if `ctx.Err()` is nil and the channel from `DeliveryStopped` is still open. If the queue itself stops, because of `Close`, `Abort`, a fault, or maintenance, `Run` cancels the handlers at once and returns the queue's error. The returned error also holds a `*worker.ResultError` for each handler whose result the queue did not confirm. The text of the error names all of them, and `errors.As` finds only the first. Reconcile those records before you repeat their effects.
 
 Several calls to `Run` can share a queue. Each gets any of its records, so every handler must accept every kind of record. If your handlers work on batches, [write your own loop](#write-your-own-loop).
 

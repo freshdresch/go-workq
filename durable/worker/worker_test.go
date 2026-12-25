@@ -337,8 +337,7 @@ func TestConcurrentRunsShareQueue(t *testing.T) {
 func TestAbortCancelsHandler(t *testing.T) {
 	t.Parallel()
 	queue := openRetryQueue(t, 1)
-	// Without ErrStopped, this cause would look like a token that the handler used.
-	errAborted := fmt.Errorf("aborted: %w", durable.ErrStaleToken)
+	errAborted := errors.New("aborted")
 	config := worker.Config{
 		Workers: 1, Timeout: time.Hour,
 		Handler: func(ctx context.Context, _ durable.Delivery) error {
@@ -395,12 +394,11 @@ func TestBadRecordsDoNotStopRun(t *testing.T) {
 	snoozed := false
 	require.NoError(t, worker.Run(ctx, queue, worker.Config{
 		Workers: 1,
-		Handler: func(ctx context.Context, delivery durable.Delivery) error {
+		Handler: func(_ context.Context, delivery durable.Delivery) error {
 			if delivery.ID == recordID(1) {
-				_, err := queue.Snooze(ctx, durable.SnoozeRequest{
-					Token: delivery.Token, Delay: time.Hour,
-				})
-				return err
+				err := queue.Release(delivery.Token)
+				assert.ErrorIs(t, err, durable.ErrStaleToken, "a second handler would run at once")
+				return worker.Snooze(time.Hour)
 			}
 			if !snoozed {
 				snoozed = true

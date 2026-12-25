@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"slices"
+	"sync"
 
 	"github.com/freshdresch/go-workq/durable"
 )
@@ -36,6 +37,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
+	// After the first signal, a second one ends the program at once.
+	context.AfterFunc(ctx, stop)
 	config, err := exampleConfig()
 	if err != nil {
 		return err
@@ -134,18 +137,20 @@ type batchHandler func(ctx context.Context, batch []durable.Delivery) error
 const batchSize = 4
 
 // processBatches returns nil once the queue is drained, and ErrStopped after StopDelivery. Close
-// the queue only after it returns.
-// Several calls can share a queue if the handler supports concurrent calls.
+// the queue only after it returns. Several calls can share a queue if the handler supports
+// concurrent calls.
 func processBatches(ctx context.Context, queue *durable.Queue, handler batchHandler) error {
+	var watcher sync.WaitGroup
+	defer watcher.Wait()
 	handling, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go func() {
+	watcher.Go(func() {
 		select {
 		case <-queue.Stopping():
 			cancel()
 		case <-handling.Done():
 		}
-	}()
+	})
 
 	for {
 		batch, err := queue.Receive(ctx, batchSize)
@@ -207,12 +212,12 @@ func settle(
 
 	var unconfirmed []uint64
 	for _, delivery := range batch {
-		// After one refused result, the loop ends, so the rest is released without another try.
+		// After one refused result, processBatches stops, so the rest is only released.
+		report := handlerErr != nil && refused == nil
 		switch {
-		case handlerErr == nil || refused != nil:
-		case interrupted:
+		case report && interrupted:
 			refused = queue.Release(delivery.Token)
-		default:
+		case report:
 			_, refused = queue.Fail(ctx, durable.FailRequest{Token: delivery.Token, Err: handlerErr})
 		}
 		if refused != nil {

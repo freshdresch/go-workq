@@ -140,7 +140,10 @@ func (p *pool) process(ctx context.Context, delivery durable.Delivery) {
 	// handle does not return if the handler calls runtime.Goexit, but the deferred call runs.
 	handled := outcome{err: errGoexit}
 	defer func() { p.settle(context.WithoutCancel(ctx), delivery, handled) }()
-	handled = p.handle(ctx, delivery)
+	// A handler that settled its own record could let a second one run beside it.
+	seen := delivery
+	seen.Token = durable.Token{}
+	handled = p.handle(ctx, seen)
 }
 
 func (p *pool) handle(ctx context.Context, delivery durable.Delivery) outcome {
@@ -187,12 +190,6 @@ type answer struct {
 // settle reports how a handler ended. Its ctx never ends, so a stop cannot leave a result Unknown.
 func (p *pool) settle(ctx context.Context, delivery durable.Delivery, handled outcome) {
 	result := p.report(ctx, delivery.Token, handled)
-	stale := errors.Is(result.err, durable.ErrStaleToken) &&
-		!errors.Is(result.err, durable.ErrStopped)
-	if stale {
-		// The handler used the token itself. A stopped queue can have a cause that also matches.
-		return
-	}
 	if result.err != nil {
 		if result.decision == durable.NotApplied {
 			// In maintenance, the queue still accepts a release, which keeps the attempt from
