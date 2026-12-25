@@ -18,7 +18,8 @@ import (
 //
 // Receive checks ctx only when it would wait. If items are available, it returns them even when
 // ctx is already done, so a canceled caller can still empty its share of the queue. If the
-// queue is closed and drained and ctx is also done, Receive returns ErrClosed.
+// queue is closed and drained and ctx is also done, Receive returns ErrClosed. An item that
+// arrives just before ctx is done can stay in the queue while Receive returns ctx.Err().
 //
 // Dst belongs to the caller, so it keeps the received items reachable until the caller
 // overwrites them. Receive hands dst to the engine through an interface, so dst escapes to the

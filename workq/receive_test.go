@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -356,6 +357,41 @@ func TestReceiveClosedDrainedBeatsDoneContext(t *testing.T) {
 			assert.Same(t, ErrClosed, err)
 			assert.Zero(t, received)
 			assertIdleQueue(t, queue)
+		})
+	}
+}
+
+// checkedContext runs hook at each check of the context by the caller.
+type checkedContext struct {
+	context.Context
+	hook func()
+}
+
+func (c checkedContext) Done() <-chan struct{} {
+	c.hook()
+	return c.Context.Done()
+}
+
+func TestReceiveCloseBeatsLaterCancel(t *testing.T) {
+	for _, strategy := range []WaitStrategy{{Spins: 1}, {Yields: 1}, {NeverPark: true}} {
+		t.Run(fmt.Sprintf("%+v", strategy), func(t *testing.T) {
+			queue, err := New[int](1, WithConsumerWait(strategy))
+			require.NoError(t, err)
+			canceled, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx := checkedContext{Context: canceled, hook: sync.OnceFunc(func() {
+				assert.NoError(t, queue.Push(t.Context(), 7))
+				queue.Close()
+				cancel()
+			})}
+
+			received := make([]int, 1)
+			count, err := queue.Receive(ctx, received)
+			require.NoError(t, err)
+			assert.Equal(t, 1, count)
+			assert.Equal(t, []int{7}, received)
+			_, err = queue.Receive(ctx, received)
+			assert.ErrorIs(t, err, ErrClosed)
 		})
 	}
 }
