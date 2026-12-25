@@ -148,7 +148,7 @@ func (q *Queue) releaseClaimLocked(index int) {
 // record.
 type currentAttempt struct {
 	Delivery
-	key   serialKey
+	keyChoice
 	limit limitNumber
 }
 
@@ -163,11 +163,12 @@ func (q *Queue) findAttempt(
 		return currentAttempt{}, false, err
 	}
 	var state, started int
+	var leaves bool
 	var stored, encodedKey []byte
 	format := q.opened.metadata.policy.Format
 	query := receiptQueriesForFormat(format).claimed
 	err = q.opened.storage.conn.QueryRowContext(ctx, query, token.bytes[24:48]).
-		Scan(&state, &stored, &started, &encodedKey)
+		Scan(&state, &stored, &started, &encodedKey, &leaves)
 	if errors.Is(err, sql.ErrNoRows) {
 		return currentAttempt{}, false, ErrStaleToken
 	}
@@ -189,7 +190,10 @@ func (q *Queue) findAttempt(
 		return currentAttempt{}, false, ErrStaleToken
 	}
 	slot := &q.claims[index]
-	return currentAttempt{Delivery: slot.delivery, key: key, limit: slot.limit}, false, nil
+	attempt = currentAttempt{
+		Delivery: slot.delivery, keyChoice: keyChoice{key: key, leaves: leaves}, limit: slot.limit,
+	}
+	return attempt, false, nil
 }
 
 // ackWork is what an Ack must do for one token.

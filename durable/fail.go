@@ -133,7 +133,7 @@ func (q *Queue) applyFail(
 	if reported.final || attempt.Attempt >= attempt.MaxAttempts {
 		result.Dead = true
 		reported.deadAt = ceilMillis(now)
-		metadata.retries.Dead++
+		metadata = metadata.withDead(attempt.keyChoice)
 	} else {
 		result.RetryAt = ceilMillis(now.Add(reported.delay))
 		metadata = metadata.withRetry(attempt.limit)
@@ -149,6 +149,13 @@ func (q *Queue) applyFail(
 	)
 	if err != nil {
 		return storeMetadata{}, err
+	}
+	if result.Dead {
+		// A promotion can need pages, so it comes before the text, which takes only what is left.
+		metadata, err = slot.promoted.promoteNext(ctx, storage, attempt.key, metadata)
+		if err != nil {
+			return storeMetadata{}, err
+		}
 	}
 	text := reported.text
 	if nearLimit {

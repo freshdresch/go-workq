@@ -58,6 +58,7 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
   CHECK(typeof(absorbs_equal)='integer' AND absorbs_equal IN (0,1)),
  limit_number INTEGER NOT NULL
   CHECK(typeof(limit_number)='integer' AND limit_number BETWEEN 0 AND 64),
+ leaves_key INTEGER NOT NULL CHECK(typeof(leaves_key)='integer' AND leaves_key IN (0,1)),
  CHECK((state<>1 AND ack_token IS NULL) OR
   (state=1 AND typeof(ack_token)='blob' AND length(ack_token)=16)),
  CHECK((failed_attempts IS NULL AND max_attempts IS NULL AND
@@ -69,7 +70,8 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
  CHECK(serial_key IS NULL OR (failed_attempts IS NOT NULL AND
   typeof(serial_key)='blob' AND length(serial_key)=16 AND serial_key<>zeroblob(16))),
  CHECK(absorbs_equal=0 OR (failed_attempts IS NOT NULL AND state<>3)),
- CHECK(limit_number=0 OR failed_attempts IS NOT NULL)
+ CHECK(limit_number=0 OR failed_attempts IS NOT NULL),
+ CHECK(leaves_key=0 OR serial_key IS NOT NULL)
 ) WITHOUT ROWID;
 `
 
@@ -115,7 +117,7 @@ CREATE INDEX state_order ON receipts(state,state_at,id) WHERE state IN (2,3);
 CREATE INDEX failure_order ON receipts(state,id)
  WHERE state IN (2,3) AND failed_attempts>zeroblob(4);
 CREATE INDEX pending_producer ON receipts(id) WHERE state IN (0,2,3,6);
-CREATE INDEX key_order ON receipts(serial_key,accept_order) WHERE serial_key IS NOT NULL;
+CREATE INDEX key_order ON receipts(serial_key,accept_order) WHERE ` + inLineOfKey + `;
 CREATE INDEX equal_order ON receipts(digest) WHERE absorbs_equal=1 AND serial_key IS NULL;
 `
 
@@ -139,6 +141,9 @@ const schemaDDL = metadataDDL + producersDDL + receiptsDDLV1 + payloadDDLV1 +
 const schemaDDLV2 = metadataDDL + producersDDL + receiptsDDLV2 + payloadDDLV2 + failuresDDL +
 	retentionDDL + limitsDDL + receiptIndexDDLV2 + cleanupDDL
 
+// withoutChoices clears what a finished record has no use for, which keeps its receipt small.
+const withoutChoices = `serial_key=NULL,priority=0,absorbs_equal=0,limit_number=0,leaves_key=0`
+
 // receiptQueries holds every runtime statement whose text differs between the formats.
 type receiptQueries struct {
 	validate, insert, deliver, claimed, acknowledge, findPending, findCleanup, hasCleanup string
@@ -157,7 +162,7 @@ var receiptQueriesV1 = receiptQueries{
 	deliver: `SELECT p.payload,p.codec,r.digest,NULL,NULL
  FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
 	// v1 records no starts, so every ready record counts as started.
-	claimed:     "SELECT state,ack_token,1,NULL FROM receipts WHERE id=?",
+	claimed:     "SELECT state,ack_token,1,NULL,0 FROM receipts WHERE id=?",
 	acknowledge: "UPDATE receipts SET state=1,ack_token=? WHERE id=? AND state=0",
 	findPending: "SELECT 1 FROM receipts WHERE state=0 AND id>=? AND id<=? LIMIT 1",
 	findCleanup: `SELECT id FROM receipts
@@ -174,12 +179,13 @@ var receiptQueriesV2 = receiptQueries{
 	validate: `SELECT` + validationReceiptColumns + `,` + validationAttemptColumns +
 		` FROM receipts ORDER BY id`,
 	insert: `INSERT INTO receipts
- VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0,?7,?8,?9,?10,?11)`,
+ VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0,?7,?8,?9,?10,?11,?12)`,
 	deliver: `SELECT p.payload,p.codec,r.digest,r.failed_attempts,r.max_attempts
  FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
-	claimed: "SELECT state,ack_token,coalesce(started,0),serial_key FROM receipts WHERE id=?",
+	claimed: `SELECT state,ack_token,coalesce(started,0),serial_key,leaves_key
+ FROM receipts WHERE id=?`,
 	acknowledge: `UPDATE receipts SET state=1,ack_token=?1,failed_attempts=NULL,max_attempts=NULL,
- failed_at=NULL,state_at=?3,started=NULL,serial_key=NULL,priority=0,absorbs_equal=0,limit_number=0
+ failed_at=NULL,state_at=?3,started=NULL,` + withoutChoices + `
  WHERE id=?2 AND state=0`,
 	// SQLite uses pending_producer only when the query repeats the index's own condition.
 	findPending: "SELECT 1 FROM receipts WHERE state IN (0,2,3,6) AND id>=? AND id<=? LIMIT 1",

@@ -631,6 +631,11 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 					}
 					if key := rand.IntN(6); key < 3 {
 						entries[index].SerialKey = fmt.Sprint(key)
+						entries[index].LeaveKeyWhenDead = rand.IntN(2) == 0
+					} else if key == 3 {
+						// Nothing then blocks a retry.
+						entries[index].SerialKey = fmt.Sprint("own", total)
+						entries[index].LeaveKeyWhenDead = true
 					}
 					total++
 				}
@@ -685,7 +690,11 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 				t.Context(), queue.opened.metadata,
 			)
 			require.NoError(t, err)
-			assert.Equal(t, counts.limited, queue.opened.metadata.limited)
+			metadata := queue.opened.metadata
+			assert.Equal(t, counts.limited, metadata.limited)
+			assert.Equal(t, counts.retries, metadata.retries)
+			assert.Equal(t, []Count{counts.delayed, counts.blocked, counts.stoppedKeys},
+				[]Count{metadata.delayed, metadata.blocked, metadata.stoppedKeys})
 			for index, limit := range queue.Limits() {
 				held := queue.limited[index].held
 				assert.Equal(t, int(counts.limited[index+1].ready), int(limit.Ready)+held)

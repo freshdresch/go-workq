@@ -126,6 +126,8 @@ func TestCancelAtEveryMoment(t *testing.T) {
 		{jobs.Options{Priority: 1}, durable.Record{MaxAttempts: 25, Priority: 1}},
 		{jobs.Options{RunAt: due}, durable.Record{MaxAttempts: 25, DueAt: due}},
 		{jobs.Options{SerialKey: "a"}, durable.Record{MaxAttempts: 25, Blocking: true}},
+		{jobs.Options{SerialKey: "a", LeaveKeyWhenDead: true},
+			durable.Record{MaxAttempts: 25, Blocking: true, LeaveKeyWhenDead: true}},
 		{jobs.Options{LimitName: "api"}, durable.Record{MaxAttempts: 25, LimitName: "api"}},
 		{jobs.Options{SkipIfWaiting: true}, durable.Record{MaxAttempts: 25}},
 	} {
@@ -167,6 +169,7 @@ func TestCancelAtEveryMoment(t *testing.T) {
 			assert.Equal(t, tc.want, durable.Record{
 				MaxAttempts: record.MaxAttempts, Priority: record.Priority, Blocking: record.Blocking,
 				DueAt: tc.want.DueAt, LimitName: record.LimitName,
+				LeaveKeyWhenDead: record.LeaveKeyWhenDead,
 			})
 			if tc.want.DueAt.IsZero() {
 				drain(t, queue)

@@ -394,7 +394,7 @@ func TestLayoutStartupValidationScratch(t *testing.T) {
 		}
 		metadata += expectedAllocation(size)
 	}
-	assert.LessOrEqual(t, schema, Bytes(104<<10))
+	assert.LessOrEqual(t, schema, Bytes(108<<10))
 	assert.LessOrEqual(t, logical, Bytes(96<<10))
 	assert.LessOrEqual(t, metadata, Bytes(64<<10))
 	t.Logf("startup separate phase bounds: schema=%d metadata=%d logical=%d logical-budget=%d",

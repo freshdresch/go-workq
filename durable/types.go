@@ -111,10 +111,11 @@ type Entry struct {
 	// keeps the first accepted value. It must be PriorityNormal on sqlite-wal-v1.
 	Priority Priority
 	// SkipIfWaiting skips the entry if equal work already waits, so that many changes of the same
-	// thing need one record. Equal work has the same Codec, Payload, SerialKey, and LimitName,
-	// and was also submitted with SkipIfWaiting. The record must be pending, neither held nor dead, at
-	// least as urgent, and with a SerialKey the last pending one of it. After a failure that leaves a
-	// record one attempt, it no longer counts, whatever the maximum of a later session.
+	// thing need one record. Equal work has the same Codec, Payload, SerialKey, LeaveKeyWhenDead,
+	// and LimitName, and was also submitted with SkipIfWaiting. The record must be pending, neither
+	// held nor dead, at least as urgent, and with a SerialKey the last one in its line. After a
+	// failure that leaves a record one attempt, it no longer counts, whatever the maximum of a later
+	// session.
 	// SubmitResult.Skipped lists the skipped entries. They leave no receipt, so Lookup reports
 	// StatusAbsent for them.
 	//
@@ -126,6 +127,18 @@ type Entry struct {
 	// It must be false with RunAt and on sqlite-wal-v1. A repeated submission keeps the first
 	// accepted value.
 	SkipIfWaiting bool
+	// LeaveKeyWhenDead lets the later records of the SerialKey run once this one is dead, and also if
+	// a crash interrupted its last attempt. It fits if a failed record means nothing for the later
+	// ones, such as for the orders of one customer. It does not fit if a later record builds on an
+	// earlier one, such as the steps of a process or the changes of a balance.
+	//
+	// RetryNow then puts the dead record at the end of the line of its key, because later records may
+	// have run. It gets a new place in the order of acceptance, so it also goes behind all waiting
+	// records of its priority, which can be a large backlog. If it dies again, it leaves again. Each
+	// record decides for itself, so use the same value for all records of a key. It means nothing
+	// without a SerialKey. A repeated submission keeps the first accepted value. It must be false on
+	// sqlite-wal-v1.
+	LeaveKeyWhenDead bool
 	// RunAt is the earliest time of the first delivery, rounded up to a millisecond. Zero or a
 	// time that has passed means now. A repeated submission keeps the first accepted value. To
 	// change it, drop the record and submit it under a new ID. A time that 64 bits of milliseconds
@@ -133,18 +146,18 @@ type Entry struct {
 	RunAt time.Time
 	// SerialKey makes the records with the same key run one at a time, in the order in which the
 	// queue accepted them, whatever their producers. Empty means no key. Each other record of the key
-	// is blocked until the one before it is acknowledged, dropped, or expired. It must be empty on
-	// sqlite-wal-v1. The store keeps only a hash of the key, which does not hide a key that can be
-	// guessed, such as an account number.
+	// is blocked until the one before it is acknowledged, dropped, or expired, or until that one is
+	// dead with LeaveKeyWhenDead. It must be empty on sqlite-wal-v1. The store keeps only a hash of
+	// the key, which does not hide a key that can be guessed, such as an account number.
 	//
 	// To keep the order of a source, submit the records of a key in one batch, or each one only after
 	// the one before it is Applied. The key of a pending record cannot change, so a repeated
 	// submission with another one returns ErrConflict. A record that is submitted again after its
 	// receipt was removed runs again, and then after its successors.
 	//
-	// A dead record stops its key until RetryNow and an Ack, a Drop, or RetryConfig.DeadRetention.
-	// StoreInfo.Retries.Dead and StoreInfo.Blocked are then both above zero. The blocked records
-	// still count toward Policy.MaxPendingItems, so one stopped key can fill the queue for all.
+	// Without LeaveKeyWhenDead, a dead record stops its key until RetryNow and an Ack, a Drop, or
+	// RetryConfig.DeadRetention. StoreInfo.StoppedKeys is then above zero. The blocked records still
+	// count toward Policy.MaxPendingItems, so one stopped key can fill the queue for all.
 	//
 	// Never wait for a record while you hold another one of its key, because that never ends.
 	SerialKey string
@@ -498,8 +511,10 @@ const (
 	// RecordDead is not delivered again unless RetryNow makes it ready. It expires
 	// after RetryConfig.DeadRetention.
 	RecordDead
-	// RecordBlocked waits until the records before it with the same Entry.SerialKey have finished.
-	// It then becomes ready, or scheduled if its Entry.RunAt is still ahead.
+	// RecordBlocked waits until the records before it with the same Entry.SerialKey have finished or
+	// have left the key. It then becomes ready, or scheduled if its Entry.RunAt is still ahead. A
+	// record that RetryNow put back into the line of its key can be blocked too. It has failed
+	// attempts, and it does not expire.
 	RecordBlocked
 )
 
@@ -535,6 +550,12 @@ type Record struct {
 	// Blocking is true if other records of the same Entry.SerialKey wait for this one, and it waits
 	// for none.
 	Blocking bool
+	// LeaveKeyWhenDead is that of the first accepted submission, and false without a serial key. A
+	// dead record with it has left its key and holds nothing back.
+	LeaveKeyWhenDead bool
+	// StopsKey is true for a dead record that has a serial key and does not leave it, also if no other
+	// record waits yet. StoreInfo.StoppedKeys counts these records.
+	StopsKey bool
 	// Priority and LimitName are those of the first accepted submission.
 	Priority       Priority
 	LimitName      string

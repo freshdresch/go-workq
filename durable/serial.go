@@ -46,9 +46,30 @@ func (k serialKey) encoded() []byte {
 	return k[:]
 }
 
-const keyInUseQuery = "SELECT EXISTS(SELECT 1 FROM receipts WHERE serial_key=? LIMIT 1)"
+// inLineOfKey is the condition of the index key_order. It leaves out finished records, which keep
+// no key, and dead ones that have left it. Each query of a key needs exactly this text. SQLite
+// would otherwise read the whole table, and could take a record that has left for the head.
+const inLineOfKey = "serial_key IS NOT NULL AND (state<>3 OR leaves_key=0)"
 
-// keyInUse reports whether a pending record has key, because finished records keep none.
+// keyChoice is what a record has to do with its serial key.
+type keyChoice struct {
+	key serialKey
+	// leaves means that the record gives up the key when it dies.
+	leaves bool
+}
+
+// stopped is the number of keys that the record stops while it is dead.
+func (c keyChoice) stopped() Count {
+	if c.key == (serialKey{}) || c.leaves {
+		return 0
+	}
+	return 1
+}
+
+const keyInUseQuery = "SELECT EXISTS(SELECT 1 FROM receipts WHERE serial_key=? AND " +
+	inLineOfKey + " LIMIT 1)"
+
+// keyInUse reports whether a new record of key must wait.
 func (s *store) keyInUse(ctx context.Context, key serialKey) (used bool, err error) {
 	err = s.conn.QueryRowContext(ctx, keyInUseQuery, key[:]).Scan(&used)
 	return used, err
@@ -59,7 +80,8 @@ func (s *store) keyInUse(ctx context.Context, key serialKey) (used bool, err err
 const promoteQuery = `UPDATE receipts SET
  state=CASE WHEN state_at>max(accepted_at,?2) THEN 2 ELSE 0 END,
  state_at=CASE WHEN state_at>max(accepted_at,?2) THEN state_at ELSE ?2 END
- WHERE id=(SELECT id FROM receipts WHERE serial_key=?1 ORDER BY accept_order LIMIT 1) AND state=6
+ WHERE id=(SELECT id FROM receipts WHERE serial_key=?1 AND ` + inLineOfKey + `
+ ORDER BY accept_order LIMIT 1) AND state=6
  RETURNING accept_order,id,state,state_at,priority,limit_number`
 
 // promotedRecord is a blocked record that became ready.
@@ -76,8 +98,9 @@ type promotions struct {
 	dueAt time.Time
 }
 
-// promoteNext must follow the statement that ended a record with key. It does nothing for the zero
-// key, if no record waits, or if the head is still there because the ended record was blocked.
+// promoteNext must follow the statement that ended a record with key or made it dead. It does
+// nothing for the zero key, if no record waits, or if the key still has a head, such as a dead one
+// that does not leave it.
 func (p *promotions) promoteNext(
 	ctx context.Context,
 	storage *store,

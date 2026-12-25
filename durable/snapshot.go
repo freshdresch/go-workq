@@ -21,9 +21,12 @@ type StoreInfo struct {
 	// them.
 	Delayed Count
 	// Blocked counts the records that wait for an earlier one with the same Entry.SerialKey.
-	// Counts.PendingItems includes them. If Retries.Dead is also above zero, a dead record may have
-	// stopped its key.
+	// Counts.PendingItems includes them.
 	Blocked Count
+	// StoppedKeys counts the keys whose first record is dead and does not leave them, also if no
+	// other record waits yet. Nothing of such a key runs, so alert if this is above zero. A dead
+	// record with Entry.LeaveKeyWhenDead does not count. Record.StopsKey is true for the ones that do.
+	StoppedKeys Count
 	// ReceiptRetention and DeadRetention are the stored periods, or 7 days for one that no session
 	// has set. They are negative if receipts or dead records stay forever, which is always so on
 	// sqlite-wal-v1. A session with Config.PauseRetention shows them but does not apply them.
@@ -358,6 +361,7 @@ func (q *Queue) cacheCountsLocked() {
 	q.snapshot.Store.Retries = metadata.retries
 	q.snapshot.Store.Delayed = metadata.delayed
 	q.snapshot.Store.Blocked = metadata.blocked
+	q.snapshot.Store.StoppedKeys = metadata.stoppedKeys
 	for _, group := range q.limited {
 		group.ready = metadata.limited[group.number].ready
 	}

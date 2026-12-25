@@ -24,6 +24,7 @@ type storeMetadata struct {
 	// Startup validation counts these, because the metadata table cannot store them.
 	retries          RetryCounts
 	delayed, blocked Count
+	stoppedKeys      Count
 	// limited has the counts of each limit by its number, and none at zero.
 	limited [maxStoredLimits + 1]limitCounts
 	// Only v2 stores these, in a table of their own.
@@ -71,7 +72,7 @@ func (m storeMetadata) info() StoreInfo {
 	return StoreInfo{
 		UUID: m.uuid, Epoch: m.epoch, Policy: m.policy, Durability: m.durability,
 		Counts: m.counts, Retries: m.retries, Delayed: m.delayed,
-		Blocked:          m.blocked,
+		Blocked: m.blocked, StoppedKeys: m.stoppedKeys,
 		ReceiptRetention: retention.receipts, DeadRetention: retention.dead,
 	}
 }
@@ -85,6 +86,7 @@ type recordCounts struct {
 	StoreCounts
 	retries          RetryCounts
 	delayed, blocked Count
+	stoppedKeys      Count
 	limits           []storedLimit
 	limited          [maxStoredLimits + 1]limitCounts
 	pendingOfLimit   [maxStoredLimits + 1]Count
@@ -404,7 +406,8 @@ func (s *store) validateRecordsObserved(
 		if format == FormatV2 {
 			columns = append(columns, &attempts.failed, &attempts.maximum, &attempts.failedAt,
 				&attempts.stateAt, &attempts.started, &attempts.acceptedAt, &attempts.key,
-				&attempts.priority, &attempts.absorbsEqual, &attempts.limit, &attempts.errorLength)
+				&attempts.priority, &attempts.absorbsEqual, &attempts.limit, &attempts.leaves,
+				&attempts.errorLength)
 		}
 		if err := rows.Scan(columns...); err != nil {
 			return counts, records, err
@@ -506,6 +509,9 @@ func (s *store) validateRecordsObserved(
 				counts.blocked++
 			case state == receiptDead:
 				counts.retries.Dead++
+				if attempts.key != nil && attempts.leaves == 0 {
+					counts.stoppedKeys++
+				}
 			case state == receiptScheduled && attempts.anyFailed():
 				counts.retries.Scheduled++
 			case state == receiptScheduled:
@@ -586,7 +592,7 @@ func (m storeMetadata) validateStoredToken(key, stored []byte) error {
 type attemptColumns struct {
 	failed, maximum, failedAt, stateAt, acceptedAt, key []byte
 	started, errorLength                                sql.NullInt64
-	priority, absorbsEqual, limit                       int64
+	priority, absorbsEqual, limit, leaves               int64
 }
 
 func (a attemptColumns) scanDestinations() int {
@@ -617,7 +623,7 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	if !pending {
 		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil &&
 			!a.started.Valid && !a.errorLength.Valid && a.key == nil && a.priority == 0 &&
-			a.absorbsEqual == 0 && a.limit == 0
+			a.absorbsEqual == 0 && a.limit == 0 && a.leaves == 0
 		if !empty {
 			return corrupt("attempts of a finished record")
 		}
@@ -648,6 +654,10 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	if _, err := decodeSerialKey(a.key); err != nil {
 		return err
 	}
+	if a.key != nil && acceptedAt == 0 {
+		// RetryNow can copy the time to state_at, which is never zero.
+		return corrupt("acceptance time of a record with a serial key")
+	}
 	if a.priority < int64(PriorityLow) || a.priority > int64(PriorityHigh) {
 		return corrupt("priority")
 	}
@@ -655,8 +665,13 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	if !validFlag {
 		return corrupt("flag for equal work")
 	}
+	if a.leaves != 0 && (a.leaves != 1 || a.key == nil) {
+		return corrupt("choice to leave a serial key")
+	}
 	if state == receiptBlocked {
-		if a.key == nil || failed != 0 || stateAt < acceptedAt {
+		// A due time would make it scheduled without counting its failed attempts.
+		retried := a.leaves == 1 && a.absorbsEqual == 0 && stateAt == acceptedAt
+		if a.key == nil || stateAt < acceptedAt || (failed != 0 && !retried) {
 			return corrupt("blocked record")
 		}
 	}
@@ -812,8 +827,9 @@ const validationProducersQuery = `SELECT
 // A record must be blocked exactly if another one precedes it in its key. A store without keys has
 // an empty index, which the query names so that it never reads the table instead.
 const validationKeyOrderQuery = `SELECT EXISTS(SELECT 1 FROM receipts r INDEXED BY key_order
- WHERE r.serial_key IS NOT NULL AND (r.state=6)<>EXISTS(SELECT 1 FROM receipts p
- WHERE p.serial_key=r.serial_key AND p.accept_order<r.accept_order) LIMIT 1)`
+ WHERE ` + inLineOfKey + ` AND (r.state=6)<>EXISTS(SELECT 1 FROM receipts p
+ WHERE p.serial_key=r.serial_key AND p.accept_order<r.accept_order
+ AND ` + inLineOfKey + `) LIMIT 1)`
 
 const validationReceiptColumns = `
  CASE WHEN typeof(id)='blob' AND length(id)=24 THEN id END,
@@ -840,5 +856,6 @@ const validationAttemptColumns = `
  CASE WHEN typeof(priority)='integer' THEN priority ELSE 8 END,
  CASE WHEN typeof(absorbs_equal)='integer' THEN absorbs_equal ELSE -1 END,
  CASE WHEN typeof(limit_number)='integer' THEN limit_number ELSE -1 END,
+ CASE WHEN typeof(leaves_key)='integer' THEN leaves_key ELSE -1 END,
  (SELECT CASE WHEN typeof(error)='blob' THEN length(error) ELSE -1 END
  FROM failures WHERE failures.id=receipts.id)`

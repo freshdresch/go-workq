@@ -252,7 +252,7 @@ func TestViews(t *testing.T) {
 			"/lists/dead?kind=other": {"No record of this kind."},
 			recordPath(10): {
 				"Dead since 01:00 UTC after 1 attempt, and expires at 2000-01-03 01:00 UTC.",
-				"Other records with the same serial key wait for this one.", "<bdi>" + escaped + "</bdi>",
+				"It stops its serial key.", "<bdi>" + escaped + "</bdi>",
 				`<pre dir="auto">` + escaped + "</pre>", "9 bytes", "{\n  &#34;a&#34;: [\n    1\n  ]\n}",
 			},
 			recordPath(11): {
@@ -457,7 +457,7 @@ func TestChanges(t *testing.T) {
 	assert.Contains(t, body, `name="shown" value="dead 1"`)
 	assert.Contains(t, body, `aria-label="Retry now: record `+durable.ID{Sequence: 1}.String())
 	body = page.change(recordPath(1)+"/retry", shown("dead 1"))
-	assert.Contains(t, body, "1 record was made ready.")
+	assert.Contains(t, body, "1 record will run again.")
 	assert.Equal(t, durable.StatusPending, stateOf(t, queue, 1))
 
 	// The record failed again after someone else retried it, and then a worker holds it.
@@ -491,7 +491,7 @@ func TestChanges(t *testing.T) {
 	form.Set("record", durable.ID{Sequence: 5}.String()+" dead 7")
 	form["record"] = append(form["record"], selection("dead 1", 1, 3, 4)["record"]...)
 	body = page.change(retry, form)
-	assert.Contains(t, body, "2 records were made ready.")
+	assert.Contains(t, body, "2 records will run again.")
 	assert.Contains(t, body, "2 records had changed")
 	assert.Contains(t, body, `value="a&amp;b"`, "the filter stays")
 	assert.Equal(t, durable.StatusDead, stateOf(t, queue, 5))
@@ -678,7 +678,7 @@ func TestOutcomesShowOnlyWhereAChangeLeavesThem(t *testing.T) {
 		assert.Empty(t, notice(target, status), target)
 	}
 	record := notice(recordPath(1), http.StatusOK)
-	assert.Contains(t, record, "made ready")
+	assert.Contains(t, record, "will run again")
 	assert.Contains(t, record, "had changed")
 	for _, text := range []string{"dropped", "not tried", "selected", "Unknown"} {
 		assert.NotContains(t, record, text)
@@ -941,4 +941,34 @@ func TestStoppedQueue(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 	assert.Contains(t, body, "The queue has stopped")
 	assert.Contains(t, body, "Nothing was changed.")
+}
+
+func TestDeadRecordThatLeftItsKey(t *testing.T) {
+	t.Parallel()
+	queue := open(t, nil)
+	kill(t, queue, 1, 1, durable.Entry{SerialKey: "a", LeaveKeyWhenDead: true})
+	kill(t, queue, 3, 1, durable.Entry{SerialKey: "alone"})
+	kill(t, queue, 4, 1, durable.Entry{SerialKey: "b", LeaveKeyWhenDead: true})
+	kill(t, queue, 6, 1, durable.Entry{})
+	submit(t, queue, 2, 1, durable.Entry{SerialKey: "a"})
+	submit(t, queue, 5, 1, durable.Entry{SerialKey: "b"})
+	page := newClient(t, queue, statuspage.Config{AllowChanges: true})
+	list := page.get("/lists/dead", http.StatusOK)
+	assert.Equal(t, 1, strings.Count(list, "stops its serial key"))
+	assert.NotContains(t, list, "ready at once")
+	assert.Contains(t, page.get(recordPath(3), http.StatusOK), "It stops its serial key.")
+	assert.Contains(t, page.get("/", http.StatusOK), "Stopped keys: 1")
+	const left = "It has left its serial key"
+	assert.Contains(t, page.get(recordPath(1), http.StatusOK), left)
+	assert.NotContains(t, page.get(recordPath(2), http.StatusOK), "serial key")
+	bodies := []string{
+		page.change(recordPath(1)+"/retry", shown("dead 1")),
+		page.change("/lists/dead/retry", selection("dead 1", 4)),
+	}
+	for index, sequence := range []uint64{1, 4} {
+		assert.Contains(t, bodies[index], "1 record will run again.")
+		body := page.get(recordPath(sequence), http.StatusOK)
+		assert.Contains(t, body, "Blocked by")
+		assert.NotContains(t, body, left)
+	}
 }

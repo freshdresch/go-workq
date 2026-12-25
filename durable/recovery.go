@@ -10,12 +10,13 @@ import (
 
 const recoveryBatch = 256
 
-const recoverQuery = `SELECT limit_number,priority,accept_order,id,failed_attempts,max_attempts
- FROM receipts
+const recoverQuery = `SELECT limit_number,priority,accept_order,id,failed_attempts,max_attempts,
+ serial_key,leaves_key FROM receipts
  WHERE state=0 AND started=1 AND (limit_number,priority,accept_order,id)>(?,?,?,?)
  ORDER BY limit_number,priority,accept_order,id LIMIT ?`
 
 type interruptedRecord struct {
+	keyChoice
 	limit           limitNumber
 	priority        Priority
 	order, id       []byte
@@ -92,7 +93,7 @@ func (s *store) findInterrupted(
 	var records []interruptedRecord
 	for rows.Next() {
 		var record interruptedRecord
-		var failed, maximum []byte
+		var failed, maximum, key []byte
 		err := rows.Scan(
 			&record.limit,
 			&record.priority,
@@ -100,6 +101,8 @@ func (s *store) findInterrupted(
 			&record.id,
 			&failed,
 			&maximum,
+			&key,
+			&record.leaves,
 		)
 		if err != nil {
 			return nil, classifySQLError(err)
@@ -107,6 +110,10 @@ func (s *store) findInterrupted(
 		// Validation already checked these lengths.
 		record.failed = Count(binary.BigEndian.Uint32(failed))
 		record.maximum = cmp.Or(Count(binary.BigEndian.Uint32(maximum)), sessionMaximum)
+		record.key, err = decodeSerialKey(key)
+		if err != nil {
+			return nil, err
+		}
 		records = append(records, record)
 	}
 	return records, classifySQLError(rows.Err())
@@ -117,6 +124,8 @@ func (s *validatedStore) settleBatch(ctx context.Context, records []interruptedR
 		return err
 	}
 	metadata := s.metadata
+	// Open searches all ready and scheduled records later, so nothing needs these.
+	var promoted promotions
 	for _, record := range records {
 		dead, err := s.storage.settleRecord(ctx, record)
 		if err != nil {
@@ -124,7 +133,11 @@ func (s *validatedStore) settleBatch(ctx context.Context, records []interruptedR
 		}
 		metadata = metadata.withoutWaiting(receiptReady, record.failed > 0, record.limit)
 		if dead {
-			metadata.retries.Dead++
+			metadata = metadata.withDead(record.keyChoice)
+			metadata, err = promoted.promoteNext(ctx, s.storage, record.key, metadata)
+			if err != nil {
+				return errors.Join(err, s.storage.rollbackBeforeCommit(ctx))
+			}
 		} else {
 			metadata = metadata.withRetry(record.limit)
 		}

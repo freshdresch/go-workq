@@ -102,6 +102,7 @@ bazelisk run //examples/jobs -- -directory /path/on/local/disk/welcome-queue 42 
 | `MaxAttempts` | Overrides the [number of attempts](#retry-failed-work) |
 | `Priority` | Puts [urgent jobs](#set-priorities) before others |
 | `SerialKey` | Runs the jobs of a key [in order](#run-records-in-order), one at a time |
+| `LeaveKeyWhenDead` | Lets the later jobs of the key run [once this one is dead](#let-later-records-run) |
 | `LimitName` | [Limits how often or how many](#limit-how-often-records-start) jobs of that name start, such as for one API |
 | `SkipIfWaiting` | [Skips the job](#skip-work-that-already-waits) if an equal one waits |
 
@@ -435,7 +436,7 @@ If the queue itself stops, because of `Close`, `Abort`, a fault, or [maintenance
 
 ## Retry failed work
 
-Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, `Entry.RunAt`, `Entry.SerialKey`, `Entry.Priority`, `Entry.SkipIfWaiting`, or `Entry.LimitName` returns `ErrInvalidInput`, and so do `Config.PauseRetention` and an entry in `Config.Limits`. To migrate, use [`Resize`](#change-the-limits-or-the-format).
+Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, `Entry.RunAt`, `Entry.SerialKey`, `Entry.LeaveKeyWhenDead`, `Entry.Priority`, `Entry.SkipIfWaiting`, or `Entry.LimitName` returns `ErrInvalidInput`, and so do `Config.PauseRetention` and an entry in `Config.Limits`. To migrate, use [`Resize`](#change-the-limits-or-the-format).
 
 After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead. `worker.Final` makes it dead at once.
 
@@ -449,7 +450,7 @@ Due times, the retention of dead records, the removal of receipts, and all repor
 
 ### Handle dead records
 
-**A dead record expires 7 days after it became dead. The queue then deletes the payload and the error text, and neither can be recovered.** Until then, a dead record with a `SerialKey` [stops the later records of its key](#run-records-in-order). To change the period, set `Config.Retry.DeadRetention`. To keep dead records until you act, set it to a negative value. `Open` [stores the period](#how-the-store-keeps-the-periods), and it applies to records that are already dead.
+**A dead record expires 7 days after it became dead. The queue then deletes the payload and the error text, and neither can be recovered.** Until then, a dead record with a `SerialKey` [stops the later records of its key](#run-records-in-order), unless it has [`LeaveKeyWhenDead`](#let-later-records-run). To change the period, set `Config.Retry.DeadRetention`. To keep dead records until you act, set it to a negative value. `Open` [stores the period](#how-the-store-keeps-the-periods), and it applies to records that are already dead.
 
 In every other program that opens the store, such as an operator's tool, set `Config.PauseRetention`. The session then expires no dead records, removes no receipts because of their age, and leaves the stored periods as they are. Also set the `MaxAttempts` of the service, because the store does not keep it and `Open` applies it to attempts that were interrupted.
 
@@ -459,7 +460,7 @@ List, retry, and drop records from the service itself, such as in an admin endpo
 
 Before you act on a dead record, check the destination, because a dead record does not prove that its work had no effect. The session can end after the work succeeds but before its Ack commits. Then choose:
 
-- `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left runs once more, and is dead again if that attempt fails.
+- `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left runs once more, and is dead again if that attempt fails. A dead record that has [left its key](#let-later-records-run) counts as newly accepted instead. It goes behind all waiting records of its priority. While other records of its key wait or run, it is blocked, and otherwise it is ready at once.
 - `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing.
 
 An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `StatusExpired`, and a record that you dropped as `StatusDropped`. No method lists expired records, so look them up by ID. `Snapshot().Outcomes.Expired` counts the records that have expired in this session, and the list of dead records no longer has their error text. If you need them, save the count before the session ends and the text while the record is dead.
@@ -596,15 +597,43 @@ entry := durable.Entry{
 }
 ```
 
-The next record of a key can run once the one before it is acknowledged, dropped, or expired. A record that waits for a retry, a snooze, or its `RunAt` holds back the later ones of its key. A key belongs to the whole queue, so two producers that use the same key share one line. The queue stores only a hash of the key, so no tool can show it. The hash does not hide a key that can be guessed, such as an account number.
+The next record of a key can run once the one before it is acknowledged, dropped, or expired, or is dead with [`LeaveKeyWhenDead`](#let-later-records-run). A record that waits for a retry, a snooze, or its `RunAt` holds back the later ones of its key. A key belongs to the whole queue, so two producers that use the same key share one line. The queue stores only a hash of the key, so no tool can show it. The hash does not hide a key that can be guessed, such as an account number.
 
 **The order is the order of acceptance.** Submit the records of a key in one batch, or submit each one only after the one before it returned `Applied`. If a submission returns `ErrCapacity` and you submit the next record first, their order is reversed.
 
-**A dead record stops its key.** The later records wait until you retry the dead one and it is acknowledged, until you drop it, or until it expires after `DeadRetention`, 7 days by default. If a key must never continue without a decision, set `DeadRetention` to a negative value.
+**A dead record stops its key**, unless it has [`LeaveKeyWhenDead`](#let-later-records-run). The later records wait until you retry the dead one and it is acknowledged, until you drop it, or until it expires after `DeadRetention`, 7 days by default. If a key must never continue without a decision, set `DeadRetention` to a negative value.
 
-**The line of a stopped key can fill the queue for all others**, because blocked records count toward `MaxPendingItems`, `MaxPendingPayload`, and `MaxReceipts`. Alert when `Snapshot().Store.Retries.Dead` and `Snapshot().Store.Blocked` are both above zero. `ListRecords` returns the dead records, and `Blocking` is true for each one that holds back another.
+**The line of a stopped key can fill the queue for all others**, because blocked records count toward `MaxPendingItems`, `MaxPendingPayload`, and `MaxReceipts`. Alert when `Snapshot().Store.StoppedKeys` is above zero. It counts the keys that a dead record stops, also those for which nothing waits yet. To find the records that it counts, [list the dead records](#list-the-records) and take those with `StopsKey`. `Blocking` is true if at least one other record waits behind such a record.
 
-If the later records should run even though one failed for good, drop the dead record in `OnFailure`. Pass the result of this function to `worker.Config`:
+- **Do not wait for a later record of the same key while you hold one.** A handler that submits a record with its own key and waits for its result waits forever. So does a loop of your own that keeps a record while it waits in `Receive` for the next one.
+- **Do not submit a finished record again after its receipt was removed.** It then runs again, after the records that came after it. To prevent that, [retire its ID](#retire-ids) with `RetireThrough`, or set a longer [`ReceiptRetention`](#remove-receipts-automatically).
+- A key runs at most one record for each commit, so many records with few keys are slow. In a test on a laptop with `Synchronized` and batches of 32, 1,000 keys reached about 9,000 records per second, and 10 keys about 1,000.
+- With `ProcessCrash`, a power loss can undo recent Acks, so a record can run again after a later one of its key ran. With `Synchronized`, it cannot, if the storage honors sync. A restored backup can repeat records in this way with both settings.
+- Repeat a submission with the same key. While the record is pending, another key returns `ErrConflict`.
+
+### Let later records run
+
+Set `LeaveKeyWhenDead` if the later records of a key should run even though one failed for good:
+
+```go
+entry := durable.Entry{
+    ID:               durable.ID{Producer: source, Sequence: number},
+    SerialKey:        "customer-" + customer,
+    LeaveKeyWhenDead: true,
+    Payload:          order,
+}
+```
+
+**It fits if the key only keeps two records from running at once, or if a failed record means nothing for the later ones.** In a shop, one refused card then does not hold back the later orders of the customer. **Do not set it if a later record builds on the result of an earlier one**, such as the steps of one process or the changes of a balance.
+
+- The next record becomes ready, or scheduled if its `RunAt` is still ahead, in the transaction that makes the first one dead. This also holds after `worker.Final` and after a crash during the last attempt, which `OnFailure` does not see.
+- The dead record stays until you retry or drop it, or until it [expires](#handle-dead-records). Still alert on `Store.Retries.Dead`, because `Store.StoppedKeys` does not count it.
+- **`RetryNow` puts the dead record at the end of the line of its key**, because later records may have run. It counts as newly accepted, so it also goes behind all waiting records of its priority, which can take long under a large backlog. It is blocked while other records of the key wait or run, and a blocked record does not expire. If one of those is dead and stops the key, the retried record waits for it too. If it dies again, it leaves again.
+- Each record decides for itself, and one without the field still stops the key. Use the same value and the same [priority](#set-priorities) for all records of a key.
+- Without a `SerialKey`, the field means nothing, so a function that builds all your entries can always set it. A repeated submission keeps the first value.
+- With [`SkipIfWaiting`](#skip-work-that-already-waits), only records with the same value count as equal, and a dead record that you retried makes no entry redundant.
+
+To give up on the dead record too, drop it in `OnFailure`. Without `LeaveKeyWhenDead`, this is also how the later records can run at once. Pass the result of this function to `worker.Config`:
 
 ```go
 func dropDead(queue *durable.Queue) func(context.Context, worker.Failure) {
@@ -619,13 +648,7 @@ func dropDead(queue *durable.Queue) func(context.Context, worker.Failure) {
 }
 ```
 
-A crash between the failure and the drop leaves the key stopped. So does an attempt that was interrupted and that `Open` counts as the last one, because `OnFailure` does not see it. List the dead records at each start, and drop them there too.
-
-- **Do not wait for a later record of the same key while you hold one.** A handler that submits a record with its own key and waits for its result waits forever. So does a loop of your own that keeps a record while it waits in `Receive` for the next one.
-- **Do not submit a finished record again after its receipt was removed.** It then runs again, after the records that came after it. To prevent that, [retire its ID](#retire-ids) with `RetireThrough`, or set a longer [`ReceiptRetention`](#remove-receipts-automatically).
-- A key runs at most one record for each commit, so many records with few keys are slow. In a test on a laptop with `Synchronized` and batches of 32, 1,000 keys reached about 9,000 records per second, and 10 keys about 1,000.
-- With `ProcessCrash`, a power loss can undo recent Acks, so a record can run again after a later one of its key ran. With `Synchronized`, it cannot, if the storage honors sync. A restored backup can repeat records in this way with both settings.
-- Repeat a submission with the same key. While the record is pending, another key returns `ErrConflict`.
+A crash between the failure and the drop leaves the record dead, and without `LeaveKeyWhenDead` also its key stopped. So does an attempt that was interrupted and that `Open` counts as the last one, because `OnFailure` does not see it. List the dead records at each start, and drop them there too.
 
 ## Set priorities
 
@@ -717,11 +740,11 @@ entry := durable.Entry{
 
 The queue skips the entry if an equal record waits. After the last submission that is not a repeat, an attempt of an equal record starts from the beginning, unless you drop the waiting record or it expires. An attempt can count although no handler ran, if the process ends right after its start. A waiting record counts as equal if all of these are true:
 
-- It has the same codec, payload, `SerialKey`, and `LimitName`, and it was also submitted with `SkipIfWaiting`. Its ID differs. Entries with other bytes are different work, so the payload must name the work and nothing else, such as the customer without a time or a trace ID.
+- It has the same codec, payload, `SerialKey`, `LeaveKeyWhenDead`, and `LimitName`, and it was also submitted with `SkipIfWaiting`. Its ID differs. Entries with other bytes are different work, so the payload must name the work and nothing else, such as the customer without a time or a trace ID.
 - It is ready, scheduled, or blocked. A record that a handler holds does not count, because the handler may already have read the old state. A dead record does not count either, not even after `RetryNow`.
 - Its priority is at least that of the new entry.
 - It has not failed yet, or its last failure left it more than one attempt. The maximum at that failure decides, even if a later session has another one.
-- With a `SerialKey`, it is the last pending record of its key. Equal work that alternates with other work of the key is therefore stored each time, because the order requires it.
+- With a `SerialKey`, it is the last record in the line of its key. Equal work that alternates with other work of the key is therefore stored each time, because the order requires it.
 
 A skipped entry leaves no record and no receipt, so submissions of equal work alone cannot fill the queue, and a skip succeeds even when it is full. Work that keeps failing with few attempts can still add one record each time a record reaches its last attempt. `Skipped` in the result lists each skipped entry with the ID of the record that made it redundant. That record can be an earlier entry of the same batch. `MaxAttempts` of a skipped entry has no effect.
 
@@ -766,7 +789,7 @@ func submitChange(
 
 `ErrConflict` means that an attempt has started and finished meanwhile, which serves the change, or that someone dropped the record, which withdraws the change too.
 
-- **Two equal records can run at the same time**, one that is held and one that was accepted after it started. To prevent that, set a `SerialKey`. Then drop dead records, because [a dead one stops the key](#run-records-in-order).
+- **Two equal records can run at the same time**, one that is held and one that was accepted after it started. To prevent that, set a `SerialKey`, and [`LeaveKeyWhenDead`](#let-later-records-run) too, because a dead record otherwise stops the key.
 - **`Drop` of a waiting record also withdraws the submissions that were skipped because of it.** The same holds for a dead record that is dropped or expires. To keep the work, first submit it again under a new ID, which the queue accepts because a dead record does not count, and then drop the dead one.
 - Without a serial key, about one more equal record waits than handlers have held at the same time, because a held record that is released, snoozed, or failed waits beside a newer one. Each higher priority, each record with one attempt left, and each dead record that you retried can add one.
 - With `Synchronized`, a skip survives a power loss like any submission, and so does the record that it relies on. With `ProcessCrash`, a power loss can undo that record, and `Lookup` cannot tell a source that a skipped entry lost it. A restored backup has the same effect with both settings.
@@ -791,7 +814,7 @@ CREATE TABLE IF NOT EXISTS outbox(
 CREATE INDEX IF NOT EXISTS outbox_unsettled ON outbox(sequence) WHERE settled_at IS NULL;
 ```
 
-If you use `Priority`, `RunAt`, `MaxAttempts`, `LimitName`, or `SkipIfWaiting`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the job gets the default.
+If you use `Priority`, `RunAt`, `MaxAttempts`, `LimitName`, `SkipIfWaiting`, or `LeaveKeyWhenDead`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the job gets the default.
 
 **Set `synchronous=FULL`, or a power loss can keep the job and lose the change.** The driver `mattn/go-sqlite3` selects `NORMAL` by default. In its data source name, use `?_journal_mode=WAL&_synchronous=FULL&_txlock=immediate`. With `_txlock=immediate`, a transaction waits for the write lock at its start. Without it, one that reads first and then writes fails if the relay or another writer commits in between. On macOS, also run `PRAGMA fullfsync=1` on each connection, as the example does.
 
@@ -1002,7 +1025,8 @@ These calls show the state of the queue. `Snapshot` returns cached counts for th
 | `Store.Retries.Dead` | Dead records. Alert when it rises above zero, because they expire. |
 | `Store.Retries.Scheduled` | Scheduled records with a failed attempt |
 | `Store.Delayed` | Scheduled records that never failed |
-| `Store.Blocked` | Records that wait for an earlier one with the same `SerialKey`. If `Store.Retries.Dead` is also above zero, a dead record may have [stopped its key](#run-records-in-order). |
+| `Store.Blocked` | Records that wait for an earlier one with the same `SerialKey` |
+| `Store.StoppedKeys` | Keys that a dead record [stops](#run-records-in-order). Alert when it rises above zero, because the later records of these keys do not run. `StopsKey` is true for the dead records that cause it. Records with [`LeaveKeyWhenDead`](#let-later-records-run) do not count. |
 | `Store.ReceiptRetention`, `Store.DeadRetention` | [The stored periods](#how-the-store-keeps-the-periods), negative for forever |
 | `RetentionPaused` | The session applies neither period. A service should not run this way for long. |
 | `Outcomes.Expired`, `Outcomes.ReceiptsRemoved` | Expired records and removed receipts in this session |
