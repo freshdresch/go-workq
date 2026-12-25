@@ -8,8 +8,9 @@ import (
 
 const (
 	basePages = 32
-	// Finishing a record needed up to 114 bytes in measurements.
-	reservedPerRecord Bytes = 256
+	// A failure without its text adds about 137 bytes of table and index entries, and SQLite can
+	// leave the pages of a B-tree only one third full, so a record can need about 411 bytes.
+	reservedPerRecord Bytes = 448
 	// A first RetireThrough adds an index entry of about 20 bytes, which stays until cleanup.
 	reservedPerProducer Bytes = 64
 	textRoomPerRecord   Bytes = 1024
@@ -51,6 +52,7 @@ func reservePages(pending, producers uint64) uint64 {
 }
 
 // newRecordFloor is what new records and producers must leave, the reserve and the text room.
+// sqlite-wal-v1 stores no error texts and keeps the text room as extra margin.
 func newRecordFloor(pending, producers uint64, limit Bytes) uint64 {
 	textRoom := pagesFor(textRoomPerRecord*Bytes(pending), pageSize)
 	return reservePages(pending, producers) + min(textRoom, uint64(limit/pageSize)/textRoomShare)

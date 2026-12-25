@@ -107,6 +107,53 @@ func TestFullDatabaseFinishesItsWork(t *testing.T) {
 	assert.LessOrEqual(t, info.Size(), int64(config.Policy.DatabaseLimit))
 }
 
+// Falling IDs and shortening delays leave the pages of the B-trees half empty, and then retrying a
+// share of the records takes entries out of those pages and puts them into new ones.
+func TestFullDatabaseKeepsReserveWhenRecordsFailInFallingOrder(t *testing.T) {
+	config := retryConfig(t, 0, 0)
+	config.Durability = ProcessCrash
+	config.Runtime.Group.MaxDelay = 0
+	config.Policy.DatabaseLimit = 4 << 20
+	delay := 1000 * time.Hour
+	config.Retry.Policy = policyFunc(func(FailedAttempt) time.Duration {
+		delay -= time.Minute
+		return delay
+	})
+	queue, _ := openTestQueue(t, config)
+	last := uint64(1 << 20)
+	for ; ; last-- {
+		_, err := queue.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: last - 1}}})
+		if err != nil {
+			require.ErrorIs(t, err, ErrCapacity)
+			break
+		}
+	}
+
+	limit := uint64(config.Policy.DatabaseLimit / pageSize)
+	lowest := limit
+	long := errors.New(strings.Repeat("x", maxErrorBytes))
+	fail := func(final bool) {
+		request := FailRequest{Token: receiveOne(t, queue).Token, Err: long, Final: final}
+		_, err := queue.Fail(t.Context(), request)
+		require.NoError(t, err)
+		store := queue.Snapshot().Store
+		lowest = min(lowest, limit+store.FreePages-store.PageCount)
+	}
+	pending := uint64(queue.Snapshot().Store.Counts.PendingItems)
+	for range pending {
+		fail(false)
+	}
+	for sequence := last + pending - 1; sequence >= last; sequence-- {
+		if sequence%10 >= 3 {
+			continue
+		}
+		_, err := queue.RetryNow(t.Context(), ID{Sequence: sequence})
+		require.NoError(t, err)
+		fail(true)
+	}
+	assert.Greater(t, lowest, reservePages(pending, 1)/3, "%d records", pending)
+}
+
 func TestSubmissionThatDoesNotFitLeavesItsGroup(t *testing.T) {
 	config := testConfig(t)
 	config.Policy.DatabaseLimit = 128 * pageSize
@@ -158,19 +205,17 @@ func TestPageRequirements(t *testing.T) {
 		pending, producers Count
 		limitPages         uint64
 		command            *command
-		reserve, floor     uint64
-		skip               uint64
+		floor, skip        uint64
 	}{
 		// skip = floor for one more record and producer + 100 pages of data + 64
-		{0, 0, 1 << 18, submission, 32, 32, 34 + 100 + 64},
-		{15, 0, 1 << 18, submission, 33, 37, 38 + 100 + 64},
+		{0, 0, 1 << 18, submission, 32, 34 + 100 + 64},
+		{15, 0, 1 << 18, submission, 38, 38 + 100 + 64},
 		// skip = floor + 1 page of data + 8
-		{4096, 256, 1 << 18, retirement, 292, 1316, 1316 + 1 + 8},
-		{4096, 256, 1024, retirement, 292, 356, 356 + 1 + 8},
+		{4096, 256, 1 << 18, retirement, 1508, 1508 + 1 + 8},
+		{4096, 256, 1024, retirement, 548, 548 + 1 + 8},
 	} {
 		limit := Bytes(test.limitPages) * pageSize
 		pending, producers := uint64(test.pending), uint64(test.producers)
-		assert.Equal(t, test.reserve, reservePages(pending, producers), "%+v", test)
 		assert.Equal(t, test.floor, newRecordFloor(pending, producers, limit), "%+v", test)
 
 		group := commandGroup{commands: []groupedCommand{{slot: test.command}}, count: 1}
