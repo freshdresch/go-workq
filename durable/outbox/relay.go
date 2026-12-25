@@ -104,12 +104,18 @@ func (r *relay) judge(ctx context.Context, decision durable.Decision, err error)
 	if stopped, _ := r.stopped(ctx); stopped {
 		return relayStopped
 	}
-	rowError := errors.Is(err, durable.ErrCapacity) || errors.Is(err, durable.ErrConflict) ||
+	rowError := mustWait(err) || errors.Is(err, durable.ErrConflict) ||
 		errors.Is(err, durable.ErrRetired) || errors.Is(err, durable.ErrInvalidInput)
 	if decision == durable.NotApplied && rowError {
 		return rowsRefused
 	}
 	return relayFailed
+}
+
+// mustWait reports whether the queue can accept the row later, after work has finished or after a
+// session with its limit has started.
+func mustWait(err error) bool {
+	return errors.Is(err, durable.ErrCapacity) || errors.Is(err, durable.ErrUnknownLimit)
 }
 
 // submit returns one result for each row if the queue accepted them.
@@ -221,7 +227,7 @@ func (r *relay) submitRows(
 			return noPause, nil
 		}
 		row := rows[0]
-		if errors.Is(err, durable.ErrCapacity) {
+		if mustWait(err) {
 			// A later row could fit, but it would overtake this one, which breaks a serial key.
 			r.report(ctx, Problem{Kind: ProblemNoRoom, ID: row.ID, Err: err})
 			return fullPause, nil

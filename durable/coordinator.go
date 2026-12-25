@@ -46,15 +46,9 @@ func (q *Queue) coordinate() {
 				q.faultLocked(err, detail)
 			}
 		}
+		q.wakeForRoomLocked()
 		if q.deliveryDirty && !q.deliveryStopped {
-			q.mu.Unlock()
-			err := q.dispatch(ctx)
-			detail := describeCause(err)
-			q.mu.Lock()
-			if err != nil && !detail.Maintenance {
-				q.faultLocked(err, detail)
-			}
-			q.backlogStale = true
+			q.dispatchLocked(ctx)
 		}
 		q.updateBacklogLocked(ctx)
 		if q.deliveryStopped && !q.deliveryClosed {
@@ -90,10 +84,15 @@ func (q *Queue) coordinate() {
 			if q.deliveryDirty && !q.deliveryStopped {
 				continue
 			}
+			room := q.wakeForRoomLocked()
+			if q.deliveryDirty && !q.deliveryStopped {
+				continue
+			}
 			changed, due := q.changed, q.dueTimerLocked()
 			q.mu.Unlock()
 			select {
 			case <-changed:
+			case <-timerAt(room):
 			case <-due:
 				// If the clock moved back, nothing is due anymore, and a drain can end.
 				q.mu.Lock()
@@ -112,7 +111,7 @@ func (q *Queue) coordinate() {
 			continue
 		}
 		if slot.mutation() && !q.aborting && !q.maintenance {
-			group := q.collectGroupLocked(pool, slot)
+			group := q.collectGroupLocked(ctx, pool, slot)
 			if !q.aborting {
 				q.mu.Unlock()
 				err := q.executeGroup(ctx, &group)
@@ -123,7 +122,7 @@ func (q *Queue) coordinate() {
 				}
 				q.snapshot.LastGroup = q.snapshot.CurrentGroup
 				q.snapshot.CurrentGroup = GroupStats{}
-				q.deliverable = q.opened.metadata.deliverableItems()
+				q.deliverable = q.deliverableItems()
 				for index := range group.count {
 					command := &group.commands[index]
 					if command.err == nil && command.slot.kind != startCommand {
@@ -202,6 +201,18 @@ func (q *Queue) coordinate() {
 	close(q.done)
 	q.signalLocked()
 	q.mu.Unlock()
+}
+
+// dispatchLocked releases the mutex while it reads.
+func (q *Queue) dispatchLocked(ctx context.Context) {
+	q.mu.Unlock()
+	err := q.dispatch(ctx)
+	detail := describeCause(err)
+	q.mu.Lock()
+	if err != nil && !detail.Maintenance {
+		q.faultLocked(err, detail)
+	}
+	q.backlogStale = true
 }
 
 func (q *Queue) healthy() bool {
@@ -343,6 +354,7 @@ func (q *Queue) finishLocked(
 	slot.tokens, slot.entries, slot.ids, slot.observer = nil, nil, nil, nil
 	slot.deliveries, slot.failure, slot.read, slot.order = nil, nil, nil, nil
 	slot.snooze, slot.keys, slot.skipped, slot.promoted = nil, nil, nil, promotions{}
+	slot.limits, slot.limitedLanes = nil, nil
 	slot.result, slot.statuses, slot.err = result, statuses, err
 	slot.finished = true
 	if slot.abandoned {

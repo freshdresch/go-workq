@@ -12,10 +12,13 @@ import (
 type claim struct {
 	used     bool
 	acquired bool
+	limit    limitNumber
 	lane     lane
+	// line is where the record waits for a Receive.
+	line lane
 	// heldSince is when a caller acquired the claim.
 	heldSince time.Time
-	// older and newer link the claims of a lane while they are loaded.
+	// older and newer link the claims of a line while they are loaded.
 	older, newer claimLink
 	// order is the acceptance order of the record.
 	order    [8]byte
@@ -56,6 +59,9 @@ func (q *Queue) clearClaimLocked(index int) {
 	if !slot.used {
 		return
 	}
+	if slot.acquired {
+		q.groupOf(slot.limit).held--
+	}
 	q.deliveryRetained -= slot.charge
 	*slot = claim{}
 	q.cacheStateLocked()
@@ -78,6 +84,9 @@ func (q *Queue) claimLocked(id ID) int {
 // accepted later. Those released or retried get a share of the loads. Each of them loads
 // eventually, even under a backlog that never empties, but the wait grows with their number.
 //
+// A record with an Entry.LimitName comes only when its [Limit] allows the start, and the others do
+// not wait for it.
+//
 // If the next record does not fit in the free part of DeliveryConfig.Retained, the queue makes room
 // with loaded records of lower priorities. If that is not enough, nothing else loads. Acknowledge,
 // fail, snooze, or release held deliveries without waiting to receive more, or Receive can block
@@ -92,7 +101,8 @@ func (q *Queue) claimLocked(id ID) int {
 //
 // After StopAdmission, Receive returns [ErrDrained] once every remaining record is dead, is
 // scheduled without a failed attempt and not due yet, or is blocked behind such a record. It still
-// waits for scheduled retries. It also waits for a Drop that has started and, while records are
+// waits for scheduled retries and for the limits of ready records, but not for records whose limit
+// Config.Limits does not have. It also waits for a Drop that has started and, while records are
 // blocked, for the expiry of dead records whose period has ended, because both can unblock a
 // record. An error always returns nil deliveries.
 func (q *Queue) Receive(ctx context.Context, limit int) ([]Delivery, error) {
@@ -192,11 +202,12 @@ func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command,
 	// Each existing claim reserves 256 bytes, covering its 128-byte Delivery
 	// descriptor with allocator rounding before acquisition or ownership transfer.
 	deliveries = make([]Delivery, 0, min(limit, available))
-	// Without the monotonic clock, the order of the held records is that of the reported times.
-	now := time.Now().Round(0)
+	now := time.Now()
 	for len(deliveries) < cap(deliveries) {
 		slot := &q.claims[q.takeLoadedLocked()]
-		slot.acquired, slot.heldSince = true, now
+		// Without the monotonic clock, the order of the held records is that of the reported times.
+		slot.acquired, slot.heldSince = true, now.Round(0)
+		q.groupOf(slot.limit).startLocked(now)
 		deliveries = append(deliveries, slot.delivery)
 		slot.delivery.Payload = nil
 		slot.delivery.Codec = ""
@@ -307,7 +318,7 @@ func (q *Queue) loadDeliveries(ctx context.Context) error {
 			return nil
 		}
 		q.wakeMissedLanesLocked()
-		chosen, ok := q.chooseLaneLocked()
+		chosen, ok := q.chooseLaneLocked(time.Now())
 		if !ok {
 			q.pauseLoadingLocked()
 			q.mu.Unlock()
@@ -315,7 +326,7 @@ func (q *Queue) loadDeliveries(ctx context.Context) error {
 		}
 		q.mu.Unlock()
 
-		scan := &q.lanes[chosen]
+		scan := &chosen.group.lanes[chosen.lane]
 		scan.chooseSide()
 		position, found, err := q.nextDelivery(ctx, chosen)
 		if err != nil {
@@ -341,20 +352,16 @@ func (q *Queue) loadDeliveries(ctx context.Context) error {
 			return err
 		}
 		scan.finishLoad(position)
-		q.loadTurns.count(chosen)
-		q.searchedAgain = false
+		q.countLoad(chosen)
 	}
 	return nil
 }
 
 // pauseLoadingLocked ends the dispatches until room or another ready record may have appeared.
-func (q *Queue) pauseLoadingLocked() {
-	q.deliveryDirty = false
-	q.pausedLane = q.mostUrgentLane()
-}
+func (q *Queue) pauseLoadingLocked() { q.deliveryDirty = false }
 
-func (q *Queue) nextDelivery(ctx context.Context, from lane) (scanPosition, bool, error) {
-	scan := &q.lanes[from]
+func (q *Queue) nextDelivery(ctx context.Context, from laneChoice) (scanPosition, bool, error) {
+	scan := &from.group.lanes[from.lane]
 	if scan.side == listSide {
 		if len(scan.listed) == 0 {
 			return scanPosition{}, false, nil
@@ -366,7 +373,7 @@ func (q *Queue) nextDelivery(ctx context.Context, from lane) (scanPosition, bool
 		after = scan.retry
 	}
 	afterID := encodeID(after.id)
-	arguments := []any{after.order[:], afterID[:], from.priority()}
+	arguments := []any{after.order[:], afterID[:], from.lane.priority(), from.group.number}
 	format := q.config.Policy.Format
 	if format != FormatV2 {
 		arguments = arguments[:2]
@@ -399,7 +406,7 @@ func (q *Queue) nextDelivery(ctx context.Context, from lane) (scanPosition, bool
 // stopped, or if the record does not fit even after unloading records of lower lanes.
 func (q *Queue) loadDelivery(
 	ctx context.Context,
-	from lane,
+	from laneChoice,
 	position scanPosition,
 ) (loaded bool, err error) {
 	id := position.id
@@ -432,7 +439,7 @@ func (q *Queue) loadDelivery(
 		q.mu.Unlock()
 		return false, nil
 	}
-	index, ok := q.makeRoomLocked(from, charge)
+	index, ok := q.makeRoomLocked(from.group, from.lane, charge)
 	if !ok {
 		// Skipping to smaller records would starve a large one under steady load.
 		// Only an Ack, Fail, Snooze, Release, or Drop frees space, and a Receive can make an unload
@@ -453,7 +460,8 @@ func (q *Queue) loadDelivery(
 	q.lastAttempt = attempt
 	token := encodeToken(q.opened.metadata.uuid, q.opened.metadata.epoch, id, attempt)
 	q.claims[index] = claim{
-		used: true, lane: from, order: position.order, charge: charge,
+		used: true, limit: from.group.number, lane: from.lane, line: from.line(),
+		order: position.order, charge: charge,
 		delivery: Delivery{ID: id, Token: token},
 	}
 	q.deliveryRetained += charge

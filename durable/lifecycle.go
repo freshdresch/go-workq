@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // Open validates and owns directory until the returned Queue joins. Its context
@@ -15,10 +16,12 @@ import (
 // and the record is dead if no attempts remain. The queue keeps database pages in
 // reserve for that. If a store has used them up, such as one that an earlier build filled, Open
 // returns [ErrStorage]. Call [Resize] with a larger DatabaseLimit, then open the store again.
-// It stores changed retention periods with the epoch of the session. If it is canceled before that,
-// it stores none, and if it fails later, it can have stored them.
-// Directory input and its absolute form must each fit 4095 bytes, and its resolved form 490.
-// Longer paths return [ErrInvalidInput]. Relative paths and symlinks work.
+// It returns [ErrCapacity] if the store has no room for another limit, because pending records or
+// the rates of limits that are not in Config.Limits use all 64.
+// It stores changed retention periods and limits with the epoch of the session. If it is canceled
+// before that, it stores none, and if it fails later, it can have stored them. Directory input and
+// its absolute form must each fit 4095 bytes, and its resolved form 490. Longer paths return
+// [ErrInvalidInput]. Relative paths and symlinks work.
 func Open(ctx context.Context, directory string, config Config) (*Queue, error) {
 	opened, err := startStore(ctx, directory, config)
 	if err != nil {
@@ -27,8 +30,7 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 	config = opened.config
 	queue := &Queue{
 		claims:        make([]claim, config.Runtime.Delivery.Items),
-		deliveryDirty: true, deliverable: opened.metadata.deliverableItems(),
-		opened: opened, config: config,
+		deliveryDirty: true, opened: opened, config: config,
 		ordinary: admissionPool{slots: make([]command, config.Runtime.Ordinary.Commands),
 			budget: config.Runtime.Ordinary},
 		progress: admissionPool{slots: make([]command, config.Runtime.Progress.Commands),
@@ -36,7 +38,8 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 		changed: make(chan struct{}), noDelivery: make(chan struct{}),
 		stopping: make(chan struct{}), done: make(chan struct{}),
 	}
-	queue.wakeLanes()
+	queue.openGroups(time.Now())
+	queue.deliverable = queue.deliverableItems()
 	err = errors.Join(queue.refreshNextDue(ctx), queue.refreshOldestDead(ctx), cancellation(ctx))
 	if err != nil {
 		return nil, errors.Join(err, opened.close())

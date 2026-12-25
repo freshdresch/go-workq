@@ -25,6 +25,10 @@ const (
 	ReasonBlocked
 	// ReasonDead means that the record has no attempts left.
 	ReasonDead
+	// ReasonLimited means that the record is ready, but that its Entry.LimitName allows no further
+	// start at the moment, or none beyond those of its loaded records, which go first.
+	// Explanation.LimitCause says which.
+	ReasonLimited
 )
 
 // String returns the reason name, or Reason(n) for an undeclared value n.
@@ -44,8 +48,46 @@ func (r Reason) String() string {
 		return "blocked"
 	case ReasonDead:
 		return "dead"
+	case ReasonLimited:
+		return "limited"
 	default:
 		return "Reason(" + strconv.Itoa(int(r)) + ")"
+	}
+}
+
+// LimitCause says what keeps a limit from allowing another start.
+type LimitCause uint8
+
+const (
+	// LimitCauseNone is for every Reason but ReasonLimited.
+	LimitCauseNone LimitCause = iota
+	// LimitCauseRate means that Limit.Starts allows the next start only at Explanation.NextStart.
+	LimitCauseRate
+	// LimitCauseRunning means that callers hold as many records as Limit.MaxRunning allows. A
+	// handler that hangs stops its limit, so look at Explanation.LongestHeld.
+	LimitCauseRunning
+	// LimitCauseMissing means that Config.Limits does not have the limit in this session.
+	LimitCauseMissing
+	// LimitCauseLoaded means that the limit allows a start, but that loaded records of it go first.
+	// They wait for a Receive call, so look at Explanation.Receivers.
+	LimitCauseLoaded
+)
+
+// String returns the name of the cause, or LimitCause(n) for an undeclared value n.
+func (c LimitCause) String() string {
+	switch c {
+	case LimitCauseNone:
+		return "none"
+	case LimitCauseRate:
+		return "rate"
+	case LimitCauseRunning:
+		return "running"
+	case LimitCauseMissing:
+		return "missing"
+	case LimitCauseLoaded:
+		return "loaded"
+	default:
+		return "LimitCause(" + strconv.Itoa(int(c)) + ")"
 	}
 }
 
@@ -58,6 +100,14 @@ type Explanation struct {
 	// ExpiresAt is when a dead record expires. It is zero for any other Reason, and if this session
 	// does not expire the record.
 	ExpiresAt time.Time
+	// LimitCause is LimitCauseNone unless Reason is ReasonLimited.
+	LimitCause LimitCause
+	// NextStart is when the rate of the limit allows the next start, which can be that of another
+	// record. It is zero unless LimitCause is LimitCauseRate.
+	NextStart time.Time
+	// LongestHeld is the record of the limit that a caller has held the longest. It is zero unless
+	// LimitCause is LimitCauseRunning, and also if a caller received it only during Explain.
+	LongestHeld Record
 	// Receivers counts the Receive calls that wait, and not free workers, because worker.Run makes
 	// one call for all of its free workers. It is zero once delivery has stopped. If it is zero
 	// while the record is ready, all workers are busy, or none runs.
@@ -137,6 +187,13 @@ func (q *Queue) explain(ctx context.Context, id ID) (Explanation, error) {
 		}
 		records = append(records, head)
 	}
+	if held, ok := q.longestHeld(record); ok {
+		longest, err := storage.readRecord(ctx, held, maximum)
+		if err != nil {
+			return Explanation{}, err
+		}
+		records = append(records, longest)
+	}
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -163,8 +220,54 @@ func (q *Queue) explain(ctx context.Context, id ID) (Explanation, error) {
 		}
 	default:
 		explanation.Reason = q.readyReasonLocked(id)
+		if explanation.Reason != ReasonReady {
+			break
+		}
+		explanation.LimitCause, explanation.NextStart = q.limitCauseLocked(record.LimitName)
+		if explanation.LimitCause == LimitCauseNone {
+			break
+		}
+		explanation.Reason = ReasonLimited
+		if explanation.LimitCause == LimitCauseRunning && len(records) > 1 {
+			explanation.LongestHeld = records[1]
+		}
 	}
 	return explanation, nil
+}
+
+// longestHeld returns the record that has been held the longest among those with the limit of a
+// ready record.
+func (q *Queue) longestHeld(record Record) (ID, bool) {
+	if record.State != RecordReady || record.LimitName == "" {
+		return ID{}, false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	index := q.longestHeldLocked(q.groupNamed(record.LimitName).number)
+	if index < 0 {
+		return ID{}, false
+	}
+	return q.claims[index].delivery.ID, true
+}
+
+func (q *Queue) limitCauseLocked(name string) (cause LimitCause, nextStart time.Time) {
+	if name == "" {
+		return LimitCauseNone, time.Time{}
+	}
+	group, now := q.groupNamed(name), time.Now()
+	room := group.room(now)
+	switch {
+	case group.withheld:
+		return LimitCauseMissing, time.Time{}
+	case group.loaded < room:
+		return LimitCauseNone, time.Time{}
+	case room > 0:
+		return LimitCauseLoaded, time.Time{}
+	case group.MaxRunning > 0 && group.held >= int(group.MaxRunning):
+		return LimitCauseRunning, time.Time{}
+	default:
+		return LimitCauseRate, futureOnly(group.startAfter(0, now), now)
+	}
 }
 
 func (q *Queue) readyReasonLocked(id ID) Reason {
@@ -211,6 +314,8 @@ func (e Explanation) reasonText() string {
 			bytesText(e.DeliveryRetained),
 			bytesText(e.DeliveryRetainedLimit),
 		)
+	case ReasonLimited:
+		return e.stateText(e.Record) + ", but " + e.limitText()
 	case ReasonBlocked:
 		return "blocked by " + e.Head.ID.text() + ", which is " + e.stateText(e.Head)
 	case ReasonDead:
@@ -221,6 +326,36 @@ func (e Explanation) reasonText() string {
 	default:
 		return e.Reason.String()
 	}
+}
+
+func (e Explanation) limitText() string {
+	limit := fmt.Sprintf("its limit %q ", e.Record.LimitName)
+	switch {
+	case e.LimitCause == LimitCauseMissing:
+		return limit + "is not in the configuration of this session"
+	case e.LimitCause == LimitCauseRate:
+		return limit + "allows the next start in " + e.waitText(e.NextStart)
+	case e.LimitCause == LimitCauseLoaded:
+		text := "loaded records of " + limit + "go first and wait for a Receive call"
+		if e.Receivers == 0 {
+			return text + ", and none is waiting"
+		}
+		return text
+	case e.LongestHeld.State == RecordUnknown:
+		return limit + "has no free place"
+	default:
+		return limit + "has no free place, and " + e.LongestHeld.ID.text() + " is " +
+			e.stateText(e.LongestHeld)
+	}
+}
+
+// waitText leaves out what does not matter for people.
+func (e Explanation) waitText(until time.Time) string {
+	wait := until.Sub(e.at)
+	if wait < time.Second {
+		return "less than a second"
+	}
+	return wait.Round(time.Second).String()
 }
 
 // stateText describes a record that is not blocked.

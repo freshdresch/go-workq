@@ -8,7 +8,21 @@ import (
 )
 
 const backlogQuery = `SELECT state_at FROM receipts
- WHERE state=0 AND priority=? AND (accept_order,id)>(?,?) ORDER BY accept_order,id LIMIT 1`
+ WHERE state=0 AND limit_number=? AND priority=? AND (accept_order,id)>(?,?)
+ ORDER BY accept_order,id LIMIT 1`
+
+// groupBacklog has a time for each lane of one group, or zero without a backlog.
+type groupBacklog [laneCount]time.Time
+
+func (b groupBacklog) oldest() time.Time {
+	var oldest time.Time
+	for _, at := range b {
+		if oldest.IsZero() || (!at.IsZero() && at.Before(oldest)) {
+			oldest = at
+		}
+	}
+	return oldest
+}
 
 // updateBacklogLocked sets the backlog times after a dispatch. It clears them at once, but reads
 // the store without the mutex and at most once for each CheckpointInterval.
@@ -16,9 +30,16 @@ func (q *Queue) updateBacklogLocked(ctx context.Context) {
 	if !q.backlogStale || q.deliveryStopped {
 		return
 	}
-	if q.config.Policy.Format != FormatV2 || !q.unlistedLocked() {
+	waits := false
+	for group := range q.groups() {
+		if q.config.Policy.Format != FormatV2 || !q.unlistedLocked(group) {
+			q.publishBacklogLocked(group, groupBacklog{})
+			continue
+		}
+		waits = true
+	}
+	if !waits {
 		q.backlogStale = false
-		q.publishBacklogLocked([laneCount]time.Time{})
 		return
 	}
 	now := time.Now()
@@ -28,40 +49,45 @@ func (q *Queue) updateBacklogLocked(ctx context.Context) {
 
 	q.backlogStale = false
 	q.nextBacklogRead = now.Add(q.config.Runtime.SQLite.CheckpointInterval)
-	q.mu.Unlock()
-	since, err := q.readBacklog(ctx)
-	detail := describeCause(err)
-	q.mu.Lock()
-	if err != nil {
-		q.faultLocked(err, detail)
-		return
+	for group := range q.groups() {
+		if !q.unlistedLocked(group) {
+			continue
+		}
+		q.mu.Unlock()
+		since, err := q.readBacklog(ctx, group)
+		detail := describeCause(err)
+		q.mu.Lock()
+		if err != nil {
+			q.faultLocked(err, detail)
+			return
+		}
+		q.publishBacklogLocked(group, since)
 	}
-	q.publishBacklogLocked(since)
 }
 
-func (q *Queue) publishBacklogLocked(since [laneCount]time.Time) {
-	var oldest time.Time
-	for _, at := range since {
-		if oldest.IsZero() || (!at.IsZero() && at.Before(oldest)) {
-			oldest = at
-		}
+func (q *Queue) publishBacklogLocked(group *deliveryGroup, since groupBacklog) {
+	if group.number != 0 {
+		group.backlogSince = since.oldest()
+		return
 	}
-	q.snapshot.BacklogSince = oldest
+	q.snapshot.BacklogSince = since.oldest()
 	q.snapshot.BacklogByPriority = PriorityBacklog{
 		High: since[highLane], Normal: since[normalLane], Low: since[lowLane],
 	}
 }
 
 // readBacklog reads only active lanes, because nothing waits beyond the cursor of another one.
-func (q *Queue) readBacklog(ctx context.Context) (since [laneCount]time.Time, err error) {
-	for each := range q.lanes {
-		scan := &q.lanes[each]
-		if !scan.active {
+func (q *Queue) readBacklog(
+	ctx context.Context,
+	group *deliveryGroup,
+) (since groupBacklog, err error) {
+	for each := range group.lanes {
+		if !group.lanes[each].active {
 			continue
 		}
-		since[each], err = q.opened.storage.backlogSince(ctx, lane(each).priority(), scan.main)
+		since[each], err = q.opened.storage.backlogSince(ctx, group, lane(each))
 		if err != nil {
-			return [laneCount]time.Time{}, err
+			return groupBacklog{}, err
 		}
 	}
 	return since, nil
@@ -69,12 +95,20 @@ func (q *Queue) readBacklog(ctx context.Context) (since [laneCount]time.Time, er
 
 func (s *store) backlogSince(
 	ctx context.Context,
-	priority Priority,
-	after scanPosition,
+	group *deliveryGroup,
+	from lane,
 ) (time.Time, error) {
+	after := group.lanes[from].main
 	id := encodeID(after.id)
 	var stored []byte
-	err := s.conn.QueryRowContext(ctx, backlogQuery, priority, after.order[:], id[:]).Scan(&stored)
+	err := s.conn.QueryRowContext(
+		ctx,
+		backlogQuery,
+		group.number,
+		from.priority(),
+		after.order[:],
+		id[:],
+	).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, nil
 	}

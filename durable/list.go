@@ -13,6 +13,7 @@ import (
 	"iter"
 	"math"
 	"slices"
+	"strings"
 	"unsafe"
 )
 
@@ -46,10 +47,10 @@ const (
  ELSE EXISTS(SELECT 1 FROM payloads p WHERE p.id=r.id
  AND CASE WHEN length(p.codec)=length(?1) THEN p.codec=?1 END) END,r.id,`
 
-	// The caller also leaves out records whose start is not stored yet.
-	listReadyQuery = `SELECT CASE WHEN r.started=1 THEN 0` + listCodecMatch + `r.accept_order,NULL
- FROM receipts r WHERE r.state=0 AND r.priority=?4 AND r.accept_order>?3
- ORDER BY r.accept_order LIMIT ?2`
+	// The caller also leaves out records whose start is not stored yet. listReadyQuery joins one part
+	// for each limit.
+	listReadyPart = `SELECT CASE WHEN r.started=1 THEN 0` + listCodecMatch + `r.accept_order AS place,
+ NULL FROM receipts r WHERE r.state=0 AND r.limit_number=%d AND r.priority=?4 AND r.accept_order>?3`
 
 	listStateColumns = `SELECT CASE` + listCodecMatch + `r.state_at,r.id
  FROM receipts r WHERE r.state IN (2,3) AND (r.state_at,r.id)>(?3,?4) AND `
@@ -343,17 +344,39 @@ func (q *Queue) listStored(ctx context.Context, list *recordList) (ended bool, e
 	return q.opened.storage.listRows(ctx, list, nil, layout.query, arguments...)
 }
 
-// listReady reads one lane after the other. Its positions start with the priority.
+// listReadyQuery merges the records of one priority with any limit by their acceptance order.
+func listReadyQuery(limits []limitNumber) string {
+	parts := make([]string, len(limits))
+	for index, limit := range limits {
+		parts[index] = fmt.Sprintf(listReadyPart, limit)
+	}
+	return strings.Join(parts, " UNION ALL ") + " ORDER BY place LIMIT ?2"
+}
+
+// readyLimits returns the limits that can have ready records, and always zero for those without
+// one.
+func (q *Queue) readyLimits() []limitNumber {
+	limits := []limitNumber{0}
+	for _, group := range q.limited {
+		if q.opened.metadata.limited[group.number].ready > 0 {
+			limits = append(limits, group.number)
+		}
+	}
+	return limits
+}
+
+// listReady reads one priority after the other. Its positions start with the priority.
 func (q *Queue) listReady(ctx context.Context, list *recordList) (ended bool, err error) {
 	from, after := highLane, []byte{}
 	if len(list.position) > 0 {
 		from, after = laneOf(Priority(list.position[0])), list.position[1:]
 	}
+	query := listReadyQuery(q.readyLimits())
 	for each := from; each < laneCount; each++ {
 		priority := each.priority()
 		prefix := []byte{byte(priority)}
 		ended, err := q.opened.storage.listRows(
-			ctx, list, prefix, listReadyQuery, after, priority,
+			ctx, list, prefix, query, after, priority,
 		)
 		if err != nil || !ended {
 			return false, err

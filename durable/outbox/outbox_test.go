@@ -262,6 +262,23 @@ func TestLimitsKeepOrder(t *testing.T) {
 	})
 }
 
+func TestRowWaitsForTheConfigurationOfItsLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := queueConfig(t)
+		config.Limits = []durable.Limit{{Name: "api", MaxRunning: 1}}
+		queue := openQueue(t, config)
+		source := &table{rows: rows(1, 3)}
+		source.rows[0].LimitName, source.rows[1].LimitName = "api", "missing"
+		relay := start(t, queue, outbox.Config{Source: source, PollInterval: pollInterval})
+		source.pass()
+		assert.Equal(t, []int{1}, sequences(source.settled), "row 3 must not overtake row 2")
+		assert.Equal(t, []event{
+			{outbox.ProblemNoRoom, 2, 0}, {outbox.ProblemNoRoom, 2, pollInterval},
+		}, relay.problems)
+		assert.ErrorIs(t, relay.errs[0], durable.ErrUnknownLimit)
+	})
+}
+
 func TestOnlySettleIsRetried(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		queue := openQueue(t, queueConfig(t))

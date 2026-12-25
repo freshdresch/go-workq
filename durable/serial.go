@@ -60,11 +60,18 @@ const promoteQuery = `UPDATE receipts SET
  state=CASE WHEN state_at>max(accepted_at,?2) THEN 2 ELSE 0 END,
  state_at=CASE WHEN state_at>max(accepted_at,?2) THEN state_at ELSE ?2 END
  WHERE id=(SELECT id FROM receipts WHERE serial_key=?1 ORDER BY accept_order LIMIT 1) AND state=6
- RETURNING accept_order,id,state,state_at,priority`
+ RETURNING accept_order,id,state,state_at,priority,limit_number`
+
+// promotedRecord is a blocked record that became ready.
+type promotedRecord struct {
+	position scanPosition
+	priority Priority
+	limit    limitNumber
+}
 
 // promotions lists the blocked records that one transaction made heads of their keys.
 type promotions struct {
-	ready [laneCount][]scanPosition
+	ready []promotedRecord
 	// dueAt is the earliest due time of those that are scheduled, or zero.
 	dueAt time.Time
 }
@@ -83,9 +90,9 @@ func (p *promotions) promoteNext(
 	now := storedMillis(time.Now())
 	var order, encoded, stateAt []byte
 	var state int
-	var priority Priority
+	var record promotedRecord
 	err := storage.conn.QueryRowContext(ctx, promoteQuery, key[:], now[:]).
-		Scan(&order, &encoded, &state, &stateAt, &priority)
+		Scan(&order, &encoded, &state, &stateAt, &record.priority, &record.limit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return metadata, nil
 	}
@@ -105,28 +112,25 @@ func (p *promotions) promoteNext(
 		}
 		return metadata, nil
 	}
-	position, err := decodePosition(order, encoded)
+	record.position, err = decodePosition(order, encoded)
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	promoted := laneOf(priority)
-	p.ready[promoted] = append(p.ready[promoted], position)
-	return metadata, nil
+	p.ready = append(p.ready, record)
+	return metadata.withReady(record.limit), nil
 }
 
 // publishPromotionsLocked runs only after the commit, so a rollback leaves nothing to undo.
 func (q *Queue) publishPromotionsLocked(promoted promotions) {
-	changed := !promoted.dueAt.IsZero()
-	for each, positions := range promoted.ready {
-		for _, position := range positions {
-			q.wakeLane(lane(each).priority()).addPromoted(position, len(q.claims))
-			q.deliveryDirty, changed = true, true
-		}
-	}
-	if !changed {
+	if len(promoted.ready) == 0 && promoted.dueAt.IsZero() {
 		return
 	}
+	for _, record := range promoted.ready {
+		q.wakeLane(record.limit, record.priority).
+			addPromoted(record.position, q.groupOf(record.limit).mostRoom(len(q.claims)))
+		q.deliveryDirty = true
+	}
 	q.expectDueLocked(promoted.dueAt)
-	q.deliverable = q.opened.metadata.deliverableItems()
+	q.deliverable = q.deliverableItems()
 	q.signalLocked()
 }

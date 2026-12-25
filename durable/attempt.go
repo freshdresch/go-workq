@@ -54,7 +54,7 @@ func (q *Queue) applyStart(ctx context.Context, deliveries []Delivery) error {
 			return err
 		}
 	}
-	return nil
+	return q.saveRates(ctx)
 }
 
 func (q *Queue) releaseStartLocked(deliveries []Delivery) {

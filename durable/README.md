@@ -102,6 +102,7 @@ bazelisk run //examples/jobs -- -directory /path/on/local/disk/welcome-queue 42 
 | `MaxAttempts` | Overrides the [number of attempts](#retry-failed-work) |
 | `Priority` | Puts [urgent jobs](#set-priorities) before others |
 | `SerialKey` | Runs the jobs of a key [in order](#run-records-in-order), one at a time |
+| `LimitName` | [Limits how often or how many](#limit-how-often-records-start) jobs of that name start, such as for one API |
 | `SkipIfWaiting` | [Skips the job](#skip-work-that-already-waits) if an equal one waits |
 
 After an error, `Decision` in the result says what happened. `NotApplied` means that this call stored nothing. If the context ends while a job is on its way, `Submit` still waits for the answer of the queue, and it returns nil if the job is stored. This normally takes some milliseconds, but it can take up to 10 seconds if the queue is busy. A context that has ended before the call stores nothing. `Unknown` means that the queue may have the job, because it stopped or did not answer in the 10 seconds. Then submit `Entry` of the result again with `Durable().SubmitBatch`, after the next start if the queue stopped. This changes nothing while the queue has the job or its [receipt](#receipts-and-capacity).
@@ -147,6 +148,7 @@ To use your own bytes and IDs in place of types, read [use your own bytes and ID
 - [Run work later](#run-work-later) or on a schedule
 - [Run records in order](#run-records-in-order), one at a time for each key
 - [Set priorities](#set-priorities), so that urgent records do not wait for the others
+- [Limit how often records start](#limit-how-often-records-start), such as those that call one API
 - [Skip work that already waits](#skip-work-that-already-waits), so that many changes of one thing need one record
 - [Submit jobs with a database transaction](#submit-jobs-with-a-database-transaction), so that a change in your database and its job both happen or neither does
 - [Find out why a job does not run](#find-out-why-a-job-does-not-run), and list what is in the queue
@@ -158,7 +160,7 @@ To use your own bytes and IDs in place of types, read [use your own bytes and ID
 
 | Term | Meaning |
 | --- | --- |
-| Record | One job. You submit it as a `durable.Entry` with an ID, a codec, and a payload. With a `SerialKey`, it also [runs in order](#run-records-in-order) with the other records of that key. Its [`Priority`](#set-priorities) says how urgent it is. With `SkipIfWaiting`, the queue [skips the entry](#skip-work-that-already-waits) if an equal record already waits. |
+| Record | One job. You submit it as a `durable.Entry` with an ID, a codec, and a payload. With a `SerialKey`, it also [runs in order](#run-records-in-order) with the other records of that key. Its [`Priority`](#set-priorities) says how urgent it is. Its `LimitName` names a [limit](#limit-how-often-records-start) for starts. With `SkipIfWaiting`, the queue [skips the entry](#skip-work-that-already-waits) if an equal record already waits. |
 | ID | A producer and a sequence. The producer is 16 bytes that name a source, such as a table, a stream, or a schedule. The sequence is the position of the record in that source, a 64-bit number. |
 | Payload and codec | Your bytes, and your own label for their encoding. The queue stores both and returns them, but interprets neither. |
 | Attempt | One delivery of a record to a handler. |
@@ -425,7 +427,7 @@ To stop one `Run`, cancel its `ctx`. To stop every `Run` on the queue for the re
 - **Set `StopTimeout` longer than a handler normally takes.** An attempt that a stop cancels does not count, so work that is canceled at every restart never finishes and never becomes dead.
 - Return from the handler when its context ends. `Run` cannot end a handler that ignores it, and waits for it. A retry policy that blocks also blocks `Run`.
 
-To finish the remaining work instead, call `StopAdmission`. The queue then accepts no more records, and `Run` returns once the queue is drained. A queue is drained when only three kinds of records remain: dead records, scheduled records that never failed and are not due yet, and records that are blocked behind one of those. It is not drained while such a dead record is due to expire, because the next record of its key can then run. A later session delivers the scheduled ones, and each blocked one after the record before it has ended. A drain does wait for scheduled retries, which can take days.
+To finish the remaining work instead, call `StopAdmission`. The queue then accepts no more records, and `Run` returns once the queue is drained. A queue is drained when only four kinds of records remain: dead records, scheduled records that never failed and are not due yet, records whose [limit](#limit-how-often-records-start) is not in the configuration, and records that are blocked behind one of those. It is not drained while such a dead record is due to expire, because the next record of its key can then run. A later session delivers the scheduled ones, and each blocked one after the record before it has ended. A drain does wait for scheduled retries, which can take days, and for records that wait for a limit.
 
 `Run` returns nil after a stop or a drain. The queue is drained only if `ctx.Err()` is nil and the channel from `DeliveryStopped` is still open.
 
@@ -433,7 +435,7 @@ If the queue itself stops, because of `Close`, `Abort`, a fault, or [maintenance
 
 ## Retry failed work
 
-Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, `Entry.RunAt`, `Entry.SerialKey`, `Entry.Priority`, or `Entry.SkipIfWaiting` returns `ErrInvalidInput`, and so does `Config.PauseRetention`. To migrate, use [`Resize`](#change-the-limits-or-the-format).
+Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, `Entry.RunAt`, `Entry.SerialKey`, `Entry.Priority`, `Entry.SkipIfWaiting`, or `Entry.LimitName` returns `ErrInvalidInput`, and so do `Config.PauseRetention` and an entry in `Config.Limits`. To migrate, use [`Resize`](#change-the-limits-or-the-format).
 
 After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead. `worker.Final` makes it dead at once.
 
@@ -655,6 +657,52 @@ A tenth of the loaded records, rounded up, and at least the last one of each pri
 - A repeated submission keeps the first priority. To change it, drop the record and submit it under a new ID. `Priority` in the result of `LookupRecord` and `ListRecords` shows it.
 - Alert on the backlog of the priorities that matter to you, with [`BacklogByPriority`](#monitor-the-queue). A backlog of low records is normal under load.
 
+## Limit how often records start
+
+A limit bounds how often records start, how many are held at once, or both. Use it for work that calls an API with a limit of its own. A handler that waits for its turn would hold a worker, and the queue does not do that. Configure the limit at `Open`, and name it in each entry. Limits need the format `sqlite-wal-v2`:
+
+```go
+config := durable.Config{Limits: []durable.Limit{
+    {Name: "mail-api", Starts: 10, MaxRunning: 3},
+    {Name: "daily-report", Starts: 1, Per: 24 * time.Hour, Burst: 1},
+}}
+```
+
+```go
+entry := durable.Entry{
+    ID:        durable.ID{Producer: source, Sequence: number},
+    LimitName: "mail-api",
+    Payload:   payload,
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `Starts` | How many records start in each `Per`, which is one second by default |
+| `Burst` | How many can start at once after a pause. The default is the starts of a tenth of a second, and at least two. |
+| `MaxRunning` | How many records callers can hold at once |
+| `Unlimited` | Lifts the limit. The other numbers must then be zero. |
+
+**In any span of time T, at most `Burst + Starts * T / Per` records of a limit start.** With `Starts: 10` and the default `Burst`, that is at most 12 in one second. Stay below the real limit of the API, for two reasons. The queue counts when `Receive` chooses a record, and the handler gets it after a commit, so the calls can be closer together than the starts. And every attempt counts, also a retry, a snoozed or released one, and one that never reached the API.
+
+A record that waits for its limit takes no worker and no memory of the queue, and other records go on. Within a limit, the [priorities](#set-priorities) and their shares apply as usual, and retried records get one start in ten. With a slow limit and a long backlog, a retry can therefore wait for ten other starts. `RetryNow` does not go past a limit.
+
+- **With a `Burst` of one, two starts are never closer together than `Per / Starts`,** but the rate stays a little below the limit, because each delay of the queue is lost. A larger burst makes up for delays.
+- **A restart gives no new burst and takes no start away.** The store keeps the state of each rate, so a limit of one start a day also works in a service that restarts every hour. If the wall clock jumps forward between two sessions, one more burst can start. If it jumps back, the limit waits for at most `Burst` times `Per / Starts`. After a machine has slept, a limit can wait longer than it must, by the time of the sleep, until the next restart.
+- **`MaxRunning` counts records and not handlers.** It counts from `Receive` until the Ack, `Fail`, `Snooze`, or `Release`. A handler that hangs therefore keeps its place, and one that still runs after its session has ended does not count. `worker.Run` cancels each attempt after its `Timeout`.
+- Each queue counts on its own. If two queues call one API, give each a share.
+- The records that wait count toward `MaxPendingItems`, so a long line for one API can fill the queue for all others. A [drain](#stop-the-workers) waits for them too, until the last one has started.
+
+A session can have 16 limits. At `Open`, you can change their numbers, add some, and remove some:
+
+- **Records whose limit is missing from the configuration are held back.** Otherwise, a spelling mistake or a rollback of your program would send a whole backlog to the API at once. `SubmitBatch` refuses a new entry with such a name with `ErrUnknownLimit`. [`Queue.Limits`](#monitor-the-queue) shows the limit with `Configured` set to false, and a drain does not wait for its records.
+- **To lift a limit,** keep its name and set `Unlimited`. Its records then start like those without a limit.
+- **To remove a limit,** first submit no more entries with its name. Remove it from the configuration when no record has it anymore.
+- **To rename a limit,** configure both names until the records with the old one are gone. Each name has a rate of its own meanwhile, so split the numbers between them.
+- The store remembers at most 64 names. It forgets a name that is not configured once no pending record has it and its rate allows a full burst again. If there is no room for a new name, `Open` returns `ErrCapacity`.
+
+A repeated submission keeps the first limit. To change it, drop the record and submit it under a new ID.
+
 ## Skip work that already waits
 
 A source can submit the same piece of work many times, such as "rebuild the index of customer 42" after every change. Set `SkipIfWaiting`, and the queue keeps one record that has not started yet instead of hundreds. It needs the format `sqlite-wal-v2`, and it cannot be combined with `RunAt`:
@@ -669,7 +717,7 @@ entry := durable.Entry{
 
 The queue skips the entry if an equal record waits. After the last submission that is not a repeat, an attempt of an equal record starts from the beginning, unless you drop the waiting record or it expires. An attempt can count although no handler ran, if the process ends right after its start. A waiting record counts as equal if all of these are true:
 
-- It has the same codec, payload, and `SerialKey`, and it was also submitted with `SkipIfWaiting`. Its ID differs. Entries with other bytes are different work, so the payload must name the work and nothing else, such as the customer without a time or a trace ID.
+- It has the same codec, payload, `SerialKey`, and `LimitName`, and it was also submitted with `SkipIfWaiting`. Its ID differs. Entries with other bytes are different work, so the payload must name the work and nothing else, such as the customer without a time or a trace ID.
 - It is ready, scheduled, or blocked. A record that a handler holds does not count, because the handler may already have read the old state. A dead record does not count either, not even after `RetryNow`.
 - Its priority is at least that of the new entry.
 - It has not failed yet, or its last failure left it more than one attempt. The maximum at that failure decides, even if a later session has another one.
@@ -743,7 +791,7 @@ CREATE TABLE IF NOT EXISTS outbox(
 CREATE INDEX IF NOT EXISTS outbox_unsettled ON outbox(sequence) WHERE settled_at IS NULL;
 ```
 
-If you use `Priority`, `RunAt`, `MaxAttempts`, or `SkipIfWaiting`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the job gets the default.
+If you use `Priority`, `RunAt`, `MaxAttempts`, `LimitName`, or `SkipIfWaiting`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the job gets the default.
 
 **Set `synchronous=FULL`, or a power loss can keep the job and lose the change.** The driver `mattn/go-sqlite3` selects `NORMAL` by default. In its data source name, use `?_journal_mode=WAL&_synchronous=FULL&_txlock=immediate`. With `_txlock=immediate`, a transaction waits for the write lock at its start. Without it, one that reads first and then writes fails if the relay or another writer commits in between. On macOS, also run `PRAGMA fullfsync=1` on each connection, as the example does.
 
@@ -874,6 +922,8 @@ The relay cannot check these rules. Breaking one can lose, repeat, or reorder jo
 - Put constraints into the schema. A row that `Unsettled` cannot decode stops the relay.
 - If urgent rows must not wait behind the backlog of the table, use a table and a `Run` for each priority. The tables can share a queue, but each needs its own producer, and the order of a `SerialKey` does not hold across tables.
 
+A row whose `LimitName` is not in `Config.Limits` of the queue is not refused. Like a row that does not fit, it waits together with the rows behind it, and the relay reports `ProblemNoRoom` with `ErrUnknownLimit`, until you open the queue with that [limit](#limit-how-often-records-start).
+
 ### Refused rows
 
 | `Refused` wraps | What to do |
@@ -964,6 +1014,8 @@ These calls show the state of the queue. `Snapshot` returns cached counts for th
 
 `BacklogSince` is the time at which the next record that was not loaded yet became ready, or zero without one. `BacklogByPriority` has this time for each priority, and `BacklogSince` is the oldest of them. Both ignore the records that handlers hold. They also ignore records that became ready behind the current position of their priority, through a release, a retry, a due time, or the end of an earlier record with the same `Entry.SerialKey`, and records that made room for a more urgent one. With serial keys, the age can be too small, because the next record may have been unblocked a moment ago while records behind it have been ready for longer. For one record, `LookupRecord` returns the same time as `ReadyAt`.
 
+Records with a `LimitName` do not count in either, because they wait by design. `Queue.Limits` returns what matters for each [limit](#limit-how-often-records-start), also from cached values: how many records callers hold and since when, when the next start is possible, and `BacklogSince` for its records. If `HeldSince` is long ago and `Held` has reached `MaxRunning`, a handler that hangs stops the limit. `Ready` counts the ready records that no caller holds, and `Limit` has the numbers that apply, so a page can show "3 of 3". Also alert if `Configured` is false and `Ready` is above zero, because those records do not start in this session. A limit without records can also stay in the list with `Configured` set to false, until its rate allows a full burst again.
+
 ### Find out why a job does not run
 
 `Explain` answers this for one pending record. It needs the format `sqlite-wal-v2`. Call it from the service itself, such as in an admin endpoint, because no other program can open the store meanwhile:
@@ -994,6 +1046,7 @@ The sentence is for people and can change with each release. A program uses `Rea
 | `ReasonHeld` | A caller holds the record, since `Record.HeldSince`. | If that is too long ago, look at the handler. An attempt has no time limit of its own, so a loop without a timeout can hold a record until the session ends. |
 | `ReasonLoaded` | The record is ready and loaded, and waits for a `Receive`. | If `Receivers` is zero, all workers are busy, or none runs. |
 | `ReasonReady` | The record is ready, but the queue has not loaded it yet. | Compare `Held` and `Loaded` with `ItemsLimit`, and `DeliveryRetained` with `DeliveryRetainedLimit`. If a limit is reached, records must end first, or [raise it](#process-records). Otherwise, others go first. |
+| `ReasonLimited` | The record is ready, but its [limit](#limit-how-often-records-start) allows no further start now, or none beyond those of its loaded records, which go first. | Look at `LimitCause`. After `LimitCauseRate`, the next start is at `NextStart`. After `LimitCauseLoaded`, the limit has room, and its loaded records wait for a `Receive`. If `Receivers` is then zero, all workers are busy, or none runs. After `LimitCauseRunning`, `LongestHeld` is the record that has been held the longest. After `LimitCauseMissing`, add the limit to `Config.Limits`. |
 | `ReasonScheduled` | The record waits for `Record.DueAt`, for its `RunAt`, a retry, or a snooze. | To run it at once, call `RetryNow`. |
 | `ReasonBlocked` | An earlier record of the same `SerialKey` is not finished. `Head` is the one that holds the key. | Look at `Head`. If it is dead, it [stops its key](#run-records-in-order). |
 | `ReasonDead` | The record has no attempts left. `ExpiresAt` is when it expires, or zero if this session does not expire it. | [Retry or drop it](#handle-dead-records). |
@@ -1019,7 +1072,7 @@ for record, err := range queue.Records(ctx, durable.RecordQuery{State: durable.R
 
 | Query | Order |
 | --- | --- |
-| `RecordReady` | the most urgent [priority](#set-priorities) first, and within it as accepted, without the records that callers hold |
+| `RecordReady` | the most urgent [priority](#set-priorities) first, and within it as accepted, whatever the limit, without the records that callers hold |
 | `RecordReady` with `Held` | the longest held first |
 | `RecordScheduled` | due first |
 | `RecordScheduled` with `Failed` | only the records that failed before, by ID |
@@ -1188,7 +1241,7 @@ The example receives a batch, calls the handler, and reports the result before i
 
 ### Receive records
 
-`Receive` returns up to `limit` records, but never more than `Delivery.ReceiveItems`. If you set that above `Batches.AckItems`, 256 by default, acknowledge a full batch in parts. To raise `Batches.AckItems`, raise `Group.Operations` to at least the same value. Above 1,247, `Progress.Retained` must also exceed its default of 256 KiB, and the profile has [its minimum](PROFILE.md#parameterized-working-memory-ledger). Each record comes with a token, which identifies the attempt. A token works only until the attempt ends or the session closes, except that you can repeat an `AckBatch` while the session accepts changes and the receipt exists. It protects the queue from an old worker, but not the destination.
+`Receive` returns up to `limit` records, but never more than `Delivery.ReceiveItems`. If you set that above `Batches.AckItems`, 256 by default, acknowledge a full batch in parts. To raise `Batches.AckItems`, raise `Group.Operations` to at least the same value. Above 1,148, `Progress.Retained` must also exceed its default of 256 KiB, and the profile has [its minimum](PROFILE.md#parameterized-working-memory-ledger). Each record comes with a token, which identifies the attempt. A token works only until the attempt ends or the session closes, except that you can repeat an `AckBatch` while the session accepts changes and the receipt exists. It protects the queue from an old worker, but not the destination.
 
 - Only the caller that received a record may work on it. An attempt has no time limit, so the queue never takes a record back during a session.
 - Once `Receive` has taken a record, a canceled context does not stop it.

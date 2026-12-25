@@ -25,8 +25,13 @@ type validatedStore struct {
 	metadata   storeMetadata
 	validation ValidationStats
 	main       *os.File
+	// sessionLimits are the valid Config.Limits. Offline operations leave them empty.
+	sessionLimits []limitSettings
 	// config is that of the session, with the stored policy. Offline operations leave it empty.
 	config Config
+	// limits are the rows of the limits table, and pendingOfLimit counts the records of each.
+	limits         []storedLimit
+	pendingOfLimit [maxStoredLimits + 1]Count
 	// interrupted and dead count what recoverAttempts settled.
 	interrupted, dead uint64
 }
@@ -94,6 +99,13 @@ func startStoreObserved(
 	if err != nil {
 		return nil, err
 	}
+	limits, err := resolveLimits(config.Limits)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := limitsWorkingCharge(limits, provisional.Runtime.Delivery.Items); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, context.Cause(ctx))
 	}
@@ -101,7 +113,7 @@ func startStoreObserved(
 	if err != nil {
 		return nil, err
 	}
-	opened := &validatedStore{owner: owner}
+	opened := &validatedStore{owner: owner, sessionLimits: limits}
 	defer func() {
 		if err != nil {
 			cleanupErr := errors.Join(
@@ -168,13 +180,17 @@ func startStoreObserved(
 	}
 	next := opened.metadata
 	next.epoch, next.retention = epoch, next.retention.updated(config)
-	// Cancellation cannot interrupt an entered fencing transaction or namespace barrier.
-	boundary := context.WithoutCancel(ctx)
-	err = opened.storage.writeEpochObserved(boundary, opened.metadata, next, observer)
+	rows, err := opened.limitsForSession(time.Now())
 	if err != nil {
 		return nil, err
 	}
-	opened.metadata = next
+	// Cancellation cannot interrupt an entered fencing transaction or namespace barrier.
+	boundary := context.WithoutCancel(ctx)
+	err = opened.writeEpochObserved(boundary, next, rows, observer)
+	if err != nil {
+		return nil, err
+	}
+	opened.metadata, opened.limits = next, rows
 	if observer != nil {
 		observer.Observe(startupAfterEpoch)
 	}
@@ -352,7 +368,8 @@ func (s *validatedStore) validate(
 		return recordCounts{}, err
 	}
 	metadata.retries, metadata.delayed = counts.retries, counts.delayed
-	metadata.blocked = counts.blocked
+	metadata.blocked, metadata.limited = counts.blocked, counts.limited
+	s.limits, s.pendingOfLimit = counts.limits, counts.pendingOfLimit
 	s.metadata = metadata
 	s.validation = ValidationStats{LogicalRecords: records, Duration: time.Since(started)}
 	return counts, nil
@@ -570,33 +587,39 @@ func (s *store) initializeObserved(
 	return err
 }
 
-// writeEpochObserved writes the epoch of next, and its retention periods if they differ.
-func (s *store) writeEpochObserved(
+// writeEpochObserved writes the epoch of next, and its retention periods and the limits if they
+// differ.
+func (s *validatedStore) writeEpochObserved(
 	ctx context.Context,
-	previous, next storeMetadata,
+	next storeMetadata,
+	limits []storedLimit,
 	observer startupObserver,
 ) (err error) {
-	if _, err := s.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	conn := s.storage.conn
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
 	encoded := encodeUint64(next.epoch)
-	_, err = s.conn.ExecContext(
+	_, err = conn.ExecContext(
 		ctx,
 		"UPDATE meta SET value=? WHERE key=?",
 		encoded[:],
 		metaEpoch,
 	)
-	if err == nil && next.retention != previous.retention {
-		err = s.writeRetention(ctx, next.retention)
+	if err == nil && next.retention != s.metadata.retention {
+		err = s.storage.writeRetention(ctx, next.retention)
+	}
+	if err == nil {
+		err = s.storage.writeLimits(ctx, s.limits, limits)
 	}
 	if err != nil {
-		_, rollbackErr := s.conn.ExecContext(ctx, "ROLLBACK")
+		_, rollbackErr := conn.ExecContext(ctx, "ROLLBACK")
 		return errors.Join(err, rollbackErr)
 	}
 	if observer != nil {
 		observer.Observe(startupDuringEpoch)
 	}
-	_, err = s.conn.ExecContext(ctx, "COMMIT")
+	_, err = conn.ExecContext(ctx, "COMMIT")
 	return err
 }
 
@@ -646,7 +669,7 @@ func classifyStartupError(err error) error {
 		return nil
 	}
 	for _, category := range []error{
-		ErrInvalidInput, ErrConfigMismatch, ErrUnsupported, ErrInUse, ErrExhausted,
+		ErrInvalidInput, ErrCapacity, ErrConfigMismatch, ErrUnsupported, ErrInUse, ErrExhausted,
 		context.Canceled, context.DeadlineExceeded, ErrStorage,
 	} {
 		if errors.Is(err, category) {

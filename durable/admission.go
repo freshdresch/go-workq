@@ -49,10 +49,11 @@ type command struct {
 	handed    bool
 	finished  bool
 	abandoned bool
-	// readyLanes marks the lanes in which a submission stored a ready record.
+	// readyLanes marks the lanes in which a submission stored a ready record without a limit.
 	readyLanes [laneCount]bool
-	// priority is that of the record in order.
+	// priority and limit are those of the record in order.
 	priority   Priority
+	limit      limitNumber
 	sequence   uint64
 	charge     Bytes
 	handedAt   time.Time
@@ -75,6 +76,10 @@ type command struct {
 	entries    []Entry
 	// keys holds the hash of each entry's SerialKey.
 	keys []serialKey
+	// limits holds the limit of each entry. It is nil if none has one.
+	limits []limitNumber
+	// limitedLanes are the lanes of limits in which a submission stored a ready record.
+	limitedLanes []limitLane
 	// skipped is where the coordinator leaves the skipped entries of a submission. It is nil if no
 	// entry has SkipIfWaiting. The caller reads it only after a success.
 	skipped *[]SkippedEntry
@@ -122,12 +127,17 @@ type Queue struct {
 	receiveTurns     laneTurns
 	deliveryRetained Bytes
 	lastAttempt      uint64
-	// Only the coordinator uses lanes, loadTurns, and searchedAgain.
-	lanes         [laneCount]deliveryScan
-	loadTurns     laneTurns
-	searchedAgain bool
-	// pausedLane is the most urgent active lane when loading paused, or the low lane, which can unload
-	// nothing.
+	// unlimited holds the records without a limit. limited has one group for each limit, and numbered
+	// finds it by its number.
+	unlimited deliveryGroup
+	limited   []*deliveryGroup
+	numbered  [maxStoredLimits + 1]*deliveryGroup
+	// Only the coordinator uses loadTurns and lastServed, the place of the group that last loaded a
+	// record in the turn of each priority.
+	loadTurns  laneTurns
+	lastServed [laneCount]int
+	// pausedLane is the most urgent lane that could load at the last choice, or the low lane, which
+	// can unload nothing.
 	pausedLane lane
 	// receivers counts the Receive calls that wait.
 	receivers int

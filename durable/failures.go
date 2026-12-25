@@ -18,7 +18,9 @@ const recordCharge Bytes = 2048
 const interruptedText = "attempt interrupted"
 
 const recordColumns = `SELECT r.id,r.state,r.failed_attempts,r.max_attempts,r.failed_at,
- r.state_at,r.accepted_at,r.priority,f.error,(SELECT codec FROM payloads p WHERE p.id=r.id),
+ r.state_at,r.accepted_at,r.priority,f.error,
+ (SELECT CAST(name AS TEXT) FROM limits l WHERE l.number=r.limit_number),
+ (SELECT codec FROM payloads p WHERE p.id=r.id),
  r.state<>6 AND EXISTS(SELECT 1 FROM receipts b
  WHERE b.serial_key=r.serial_key AND b.accept_order>r.accept_order)
  FROM receipts r LEFT JOIN failures f ON f.id=r.id`
@@ -251,7 +253,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 	var state int
 	var blocking bool
 	var priority Priority
-	var text sql.NullString
+	var text, limit sql.NullString
 	err := rows.Scan(
 		&id,
 		&state,
@@ -262,6 +264,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 		&acceptedAt,
 		&priority,
 		&text,
+		&limit,
 		&codec,
 		&blocking,
 	)
@@ -273,6 +276,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 		State:          RecordReady,
 		Codec:          string(codec),
 		Priority:       priority,
+		LimitName:      limit.String,
 		Blocking:       blocking,
 		FailedAttempts: Count(binary.BigEndian.Uint32(failed)),
 		MaxAttempts:    cmp.Or(Count(binary.BigEndian.Uint32(maximum)), sessionMaximum),
@@ -363,9 +367,10 @@ func (q *Queue) applyRetryNow(
 	id := encodeID(slot.id)
 	var order, failed []byte
 	var priority Priority
+	var limit limitNumber
 	err = storage.conn.QueryRowContext(ctx,
-		"SELECT accept_order,failed_attempts,priority FROM receipts WHERE id=?", id[:]).
-		Scan(&order, &failed, &priority)
+		"SELECT accept_order,failed_attempts,priority,limit_number FROM receipts WHERE id=?", id[:]).
+		Scan(&order, &failed, &priority, &limit)
 	if err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
@@ -386,8 +391,8 @@ func (q *Queue) applyRetryNow(
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	slot.order, slot.priority = order, priority
-	return metadata.withoutWaiting(state, attempts > 0), nil
+	slot.order, slot.priority, slot.limit = order, priority, limit
+	return metadata.withoutWaiting(state, attempts > 0, limit).withReady(limit), nil
 }
 
 func (q *Queue) applyDrop(
@@ -412,13 +417,14 @@ func (q *Queue) applyDrop(
 	var order, encodedKey []byte
 	err = storage.conn.QueryRowContext(
 		ctx,
-		`SELECT accept_order,failed_attempts>zeroblob(4),serial_key,priority
+		`SELECT accept_order,failed_attempts>zeroblob(4),serial_key,priority,limit_number
  FROM receipts WHERE id=?`,
 		id[:],
-	).Scan(&order, &record.failed, &encodedKey, &slot.priority)
+	).Scan(&order, &record.failed, &encodedKey, &slot.priority, &record.limit)
 	if err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
+	slot.limit = record.limit
 	record.key, err = decodeSerialKey(encodedKey)
 	if err != nil {
 		return storeMetadata{}, err
@@ -455,6 +461,7 @@ type waitingRecord struct {
 	state  int
 	failed bool
 	key    serialKey
+	limit  limitNumber
 }
 
 // endRecord drops or expires a record and keeps its receipt. If the record blocked others, it
@@ -474,7 +481,7 @@ func (s *store) endRecord(
 	err = s.changeOne(
 		ctx,
 		`UPDATE receipts SET state=?,failed_attempts=NULL,max_attempts=NULL,failed_at=NULL,
- state_at=?,started=NULL,serial_key=NULL,priority=0,absorbs_equal=0
+ state_at=?,started=NULL,serial_key=NULL,priority=0,absorbs_equal=0,limit_number=0
  WHERE id=? AND state=?`,
 		end,
 		finishedAt[:],
@@ -488,13 +495,37 @@ func (s *store) endRecord(
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	metadata.counts = counts
-	metadata = metadata.withoutWaiting(record.state, record.failed)
+	metadata = metadata.withoutWaiting(record.state, record.failed, record.limit)
 	return promoted.promoteNext(ctx, s, record.key, metadata)
 }
 
-// withoutWaiting removes a record from the count of its kind. Ready records have none.
-func (m storeMetadata) withoutWaiting(state int, failed bool) storeMetadata {
+// limitCounts counts the ready records of a limit and the scheduled ones that failed before. Only
+// for a limit that the session does not have does anything read retrying. It is still kept for each
+// limit, so that all records follow the same rules and the counts equal those of a validation.
+type limitCounts struct{ ready, retrying Count }
+
+// withReady counts a record that became ready. Only those with a limit have a count.
+func (m storeMetadata) withReady(limit limitNumber) storeMetadata {
+	if limit != 0 {
+		m.limited[limit].ready++
+	}
+	return m
+}
+
+// withRetry counts a scheduled record that failed before.
+func (m storeMetadata) withRetry(limit limitNumber) storeMetadata {
+	m.retries.Scheduled++
+	if limit != 0 {
+		m.limited[limit].retrying++
+	}
+	return m
+}
+
+// withoutWaiting removes a record from the counts of its kind.
+func (m storeMetadata) withoutWaiting(state int, failed bool, limit limitNumber) storeMetadata {
 	switch {
+	case state == receiptReady && limit != 0:
+		m.limited[limit].ready--
 	case state == receiptReady:
 	case state == receiptBlocked:
 		m.blocked--
@@ -502,6 +533,9 @@ func (m storeMetadata) withoutWaiting(state int, failed bool) storeMetadata {
 		m.retries.Dead--
 	case failed:
 		m.retries.Scheduled--
+		if limit != 0 {
+			m.limited[limit].retrying--
+		}
 	default:
 		m.delayed--
 	}

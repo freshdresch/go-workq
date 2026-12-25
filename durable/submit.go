@@ -19,7 +19,8 @@ import (
 // If the new records do not fit, it returns [ErrCapacity] and the session continues. Submit
 // again once work has finished. A batch too large for an empty store fails every time. While
 // MaxReceipts is reached, finishing work is not enough, because receipts must be removed. A
-// payload, codec, or batch above its own limit returns [ErrInvalidInput].
+// payload, codec, or batch above its own limit returns [ErrInvalidInput]. A new entry whose
+// Entry.LimitName is not in Config.Limits returns [ErrUnknownLimit].
 func (q *Queue) SubmitBatch(ctx context.Context, entries []Entry) (SubmitResult, error) {
 	return q.submitBatchObserved(ctx, entries, nil)
 }
@@ -46,6 +47,7 @@ func (q *Queue) submitBatchObserved(
 		return refused, err
 	}
 	slot.entries, slot.keys = copyEntries(entries, allocation.payload), hashSerialKeys(entries)
+	slot.limits = q.limitNumbers(entries)
 	slot.observer = observer
 	var skipped []SkippedEntry
 	if allocation.flagged > 0 {
@@ -60,7 +62,7 @@ func (q *Queue) submitBatchObserved(
 	result, _, err := q.await(ctx, &q.ordinary, slot)
 	if err != nil {
 		// After a cancellation, the coordinator can still write to skipped.
-		return SubmitResult{Decision: result.Decision}, err
+		return SubmitResult{Decision: result.Decision}, nameLimit(err, entries)
 	}
 	return SubmitResult{Decision: result.Decision, Skipped: skipped}, nil
 }
@@ -108,10 +110,10 @@ func (q *Queue) validateSubmit(
 			)
 		}
 		needsV2 := entry.MaxAttempts != 0 || !entry.RunAt.IsZero() || entry.SerialKey != "" ||
-			entry.Priority != PriorityNormal || entry.SkipIfWaiting
+			entry.Priority != PriorityNormal || entry.SkipIfWaiting || entry.LimitName != ""
 		if needsV2 && q.config.Policy.Format != FormatV2 {
 			return submitAllocation{}, fmt.Errorf(
-				"entry %d: MaxAttempts, RunAt, SerialKey, Priority, or SkipIfWaiting on %s: %w",
+				"entry %d: MaxAttempts, RunAt, SerialKey, Priority, SkipIfWaiting, or LimitName on %s: %w",
 				index, q.config.Policy.Format, ErrInvalidInput,
 			)
 		}
@@ -176,7 +178,8 @@ func (q *Queue) validateSubmit(
 	return submitAllocation{payload: int(payload), flagged: flagged, charge: charge}, nil
 }
 
-// copyEntries leaves out the serial keys, because the queue keeps only their hashes.
+// copyEntries leaves out the serial keys and the names of the limits, because the queue keeps only
+// hashes and numbers of them.
 func copyEntries(entries []Entry, payloadBytes int) []Entry {
 	if len(entries) == 0 {
 		return nil
@@ -241,14 +244,24 @@ func earliestDue(entries []Entry, roles []entryRole, now time.Time) time.Time {
 	return earliest
 }
 
-// readyLanes marks the lanes of the fresh entries that can run now.
-func readyLanes(entries []Entry, roles []entryRole, now time.Time) (ready [laneCount]bool) {
-	for index, entry := range entries {
-		if roles[index] == entryFresh && entry.firstDue(now).IsZero() {
-			ready[laneOf(entry.Priority)] = true
+// readyLanes returns the lanes of the fresh entries that can run now, apart for those with a limit.
+func readyLanes(
+	slot *command,
+	roles []entryRole,
+	now time.Time,
+) (ready [laneCount]bool, limited []limitLane) {
+	for index, entry := range slot.entries {
+		if roles[index] != entryFresh || !entry.firstDue(now).IsZero() {
+			continue
+		}
+		woken := limitLane{limit: limitAt(slot.limits, index), lane: laneOf(entry.Priority)}
+		if woken.limit == 0 {
+			ready[woken.lane] = true
+		} else if !slices.Contains(limited, woken) {
+			limited = append(limited, woken)
 		}
 	}
-	return ready
+	return ready, limited
 }
 
 // countOrderedAfter counts the later entries that have a number in the acceptance order.
@@ -322,13 +335,14 @@ func (q *Queue) validateStoredSubmit(
 	ctx context.Context,
 	entries []Entry,
 	keys []serialKey,
+	limits []limitNumber,
 	now time.Time,
 	metadata storeMetadata,
 ) (submitPlan, error) {
 	roles := make([]entryRole, len(entries))
 	producers := make([][16]byte, 0, len(entries))
 	var skipped []SkippedEntry
-	batch := batchWork{lastOfKey: make(map[serialKey]int), lastEqual: make(map[[32]byte]int)}
+	batch := batchWork{lastOfKey: make(map[serialKey]int), lastEqual: make(map[equalWork]int)}
 	for index, entry := range entries {
 		stored, err := q.opened.storage.readEntry(ctx, metadata.policy.Format, entry.ID)
 		if err != nil {
@@ -357,10 +371,10 @@ func (q *Queue) validateStoredSubmit(
 			return submitPlan{}, err
 		}
 		key := keys[index]
-		var digest [32]byte
+		work := equalWork{limit: limitAt(limits, index)}
 		if entry.SkipIfWaiting {
-			digest = entryDigest(entry.Codec, entry.Payload)
-			waiting, found, err := q.findWaiting(ctx, entries, index, key, digest, batch)
+			work.digest = entryDigest(entry.Codec, entry.Payload)
+			waiting, found, err := q.findWaiting(ctx, entries, limits, index, key, work, batch)
 			if err != nil {
 				return submitPlan{}, errors.Join(ErrStorage, err)
 			}
@@ -371,6 +385,9 @@ func (q *Queue) validateStoredSubmit(
 				roles[index], skipped = entrySkipped, append(skipped, waiting)
 				continue
 			}
+		}
+		if !q.acceptsLimit(work.limit) {
+			return submitPlan{}, &recordError{id: entry.ID, err: ErrUnknownLimit}
 		}
 		roles[index] = entryFresh
 		counts, policy := metadata.counts, metadata.policy
@@ -409,12 +426,14 @@ func (q *Queue) validateStoredSubmit(
 				roles[index] = entryBlocked
 			}
 		}
-		batch.add(index, entry, key, digest)
+		batch.add(index, entry, key, work)
 		switch {
 		case roles[index] == entryBlocked:
 			metadata.blocked++
 		case !entry.firstDue(now).IsZero():
 			metadata.delayed++
+		default:
+			metadata = metadata.withReady(work.limit)
 		}
 		if stored.knownProducer || slices.Contains(producers, entry.ID.Producer) {
 			continue
@@ -447,19 +466,19 @@ func (s *store) insertProducers(ctx context.Context, producers [][16]byte) error
 // after them.
 func (s *store) insertFresh(
 	ctx context.Context,
-	entries []Entry,
-	keys []serialKey,
+	slot *command,
 	roles []entryRole,
 	now time.Time,
 	metadata storeMetadata,
 ) error {
-	for index, entry := range entries {
+	for index, entry := range slot.entries {
 		if !roles[index].storedAnew() {
 			continue
 		}
 		record := newRecord{
 			entry:      entry,
-			key:        keys[index],
+			key:        slot.keys[index],
+			limit:      limitAt(slot.limits, index),
 			blocked:    roles[index] == entryBlocked,
 			order:      metadata.lastOrder - uint64(countOrderedAfter(roles, index)),
 			acceptedAt: now,
@@ -474,6 +493,7 @@ func (s *store) insertFresh(
 type newRecord struct {
 	entry      Entry
 	key        serialKey
+	limit      limitNumber
 	blocked    bool
 	order      uint64
 	acceptedAt time.Time
@@ -504,6 +524,7 @@ func (s *store) insertRecord(ctx context.Context, format Format, record newRecor
 			record.key.encoded(),
 			entry.Priority,
 			entry.SkipIfWaiting,
+			record.limit,
 		)
 	}
 	insert := receiptQueriesForFormat(format).insert
