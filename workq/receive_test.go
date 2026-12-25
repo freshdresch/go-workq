@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -360,18 +361,14 @@ func TestReceiveClosedDrainedBeatsDoneContext(t *testing.T) {
 	}
 }
 
-// checkedContext runs hook at one check of the context by the caller.
+// checkedContext runs hook at each check of the context by the caller.
 type checkedContext struct {
 	context.Context
-	remaining int
-	hook      func()
+	hook func()
 }
 
-func (c *checkedContext) Done() <-chan struct{} {
-	c.remaining--
-	if c.remaining == 0 {
-		c.hook()
-	}
+func (c checkedContext) Done() <-chan struct{} {
+	c.hook()
 	return c.Context.Done()
 }
 
@@ -382,11 +379,11 @@ func TestReceiveCloseBeatsLaterCancel(t *testing.T) {
 			require.NoError(t, err)
 			canceled, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			ctx := &checkedContext{Context: canceled, remaining: 1, hook: func() {
+			ctx := checkedContext{Context: canceled, hook: sync.OnceFunc(func() {
 				assert.NoError(t, queue.Push(t.Context(), 7))
 				queue.Close()
 				cancel()
-			}}
+			})}
 
 			received := make([]int, 1)
 			count, err := queue.Receive(ctx, received)
