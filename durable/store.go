@@ -246,6 +246,25 @@ func (s *store) begin(ctx context.Context, durability Durability) error {
 	return nil
 }
 
+// readTogether runs read in one transaction, because SQLite otherwise locks the WAL for each
+// statement. ctx must not be cancelable.
+func (s *store) readTogether(ctx context.Context, read func(context.Context) error) error {
+	if _, err := s.conn.ExecContext(ctx, "BEGIN"); err != nil {
+		return errors.Join(ErrStorage, err)
+	}
+	if err := read(ctx); err != nil {
+		if rollbackErr := s.rollbackBeforeCommit(ctx); rollbackErr != nil {
+			// A caller that matched err, such as ErrNotFound, would miss that the session is broken.
+			return fmt.Errorf("end a read after %q: %w", err.Error(), rollbackErr)
+		}
+		return err
+	}
+	if _, err := s.conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return errors.Join(ErrStorage, err)
+	}
+	return nil
+}
+
 // changeOne runs a statement that must change exactly one row.
 func (s *store) changeOne(ctx context.Context, statement string, arguments ...any) error {
 	result, err := s.conn.ExecContext(ctx, statement, arguments...)
@@ -280,7 +299,8 @@ func (s *store) autoCommit() (bool, error) {
 
 // rollbackBeforeCommit ends the current transaction and returns nil once the rollback is
 // complete. Callers must not have attempted COMMIT, because the rule below holds only then.
-// ctx must not be cancelable, so that the ROLLBACK statement runs.
+// ctx must not be cancelable, so that the ROLLBACK statement runs. Every error matches ErrStorage,
+// because the transaction can still be open.
 //
 // SQLite can end the transaction itself, such as after an interrupted statement or a full
 // disk. Before COMMIT, an ended transaction can only have rolled back, so nothing was applied.
@@ -292,7 +312,7 @@ func (s *store) rollbackBeforeCommit(ctx context.Context) error {
 	}
 
 	if _, err := s.conn.ExecContext(ctx, "ROLLBACK"); err != nil {
-		return errors.Join(stateErr, err)
+		return errors.Join(ErrStorage, stateErr, err)
 	}
 	return nil
 }

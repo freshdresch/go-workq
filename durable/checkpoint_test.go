@@ -330,7 +330,7 @@ func TestAttemptExhaustionPreservesAcquiredResult(t *testing.T) {
 	require.Len(t, result.deliveries, 1)
 	assert.Equal(t, token, result.deliveries[0].Token)
 	require.ErrorIs(t, queue.Wait(), ErrExhausted)
-	assert.Zero(t, queue.Snapshot().Delivery.Claims)
+	assert.Zero(t, claimsOf(queue))
 }
 
 func TestStorageFaultSupersedesMaintenance(t *testing.T) {

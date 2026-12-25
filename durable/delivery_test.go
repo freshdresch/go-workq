@@ -21,6 +21,11 @@ func receiveOne(t *testing.T, queue *Queue) Delivery {
 	return deliveries[0]
 }
 
+func claimsOf(queue *Queue) Count {
+	delivery := queue.Snapshot().Delivery
+	return delivery.Held + delivery.Loaded
+}
+
 func releaseHeld(t *testing.T, queue *Queue, token Token) {
 	t.Helper()
 	result, err := queue.Release(t.Context(), token)
@@ -124,7 +129,7 @@ func TestReceiveLimitIsAnUpperBound(t *testing.T) {
 	})
 	require.NoError(t, err)
 	waitDeliveryState(t, queue, func(queue *Queue) bool {
-		return queue.snapshot.Delivery.Claims == 3 && queue.claims[2].delivery.Payload != nil
+		return queue.snapshot.Delivery.Loaded == 3
 	})
 	deliveries, err := queue.Receive(t.Context(), math.MaxInt)
 	require.NoError(t, err)

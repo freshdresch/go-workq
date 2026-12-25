@@ -485,9 +485,13 @@ func (s RecordState) String() string {
 type Record struct {
 	ID    ID
 	State RecordState
-	// Held is true from the start of an attempt until its result is stored. State is then
-	// RecordReady.
+	// Codec is that of the entry. For a job of a typed handler, it names the kind.
+	Codec string
+	// Held is true from the moment at which Receive takes the record until the result of the
+	// attempt is stored. State is then RecordReady.
 	Held bool
+	// HeldSince is that moment, or zero unless the record is held.
+	HeldSince time.Time
 	// Blocking is true if other records of the same Entry.SerialKey wait for this one, and it waits
 	// for none.
 	Blocking bool
@@ -512,16 +516,44 @@ type Record struct {
 	LastError string
 }
 
-// RecordQuery selects one page of records.
+// RecordQuery selects the records of one list and a page of it.
 type RecordQuery struct {
-	// State is RecordScheduled or RecordDead.
+	// State must be set. It also decides the order, as [Queue.ListRecords] describes.
 	State RecordState
-	// Failed selects only records with a failed attempt. RecordScheduled needs it. A dead record
-	// always has one, so it changes nothing for RecordDead.
+	// Held selects the records that callers hold. It needs RecordReady, which otherwise leaves them
+	// out.
+	Held bool
+	// Failed selects only records with a failed attempt. It needs RecordScheduled or RecordDead. A
+	// dead record always has one, so it changes nothing for RecordDead.
 	Failed bool
-	// After is the last ID of the previous page. Nil starts at the first ID.
-	After *ID
+	// Codec selects only records with this codec. Empty means all of them.
+	Codec string
+	// After is RecordPage.Next of the previous page. The zero Cursor starts the list.
+	After Cursor
+	// Limit is the most records in a page, at most 256. Zero means 256. A page never has more than fit
+	// in a quarter of RuntimeConfig.Ordinary.Retained with the largest codec, but at least 1.
 	Limit int
+}
+
+// RecordPage is one page of a list.
+type RecordPage struct {
+	// Records can be short or empty although more records follow.
+	Records []Record
+	// Next continues the list. Only a zero Next ends it.
+	Next Cursor
+}
+
+// Cursor is a place in the list of one [RecordQuery]. It is opaque text that fits into a URL as it
+// is. It works only with the same State, Held, Failed, and Codec, but any Limit. It belongs to one
+// store, and for held records to one session, which the queue does not check.
+type Cursor string
+
+// Payload is the beginning of the payload of a pending record.
+type Payload struct {
+	Codec string
+	Data  []byte
+	// Size is the length of the whole payload.
+	Size Bytes
 }
 
 // StatusKind describes the committed state of an ID.

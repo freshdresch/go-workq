@@ -13,6 +13,8 @@ type claim struct {
 	used     bool
 	acquired bool
 	lane     lane
+	// heldSince is when a caller acquired the claim.
+	heldSince time.Time
 	// older and newer link the claims of a lane while they are loaded.
 	older, newer claimLink
 	// order is the acceptance order of the record.
@@ -151,12 +153,22 @@ func (q *Queue) receiveObserved(
 			q.blockedStarts++
 		}
 		changed := q.changed
+		q.addReceiversLocked(1)
 		q.mu.Unlock()
 		select {
 		case <-ctx.Done():
 		case <-changed:
 		}
 		q.mu.Lock()
+		q.addReceiversLocked(-1)
+	}
+}
+
+// addReceiversLocked skips the snapshot after a stop, which shows no waiting call anymore.
+func (q *Queue) addReceiversLocked(change int) {
+	q.receivers += change
+	if !q.deliveryStopped {
+		q.snapshot.Delivery.Receivers = Count(q.receivers)
 	}
 }
 
@@ -180,9 +192,11 @@ func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command,
 	// Each existing claim reserves 256 bytes, covering its 128-byte Delivery
 	// descriptor with allocator rounding before acquisition or ownership transfer.
 	deliveries = make([]Delivery, 0, min(limit, available))
+	// Without the monotonic clock, the order of the held records is that of the reported times.
+	now := time.Now().Round(0)
 	for len(deliveries) < cap(deliveries) {
 		slot := &q.claims[q.takeLoadedLocked()]
-		slot.acquired = true
+		slot.acquired, slot.heldSince = true, now
 		deliveries = append(deliveries, slot.delivery)
 		slot.delivery.Payload = nil
 		slot.delivery.Codec = ""
@@ -280,19 +294,8 @@ func deliveryCharge(payload, codec Bytes) (Bytes, error) {
 	return checkedAdd(charge, 256)
 }
 
-// dispatch reads in one transaction, because SQLite otherwise locks the WAL for each statement.
 func (q *Queue) dispatch(ctx context.Context) error {
-	storage := q.opened.storage
-	if _, err := storage.conn.ExecContext(ctx, "BEGIN"); err != nil {
-		return errors.Join(ErrStorage, err)
-	}
-	if err := q.loadDeliveries(ctx); err != nil {
-		return errors.Join(err, storage.rollbackBeforeCommit(ctx))
-	}
-	if _, err := storage.conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return errors.Join(ErrStorage, err)
-	}
-	return nil
+	return q.opened.storage.readTogether(ctx, q.loadDeliveries)
 }
 
 // loadDeliveries loads records until the claims, the space, the records, or its turn runs out.

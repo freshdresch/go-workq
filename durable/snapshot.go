@@ -129,11 +129,20 @@ type AdmissionStats struct {
 	Waiters  uint64
 }
 
-// DeliveryStats describes current attempts, including unpublished reservations.
+// DeliveryStats describes the current deliveries.
 type DeliveryStats struct {
-	Claims      Count
-	Unpublished Count
-	Retained    Bytes
+	// Receivers counts the Receive calls that wait, and not free workers, because worker.Run makes
+	// one call for all of its free workers. It is zero once delivery has stopped.
+	Receivers Count
+	// Held counts the records that callers hold, and Loaded those that the next Receive can take.
+	// ItemsLimit is DeliveryConfig.Items, the limit for both together.
+	Held       Count
+	Loaded     Count
+	ItemsLimit Count
+	// Retained is the memory of the held and loaded records, and of one that is being loaded.
+	// RetainedLimit is DeliveryConfig.Retained.
+	Retained      Bytes
+	RetainedLimit Bytes
 }
 
 // GroupStats describes bounded work collected for one outer transaction.
@@ -320,16 +329,26 @@ func (q *Queue) cacheStateLocked() {
 	q.snapshot.DeliveryStopped = q.deliveryStopped
 	q.snapshot.Ordinary = poolStats(&q.ordinary)
 	q.snapshot.Progress = poolStats(&q.progress)
-	delivery := DeliveryStats{Retained: q.deliveryRetained}
-	for _, slot := range q.claims {
-		if slot.used {
-			delivery.Claims++
-		}
-		if slot.used && !slot.acquired {
-			delivery.Unpublished++
+	q.snapshot.Delivery = q.deliveryStatsLocked()
+}
+
+func (q *Queue) deliveryStatsLocked() DeliveryStats {
+	// Each signal counts the claims, and a local variable makes that faster than a field.
+	var held Count
+	for index := range q.claims {
+		if q.claims[index].acquired {
+			held++
 		}
 	}
-	q.snapshot.Delivery = delivery
+	limits := &q.config.Runtime.Delivery
+	delivery := DeliveryStats{
+		Held: held, Loaded: Count(q.loadedLocked()), ItemsLimit: limits.Items,
+		Retained: q.deliveryRetained, RetainedLimit: limits.Retained,
+	}
+	if !q.deliveryStopped {
+		delivery.Receivers = Count(q.receivers)
+	}
+	return delivery
 }
 
 func (q *Queue) cacheCountsLocked() {

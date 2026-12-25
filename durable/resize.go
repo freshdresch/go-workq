@@ -131,7 +131,6 @@ func resizeObserved(
 		rollbackErr := opened.storage.rollbackBeforeCommit(boundary)
 		if rollbackErr != nil {
 			result.Decision = Unknown
-			rollbackErr = errors.Join(ErrStorage, rollbackErr)
 		}
 		return result, errors.Join(cause, rollbackErr)
 	}

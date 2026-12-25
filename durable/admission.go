@@ -41,7 +41,7 @@ const (
 	retryNowCommand
 	dropCommand
 	snoozeCommand
-	readRecordsCommand
+	readCommand
 )
 
 type command struct {
@@ -63,7 +63,9 @@ type command struct {
 	deliveries []Delivery
 	failure    *failure
 	snooze     *snooze
-	read       *recordRead
+	// read is what a readCommand runs on the coordinator. It keeps its results where the caller finds
+	// them after a success.
+	read func(context.Context) error
 	// id is the record that RetryNow or Drop changes.
 	id ID
 	// order is the acceptance order of a record that RetryNow made ready or that Drop ended while
@@ -127,6 +129,8 @@ type Queue struct {
 	// pausedLane is the most urgent active lane when loading paused, or the low lane, which can unload
 	// nothing.
 	pausedLane lane
+	// receivers counts the Receive calls that wait.
+	receivers int
 	// blockedStarts counts the Receive calls that wait for room for their Start.
 	blockedStarts int
 	// nextDue is when the first scheduled record is due, or earlier if that record is no longer

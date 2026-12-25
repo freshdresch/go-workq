@@ -90,7 +90,7 @@ func TestUrgentRecordTakesThePlaceOfLoadedOnes(t *testing.T) {
 			for sequence := range uint64(test.held) {
 				receiveSequence(t, queue, sequence)
 			}
-			require.Equal(t, test.claims, queue.Snapshot().Delivery.Claims)
+			require.Equal(t, test.claims, claimsOf(queue))
 			submitPriority(t, queue, PriorityHigh, 1000, 1)
 			submitPriority(t, queue, PriorityNormal, 2000, 1)
 			urgent := receiveSequence(t, queue, 1000)
@@ -253,24 +253,24 @@ func TestUrgentRecordAndMemory(t *testing.T) {
 		submitEntries(t, queue, entry(sequence, PriorityLow, large))
 	}
 	settleLoads(t, queue)
-	require.Equal(t, Count(2), queue.Snapshot().Delivery.Claims, "record 2 waits for memory")
+	require.Equal(t, Count(2), claimsOf(queue), "record 2 waits for memory")
 
 	submitEntries(t, queue, entry(10, PriorityHigh, nil))
 	settleLoads(t, queue)
-	require.Equal(t, Count(3), queue.Snapshot().Delivery.Claims, "there is room for a small one")
+	require.Equal(t, Count(3), claimsOf(queue), "there is room for a small one")
 	submitEntries(t, queue, entry(11, PriorityHigh, large))
 	settleLoads(t, queue)
 	receiveSequence(t, queue, 10)
 	receiveSequence(t, queue, 11)
 	last := receiveSequence(t, queue, 0)
 	settleLoads(t, queue)
-	require.Equal(t, Count(3), queue.Snapshot().Delivery.Claims)
+	require.Equal(t, Count(3), claimsOf(queue))
 	submitEntries(t, queue, entry(12, PriorityHigh, large))
 	dropSequence(t, queue, 12)
 	ackOne(t, queue, last)
 	receiveSequence(t, queue, 1)
 	dropSequence(t, queue, 2)
-	assert.Zero(t, queue.Snapshot().Delivery.Unpublished)
+	assert.Zero(t, queue.Snapshot().Delivery.Loaded)
 }
 
 // Every second handler sees an urgent record arrive, which needs a claim, while normal records

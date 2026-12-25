@@ -104,11 +104,11 @@ func TestSnapshotUnpublishedReservation(t *testing.T) {
 	_, _, err = queue.await(t.Context(), &queue.ordinary, slot)
 	require.NoError(t, err)
 	assert.Equal(t, actual, snapshot.Delivery.Retained)
-	assert.Equal(t, Count(1), snapshot.Delivery.Claims)
-	assert.Equal(t, Count(1), snapshot.Delivery.Unpublished)
+	assert.NotZero(t, actual)
+	assert.Zero(t, snapshot.Delivery.Loaded, "no Receive can take it yet")
 	_, err = queue.Lookup(t.Context(), nil)
 	require.NoError(t, err)
-	assert.Zero(t, queue.Snapshot().Delivery)
+	assert.Zero(t, queue.Snapshot().Delivery.Retained)
 }
 
 func TestAbortAndIndependentSampleClosureFault(t *testing.T) {
@@ -297,10 +297,10 @@ func TestDeliveryReadErrorReclaimsSnapshotReservation(t *testing.T) {
 		completed <- err
 	}()
 	<-gate.entered
-	assert.Equal(t, Count(1), queue.Snapshot().Delivery.Unpublished)
+	assert.NotZero(t, queue.Snapshot().Delivery.Retained)
 	close(gate.resume)
 	require.ErrorIs(t, <-completed, ErrStorage)
-	assert.Zero(t, queue.Snapshot().Delivery)
+	assert.Zero(t, queue.Snapshot().Delivery.Retained)
 	assert.Zero(t, queue.deliveryRetained)
 	assert.False(t, queue.claims[0].used)
 }

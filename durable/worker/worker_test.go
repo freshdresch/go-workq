@@ -267,8 +267,7 @@ func TestRecordReceivedDuringStopIsReleased(t *testing.T) {
 	t.Parallel()
 	queue := openRetryQueue(t, 0)
 	held := func() durable.Count {
-		delivery := queue.Snapshot().Delivery
-		return delivery.Claims - delivery.Unpublished
+		return queue.Snapshot().Delivery.Held
 	}
 	released := false
 	for sequence := 1; !released; sequence++ {
@@ -413,8 +412,7 @@ func TestMaintenanceReleasesSucceededRecord(t *testing.T) {
 	assert.Equal(t, durable.NotApplied, result.Decision)
 	assert.NoError(t, result.HandlerErr)
 	assert.Zero(t, recordOf(t, queue, 1).FailedAttempts)
-	held := queue.Snapshot().Delivery
-	assert.Equal(t, held.Unpublished, held.Claims, "the record was released")
+	assert.Zero(t, queue.Snapshot().Delivery.Held, "the record was released")
 }
 
 func TestBadRecordsDoNotStopRun(t *testing.T) {
