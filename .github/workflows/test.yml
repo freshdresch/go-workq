@@ -119,6 +119,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # Storage tests skip themselves on any other filesystem, which would look like a pass.
+      - name: Check that the temporary directory is on ext4
+        run: test "$(stat --file-system --format=%t "$RUNNER_TEMP")" = ef53
       - run: |
           go vet ./...
           go vet -tags=durable_faulttest ./durable/...

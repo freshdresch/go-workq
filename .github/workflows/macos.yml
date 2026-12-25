@@ -31,6 +31,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # Storage tests skip themselves on any other filesystem, which would look like a pass.
+      - name: Check that the temporary directory is on APFS
+        run: test "$(df -T apfs "$RUNNER_TEMP" | wc -l)" -gt 1
       - run: |
           go vet ./...
           go vet -tags=durable_faulttest ./durable/...

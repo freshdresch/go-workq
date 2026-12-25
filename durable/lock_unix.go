@@ -1,4 +1,4 @@
-//go:build (linux || darwin) && (amd64 || arm64)
+//go:build (linux || darwin) && (amd64 || arm64) && !android && !ios
 
 package durable
 
@@ -14,6 +14,13 @@ const maxDirectoryBytes = 4095
 
 // SQLite refuses a database path above 504 bytes, its MAX_PATHNAME less 8 for "-journal".
 const maxCanonicalBytes = 504 - len("/queue.sqlite3")
+
+func longDirectoryError(path string) error {
+	return fmt.Errorf(
+		"queue directory resolves to %d bytes, above the limit of %d: %w",
+		len(path), maxCanonicalBytes, ErrInvalidInput,
+	)
+}
 
 type directoryOwner struct {
 	path        string
@@ -78,7 +85,7 @@ func acquireDirectoryMode(
 		return nil, err
 	}
 	if len(canonical) > maxCanonicalBytes {
-		return nil, ErrInvalidInput
+		return nil, longDirectoryError(canonical)
 	}
 	if observer != nil {
 		observer.Observe(startupDirectoryReady)
@@ -129,7 +136,7 @@ func ensureDirectory(path string) error {
 		return nil
 	}
 	if len(path) > maxCanonicalBytes {
-		return ErrInvalidInput
+		return longDirectoryError(path)
 	}
 	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
