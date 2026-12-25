@@ -60,7 +60,8 @@ type Entry struct {
 	MaxAttempts Count
 	// RunAt is the earliest time of the first delivery, rounded up to a millisecond. Zero or a
 	// time that has passed means now. A repeated submission keeps the first accepted value. To
-	// change it, drop the record and submit it under a new ID. It must be zero on sqlite-wal-v1.
+	// change it, drop the record and submit it under a new ID. A time that 64 bits of milliseconds
+	// cannot hold is refused. It must be zero on sqlite-wal-v1.
 	RunAt time.Time
 }
 
