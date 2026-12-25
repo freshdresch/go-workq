@@ -1,0 +1,37 @@
+# GitHub often has no free Mac and then cancels the job, so its result is separate from the others.
+name: macos
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Each commit on develop gets its own group, so a later merge never cancels its run.
+  group: >-
+    macos-${{ github.event.pull_request.number || github.ref }}-${{
+    github.ref == 'refs/heads/develop' && github.sha || 'latest' }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    name: macos arm64, workq and runner
+    # The push event already covers a branch in this repository.
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go vet ./workq/... ./runner/...
+      - run: go test -count=1 ./workq/... ./runner/...

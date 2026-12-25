@@ -645,6 +645,8 @@ func TestCancelableSubmissionCauseSelection(t *testing.T) {
 				runner.StopAdmission()
 				callers.Wait()
 				_ = runner.Wait()
+				// The tracker counts down after the callback that let Submit return.
+				synctest.Wait()
 				assert.Zero(t, tracked.registrations())
 				assert.Empty(t, runner.Summary().Failures)
 			})
