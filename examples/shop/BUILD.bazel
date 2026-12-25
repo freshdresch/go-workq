@@ -1,0 +1,38 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "shop_lib",
+    srcs = [
+        "main.go",
+        "payments.go",
+        "shop.go",
+    ],
+    embedsrcs = [
+        "page.html",
+        "schema.sql",
+    ],
+    importpath = "github.com/freshdresch/go-workq/examples/shop",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//durable",
+        "//durable/jobs",
+        "//durable/statuspage",
+        "@com_github_mattn_go_sqlite3//:go-sqlite3",
+    ],
+)
+
+go_binary(
+    name = "shop",
+    embed = [":shop_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "shop_test",
+    srcs = ["main_test.go"],
+    embed = [":shop_lib"],
+    deps = [
+        "@com_github_stretchr_testify//assert:assert",
+        "@com_github_stretchr_testify//require:require",
+    ],
+)

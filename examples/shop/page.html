@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+{{if .Live}}<meta http-equiv="refresh" content="1">{{end}}
+<title>Tea shop</title>
+<style>
+:root { --page: #f6f5f1; --surface: #fff; --ink: #1d1c1a; --quiet: #66625a; --line: #dedbd2; --accent: #2c6e49; --alert: #a83232; }
+@media (prefers-color-scheme: dark) { :root { --page: #131311; --surface: #1d1d1a; --ink: #efeeea; --quiet: #a5a197; --line: #37362f; --accent: #7fc79d; --alert: #ff9d92; } }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 60rem; padding: 1.5rem 1.25rem 3rem; background: var(--page); color: var(--ink); font: 1rem/1.5 system-ui, sans-serif; }
+h1 { margin: 0; font-size: 1.6rem; }
+h2 { margin: 2rem 0 .6rem; font-size: 1.05rem; }
+a { color: var(--accent); }
+p { margin: .25rem 0; }
+.quiet, th, label span { color: var(--quiet); font-size: .875rem; font-weight: 400; }
+.panel, table { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.panel { padding: 1rem; }
+form.panel { display: flex; flex-wrap: wrap; gap: .75rem 1rem; align-items: end; margin-top: 1.25rem; }
+label span { display: block; }
+input, select, button { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--quiet); border-radius: 6px; padding: .4rem .6rem; }
+button { background: var(--accent); border-color: var(--accent); color: var(--surface); padding: .4rem 1.1rem; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; }
+.facts strong { display: block; font-size: 1.6rem; line-height: 1.3; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; }
+th, td { padding: .4rem .8rem; text-align: left; }
+td { border-top: 1px solid var(--line); }
+.refused { color: var(--alert); font-weight: 600; }
+.paid { color: var(--accent); font-weight: 600; }
+code { font-size: .875rem; }
+@media (max-width: 40rem) { th:nth-child(1), td:nth-child(1), th:nth-child(7), td:nth-child(7) { display: none; } th, td { padding: .4rem .3rem; } }
+</style>
+</head>
+<body>
+<h1>Tea shop</h1>
+<p class="quiet">{{if .Live}}This page reloads every second. <a href="/">Stop that to order</a>{{else}}<a href="/?live">Reload every second</a>{{end}} · <a href="/queue/">Status page of the queue</a></p>
+{{if not .Live}}
+<form class="panel" action="/orders" method="post">
+<input type="hidden" name="number" value="{{.Number}}">
+<label><span>Your name</span><input name="customer" required maxlength="40" value="ada"></label>
+<label><span>Item</span><select name="item"><option value="tea">Tea, €4.50</option><option value="mug">Mug, €12.00</option><option value="teapot">Teapot, €39.00</option></select></label>
+<label><span>Card</span><select name="card"><option value="card_good">a good card</option><option value="card_stolen">a stolen card, which is refused</option></select></label>
+<button>Order</button>
+</form>
+{{end}}
+
+<h2>Payment API</h2>
+<div class="facts">
+<div class="panel"><span class="quiet">Calls in the last second</span><strong>{{.Payments.LastSecond}}</strong><span class="quiet">at most {{.Payments.MostInASecond}} so far, and it allows 10</span></div>
+<div class="panel"><span class="quiet">Calls at the same time</span><strong>{{.Payments.Running}}</strong><span class="quiet">at most {{.Payments.MostRunning}} so far, and the queue starts at most 3</span></div>
+<div class="panel"><span class="quiet">Calls since the start</span><strong>{{.Payments.Calls}}</strong><span class="quiet">the limit is 5 a second, and 2 at once after a pause</span></div>
+<div class="panel"><span class="quiet">Sales report</span>{{with .Report}}<strong>{{money .Cents}}</strong><span class="quiet">from {{.Orders}} paid orders</span>{{else}}<strong>–</strong><span class="quiet">not ready yet</span>{{end}}</div>
+</div>
+
+<h2>Latest orders</h2>
+<table>
+<thead><tr><th>Number</th><th>Customer</th><th>Total</th><th>Payment</th><th>Charged</th><th>Receipt</th><th>Reminder</th></tr></thead>
+<tbody>
+{{- range .Orders}}
+<tr><td><code>{{.Number}}</code></td><td>{{.Customer}}</td><td>{{money .Cents}}</td><td class="{{.Status}}">{{.Status}}</td><td>{{if .Charges}}{{.Charges}}×{{else}}no{{end}}</td><td>{{if .ReceiptSent}}sent{{else}}–{{end}}</td><td>{{if .Reminded}}sent{{else}}–{{end}}</td></tr>
+{{- else}}
+<tr><td colspan="7">No orders yet.</td></tr>
+{{- end}}
+</tbody>
+</table>
+</body>
+</html>

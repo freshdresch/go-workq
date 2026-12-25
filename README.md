@@ -33,10 +33,11 @@ CGO_ENABLED=1 go build ./durable/... ./examples/...
 
 ## Examples and guides
 
-The [queue guide](workq/README.md) covers admission and waiting. The [runner guide](runner/README.md) covers processing ownership and shutdown. For persistent work, start with the [durable guide](durable/README.md) and its [example with typed jobs](examples/jobs/main.go). Another [example](examples/durable/main.go) uses its own bytes and IDs. The [batch example](examples/batches/main.go) processes a durable queue in batches.
+The [queue guide](workq/README.md) covers admission and waiting. The [runner guide](runner/README.md) covers processing ownership and shutdown. For persistent work, start with the [durable guide](durable/README.md) and its [example with typed jobs](examples/jobs/main.go). The [shop](examples/shop/main.go) is a small web server that shows how the features work together, with the status page. Another [example](examples/durable/main.go) uses its own bytes and IDs. The [batch example](examples/batches/main.go) processes a durable queue in batches.
 
 ```sh
 go run ./examples/jobs -directory /path/on/local/disk/welcome-queue 42 43
+go run ./examples/shop -directory /path/on/local/disk/shop -every 400ms
 ```
 
 Use a new directory on a [supported filesystem](durable/README.md#guarantees-and-requirements). The [transactional example](examples/transactional/README.md) and [idempotency example](examples/idempotency/README.md) show how to coordinate external effects. The [lifecycle](workq/lifecycle.md), [overload](workq/overload.md), and [observability](workq/observability.md) guides link to their examples under `examples/`.

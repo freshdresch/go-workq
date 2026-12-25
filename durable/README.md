@@ -89,6 +89,13 @@ go run ./examples/jobs -directory /path/on/local/disk/welcome-queue 42 43
 bazelisk run //examples/jobs -- -directory /path/on/local/disk/welcome-queue 42 43
 ```
 
+The [shop](../examples/shop/main.go) shows how the features work together. It is a small web server that charges cards through a payment API with a [limit](#limit-how-often-records-start), sends receipts and reminders, and has the [status page](#show-a-status-page). With `-every`, it places orders by itself, so there is something to see at once. It prints its address and the password of the status page:
+
+```sh
+go run ./examples/shop -directory /path/on/local/disk/shop -every 400ms
+bazelisk run //examples/shop -- -directory /path/on/local/disk/shop -every 400ms
+```
+
 `queue.Durable()` returns the `*durable.Queue` below, so everything in this guide also works with typed jobs. The other sections use its terms: a job is a [record](#terms), its kind is the codec, and its JSON is the payload.
 
 ## Submit typed jobs
