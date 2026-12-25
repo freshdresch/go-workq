@@ -12,7 +12,7 @@ const (
 	ResultFailed
 	// ResultUnattempted reports no attempt and requires a nil error and runner abort.
 	ResultUnattempted
-	// ResultInterrupted reports an attempted operation interrupted by peer cancellation.
+	// ResultInterrupted reports an attempted operation interrupted by runner abort.
 	// Construct it with PeerCanceled after observing the supplied handler context cancel.
 	ResultInterrupted
 )
@@ -84,7 +84,10 @@ func validateResult(result Result, aborted bool) error {
 		}
 	case ResultInterrupted:
 		if !result.peerCanceled || result.Err == nil {
-			return fmt.Errorf("interrupted result without observed peer cancellation")
+			return fmt.Errorf("interrupted result not from PeerCanceled with a canceled context")
+		}
+		if !aborted {
+			return fmt.Errorf("interrupted result without abort: %w", result.Err)
 		}
 	default:
 		return fmt.Errorf("unknown result state: %d", result.State)

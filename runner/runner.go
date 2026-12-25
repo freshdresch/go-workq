@@ -97,7 +97,8 @@ func (r *Runner[T]) Submit(ctx context.Context, item T) error {
 // Values are shallow copies and may finish before this call returns. The caller can reuse slice
 // storage after return, but must not concurrently mutate accepted payloads. Caller cancellation
 // affects submission only. Pre-canceled nonempty calls accept nothing after checking admission,
-// while cancellation racing publication can still accept a prefix.
+// while cancellation racing publication can still accept a prefix. If the runner aborts while the
+// call waits, it returns context.Canceled although ctx is live, and AbortCause has the reason.
 // An admitted empty batch succeeds. After the cutoff even empty batches return ErrStopped.
 func (r *Runner[T]) SubmitBatch(ctx context.Context, items []T) (int, error) {
 	if !r.registerSubmission() {
