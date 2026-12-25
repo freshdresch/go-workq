@@ -1,0 +1,38 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "statuspage",
+    srcs = [
+        "changes.go",
+        "doc.go",
+        "lists.go",
+        "overview.go",
+        "page.go",
+        "payload.go",
+        "record.go",
+        "statuspage.go",
+    ],
+    embedsrcs = [
+        "page.html",
+        "style.css",
+    ],
+    importpath = "github.com/freshdresch/go-workq/durable/statuspage",
+    visibility = ["//visibility:public"],
+    deps = ["//durable"],
+)
+
+go_test(
+    name = "statuspage_test",
+    srcs = [
+        "example_test.go",
+        "overview_test.go",
+        "statuspage_test.go",
+    ],
+    embed = [":statuspage"],
+    deps = [
+        "//durable",
+        "@com_github_mattn_go_sqlite3//:go-sqlite3",
+        "@com_github_stretchr_testify//assert:assert",
+        "@com_github_stretchr_testify//require:require",
+    ],
+)

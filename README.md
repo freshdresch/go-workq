@@ -10,12 +10,13 @@ Go queues and worker supervision for bounded in-memory work and persistent SQLit
 | [`durable/jobs`](durable/README.md#quick-start) | Typed jobs that survive a restart, with one function for each type, retries, and shutdown |
 | [`durable/worker`](durable/README.md#process-records) | A ready-made worker loop for a durable queue, with retries, time limits, and shutdown |
 | [`durable/outbox`](durable/README.md#submit-jobs-with-a-database-transaction) | A relay for jobs that your application stores in its own database, in the transaction of the change that they belong to |
+| [`durable/statuspage`](durable/README.md#show-a-status-page) | A web page that shows a durable queue, says why a job does not run, and can retry and drop jobs |
 | [`workq/wait`](workq/wait) | Public wait strategy values for queue and runner configuration |
 | [`workq/diagnostics`](workq/diagnostics) | Public diagnostic settings and snapshot types |
 
 If work must survive a restart, start with `durable/jobs`. If you need your own bytes and IDs, use `durable` with `durable/worker`. Otherwise, use `runner`, or `workq` if you manage your own goroutines.
 
-Imports use `github.com/freshdresch/go-workq/workq`, `github.com/freshdresch/go-workq/runner`, `github.com/freshdresch/go-workq/durable`, `github.com/freshdresch/go-workq/durable/jobs`, `github.com/freshdresch/go-workq/durable/worker`, or `github.com/freshdresch/go-workq/durable/outbox`. The repository root contains documentation and build configuration and has no Go package. Runner callers can configure defaults with only the runner import. Explicit queue settings can use workq's aliases or its public wait and diagnostics packages.
+Imports use `github.com/freshdresch/go-workq/workq`, `github.com/freshdresch/go-workq/runner`, `github.com/freshdresch/go-workq/durable`, `github.com/freshdresch/go-workq/durable/jobs`, `github.com/freshdresch/go-workq/durable/worker`, `github.com/freshdresch/go-workq/durable/outbox`, or `github.com/freshdresch/go-workq/durable/statuspage`. The repository root contains documentation and build configuration and has no Go package. Runner callers can configure defaults with only the runner import. Explicit queue settings can use workq's aliases or its public wait and diagnostics packages.
 
 If your application still imports `workq` from `github.com/freshdresch/go-data-structures`, update the import. The new package paths have different Go type identities, so old and new queue types are not interchangeable.
 

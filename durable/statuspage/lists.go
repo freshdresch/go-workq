@@ -1,0 +1,158 @@
+package statuspage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/freshdresch/go-workq/durable"
+)
+
+const (
+	pageRecords = 50
+	pageCalls   = 8
+)
+
+// list is one of the lists of the queue, with the time that matters for its state.
+type list struct {
+	Name, Title, Order string
+	TimeName           string
+	timeOf             func(durable.Record) time.Time
+	query              durable.RecordQuery
+}
+
+var lists = []list{
+	{
+		Name: "ready", Title: "Ready", Order: "The most urgent come first, then the oldest.",
+		TimeName: "Ready since",
+		timeOf:   func(record durable.Record) time.Time { return record.ReadyAt },
+		query:    durable.RecordQuery{State: durable.RecordReady},
+	},
+	{
+		Name: "held", Title: "Held", Order: "A worker holds these. The longest held come first.",
+		TimeName: "Held since",
+		timeOf:   func(record durable.Record) time.Time { return record.HeldSince },
+		query:    durable.RecordQuery{State: durable.RecordReady, Held: true},
+	},
+	{
+		Name: "scheduled", Title: "Scheduled", Order: "These wait for a time. The next due come first.",
+		TimeName: "Due",
+		timeOf:   func(record durable.Record) time.Time { return record.DueAt },
+		query:    durable.RecordQuery{State: durable.RecordScheduled},
+	},
+	{
+		Name: "retries", Title: "Retries",
+		Order:    "These failed before and wait for a time. The order is that of the IDs.",
+		TimeName: "Due",
+		timeOf:   func(record durable.Record) time.Time { return record.DueAt },
+		query:    durable.RecordQuery{State: durable.RecordScheduled, Failed: true},
+	},
+	{
+		Name: "blocked", Title: "Blocked",
+		Order:    "These wait for an earlier record of the same serial key. Each key is together.",
+		TimeName: "Accepted",
+		timeOf:   func(record durable.Record) time.Time { return record.AcceptedAt },
+		query:    durable.RecordQuery{State: durable.RecordBlocked},
+	},
+	{
+		Name: "dead", Title: "Dead",
+		Order:    "These run only if you retry them. The longest dead come first, and expire first.",
+		TimeName: "Dead since",
+		timeOf:   func(record durable.Record) time.Time { return record.DeadAt },
+		query:    durable.RecordQuery{State: durable.RecordDead},
+	},
+}
+
+type listPage struct {
+	list
+	Rows []row
+	Kind string
+	// After is the cursor of this page, and Next that of the following one. Either can be empty.
+	After, Next durable.Cursor
+}
+
+type row struct {
+	durable.Record
+	Time time.Time
+}
+
+func (p listPage) Short() bool    { return len(p.Rows) < pageRecords }
+func (p listPage) MayRetry() bool { return p.Name == "dead" && len(p.Rows) > 0 }
+
+// PagePath is one value, because html/template escapes the = in a query that follows a path.
+func (v view) PagePath(name, kind string, after durable.Cursor) string {
+	return withQuery(v.site.listPath(name), listQuery(kind, after))
+}
+
+func listQuery(kind string, after durable.Cursor) url.Values {
+	query := url.Values{}
+	if kind != "" {
+		query.Set("kind", kind)
+	}
+	if after != "" {
+		query.Set("after", string(after))
+	}
+	return query
+}
+
+func askList(queue *durable.Queue) question {
+	return func(r *http.Request, pages site) (http.Handler, askFunc) {
+		index := slices.IndexFunc(lists, func(each list) bool { return each.Name == r.PathValue("list") })
+		if index < 0 {
+			return pages.problem(noSuchPage), nil
+		}
+		given := r.URL.Query()
+		page := listPage{
+			list: lists[index], Kind: given.Get("kind"), After: durable.Cursor(given.Get("after")),
+		}
+		longest := queue.Snapshot().Store.Policy.MaxCodec
+		if durable.Bytes(len(page.Kind)) > longest {
+			return pages.problem(problem{
+				http.StatusBadRequest, "No such kind",
+				fmt.Sprintf("This kind is too long. The queue allows at most %d bytes.", longest),
+			}), nil
+		}
+		return nil, func(ctx context.Context) http.Handler {
+			return readList(ctx, r.Context(), queue, pages, page)
+		}
+	}
+}
+
+// readList stops between two calls to the queue if client has ended, because nobody then reads the
+// page.
+func readList(
+	ctx, client context.Context,
+	queue *durable.Queue,
+	pages site,
+	page listPage,
+) http.Handler {
+	query := page.query
+	query.Codec, query.After = page.Kind, page.After
+	// A page of the queue can be short, or empty, although more records follow.
+	for range pageCalls {
+		if client.Err() != nil {
+			return pages.problem(busy)
+		}
+		query.Limit = pageRecords - len(page.Rows)
+		found, err := queue.ListRecords(ctx, query)
+		// Only the first call has a cursor from outside.
+		if page.After != "" && page.Next == "" && errors.Is(err, durable.ErrInvalidInput) {
+			return pages.problem(badCursor)
+		}
+		if err != nil {
+			return pages.problem(problemOf(err))
+		}
+		for _, record := range found.Records {
+			page.Rows = append(page.Rows, row{Record: record, Time: page.timeOf(record)})
+		}
+		page.Next, query.After = found.Next, found.Next
+		if page.Next == "" || !page.Short() {
+			break
+		}
+	}
+	return pages.page(http.StatusOK, "list", page.Title, page)
+}
