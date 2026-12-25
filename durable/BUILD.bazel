@@ -203,6 +203,7 @@ go_test(
         "sync_failure_linux_test.go",
         "startup_test.go",
         "types_test.go",
+        "waiting_line_test.go",
         "withdraw_test.go",
     ],
     embed = [":durable_fault"],

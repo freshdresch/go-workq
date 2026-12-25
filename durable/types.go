@@ -170,7 +170,8 @@ type RuntimeConfig struct {
 	SQLite      SQLiteConfig
 }
 
-// CommandBudget bounds outstanding commands and their retained inputs/results.
+// CommandBudget bounds outstanding commands and their retained inputs/results. Callers that find no
+// room wait in the order in which they came, also if a later and smaller command would fit.
 type CommandBudget struct {
 	Commands Count
 	Retained Bytes

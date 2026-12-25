@@ -123,17 +123,22 @@ func (q *Queue) receiveObserved(
 	}
 	limit = min(limit, int(q.config.Runtime.Delivery.ReceiveItems))
 	q.mu.Lock()
+	blocked := false
 	for {
-		if err := cancellation(ctx); err != nil {
-			q.mu.Unlock()
-			return nil, err
+		var deliveries []Delivery
+		var start *command
+		err := cancellation(ctx)
+		if err == nil && q.deliveryStopped {
+			err = errors.Join(ErrStopped, q.terminal)
 		}
-		if q.deliveryStopped {
-			err := errors.Join(ErrStopped, q.terminal)
-			q.mu.Unlock()
-			return nil, err
+		if err == nil {
+			deliveries, start, err = q.acquireLocked(limit)
 		}
-		deliveries, start, err := q.acquireLocked(limit)
+		if blocked {
+			q.blockedStarts--
+			q.admitLocked(&q.progress)
+			q.cacheStateLocked()
+		}
 		if err != nil {
 			q.mu.Unlock()
 			return nil, err
@@ -152,6 +157,11 @@ func (q *Queue) receiveObserved(
 			q.mu.Unlock()
 			return nil, ErrDrained
 		}
+		needsStart := q.config.Policy.Profile == profileSQLiteWALV2 && q.loadedLocked() > 0
+		blocked = needsStart && q.progress.freeSlot(fixedCharge) == nil
+		if blocked {
+			q.blockedStarts++
+		}
 		changed := q.changed
 		q.mu.Unlock()
 		select {
@@ -162,15 +172,21 @@ func (q *Queue) receiveObserved(
 	}
 }
 
+// loadedLocked counts the claims that no caller holds, including one whose payload is being read.
+func (q *Queue) loadedLocked() int {
+	loaded := 0
+	for index := range q.claims {
+		if q.claims[index].used && !q.claims[index].acquired {
+			loaded++
+		}
+	}
+	return loaded
+}
+
 // acquireLocked takes up to limit loaded claims. On v2 it also hands off their Start, so no
 // cutoff can come between the two, and it takes nothing while Progress has no room for one.
 func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command, err error) {
-	available := 0
-	for _, slot := range q.claims {
-		if slot.used && !slot.acquired {
-			available++
-		}
-	}
+	available := q.loadedLocked()
 	if available == 0 {
 		return nil, nil, nil
 	}
