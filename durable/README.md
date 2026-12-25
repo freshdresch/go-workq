@@ -26,6 +26,8 @@ To restore a backup, first stop every process that opens the queue. Use an empty
 
 If an existing store is not valid, or if its policy does not match, `Open` and the offline operations return an error and keep every file as it was. They can add an empty `queue.sqlite3-wal` and a `queue.sqlite3-shm` where those files were missing.
 
+If `Open` refuses a directory because of `queue.sqlite3-journal`, do not delete that file, because it can hold what is needed to undo an unfinished change to the database. Stop every process that uses the directory, and run `sqlite3 queue.sqlite3 'PRAGMA journal_mode=WAL'` in it, which undoes the change and removes the file.
+
 `Inspect`, `Resize`, `Maintain`, and `ChangeDurability` never create a store or finish a creation. They return ErrStorage and name the missing file for a directory without `queue.sqlite3` or without `LOCK`.
 
 From the repository root, choose a new private directory on local ext4 or APFS:

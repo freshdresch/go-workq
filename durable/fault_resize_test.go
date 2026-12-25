@@ -277,7 +277,7 @@ func TestFaultResizeCancellationDuringCommit(t *testing.T) {
 				defer cancel(nil)
 				cause := errors.New("resize canceled inside commit")
 				var calls, commitStart int
-				var retained *validatedStore
+				var retained validatedStore
 				committed := false
 				observer := offlineTestObserver{observe: func(stage string, opened *validatedStore) error {
 					switch stage {
@@ -295,7 +295,7 @@ func TestFaultResizeCancellationDuringCommit(t *testing.T) {
 						require.ErrorIs(t, context.Cause(ctx), cause)
 						checkPolicyCommitSync(t, controller.Events()[commitStart:])
 					case "before-close":
-						retained = opened
+						retained = *opened
 					}
 					return nil
 				}}
@@ -307,7 +307,7 @@ func TestFaultResizeCancellationDuringCommit(t *testing.T) {
 				require.ErrorIs(t, ctx.Err(), context.Canceled)
 				require.ErrorIs(t, context.Cause(ctx), cause)
 				require.NoError(t, controller.Err())
-				require.NotNil(t, retained)
+				require.NotNil(t, retained.storage)
 				require.ErrorIs(t, retained.storage.conn.PingContext(t.Context()), sql.ErrConnDone)
 				for _, file := range []*os.File{
 					retained.main, retained.owner.lock, retained.owner.directory, retained.owner.parent,

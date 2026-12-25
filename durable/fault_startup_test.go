@@ -212,12 +212,12 @@ func checkStartupManifest(t *testing.T, mode string, manifest sqlitefault.Manife
 	case "before-link":
 		require.Equal(t, map[string]int{"main": 1}, failed)
 		require.Equal(t, map[string]int{"parent": 1}, successful)
-		require.Contains(t, manifest.Visible, "new.sqlite3")
-		require.NotContains(t, manifest.Visible, "queue.sqlite3")
+		require.Contains(t, manifest.Visible, temporaryName)
+		require.NotContains(t, manifest.Visible, databaseName)
 	case "before-directory":
 		require.Equal(t, map[string]int{"directory": 1}, failed)
 		require.Equal(t, map[string]int{"main": 2, "parent": 1}, successful)
-		require.Contains(t, manifest.Visible, "queue.sqlite3")
+		require.Contains(t, manifest.Visible, databaseName)
 	case "before-parent":
 		require.Equal(t, map[string]int{"parent": 1}, failed)
 		require.Equal(t, map[string]int{"main": 2, "directory": 1}, successful)
@@ -232,14 +232,14 @@ func checkStartupManifest(t *testing.T, mode string, manifest sqlitefault.Manife
 		require.Equal(t, map[string]int{"main": 3, "directory": 2, "parent": 2, "lock": 1}, successful)
 	}
 	require.Equal(t, mode != "before-parent", manifest.DirectoryDurable)
-	require.NotContains(t, manifest.Synchronized, "new.sqlite3")
+	require.NotContains(t, manifest.Synchronized, temporaryName)
 	if mode == "before-link" || mode == "before-directory" {
-		require.NotContains(t, manifest.Synchronized, "queue.sqlite3")
+		require.NotContains(t, manifest.Synchronized, databaseName)
 		return
 	}
-	require.Contains(t, manifest.Synchronized, "queue.sqlite3")
+	require.Contains(t, manifest.Synchronized, databaseName)
 	if mode != "before-parent" {
-		require.Contains(t, manifest.Synchronized, "queue.sqlite3-wal")
+		require.Contains(t, manifest.Synchronized, walName)
 	}
 }
 

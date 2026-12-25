@@ -13,6 +13,12 @@ import (
 	"time"
 )
 
+const (
+	databaseName  = "queue.sqlite3"
+	walName       = databaseName + "-wal"
+	temporaryName = "new.sqlite3"
+)
+
 type validatedStore struct {
 	storage    *store
 	owner      *directoryOwner
@@ -109,12 +115,12 @@ func startStoreObserved(
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, context.Cause(ctx))
 	}
-	create, err := owner.checkContents()
+	hasDatabase, err := owner.checkContents()
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(owner.path, "queue.sqlite3")
-	if create {
+	path := filepath.Join(owner.path, databaseName)
+	if !hasDatabase {
 		if err := opened.createDatabase(ctx, config, observer); err != nil {
 			return nil, err
 		}
@@ -205,7 +211,6 @@ func (s *validatedStore) createDatabase(
 	config Config,
 	observer startupObserver,
 ) error {
-	s.owner.lockCreated = false
 	if err := s.owner.writeMark(creatingMark); err != nil {
 		return err
 	}
@@ -215,7 +220,7 @@ func (s *validatedStore) createDatabase(
 	if err := s.owner.removeUnfinished(); err != nil {
 		return err
 	}
-	temporary := filepath.Join(s.owner.path, "new.sqlite3")
+	temporary := filepath.Join(s.owner.path, temporaryName)
 	if err := s.openDatabase(ctx, temporary, openCreate); err != nil {
 		return err
 	}
@@ -229,9 +234,7 @@ func (s *validatedStore) createDatabase(
 		return err
 	}
 
-	err := s.storage.close()
-	s.storage = nil
-	if err != nil {
+	if err := s.closeStorage(); err != nil {
 		return err
 	}
 	// SQLite does not report a close that could not copy the WAL into the database.
@@ -279,11 +282,12 @@ func (s *validatedStore) openExisting(
 	}
 	// The first Open commits epoch 1 before it replaces this mark and returns.
 	if s.metadata.epoch == 0 && mark != creatingMark {
-		return recordCounts{}, corrupt("the WAL queue.sqlite3-wal is missing or damaged")
+		return recordCounts{}, corrupt(
+			"the WAL queue.sqlite3-wal is missing or damaged, or an earlier build did not finish " +
+				"the store, restore the WAL or, if the store was never used, delete the directory",
+		)
 	}
-	err = s.closeDatabase()
-	s.storage, s.main = nil, nil
-	if err != nil {
+	if err := s.closeDatabase(); err != nil {
 		return recordCounts{}, err
 	}
 
@@ -328,10 +332,11 @@ func (s *validatedStore) validate(
 
 // unfinishedNames are the only queue files that Open deletes. No caller ever got a queue on them.
 var unfinishedNames = []string{
-	"new.sqlite3", "new.sqlite3-journal", "new.sqlite3-wal", "new.sqlite3-shm",
+	temporaryName, temporaryName + "-journal", temporaryName + "-wal", temporaryName + "-shm",
 }
 
-// checkContents reports whether to create the store, because no file or mark shows an earlier one.
+// checkContents reports whether the directory has a database. It returns an error if a file or
+// mark shows that one is missing.
 func (o *directoryOwner) checkContents() (bool, error) {
 	mark, err := o.readMark()
 	if err != nil {
@@ -349,10 +354,13 @@ func (o *directoryOwner) checkContents() (bool, error) {
 	sidecar := ""
 	for _, entry := range entries {
 		switch name := entry.Name(); name {
-		case "queue.sqlite3":
+		case databaseName:
 			hasMain = true
-		case "queue.sqlite3-wal", "queue.sqlite3-shm":
+		case walName, databaseName + "-shm":
 			sidecar = name
+		case databaseName + "-journal":
+			return false, corrupt("queue.sqlite3-journal can hold an unfinished change, do not delete " +
+				"it, run sqlite3 queue.sqlite3 'PRAGMA journal_mode=WAL' in the directory")
 		case "LOCK", ".DS_Store": // The macOS Finder writes .DS_Store into any folder it shows.
 		default:
 			if !slices.Contains(unfinishedNames, name) {
@@ -364,15 +372,16 @@ func (o *directoryOwner) checkContents() (bool, error) {
 		}
 	}
 	if hasMain {
-		return false, nil
+		return true, nil
 	}
 	if sidecar != "" {
 		return false, fmt.Errorf("queue artifact %q has no database: %w", sidecar, ErrStorage)
 	}
 	if mark == createdMark {
-		return false, corrupt("the database queue.sqlite3 is missing")
+		return false, corrupt("the database queue.sqlite3 is missing, " +
+			"restore a backup or delete the directory to start over")
 	}
-	return true, nil
+	return false, nil
 }
 
 // LOCK holds one of these marks, or it is empty.
@@ -393,7 +402,8 @@ func (o *directoryOwner) readMark() (string, error) {
 	case strings.Repeat("\x00", len(creatingMark)), strings.Repeat("\x00", len(createdMark)):
 		return "", nil // A power loss before the sync can leave zeros.
 	}
-	return "", corrupt("unexpected content in LOCK")
+	return "", corrupt("unexpected content in LOCK, " +
+		"copy queue.sqlite3 and queue.sqlite3-wal to a new directory and open that")
 }
 
 // writeMark also syncs an existing mark, because an earlier Open may have stopped before that.
@@ -402,6 +412,8 @@ func (o *directoryOwner) writeMark(mark string) error {
 	if err != nil {
 		return err
 	}
+	// LOCK now describes the store, so an Open that fails later must keep it.
+	o.lockCreated = false
 	if current != mark {
 		// A crash between these two calls leaves an empty LOCK, never a mix of two marks.
 		if err := o.lock.Truncate(0); err != nil {
@@ -428,10 +440,14 @@ func (o *directoryOwner) publishDatabase() error {
 	if err := o.verify(); err != nil {
 		return err
 	}
-	if err := o.root.Link("new.sqlite3", "queue.sqlite3"); err != nil {
+	err := o.root.Link(temporaryName, databaseName)
+	if errors.Is(err, os.ErrExist) {
 		return err
 	}
-	return o.root.Remove("new.sqlite3")
+	if err != nil {
+		return fmt.Errorf("name the new database, which needs a file system with hard links: %w", err)
+	}
+	return o.root.Remove(temporaryName)
 }
 
 // removeCreatedLock must run under the lock. A concurrent Open that already opened the removed
@@ -540,7 +556,7 @@ func (s *store) writeEpochObserved(
 }
 
 func (s *validatedStore) synchronizeCreation(observer startupObserver) error {
-	path := filepath.Join(s.owner.path, "queue.sqlite3")
+	path := filepath.Join(s.owner.path, databaseName)
 	if err := syncOwnedDescriptor(s.main, path); err != nil {
 		return err
 	}
@@ -563,13 +579,20 @@ func (s *validatedStore) close() error {
 }
 
 func (s *validatedStore) closeDatabase() error {
-	var err error
-	if s.storage != nil {
-		err = s.storage.close()
-	}
+	err := s.closeStorage()
 	if s.main != nil {
 		err = errors.Join(err, s.main.Close())
+		s.main = nil
 	}
+	return err
+}
+
+func (s *validatedStore) closeStorage() error {
+	if s.storage == nil {
+		return nil
+	}
+	err := s.storage.close()
+	s.storage = nil
 	return err
 }
 

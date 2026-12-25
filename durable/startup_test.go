@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -34,16 +35,14 @@ func TestMain(m *testing.M) {
 }
 
 const (
-	databaseName = "queue.sqlite3"
-	walName      = "queue.sqlite3-wal"
-	zeroMark     = "\x00\x00\x00\x00\x00\x00\x00\x00"
-	missingMark  = "missing"
+	zeroMark    = "\x00\x00\x00\x00\x00\x00\x00\x00"
+	missingMark = "missing"
 )
 
 func TestStartupLockWithoutDatabase(t *testing.T) {
 	for mark, reason := range map[string]string{
 		"": "", zeroMark: "", zeroMark + "\x00": "", creatingMark: "",
-		createdMark: "queue.sqlite3 is missing", "damaged": "content in LOCK",
+		createdMark: "restore a backup", "damaged": "copy queue.sqlite3",
 	} {
 		t.Run(strconv.Quote(mark), func(t *testing.T) {
 			t.Parallel()
@@ -52,6 +51,7 @@ func TestStartupLockWithoutDatabase(t *testing.T) {
 			writeFiles(t, directory, files)
 			_, err := Inspect(t.Context(), directory, nil)
 			assert.ErrorIs(t, err, ErrStorage)
+			assert.ErrorContains(t, err, cmp.Or(reason, "call Open to finish it"))
 			assert.Equal(t, files, readFiles(t, directory))
 			opened, err := startStore(t.Context(), directory, testConfig(t))
 			if reason == "" {
@@ -95,7 +95,7 @@ func crashImage(t *testing.T, mark string) (map[string]string, UUID) {
 	seedPending(t, opened)
 	files := readFiles(t, directory)
 	require.NoError(t, opened.close())
-	delete(files, "queue.sqlite3-shm")
+	delete(files, databaseName+"-shm")
 	files["LOCK"] = mark
 	if mark == missingMark {
 		delete(files, "LOCK")
@@ -107,14 +107,14 @@ func crashImage(t *testing.T, mark string) (map[string]string, UUID) {
 func unfinishedFiles(t *testing.T) map[string]string {
 	t.Helper()
 	directory := t.TempDir()
-	db, err := sql.Open("sqlite3", filepath.Join(directory, "new.sqlite3"))
+	db, err := sql.Open("sqlite3", filepath.Join(directory, temporaryName))
 	require.NoError(t, err)
 	db.SetMaxOpenConns(1)
 	_, err = db.ExecContext(t.Context(), "CREATE TABLE a(b); BEGIN; INSERT INTO a VALUES(1)")
 	require.NoError(t, err)
 	files := readFiles(t, directory)
 	require.NoError(t, db.Close())
-	require.NotEmpty(t, files["new.sqlite3-journal"])
+	require.NotEmpty(t, files[temporaryName+"-journal"])
 	return files
 }
 
@@ -126,7 +126,7 @@ func requireRestored(t *testing.T, directory string, uuid UUID) {
 	assert.Equal(t, Count(1), opened.metadata.counts.PendingItems)
 	files := readFiles(t, directory)
 	assert.Equal(t, createdMark, files["LOCK"])
-	assert.Subset(t, []string{databaseName, walName, "queue.sqlite3-shm", "LOCK"},
+	assert.Subset(t, []string{databaseName, walName, databaseName + "-shm", "LOCK"},
 		slices.Collect(maps.Keys(files)))
 	require.NoError(t, opened.close())
 }
@@ -144,7 +144,7 @@ func TestStartupOpensStoreInWAL(t *testing.T) {
 			_, err := startStore(t.Context(), directory, other)
 			require.ErrorIs(t, err, ErrConfigMismatch)
 			after := readFiles(t, directory)
-			delete(after, "queue.sqlite3-shm")
+			delete(after, databaseName+"-shm")
 			require.Equal(t, files, after)
 			requireRestored(t, directory, uuid)
 		})
@@ -165,7 +165,7 @@ func TestStartupRestoreDuringCreation(t *testing.T) {
 			}}
 			_, err := startStoreObserved(ctx, directory, testConfig(t), observer)
 			require.Error(t, err)
-			require.Contains(t, readFiles(t, directory), "new.sqlite3")
+			require.Contains(t, readFiles(t, directory), temporaryName)
 			require.NotContains(t, readFiles(t, directory), databaseName, "the restore is not complete")
 			writeFiles(t, directory, files)
 			requireRestored(t, directory, uuid)
@@ -181,7 +181,7 @@ func TestStartupInterruptedAfterLink(t *testing.T) {
 	observer := &cancelStartup{stage: startupBeforeEpoch, cancel: cancel}
 	_, err := startStoreObserved(ctx, directory, testConfig(t), observer)
 	require.ErrorIs(t, err, context.Canceled)
-	temporary := filepath.Join(directory, "new.sqlite3")
+	temporary := filepath.Join(directory, temporaryName)
 	require.NoError(t, os.Link(filepath.Join(directory, databaseName), temporary))
 
 	opened, err := startStore(t.Context(), directory, testConfig(t))
@@ -198,7 +198,7 @@ func TestPublishDatabaseKeepsOtherStores(t *testing.T) {
 	owner, err := acquireDirectory(directory)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, owner.close()) }()
-	files := map[string]string{"LOCK": "", "new.sqlite3": "new", databaseName: "store"}
+	files := map[string]string{"LOCK": "", temporaryName: "new", databaseName: "store"}
 	writeFiles(t, directory, files)
 	require.ErrorIs(t, owner.publishDatabase(), os.ErrExist)
 	assert.Equal(t, files, readFiles(t, directory))
@@ -255,7 +255,7 @@ func TestStartupRefusalKeepsFiles(t *testing.T) {
 					assert.ErrorIs(t, err, ErrStorage)
 				}
 				after := readFiles(t, directory)
-				delete(after, "queue.sqlite3-shm")
+				delete(after, databaseName+"-shm")
 				if after[walName] == "" {
 					delete(after, walName) // SQLite creates an empty WAL when it finds none.
 				}
@@ -269,7 +269,7 @@ func TestStartupConcurrentCreation(t *testing.T) {
 	t.Parallel()
 	for range 25 {
 		directory := filepath.Join(t.TempDir(), "queue")
-		var owners atomic.Int32
+		var sessions atomic.Uint64
 		var opens sync.WaitGroup
 		for range 4 {
 			opens.Go(func() {
@@ -278,16 +278,34 @@ func TestStartupConcurrentCreation(t *testing.T) {
 					assert.ErrorIs(t, err, ErrInUse)
 					return
 				}
-				assert.Equal(t, int32(1), owners.Add(1))
-				owners.Add(-1)
+				sessions.Add(1)
 				assert.NoError(t, opened.close())
 			})
 		}
 		opens.Wait()
 		opened, err := startStore(t.Context(), directory, testConfig(t))
 		require.NoError(t, err)
+		assert.Equal(t, sessions.Load()+1, opened.metadata.epoch, "each owner must add one epoch")
 		require.NoError(t, opened.close())
 	}
+}
+
+func TestRemovedLockHasNoOwner(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	first, err := acquireDirectory(directory)
+	require.NoError(t, err)
+	second := &directoryOwner{path: first.path}
+	second.directory, err = os.Open(first.path)
+	require.NoError(t, err)
+	second.lock, err = os.Open(filepath.Join(first.path, "LOCK"))
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, second.close()) }()
+
+	require.ErrorIs(t, second.lockExclusive(), ErrInUse)
+	require.NoError(t, first.removeCreatedLock())
+	require.NoError(t, first.close())
+	assert.ErrorIs(t, second.lockExclusive(), ErrInUse, "the next Open creates and locks a new LOCK")
 }
 
 func TestStartupCreateReopenAndPolicy(t *testing.T) {
@@ -309,13 +327,13 @@ func TestStartupCreateReopenAndPolicy(t *testing.T) {
 			}
 			assert.Equal(t, expected, settings.Synchronous)
 			require.NoError(t, first.close())
-			_, err = os.Stat(filepath.Join(directory, "queue.sqlite3-wal"))
+			_, err = os.Stat(filepath.Join(directory, walName))
 			require.ErrorIs(t, err, os.ErrNotExist)
 			second, err := startStore(t.Context(), directory, config)
 			require.NoError(t, err)
 			assert.Equal(t, uuid, second.metadata.uuid)
 			assert.Equal(t, uint64(2), second.metadata.epoch)
-			wal, err := os.Stat(filepath.Join(directory, "queue.sqlite3-wal"))
+			wal, err := os.Stat(filepath.Join(directory, walName))
 			require.NoError(t, err)
 			assert.Positive(t, wal.Size())
 			require.NoError(t, second.close())
@@ -393,12 +411,18 @@ func TestStartupCancellationAtEpochBoundary(t *testing.T) {
 			initial, err := startStore(t.Context(), directory, config)
 			require.NoError(t, err)
 			require.NoError(t, initial.close())
+			require.NoError(t, os.Remove(filepath.Join(directory, "LOCK")), "a backup does not need it")
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			observer := &cancelStartup{stage: stage, cancel: cancel}
 			refused, err := startStoreObserved(ctx, directory, config, observer)
 			assert.Nil(t, refused)
 			require.ErrorIs(t, err, context.Canceled)
+			mark := ""
+			if stage == startupAfterEpoch {
+				mark = createdMark
+			}
+			assert.Equal(t, mark, readFiles(t, directory)["LOCK"], "only a written mark must stay")
 			recovered, err := startStore(t.Context(), directory, config)
 			require.NoError(t, err)
 			expected := uint64(2)
@@ -580,13 +604,24 @@ func TestStartupRejectsUnexpectedArtifact(t *testing.T) {
 	opened, err = startStore(t.Context(), directory, testConfig(t))
 	require.NoError(t, err, "removing the file must be enough")
 	require.NoError(t, opened.close())
-	for _, name := range []string{"queue.sqlite3-wal", "queue.sqlite3-shm", ".DS_Store", "extra"} {
+	for _, name := range []string{walName, databaseName + "-shm", ".DS_Store", "extra"} {
 		require.NoError(t, os.WriteFile(filepath.Join(directory, name), nil, 0600))
 	}
 	opened, err = startStore(t.Context(), directory, testConfig(t))
 	assert.Nil(t, opened)
 	assert.ErrorContains(t, err, `"extra"`)
-	assert.FileExists(t, filepath.Join(directory, "LOCK"))
+	lock := filepath.Join(directory, "LOCK")
+	assert.FileExists(t, lock)
+
+	require.NoError(t, os.Remove(filepath.Join(directory, "extra")))
+	journal := filepath.Join(directory, databaseName+"-journal")
+	require.NoError(t, os.WriteFile(journal, nil, 0600))
+	_, err = startStore(t.Context(), directory, testConfig(t))
+	assert.ErrorContains(t, err, "do not delete it")
+	require.NoError(t, os.Remove(lock))
+	require.NoError(t, os.Mkdir(lock, 0700))
+	_, err = startStore(t.Context(), directory, testConfig(t))
+	assert.ErrorContains(t, err, lock)
 }
 
 func TestStartupIgnoresFinderFile(t *testing.T) {
@@ -813,7 +848,7 @@ func TestStartupStoredProfileErrorCategories(t *testing.T) {
 			owner, err := acquireDirectory(directory)
 			require.NoError(t, err)
 			storage, err := connectStore(t.Context(),
-				filepath.Join(directory, "queue.sqlite3"), config, false)
+				filepath.Join(directory, databaseName), config, false)
 			require.NoError(t, err)
 			if unknown {
 				value = []byte(config.Policy.Profile)

@@ -13,7 +13,7 @@ import (
 const maxDirectoryBytes = 4095
 
 // SQLite refuses a database path above 504 bytes, its MAX_PATHNAME less 8 for "-journal".
-const maxCanonicalBytes = 504 - len("/queue.sqlite3")
+const maxCanonicalBytes = 504 - len("/"+databaseName)
 
 func longDirectoryError(path string) error {
 	return fmt.Errorf(
@@ -134,19 +134,28 @@ func acquireDirectoryMode(
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(owner.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, ErrInUse
-		}
+	if err = owner.lockExclusive(); err != nil {
 		return nil, err
-	}
-	if err = verifyOwnedDescriptor(owner.directory, canonical); err != nil {
-		return nil, err
-	}
-	if verifyOwnedDescriptor(owner.lock, filepath.Join(canonical, "LOCK")) != nil {
-		return nil, ErrInUse // Another Open removed this LOCK before it was locked here.
 	}
 	return owner, nil
+}
+
+// lockExclusive returns [ErrInUse] if another owner holds LOCK, or removed it after it was opened.
+func (o *directoryOwner) lockExclusive() error {
+	err := syscall.Flock(int(o.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return ErrInUse
+	}
+	if err != nil {
+		return &os.PathError{Op: "lock", Path: o.lock.Name(), Err: err}
+	}
+	if err := verifyOwnedDescriptor(o.directory, o.path); err != nil {
+		return err
+	}
+	if verifyOwnedDescriptor(o.lock, filepath.Join(o.path, "LOCK")) != nil {
+		return ErrInUse
+	}
+	return nil
 }
 
 func ensureDirectory(path string) error {
@@ -166,7 +175,7 @@ func ensureDirectory(path string) error {
 func openOwnedFile(path string, flags int, mode uint32) (*os.File, error) {
 	descriptor, err := syscall.Open(path, flags|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, mode)
 	if err != nil {
-		return nil, err
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	return os.NewFile(uintptr(descriptor), path), nil
 }
