@@ -68,7 +68,7 @@ func TestSkipIfWaitingWithFreeWorkers(t *testing.T) {
 				require.NoError(t, queue.Close())
 				require.NoError(t, <-finished)
 
-				assert.InDelta(t, test.starts, len(starts), 1)
+				assert.Len(t, starts, test.starts)
 				assert.Equal(t, test.running, most)
 				assert.False(t, starts[len(starts)-1].Before(last), "the last change is lost")
 				for index := range len(starts) - 1 {

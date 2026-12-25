@@ -112,23 +112,35 @@ func serve(
     server *http.Server,
     listener net.Listener,
 ) error {
-    failed := make(chan error, 2)
-    go func() { failed <- queue.Run(context.WithoutCancel(ctx)) }()
-    go func() { failed <- server.Serve(listener) }()
+    ctx, stop := context.WithCancel(ctx)
+    var running sync.WaitGroup
+    var runErr, serveErr error
+    running.Go(func() {
+        defer stop()
+        // After an early stop, Run would only report that the queue is closed.
+        if ctx.Err() == nil {
+            runErr = queue.Run(context.WithoutCancel(ctx))
+        }
+    })
+    running.Go(func() {
+        defer stop()
+        serveErr = server.Serve(listener)
+    })
 
-    var err error
-    select {
-    case <-ctx.Done():
-    case err = <-failed:
-    }
+    <-ctx.Done()
     closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
     defer cancel()
-    err = errors.Join(err, server.Shutdown(closing))
-    return errors.Join(err, queue.Close())
+    shutdownErr := server.Shutdown(closing)
+    closeErr := queue.Close()
+    running.Wait()
+    if errors.Is(serveErr, http.ErrServerClosed) {
+        serveErr = nil
+    }
+    return errors.Join(runErr, serveErr, shutdownErr, closeErr)
 }
 ```
 
-Here `ctx` is the one from `signal.NotifyContext`. If `Run` or the server fails, `serve` stops the other one too. `Shutdown` waits at most 10 seconds for the requests, and `Close` then waits for the jobs as described above, so give the process enough time to stop. If you use [`RelayOutbox`](#relay-typed-jobs), start it like `Run`. `Close` stops both, so close your own database after the queue. The [tested example](jobs/example_test.go) sends a request that submits a job after the signal, and the [shop](../examples/shop/main.go) stops in the same order.
+Here `ctx` is the one from `signal.NotifyContext`. Where you create it, also call `context.AfterFunc(ctx, stop)`, as the [quick start](#quick-start) does, so that a second signal ends the program at once. If `Run` or the server fails, `serve` stops the other one too. `Shutdown` waits at most 10 seconds for the requests, and `Close` then waits for the jobs as described above, so give the process enough time to stop. If you use [`RelayOutbox`](#relay-typed-jobs), start it like `Run`. `Close` stops both, so close your own database after the queue. The [tested example](jobs/example_test.go) sends a request that submits a job after the signal, and the [shop](../examples/shop/main.go) stops in the same order.
 
 ## Submit typed jobs
 
@@ -1257,7 +1269,7 @@ mux.Handle("/admin/queue/", requireOperator(password, page))
 
 With typed jobs, pass `queue.Durable()`. The handler expects the full path of each request, so you do not need `http.StripPrefix`.
 
-Your application can link to a record. Its address is `Prefix + "/records/" + ID.String()`, and [`jobs.KeyID`](#repeat-a-submission) returns the ID of a job with a key. The [shop](../examples/shop/shop.go) links each order to its job this way. After the record has finished, its page says so while the queue has the [receipt](#receipts-and-capacity). Then the address has the status 404.
+Your application can link to a record. Its address is `Prefix + "/records/" + ID.String()`, and [`jobs.KeyID`](#repeat-a-submission) returns the ID of a job with a key. The [shop](../examples/shop/shop.go) links each order to its job this way. After the record has finished, its page says so while the queue has the [receipt](#receipts-and-capacity). Once the receipt is gone, the address has the status 404.
 
 | Field of `Config` | Effect |
 | --- | --- |

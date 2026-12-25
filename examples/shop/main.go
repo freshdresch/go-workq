@@ -8,6 +8,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -41,15 +42,13 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err error) {
-	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	flags := flag.NewFlagSet(args[0], flag.ExitOnError)
 	flags.SetOutput(stderr)
 	directory := flags.String("directory", "", "absolute path of the directory for all data")
 	address := flags.String("address", "127.0.0.1:8080", "address of the shop")
 	password := flags.String("password", "", "password of the status page (default random)")
 	every := flags.Duration("every", 0, "place an order this often, such as 400ms")
-	if err := flags.Parse(args[1:]); err != nil {
-		return err
-	}
+	_ = flags.Parse(args[1:]) // An error has already ended the program.
 	// A relative path would open another store if the program starts elsewhere.
 	if !filepath.IsAbs(*directory) {
 		return errors.New("use -directory with an absolute path")
@@ -61,7 +60,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 
 	database, err := openDatabase(ctx, *directory)
 	if err != nil {
-		return err
+		return fmt.Errorf("open the database of the shop: %w", err)
 	}
 	defer func() { err = errors.Join(err, database.Close()) }()
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
@@ -72,19 +71,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 		}},
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("open the queue: %w", err)
 	}
-	// Close also stops Run and waits for the jobs that run, so it must come after the HTTP server.
 	defer func() { err = errors.Join(err, queue.Close()) }()
 
-	shop := &shop{queue: queue, database: database, payments: &paymentAPI{database: database}}
-	shop.handleJobs()
-	// The last report was only in memory.
-	if err := shop.submitReport(ctx); err != nil {
-		return err
+	shop := &teaShop{
+		queue: queue, database: database, logger: logger,
+		payments: &paymentAPI{database: database},
 	}
-	operator := cmp.Or(*password, rand.Text())
-	handler, err := newHandler(shop, operator)
+	shop.handleJobs()
+	// The last report was only in memory. A full queue must still start, or it never empties.
+	if err := shop.submitReport(ctx); err != nil {
+		logger.ErrorContext(ctx, "report not submitted", "err", err)
+	}
+	secret := cmp.Or(*password, rand.Text())
+	handler, err := newHandler(shop, secret)
 	if err != nil {
 		return err
 	}
@@ -99,31 +100,46 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 		IdleTimeout:  time.Minute,
 	}
 
-	failed := make(chan error, 2)
-	// The signal must not stop the jobs before the server.
-	go func() { failed <- queue.Run(context.WithoutCancel(ctx)) }()
-	go func() { failed <- server.Serve(listener) }()
-	var customers sync.WaitGroup
+	var running sync.WaitGroup
+	var runErr, serveErr error
+	running.Go(func() {
+		defer stop()
+		// After an early stop, Run would only report that the queue is closed.
+		if ctx.Err() == nil {
+			// The signal must not stop the jobs before the server.
+			runErr = queue.Run(context.WithoutCancel(ctx))
+		}
+	})
+	running.Go(func() {
+		defer stop()
+		serveErr = server.Serve(listener)
+	})
 	if *every > 0 {
-		customers.Go(func() { shop.orderEvery(ctx, *every, logger) })
+		running.Go(func() { shop.orderEvery(ctx, *every) })
 	}
 	const welcome = "shop:        http://%[1]s/\nstatus page: http://%[1]s/queue/\n" +
-		"user:        operator\npassword:    %[2]s\n"
-	_, err = fmt.Fprintf(stdout, welcome, listener.Addr(), operator)
-	if err == nil {
-		select {
-		case <-ctx.Done():
-		case err = <-failed:
-		}
+		"user:        %[2]s\npassword:    %[3]s\n"
+	_, err = fmt.Fprintf(stdout, welcome, listener.Addr(), operator, secret)
+	if err != nil {
+		stop()
 	}
-	stop()
-	customers.Wait()
-	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	<-ctx.Done()
+	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	return errors.Join(err, server.Shutdown(closing))
+	shutdownErr := server.Shutdown(closing)
+	if shutdownErr != nil {
+		shutdownErr = fmt.Errorf("stop the server: %w", shutdownErr)
+	}
+	// This also stops Run and waits for its jobs. The deferred call returns the same error.
+	_ = queue.Close()
+	running.Wait()
+	if errors.Is(serveErr, http.ErrServerClosed) {
+		serveErr = nil
+	}
+	return errors.Join(err, runErr, serveErr, shutdownErr)
 }
 
-func newHandler(shop *shop, password string) (http.Handler, error) {
+func newHandler(shop *teaShop, password string) (http.Handler, error) {
 	page, err := statuspage.NewHandler(shop.queue.Durable(), statuspage.Config{
 		Prefix: statusPrefix, AllowChanges: true, FormatPayload: statuspage.JSON,
 	})
@@ -137,11 +153,15 @@ func newHandler(shop *shop, password string) (http.Handler, error) {
 	return http.NewCrossOriginProtection().Handler(mux), nil
 }
 
-// requireOperator is a simple sign-in. Use the one of your application in its place.
+const operator = "operator"
+
+// requireOperator is a simple sign-in. Use the one of your application in its place. It needs TLS
+// if the address is not local, and the list of processes shows the flag with the password.
 func requireOperator(password string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, given, _ := r.BasicAuth()
-		if subtle.ConstantTimeCompare([]byte(given), []byte(password)) != 1 {
+		user, given, _ := r.BasicAuth()
+		if subtle.ConstantTimeCompare([]byte(user), []byte(operator))&
+			subtle.ConstantTimeCompare([]byte(given), []byte(password)) != 1 {
 			w.Header().Set("WWW-Authenticate", `Basic realm="queue"`)
 			http.Error(w, "sign in", http.StatusUnauthorized)
 			return
@@ -157,41 +177,72 @@ var pageTemplate = template.Must(template.New("").Funcs(template.FuncMap{
 	"money": func(cents int64) string { return fmt.Sprintf("€%d.%02d", cents/100, cents%100) },
 }).Parse(pageSource))
 
-func handleShop(shop *shop) http.Handler {
+func handleShop(shop *teaShop) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		orders, err := shop.latestOrders(r.Context())
+		var page bytes.Buffer
+		if err == nil {
+			err = pageTemplate.Execute(&page, map[string]any{
+				// The number belongs to the form, so that sending it twice places one order.
+				"Number":   newOrderNumber(),
+				"Live":     r.URL.Query().Has("live"),
+				"Payments": shop.payments.read(),
+				"Report":   shop.report.Load(),
+				"Orders":   orders,
+			})
+		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			shop.logger.ErrorContext(r.Context(), "page not shown", "err", err)
+			http.Error(w, "The shop has a problem. Try again later.", http.StatusInternalServerError)
 			return
 		}
 		// An error means that the client has gone.
-		_ = pageTemplate.Execute(w, map[string]any{
-			// The number belongs to the form, so that sending it twice places one order.
-			"Number":   newOrderNumber(),
-			"Live":     r.URL.Query().Has("live"),
-			"Payments": shop.payments.read(),
-			"Report":   shop.report.Load(),
-			"Orders":   orders,
-		})
+		_, _ = page.WriteTo(w)
 	})
 }
 
-func handleOrder(shop *shop) http.Handler {
+func handleOrder(shop *teaShop) http.Handler {
 	prices := map[string]int64{"tea": 450, "mug": 1200, "teapot": 3900}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+		if err := r.ParseForm(); err != nil {
+			status := http.StatusBadRequest
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			http.Error(w, "The shop cannot read this form.", status)
+			return
+		}
 		placed := order{
-			Number: r.PostFormValue("number"), Customer: r.PostFormValue("customer"),
-			Card: r.PostFormValue("card"), Cents: prices[r.PostFormValue("item")],
+			Number: r.PostForm.Get("number"), Customer: r.PostForm.Get("customer"),
+			Card: r.PostForm.Get("card"), Cents: prices[r.PostForm.Get("item")],
 		}
-		if placed.Number == "" || placed.Customer == "" || placed.Card == "" || placed.Cents == 0 {
-			http.Error(w, "the order needs a number, customer, card, and item", http.StatusBadRequest)
+		if !placed.valid() {
+			http.Error(
+				w, "The order needs a name of at most 40 characters, a card, and an item. "+
+					"Open the shop again for a new form.", http.StatusBadRequest,
+			)
 			return
 		}
-		if err := shop.place(r.Context(), placed); err != nil {
-			http.Error(w, "order not placed: "+err.Error(), http.StatusServiceUnavailable)
+		decision, err := shop.place(r.Context(), placed)
+		if err == nil {
+			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		if errors.Is(err, durable.ErrConflict) {
+			http.Error(
+				w, "This form has already placed another order. Open the shop again to place a new one.",
+				http.StatusConflict,
+			)
+			return
+		}
+		shop.logger.ErrorContext(r.Context(), "order failed", "order", placed.Number, "err", err)
+		text := "The order was not placed. Try again later."
+		if decision == durable.Unknown {
+			text = "The shop does not know whether the order was placed. Send the same form again. " +
+				"This is safe, because it has the same order number."
+		}
+		http.Error(w, text, http.StatusServiceUnavailable)
 	})
 }

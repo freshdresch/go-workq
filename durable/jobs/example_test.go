@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/freshdresch/go-workq/durable/jobs"
@@ -57,19 +58,31 @@ func serve(
 	server *http.Server,
 	listener net.Listener,
 ) error {
-	failed := make(chan error, 2)
-	go func() { failed <- queue.Run(context.WithoutCancel(ctx)) }()
-	go func() { failed <- server.Serve(listener) }()
+	ctx, stop := context.WithCancel(ctx)
+	var running sync.WaitGroup
+	var runErr, serveErr error
+	running.Go(func() {
+		defer stop()
+		// After an early stop, Run would only report that the queue is closed.
+		if ctx.Err() == nil {
+			runErr = queue.Run(context.WithoutCancel(ctx))
+		}
+	})
+	running.Go(func() {
+		defer stop()
+		serveErr = server.Serve(listener)
+	})
 
-	var err error
-	select {
-	case <-ctx.Done():
-	case err = <-failed:
-	}
+	<-ctx.Done()
 	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	err = errors.Join(err, server.Shutdown(closing))
-	return errors.Join(err, queue.Close())
+	shutdownErr := server.Shutdown(closing)
+	closeErr := queue.Close()
+	running.Wait()
+	if errors.Is(serveErr, http.ErrServerClosed) {
+		serveErr = nil
+	}
+	return errors.Join(runErr, serveErr, shutdownErr, closeErr)
 }
 
 // A request that is still running when the signal comes can submit a job and wait for it.

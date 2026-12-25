@@ -1,3 +1,6 @@
+-- On macOS, a normal sync does not reach the disk itself.
+PRAGMA fullfsync=1;
+
 CREATE TABLE IF NOT EXISTS orders(
     number TEXT PRIMARY KEY,
     customer TEXT NOT NULL,
@@ -9,4 +12,9 @@ CREATE TABLE IF NOT EXISTS orders(
 );
 
 -- This table stands for the memory of the payment API.
-CREATE TABLE IF NOT EXISTS charges(id INTEGER PRIMARY KEY, idempotency_key TEXT UNIQUE, order_number TEXT);
+CREATE TABLE IF NOT EXISTS charges(
+    id INTEGER PRIMARY KEY,
+    idempotency_key TEXT UNIQUE,
+    order_number TEXT
+);
+CREATE INDEX IF NOT EXISTS charges_by_order ON charges(order_number);

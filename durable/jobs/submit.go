@@ -37,7 +37,8 @@ func (g *generatedIDs) next() durable.ID {
 }
 
 // KeyID returns the ID that a job with key as Options.Key has, such as for Lookup or Explain of
-// [Queue.Durable]. It does not say whether the queue has such a job.
+// [Queue.Durable]. It does not say whether the queue has such a job. An empty key has no
+// ID, because a job without a Key gets a generated one.
 func KeyID(key string) durable.ID {
 	hash := sha256.Sum256([]byte(key))
 	return durable.ID{Producer: keyProducer, Sequence: binary.BigEndian.Uint64(hash[:8])}
