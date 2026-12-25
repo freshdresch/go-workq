@@ -1,0 +1,248 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/freshdresch/go-workq/durable"
+	"github.com/freshdresch/go-workq/durable/worker"
+)
+
+const (
+	defaultWorkers     = 16
+	defaultTimeout     = time.Minute
+	defaultStopTimeout = 20 * time.Second
+)
+
+// Config configures [Open].
+type Config struct {
+	// OnFailure is called after a job failed and the queue stored the result. It is required, so that
+	// failures cannot go unnoticed. [LogFailures] returns one that logs. Calls can overlap, and
+	// Queue.Run waits for them. See worker.Config.OnFailure for the failures that it misses.
+	OnFailure func(ctx context.Context, failure worker.Failure)
+	// Workers is the number of functions that run at the same time. Zero means 16. Many workers or
+	// large payloads need a larger Delivery.Retained in Store.Runtime.
+	Workers int
+	// Timeout cancels the context of each attempt after this long. Zero means 1 minute, and a
+	// negative value means no limit. A longer one needs a longer StopTimeout.
+	Timeout time.Duration
+	// StopTimeout is how long a stop waits before it cancels running functions. Zero means 20
+	// seconds, and a negative value means no limit. It should exceed the normal time of a job,
+	// because one that is canceled at every restart never finishes.
+	StopTimeout time.Duration
+	// Store configures the durable queue. Its zero value is a good start. It cannot select
+	// sqlite-wal-v1, which records no failures, or keep receipts forever, because generated IDs are
+	// never retired. Policy.MaxProducers must be at least 2, one for generated IDs and one for keys.
+	Store durable.Config
+}
+
+// Queue stores jobs and runs their functions. It is safe for concurrent use.
+type Queue struct {
+	durable *durable.Queue
+	worker  worker.Config
+	maxKind durable.Bytes
+	ids     generatedIDs
+
+	mu    sync.Mutex
+	kinds map[string]registration
+	// sealed is why Handle is too late, or empty.
+	sealed string
+	closed bool
+	active *activeRun
+}
+
+// activeRun is a Run that has not returned.
+type activeRun struct {
+	stop     context.CancelFunc
+	finished chan struct{}
+}
+
+// Open opens the store in directory, or creates it. Use an absolute path, because a relative one
+// creates an empty store if the program starts elsewhere. Register each kind with [Handle], and
+// call [Queue.Close] at the end. ctx controls only the opening. The errors are those of
+// durable.Open. A store on sqlite-wal-v1 returns [durable.ErrConfigMismatch], and one that keeps
+// receipts forever returns [durable.ErrInvalidInput]. If RetireThrough gave the producer of the
+// generated IDs or of the keys a floor, Open returns [durable.ErrRetired].
+func Open(ctx context.Context, directory string, config Config) (*Queue, error) {
+	if err := validate(config); err != nil {
+		return nil, err
+	}
+	if config.Store.Policy.Format == "" {
+		// Opening a store changes it, so this refuses one of sqlite-wal-v1 before that.
+		config.Store.Policy.Format = durable.FormatV2
+	}
+	store, err := durable.Open(ctx, directory, config.Store)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkStore(ctx, store); err != nil {
+		return nil, errors.Join(err, store.Close(context.WithoutCancel(ctx)))
+	}
+
+	queue := &Queue{
+		durable: store,
+		maxKind: store.Snapshot().Store.Policy.MaxCodec,
+		kinds:   make(map[string]registration),
+	}
+	queue.ids.start()
+	queue.worker = worker.Config{
+		Workers:     config.Workers,
+		Handler:     queue.Dispatch,
+		Timeout:     orDefault(config.Timeout, defaultTimeout),
+		StopTimeout: orDefault(config.StopTimeout, defaultStopTimeout),
+		OnFailure:   config.OnFailure,
+	}
+	if queue.worker.Workers == 0 {
+		queue.worker.Workers = defaultWorkers
+	}
+	return queue, nil
+}
+
+func validate(config Config) error {
+	if config.OnFailure == nil {
+		return fmt.Errorf("nil OnFailure, such as LogFailures: %w", durable.ErrInvalidInput)
+	}
+	if config.Workers < 0 {
+		return fmt.Errorf("%d workers: %w", config.Workers, durable.ErrInvalidInput)
+	}
+	if format := config.Store.Policy.Format; format == durable.FormatV1 {
+		return fmt.Errorf("jobs on %s: %w", format, durable.ErrUnsupported)
+	}
+	if config.Store.Policy.MaxProducers == 1 {
+		return fmt.Errorf("MaxProducers of 1, but jobs need 2: %w", durable.ErrInvalidInput)
+	}
+	if config.Store.ReceiptRetention < 0 {
+		return errKeepsReceipts
+	}
+	return nil
+}
+
+var errKeepsReceipts = fmt.Errorf(
+	"receipts that stay forever, set Store.ReceiptRetention: %w", durable.ErrInvalidInput,
+)
+
+// checkStore refuses a store on which submissions would fail sooner or later.
+func checkStore(ctx context.Context, store *durable.Queue) error {
+	if store.Snapshot().Store.ReceiptRetention < 0 {
+		return errKeepsReceipts
+	}
+	producers := []durable.ID{{Producer: generatedProducer}, {Producer: keyProducer}}
+	statuses, err := store.Lookup(ctx, producers)
+	if err != nil {
+		return err
+	}
+	for _, status := range statuses {
+		if status.HasRetirement {
+			return fmt.Errorf(
+				"producer %x of the jobs has a retirement floor: %w",
+				status.ID.Producer, durable.ErrRetired,
+			)
+		}
+	}
+	return nil
+}
+
+// orDefault returns fallback for zero, and zero, which means no limit, for a negative limit.
+func orDefault(limit, fallback time.Duration) time.Duration {
+	if limit == 0 {
+		return fallback
+	}
+	return max(limit, 0)
+}
+
+// Durable returns the queue below, such as for its Snapshot, or to retry and drop dead jobs.
+func (q *Queue) Durable() *durable.Queue { return q.durable }
+
+// Run runs jobs until ctx is canceled or [Queue.Close] is called, and then returns nil once all
+// functions have returned. Otherwise, its results are those of worker.Run. While one call runs,
+// another one returns an error.
+func (q *Queue) Run(ctx context.Context) error {
+	if ctx == nil {
+		return fmt.Errorf("nil context: %w", durable.ErrInvalidInput)
+	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	run := &activeRun{stop: stop, finished: make(chan struct{})}
+	if err := q.begin(run); err != nil {
+		return err
+	}
+	defer q.end(run)
+	return worker.Run(ctx, q.durable, q.worker)
+}
+
+func (q *Queue) begin(run *activeRun) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return fmt.Errorf("the queue is closed: %w", durable.ErrStopped)
+	}
+	if q.active != nil {
+		return errors.New("another call of Run is active")
+	}
+	q.active, q.sealed = run, "Run"
+	return nil
+}
+
+func (q *Queue) end(run *activeRun) {
+	q.mu.Lock()
+	q.active = nil
+	q.mu.Unlock()
+	close(run.finished)
+}
+
+// Close stops a Run that is active, waits for it, and closes the store. Running functions get
+// Config.StopTimeout to finish, so do not call Close from one or from OnFailure, because it would
+// wait for itself. Later calls return the same result.
+func (q *Queue) Close() error {
+	q.mu.Lock()
+	q.closed, q.sealed = true, "Close"
+	run := q.active
+	q.mu.Unlock()
+	if run != nil {
+		run.stop()
+		<-run.finished
+	}
+	return q.durable.Close(context.Background())
+}
+
+// LogFailures returns a function for Config.OnFailure. It logs a dead job as an error, one that
+// is retried as a warning, and one that a stop interrupted as information. After a panic, it also
+// logs the stack. LogFailures panics if logger is nil.
+func LogFailures(logger *slog.Logger) func(context.Context, worker.Failure) {
+	if logger == nil {
+		panic("jobs: LogFailures with a nil logger")
+	}
+	return func(ctx context.Context, failure worker.Failure) {
+		attributes := []any{
+			"kind", failure.Delivery.Codec,
+			"id", failure.Delivery.ID.String(),
+			"attempt", failure.Delivery.Attempt,
+			"err", failure.Err,
+		}
+		var panicked *worker.PanicError
+		if errors.As(failure.Err, &panicked) {
+			attributes = append(attributes, "stack", string(panicked.Stack))
+		}
+		switch {
+		case failure.Released:
+			logger.InfoContext(ctx, "job interrupted by a stop", attributes...)
+		case failure.Result.Dead:
+			logger.ErrorContext(ctx, "job failed and is dead", append(attributes, "dead", true)...)
+		default:
+			retryAt := failure.Result.RetryAt
+			logger.WarnContext(
+				ctx, "job failed and runs again", append(attributes, "retry_at", retryAt)...,
+			)
+		}
+	}
+}
+
+// Final marks err as final, so the job is dead even if attempts remain. Final(nil) returns nil.
+func Final(err error) error { return worker.Final(err) }
+
+// Snooze puts the job off without counting the attempt. A negative delay counts as zero.
+func Snooze(delay time.Duration) error { return worker.Snooze(delay) }

@@ -273,7 +273,7 @@ func TestStartupConcurrentCreation(t *testing.T) {
 		var opens sync.WaitGroup
 		for range 4 {
 			opens.Go(func() {
-				opened, err := startStore(t.Context(), directory, testConfig(t))
+				opened, err := startStore(t.Context(), directory, Config{})
 				if err != nil {
 					assert.ErrorIs(t, err, ErrInUse)
 					return
@@ -283,9 +283,10 @@ func TestStartupConcurrentCreation(t *testing.T) {
 			})
 		}
 		opens.Wait()
-		opened, err := startStore(t.Context(), directory, testConfig(t))
+		opened, err := startStore(t.Context(), directory, Config{})
 		require.NoError(t, err)
 		assert.Equal(t, sessions.Load()+1, opened.metadata.epoch, "each owner must add one epoch")
+		assert.Equal(t, defaultPolicy, opened.metadata.policy)
 		require.NoError(t, opened.close())
 	}
 }
@@ -446,12 +447,13 @@ func TestStartupFinishesCanceledCreation(t *testing.T) {
 			refused, err := startStoreObserved(ctx, directory, testConfig(t), observer)
 			assert.Nil(t, refused)
 			require.ErrorIs(t, err, context.Canceled)
-			config := testConfig(t)
+			policy := testPolicy()
 			if _, linked := readFiles(t, directory)[databaseName]; !linked {
-				config.Policy.MaxProducers--
+				policy = defaultPolicy
 			}
-			opened, err := startStore(t.Context(), directory, config)
+			opened, err := startStore(t.Context(), directory, Config{})
 			require.NoError(t, err)
+			assert.Equal(t, policy, opened.metadata.policy)
 			require.NoError(t, opened.close())
 		})
 	}

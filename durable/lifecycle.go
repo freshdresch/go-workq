@@ -8,6 +8,7 @@ import (
 // Open validates and owns directory until the returned Queue joins. Its context
 // controls startup only. A failed publication returns nil and releases all handles.
 // It creates directory if needed, but not its parent. It does not check the filesystem.
+// Settings that no store allows fail before it creates anything.
 // It finishes the creation of a store that an earlier Open did not complete. It returns
 // [ErrStorage] if the database of a complete store is missing, or if it can tell that the WAL is.
 // On sqlite-wal-v2, it counts each attempt that the last session left unresolved as failed,
@@ -19,14 +20,11 @@ import (
 // Directory input and its absolute form must each fit 4095 bytes, and its resolved form 490.
 // Longer paths return [ErrInvalidInput]. Relative paths and symlinks work.
 func Open(ctx context.Context, directory string, config Config) (*Queue, error) {
-	config, err := normalizeConfig(config)
-	if err != nil {
-		return nil, err
-	}
 	opened, err := startStore(ctx, directory, config)
 	if err != nil {
 		return nil, err
 	}
+	config = opened.config
 	queue := &Queue{
 		claims:        make([]claim, config.Runtime.Delivery.Items),
 		deliveryDirty: true, deliverable: opened.metadata.deliverableItems(),

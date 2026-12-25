@@ -53,7 +53,8 @@ func TestErrorsNameTheirCause(t *testing.T) {
 	}{
 		{submit(Entry{ID: held.ID, Payload: []byte("secret")}), ErrConflict,
 			strings.Repeat("0", 32) + "/2"},
-		{submit(Entry{ID: five}, Entry{ID: six}), ErrCapacity, "MaxReceipts of 4"},
+		{submit(Entry{ID: five}, Entry{ID: six}), ErrCapacity,
+			"MaxReceipts of 4, which a shorter Config.ReceiptRetention frees"},
 		{submit(Entry{ID: ID{Producer: [16]byte{1}}}), ErrCapacity, "MaxProducers of 1"},
 		{submit(Entry{Payload: make([]byte, 9)}), ErrInvalidInput, "MaxPayload of 8"},
 		{submit(Entry{ID: five}, Entry{ID: five}), ErrInvalidInput, "0/5"},

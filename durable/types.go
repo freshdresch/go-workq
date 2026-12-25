@@ -150,25 +150,37 @@ type Entry struct {
 }
 
 // Policy contains persistent logical limits and the main database cap.
+// In [Open], a zero field means the value that the store holds, and for a new store the default
+// that the field names. A field that is set must match the store. sqlite-wal-v1 has no defaults,
+// so a new store of it needs every field except MaxCodec. Queue.Snapshot shows the values that
+// apply.
 // Format selects storage format, not a resource preset or qualification claim.
-// Select sqlite-wal-v2 for expanded limits and retries. Open requires an exact stored-policy match.
+// Select sqlite-wal-v2 for expanded limits and retries.
 // The limits do not promise that the database, the disk, or the memory can hold that much.
 // Changes require exclusive offline ownership through [Resize].
 type Policy struct {
-	Format     Format
+	// Format is sqlite-wal-v2 by default.
+	Format Format
+	// MaxPayload is 64 KiB by default.
 	MaxPayload Bytes
-	MaxCodec   Bytes
-	// MaxPendingItems counts ready, held, scheduled, dead, and blocked records.
+	// MaxCodec is 64 bytes by default.
+	MaxCodec Bytes
+	// MaxPendingItems counts ready, held, scheduled, dead, and blocked records. The default is
+	// 100,000.
 	MaxPendingItems Count
-	// MaxPendingPayload bounds the payloads of all pending records together.
+	// MaxPendingPayload bounds the payloads of all pending records together. The default is 1 GiB.
 	MaxPendingPayload Bytes
 	// MaxReceipts counts finished records too. When full, no new work until receipts are removed.
 	// On sqlite-wal-v2, it must hold all pending records, plus those that finish within
-	// Config.ReceiptRetention, 7 days by default.
+	// Config.ReceiptRetention, 7 days by default. The default of 5,000,000 allows about 8 records a
+	// second on average, and a shorter period allows more. It rises to MaxPendingItems if that is
+	// set higher. Open takes about 5 seconds for each million receipts.
 	MaxReceipts Count
-	// MaxProducers counts each producer that has a receipt or a retirement floor.
+	// MaxProducers counts each producer that has a receipt or a retirement floor. The default is
+	// 1,024.
 	MaxProducers Count
-	// DatabaseLimit bounds queue.sqlite3 without its WAL. It must be a multiple of 4096.
+	// DatabaseLimit bounds queue.sqlite3 without its WAL. It must be a multiple of 4096. The default
+	// is 8 GiB, and more if a higher MaxPendingPayload or MaxReceipts needs it.
 	DatabaseLimit Bytes
 }
 
@@ -185,14 +197,16 @@ type ResizeRequest struct {
 }
 
 // Config separates persistent policy from per-session resources.
-// The zero Config is invalid. Policy and Durability must match the store. The other fields can
-// change with each Open. The store keeps only ReceiptRetention and RetryConfig.DeadRetention of
+// The zero Config opens any store with [Synchronized] durability, and creates one with the defaults
+// of Policy. Durability and each field of Policy that is set must match the store. The other fields
+// can change with each Open. The store keeps only ReceiptRetention and RetryConfig.DeadRetention of
 // them.
 type Config struct {
 	Policy     Policy
 	Durability Durability
-	// Runtime means [DefaultRuntime] of Policy if all its fields are zero. Otherwise, a zero field
-	// does not request a default, except SQLiteConfig.WALRefusal and GroupConfig.MaxDelay.
+	// Runtime means [DefaultRuntime] of the policy that applies if all its fields are zero.
+	// Otherwise, a zero field does not request a default, except SQLiteConfig.WALRefusal and
+	// GroupConfig.MaxDelay, and Open returns ErrInvalidInput if the settings do not fit that policy.
 	Runtime RuntimeConfig
 	Retry   RetryConfig
 	// ReceiptRetention is how long the receipt of an acknowledged, dropped, or expired record

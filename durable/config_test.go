@@ -96,8 +96,8 @@ func TestRuntimeDefaultsAndExplicitZeros(t *testing.T) {
 	retaining := v2Config(t, Synchronized)
 	retaining.ReceiptRetention = time.Millisecond - 1
 	assert.ErrorIs(t, validateConfig(retaining), ErrInvalidInput)
-	runtime, err := DefaultRuntime(Policy{})
-	assert.ErrorIs(t, err, ErrUnsupported)
+	runtime, err := DefaultRuntime(Policy{Format: FormatV1})
+	assert.ErrorIs(t, err, ErrInvalidInput)
 	assert.Equal(t, RuntimeConfig{}, runtime)
 }
 

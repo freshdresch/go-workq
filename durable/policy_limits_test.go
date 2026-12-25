@@ -59,7 +59,7 @@ func TestPolicyV2Boundaries(t *testing.T) {
 			err := validatePolicy(policy)
 			if test.invalid {
 				assert.ErrorIs(t, err, ErrInvalidInput)
-				runtime, err := DefaultRuntime(policy)
+				runtime, err := defaultRuntime(policy)
 				assert.ErrorIs(t, err, ErrInvalidInput)
 				assert.Zero(t, runtime)
 				return

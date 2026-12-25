@@ -155,10 +155,10 @@ func (q *Queue) validateSubmit(
 		largestCodec = max(largestCodec, codec)
 		for previous := range index {
 			if entries[previous].ID == entry.ID {
-				return submitAllocation{}, fmt.Errorf(
+				return submitAllocation{}, &recordError{id: entry.ID, err: fmt.Errorf(
 					"entries %d and %d have the same ID %s: %w",
 					previous, index, entry.ID.text(), ErrInvalidInput,
-				)
+				)}
 			}
 		}
 	}
@@ -340,15 +340,15 @@ func (q *Queue) validateStoredSubmit(
 		if stored.digest != nil {
 			digest := entryDigest(entry.Codec, entry.Payload)
 			if !bytes.Equal(stored.digest, digest[:]) {
-				return submitPlan{}, fmt.Errorf(
+				return submitPlan{}, &recordError{id: entry.ID, err: fmt.Errorf(
 					"record %s is stored with another codec or payload: %w",
 					entry.ID.text(), ErrConflict,
-				)
+				)}
 			}
 			if stored.pending && stored.key != keys[index] {
-				return submitPlan{}, fmt.Errorf(
+				return submitPlan{}, &recordError{id: entry.ID, err: fmt.Errorf(
 					"record %s is pending with another serial key: %w", entry.ID.text(), ErrConflict,
-				)
+				)}
 			}
 			continue
 		}
@@ -386,9 +386,13 @@ func (q *Queue) validateStoredSubmit(
 			}
 		}
 		if counts.Receipts >= policy.MaxReceipts {
-			return submitPlan{}, &capacityError{
+			full := &capacityError{
 				limit: "MaxReceipts", value: uint64(policy.MaxReceipts), kind: ErrCapacity,
 			}
+			if policy.Format == FormatV2 {
+				full.remedy = ", which a shorter Config.ReceiptRetention frees sooner"
+			}
+			return submitPlan{}, full
 		}
 		metadata.counts.PendingItems++
 		metadata.counts.PendingPayload += Bytes(len(entry.Payload))

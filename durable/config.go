@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"time"
@@ -18,12 +19,93 @@ const (
 	maxCheckpointTrigger Bytes = 16 << 20
 )
 
+const (
+	defaultPendingPayload Bytes = 1 << 30
+	// The default DatabaseLimit leaves this much for everything but payloads, or more if MaxReceipts
+	// needs it. A receipt took about 176 bytes in a measurement.
+	defaultOtherData    Bytes = 7 << 30
+	defaultReceiptBytes Bytes = 256
+)
+
+// withZerosFrom returns p with each zero field taken from other.
+func (p Policy) withZerosFrom(other Policy) Policy {
+	return Policy{
+		Format:            cmp.Or(p.Format, other.Format),
+		MaxPayload:        cmp.Or(p.MaxPayload, other.MaxPayload),
+		MaxCodec:          cmp.Or(p.MaxCodec, other.MaxCodec),
+		MaxPendingItems:   cmp.Or(p.MaxPendingItems, other.MaxPendingItems),
+		MaxPendingPayload: cmp.Or(p.MaxPendingPayload, other.MaxPendingPayload),
+		MaxReceipts:       cmp.Or(p.MaxReceipts, other.MaxReceipts),
+		MaxProducers:      cmp.Or(p.MaxProducers, other.MaxProducers),
+		DatabaseLimit:     cmp.Or(p.DatabaseLimit, other.DatabaseLimit),
+	}
+}
+
+// forNewStore fills the zero fields with defaults. sqlite-wal-v1 has none.
+func (p Policy) forNewStore() Policy {
+	if p.Format == FormatV1 {
+		return p
+	}
+	receipts := cmp.Or(p.MaxReceipts, max(5_000_000, p.MaxPendingItems))
+	return p.withZerosFrom(Policy{
+		Format:            FormatV2,
+		MaxPayload:        64 << 10,
+		MaxCodec:          64,
+		MaxPendingItems:   100_000,
+		MaxPendingPayload: defaultPendingPayload,
+		MaxReceipts:       receipts,
+		MaxProducers:      1024,
+		DatabaseLimit:     defaultDatabaseLimit(p.MaxPendingPayload, receipts),
+	})
+}
+
+func defaultDatabaseLimit(pendingPayload Bytes, receipts Count) Bytes {
+	largest := sqliteMaxPages * pageSize
+	other := max(defaultOtherData, Bytes(receipts)*defaultReceiptBytes)
+	payload := min(max(pendingPayload, defaultPendingPayload), largest-other)
+	return (payload + other + pageSize - 1) / pageSize * pageSize
+}
+
+// newStoreError adds to err which default makes the policy of a new store invalid.
+func (p Policy) newStoreError(err error) error {
+	complete := p.forNewStore()
+	switch {
+	case p.Format == FormatV1 && p != p.loosest():
+		return fmt.Errorf("new store of %s needs every field but MaxCodec: %w", p.Format, err)
+	case p.MaxPendingItems == 0 && complete.MaxReceipts < complete.MaxPendingItems:
+		return fmt.Errorf("new store with the default MaxPendingItems: %w", err)
+	case p.MaxPayload == 0 && complete.MaxPendingPayload < complete.MaxPayload:
+		return fmt.Errorf("new store with the default MaxPayload: %w", err)
+	default:
+		return fmt.Errorf("new store: %w", err)
+	}
+}
+
+// loosest fills the zero fields so that only the fields that are set can make p invalid.
+func (p Policy) loosest() Policy {
+	return p.withZerosFrom(Policy{
+		Format:            FormatV2,
+		MaxPayload:        1,
+		MaxPendingItems:   1,
+		MaxPendingPayload: max(p.MaxPayload, 1),
+		MaxReceipts:       max(p.MaxPendingItems, 1),
+		MaxProducers:      1,
+		DatabaseLimit:     pageSize,
+	})
+}
+
 // DefaultRuntime returns valid runtime budgets without allocating policy-sized storage. You need it
 // only to change some of them, because Open uses the same ones if Config.Runtime is zero.
 // It preserves default counts and raises byte budgets only as required by record limits.
 // Large records can cross the default WAL refusal threshold after commitment.
 // It only computes sizes and does not check that the machine has the memory or the disk.
+// A zero field of policy counts as the default of a new store. If a store holds a larger MaxPayload
+// or MaxCodec, set that field.
 func DefaultRuntime(policy Policy) (RuntimeConfig, error) {
+	return defaultRuntime(policy.forNewStore())
+}
+
+func defaultRuntime(policy Policy) (RuntimeConfig, error) {
 	if err := validatePolicy(policy); err != nil {
 		return RuntimeConfig{}, err
 	}
@@ -88,14 +170,25 @@ func validatePolicy(policy Policy) error {
 	if err := validateFormat(policy.Format); err != nil {
 		return err
 	}
+	if policy.MaxReceipts < policy.MaxPendingItems {
+		return fmt.Errorf(
+			"MaxReceipts of %d is below MaxPendingItems of %d: %w",
+			policy.MaxReceipts, policy.MaxPendingItems, ErrInvalidInput,
+		)
+	}
+	if policy.MaxPendingPayload < policy.MaxPayload {
+		return fmt.Errorf(
+			"MaxPendingPayload of %d is below MaxPayload of %d: %w",
+			policy.MaxPendingPayload, policy.MaxPayload, ErrInvalidInput,
+		)
+	}
 	if policy.Format == FormatV2 {
 		return validatePolicyV2(policy)
 	}
 	valid := policy.MaxPayload > 0 && policy.MaxPayload <= maxPayload &&
 		policy.MaxCodec <= maxCodec &&
 		policy.MaxPendingItems > 0 && policy.MaxPendingItems <= 4096 &&
-		policy.MaxPendingPayload >= policy.MaxPayload && policy.MaxPendingPayload <= 16<<20 &&
-		policy.MaxReceipts >= policy.MaxPendingItems && policy.MaxReceipts <= 16384 &&
+		policy.MaxPendingPayload <= 16<<20 && policy.MaxReceipts <= 16384 &&
 		policy.MaxProducers > 0 && policy.MaxProducers <= 256 &&
 		policy.DatabaseLimit > 0 && policy.DatabaseLimit <= 1<<30 &&
 		policy.DatabaseLimit%pageSize == 0
@@ -106,9 +199,7 @@ func validatePolicy(policy Policy) error {
 }
 
 func validatePolicyV2(policy Policy) error {
-	valid := policy.MaxPayload > 0 && policy.MaxPendingItems > 0 &&
-		policy.MaxPendingPayload >= policy.MaxPayload &&
-		policy.MaxReceipts >= policy.MaxPendingItems && policy.MaxProducers > 0 &&
+	valid := policy.MaxPayload > 0 && policy.MaxPendingItems > 0 && policy.MaxProducers > 0 &&
 		policy.DatabaseLimit > 0 && policy.DatabaseLimit%pageSize == 0 &&
 		policy.DatabaseLimit/pageSize <= sqliteMaxPages
 	if !valid {
@@ -248,19 +339,24 @@ func validateConfig(config Config) error {
 	return nil
 }
 
-// normalizeConfig fills in the runtime settings whose zero value means a default.
-func normalizeConfig(config Config) (Config, error) {
-	if config.Runtime == (RuntimeConfig{}) {
-		runtime, err := DefaultRuntime(config.Policy)
+// forPolicy returns the valid configuration of a session whose store holds policy. It fills in the
+// runtime settings whose zero value means a default.
+func (c Config) forPolicy(policy Policy) (Config, error) {
+	c.Policy = policy
+	if c.Runtime == (RuntimeConfig{}) {
+		runtime, err := defaultRuntime(policy)
 		if err != nil {
 			return Config{}, err
 		}
-		config.Runtime = runtime
+		c.Runtime = runtime
 	}
-	if config.Runtime.SQLite.WALRefusal == 0 {
-		config.Runtime.SQLite.WALRefusal = walEnvelopeBytes
+	if c.Runtime.SQLite.WALRefusal == 0 {
+		c.Runtime.SQLite.WALRefusal = walEnvelopeBytes
 	}
-	return config, nil
+	if err := validateConfig(c); err != nil {
+		return Config{}, err
+	}
+	return c, nil
 }
 
 // maxDeliveryItems keeps the index of each claim within a claimLink.

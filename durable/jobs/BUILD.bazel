@@ -1,0 +1,35 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "jobs",
+    srcs = [
+        "doc.go",
+        "handle.go",
+        "jobs.go",
+        "submit.go",
+    ],
+    importpath = "github.com/freshdresch/go-workq/durable/jobs",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//durable",
+        "//durable/worker",
+    ],
+)
+
+go_test(
+    name = "jobs_test",
+    srcs = [
+        "example_test.go",
+        "ids_test.go",
+        "jobs_test.go",
+    ],
+    embed = [":jobs"],
+    deps = [
+        "//durable",
+        "//durable/outbox",
+        "//durable/worker",
+        "@com_github_mattn_go_sqlite3//:go-sqlite3",
+        "@com_github_stretchr_testify//assert:assert",
+        "@com_github_stretchr_testify//require:require",
+    ],
+)
