@@ -49,11 +49,9 @@ func WholeBatch[T any](
 	}
 }
 
-// PeerCanceled reports an attempted operation interrupted by the supplied handler context.
-// The context must already be canceled when called. Later cancellation cannot validate a marker
-// created with a live context. Use it only when the runner canceled ctx. Report your own timeout,
-// or a cancellation from a sibling in your own group, with ResultFailed. A marker without a runner
-// abort makes the whole response invalid.
+// PeerCanceled reports an attempted operation that a runner abort interrupted. Call it only after
+// ctx is canceled. Without a runner abort, it makes the whole response invalid, so report your own
+// timeout or a canceled sibling with ResultFailed.
 func PeerCanceled(ctx context.Context) Result {
 	err := ctx.Err()
 	return Result{State: ResultInterrupted, Err: err, peerCanceled: err != nil}

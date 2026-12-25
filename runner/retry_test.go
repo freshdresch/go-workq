@@ -496,7 +496,6 @@ func TestTerminalDeltasPublishedBeforeRetryWait(t *testing.T) {
 
 func TestAppendingHandlerKeepsWaitingRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		release := make(chan struct{})
 		attempts, finished := map[string]int{}, map[string]int{}
 		retry := &RetryPolicy{MaxAttempts: 2, Delay: func(_ int, err error) (time.Duration, bool) {
 			if err.Error() == "later" {
@@ -507,7 +506,6 @@ func TestAppendingHandlerKeepsWaitingRetries(t *testing.T) {
 		runner, err := New(Config[string]{
 			Capacity: 2, Workers: 1, Retry: retry,
 			Handler: func(_ context.Context, batch []string) []Result {
-				<-release
 				_ = append(batch, "appended")
 				results := make([]Result, len(batch))
 				for index, item := range batch {
@@ -526,7 +524,6 @@ func TestAppendingHandlerKeepsWaitingRetries(t *testing.T) {
 		require.NoError(t, err)
 		_, err = runner.SubmitBatch(t.Context(), []string{"soon", "later"})
 		require.NoError(t, err)
-		close(release)
 		require.NoError(t, runner.Shutdown(t.Context()))
 		assert.Equal(t, map[string]int{"soon": 1, "later": 1}, finished)
 	})
