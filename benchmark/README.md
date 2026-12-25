@@ -97,12 +97,12 @@ go test -run '^$' -bench 'BenchmarkWorkq/load=paced/.*/pace=2ms' -benchtime 2000
 
 The burst producer does not yield while it pushes. A consumer that a push wakes can wait in the producer's P's `runnext` slot until another P steals it or the producer blocks on a full queue. The start delays therefore include how long each row's producer takes to fill the queue, and `first-start-ns` shows that delay apart from the chain of wakes. The `engine` row and `cwait-never` never park, so for them the pause only lets the queue empty.
 
-Design benchmark 5 compares `workq` with producers that only poll. The `pwait-never` row, which spins and yields but never parks, and the `engine` row, whose producers poll the ring, stand in for it.
+No row compares `workq` directly with producers that only poll. The `pwait-never` row, which spins and yields but never parks, and the `engine` row, whose producers poll the ring, stand in for it.
 
 ### Not covered
 
 - Light load with several producers, and light load at batch 32. A paced load in MPSC or MPMC would need one yielding producer per goroutine, which warms the scheduler further and distorts the wake it measures. The consumer's wait path is the same whatever the producer count, and `paced` in SPSC and SPMC measures it.
-- `Enqueue` against a one-element burst, and `Dequeue` against a one-element `DequeueBurst`, in `workq`'s own path. Both need library changes. `BenchmarkCompare` covers the engine side.
+- `Enqueue` against a one-element burst, and `Dequeue` against a one-element `DequeueBurst`, in `workq`'s own path. Both need library changes. [`BenchmarkCompare`](https://github.com/freshdresch/go-data-structures/blob/v0.1.0/benchmark/impls_test.go) in go-data-structures covers the engine side.
 - `smarty/go-disruptor`. It exists only on the unmerged `disruptor-comparison` branch, and adding it here would duplicate that work.
 - The push limit's cost to consumers: the time one producer's unfinished chunk holds back items that later producers reserved. It needs latency with several producers, which is deferred.
 - Wake order, oldest first against newest first. It needs a library change.

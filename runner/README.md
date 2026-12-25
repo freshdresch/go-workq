@@ -24,7 +24,7 @@ Retries are disabled by default. A non-nil `RetryPolicy` requires positive `MaxA
 
 Retries stay in worker-held storage. A worker finishes its held subset before acquiring fresh work. Long delays can occupy every worker and block submission. Abort cancels retry waits. Intermediate failures that later succeed add attempts but do not make the final result fail. Terminal failures remain failures even if abort races them. Retry candidates become abandoned on abort and preserve their latest ordinary error. Unattempted work has zero attempts unless earlier attempts occurred.
 
-## Stop, abort and join
+## Stop, abort, and join
 
 Stop service sources first, then call `Shutdown` with a fresh grace context derived from `context.Background()`. Separately join source goroutines that the application started. `StopAdmission` closes admission synchronously and starts drain. `Wait` joins but does not stop an open runner. `Shutdown` stops admission and joins. Grace cancellation, including explicit cancellation, requests global abort. A cancellation observed by any concurrent `Shutdown` caller can abort the shared run. It is not a private timeout on waiting.
 

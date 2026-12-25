@@ -124,7 +124,7 @@ Measured costs from the [ring comparison reports](https://github.com/freshdresch
 
 Single items use the faster of `Enqueue` and a one-element burst in the comparison reports: burst for MPMC, and `Enqueue` for MPSC.
 
-`WithMaxReceiveBatch` bounds how many items one `Receive` or handler call gets, and `WithMaxPushBatch` bounds each chunk a push hands to the engine. Both must be in [1, capacity]. Each default is the smaller of 32 and the capacity, a provisional value until the benchmarks compare 16, 32, 64, and 128.
+`WithMaxReceiveBatch` bounds how many items one `Receive` or handler call gets, and `WithMaxPushBatch` bounds each chunk a push hands to the engine. Both must be in [1, capacity]. Each default is the smaller of 32 and the capacity.
 
 ## Waiting
 
@@ -154,7 +154,7 @@ The queue does not explicitly yield after acquiring a batch to give another cons
 
 Each side has its own strategy, set with `WithConsumerWait` and `WithProducerWait`. Consumers wait when the queue is empty, which is the steady state when producers are the bottleneck. Producers wait when the queue is full, which is the steady state when consumers are the bottleneck. In either case, the waiting side's spinning takes CPU time from the side that sets the rate, so the waiting side should usually park soon. The exception is a consumer that must react quickly to sparse items, which may want to spin longer.
 
-The proposed defaults, to be checked by the latency measurement, are:
+The defaults are:
 
 | Side | Spins | Yields | NeverPark |
 |---|---:|---:|---|

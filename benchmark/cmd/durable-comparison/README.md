@@ -8,11 +8,10 @@ Warmup drains, validates, retires, and waits for cleanup on the same open queue.
 
 Submit/Ack latency describes batch calls. Histogram bucket zero includes 0 and 1 ns. Bucket k contains [2^k, 2^(k+1)) ns. Batch-size arrays index the actual item count. Throughput uses exact acknowledged records divided by the whole measured interval. CPU is process user plus system. Go allocation deltas exclude native SQLite allocation. Sampler observations every 20 ms and at boundaries can miss peaks. Sampling, hashing each delivered payload, channels, credit-wait timers, goroutines, per-wave bookkeeping, and API result allocation add overhead included in the measured totals. Immutable payloads, entry arrays, and Ack token buffers are allocated before warmup.
 
-From the benchmark directory, build with the approved environment:
+From the benchmark directory, build and test with a temporary directory on a persistent disk:
 
 ```sh
-export PATH=/usr/local/go/bin:/home/adam/.go/bin:/usr/bin:/bin:$PATH
-export TMPDIR=/home/adam/.chatgpt/scratchpad/go-data-structures/sqlite-durable-autopilot-20261102/tmp
+export TMPDIR=/path/to/persistent/scratch
 go test ./cmd/durable-comparison -count=1
 go test -race ./cmd/durable-comparison -count=1
 golangci-lint run ./cmd/durable-comparison/...
