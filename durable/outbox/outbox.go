@@ -117,7 +117,8 @@ type Problem struct {
 
 // Run copies the rows of config.Source into queue until a stop. It returns nil after ctx is
 // canceled and after StopAdmission, which it notices within Config.PollInterval. If the queue stops
-// for another reason, such as Close, maintenance, or a fault, Run returns the queue's error.
+// for another reason, such as Close, maintenance, or a fault, Run returns the queue's error. For
+// typed jobs, use Queue.RelayOutbox of durable/jobs, because Run does not know their limits.
 //
 // At a stop, Run calls Source.Settle a last time if rows that the queue accepted are not settled
 // yet, unless a call or the report of its failure was running when the stop came. A stop can take

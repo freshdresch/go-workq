@@ -106,9 +106,11 @@ bazelisk run //examples/jobs -- -directory /path/on/local/disk/welcome-queue 42 
 | `LimitName` | [Limits how often or how many](#limit-how-often-records-start) jobs of that name start, such as for one API |
 | `SkipIfWaiting` | [Skips the job](#skip-work-that-already-waits) if an equal one waits |
 
+To set `MaxAttempts`, `Priority`, `LimitName`, or `LeaveKeyWhenDead` for all jobs of a kind, register the kind with `HandleWith` in place of `Handle`. No submission can then forget them, such as [the limit of an API](#set-the-limit-of-a-kind).
+
 After an error, `Decision` in the result says what happened. `NotApplied` means that this call stored nothing. If the context ends while a job is on its way, `Submit` still waits for the answer of the queue, and it returns nil if the job is stored. This normally takes some milliseconds, but it can take up to 10 seconds if the queue is busy. A context that has ended before the call stores nothing. `Unknown` means that the queue may have the job, because it stopped or did not answer in the 10 seconds. Then submit `Entry` of the result again with `Durable().SubmitBatch`, after the next start if the queue stopped. This changes nothing while the queue has the job or its [receipt](#receipts-and-capacity).
 
-To store a job in the transaction of a change in your own database, call `jobs.Encode`, and write the kind and the JSON into the codec and the payload of an [outbox table](#submit-jobs-with-a-database-transaction). `Run` handles these jobs like any others.
+To store a job in the transaction of a change in your own database, call `jobs.Encode`, and write the kind and the JSON into the codec and the payload of an [outbox table](#submit-jobs-with-a-database-transaction). [`RelayOutbox`](#relay-typed-jobs) copies the rows into the queue, and `Run` handles these jobs like any others.
 
 ### Repeat a submission
 
@@ -129,7 +131,7 @@ _, err := queue.SubmitWith(ctx, Invoice{Order: job.Args.Order}, jobs.Options{
 Jobs are stored as JSON and can wait for days, so a new release of your program must still read the old ones:
 
 - Add exported fields, because JSON leaves out the others. Do not rename a field, change its type, or use an old name for something else.
-- Keep the function of an old kind registered until its jobs are gone. A job of an unknown kind fails its attempts with `jobs.ErrUnknownKind` until it is dead.
+- Keep the function of an old kind registered until its jobs and its unsettled [outbox rows](#relay-typed-jobs) are gone. A job of an unknown kind fails its attempts with `jobs.ErrUnknownKind` until it is dead, and a row of one stops its table.
 - An older release drops the fields that it does not know, so be careful when you go back to one.
 - A new field changes the bytes. `SkipIfWaiting` then does not match older jobs, and a repeated `Key` returns `ErrConflict`.
 - `encoding/json` replaces invalid UTF-8 in strings. Use a `[]byte` field for other data.
@@ -726,6 +728,29 @@ A session can have 16 limits. At `Open`, you can change their numbers, add some,
 
 A repeated submission keeps the first limit. To change it, drop the record and submit it under a new ID.
 
+### Set the limit of a kind
+
+With typed jobs, name the limit once, where you register the kind. A submission that forgets its limit would otherwise go past it without a sign:
+
+```go
+queue, err := jobs.Open(ctx, "/var/lib/shop/queue", jobs.Config{
+    OnFailure: jobs.LogFailures(logger),
+    Store: durable.Config{Limits: []durable.Limit{
+        {Name: "mail-api", Starts: 10, MaxRunning: 3},
+    }},
+})
+if err != nil {
+    return err
+}
+jobs.HandleWith(queue, sendWelcome, jobs.KindOptions{LimitName: "mail-api"})
+```
+
+`HandleWith` panics if the configuration does not have the limit. `KindOptions` can also set `MaxAttempts`, `Priority`, and [`LeaveKeyWhenDead`](#let-later-records-run). They apply to every job of the kind from `Submit`, `SubmitWith`, `SubmitBatch`, and [`RelayOutbox`](#relay-typed-jobs).
+
+- **A choice in `jobs.Options` wins, and its zero value means the choice of the kind.** A single submission can therefore name another limit, but it cannot go back to no limit, to the normal priority, to the maximum of attempts of the session, or to stopping its key. To let some jobs past a limit, configure another one with `Unlimited`, and name it in their options.
+- **The choices apply when a job is stored.** Jobs that are already in the queue keep their own. If you change or remove the limit of a kind, leave the old one in the configuration until its jobs are gone, or they do not run. If you give a kind its first limit, the jobs that are already stored run without it, and [`SkipIfWaiting`](#skip-work-that-already-waits) does not match them.
+- **A submission through `queue.Durable()` knows no kinds,** so its entries need their own `LimitName`. The `Entry` of a `Submission` already has the choices of its kind.
+
 ## Skip work that already waits
 
 A source can submit the same piece of work many times, such as "rebuild the index of customer 42" after every change. Set `SkipIfWaiting`, and the queue keeps one record that has not started yet instead of hundreds. It needs the format `sqlite-wal-v2`, and it cannot be combined with `RunAt`:
@@ -814,7 +839,7 @@ CREATE TABLE IF NOT EXISTS outbox(
 CREATE INDEX IF NOT EXISTS outbox_unsettled ON outbox(sequence) WHERE settled_at IS NULL;
 ```
 
-If you use `Priority`, `RunAt`, `MaxAttempts`, `LimitName`, `SkipIfWaiting`, or `LeaveKeyWhenDead`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the job gets the default.
+If you use `Priority`, `RunAt`, `MaxAttempts`, `LimitName`, `SkipIfWaiting`, or `LeaveKeyWhenDead`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the job gets the default, or with [typed jobs](#relay-typed-jobs) the choice of its kind.
 
 **Set `synchronous=FULL`, or a power loss can keep the job and lose the change.** The driver `mattn/go-sqlite3` selects `NORMAL` by default. In its data source name, use `?_journal_mode=WAL&_synchronous=FULL&_txlock=immediate`. With `_txlock=immediate`, a transaction waits for the write lock at its start. Without it, one that reads first and then writes fails if the relay or another writer commits in between. On macOS, also run `PRAGMA fullfsync=1` on each connection, as the example does.
 
@@ -924,10 +949,34 @@ err := outbox.Run(ctx, queue, outbox.Config{
 | --- | --- |
 | `ProblemReading` | `Unsettled` failed, took longer than 10 seconds, or returned rows that it must not return. The relay submits none of them and reads again after `PollInterval`, 1 second by default. |
 | `ProblemSettling` | `Settle` failed. The relay repeats it with the same results after each `PollInterval`, and reads and submits nothing until it succeeds. |
-| `ProblemNoRoom` | The queue is full. The row and those behind it wait, and the relay tries again after `PollInterval`. If this goes on although the workers keep up, look at [what fills the store](#what-fills-the-store). Some causes do not end by themselves: dead records, receipts or producers at their limit, or a payload that `DatabaseLimit` has no room for. |
+| `ProblemNoRoom` | The queue is full, or it does not have the limit or the [kind](#relay-typed-jobs) of the row. The row and those behind it wait, and the relay tries again after `PollInterval`. If this goes on although the workers keep up, look at [what fills the store](#what-fills-the-store). Some causes do not end by themselves: dead records, receipts or producers at their limit, or a payload that `DatabaseLimit` has no room for. |
 | `ProblemRefused` | The queue refused the row with `ErrInvalidInput`, `ErrConflict`, or `ErrRetired`. The relay settles it with the [reason](#refused-rows) and goes on with the next one. |
 
 After each of these problems, the relay waits for `PollInterval` before the next pass. A table with a bad row in every batch therefore moves at most `BatchItems` rows, 64 by default, for each `PollInterval`.
+
+### Relay typed jobs
+
+With typed jobs, write the kind and the JSON from `jobs.Encode` into the codec and the payload, and call `RelayOutbox` in place of `outbox.Run`. It gives each row [the choices of its kind](#set-the-limit-of-a-kind) for the fields that the row leaves at zero, so the table needs a column only for choices that differ between jobs of a kind:
+
+```go
+err := queue.RelayOutbox(ctx, outbox.Config{
+    Source:    store,
+    OnProblem: logProblem,
+    Wake:      store.wake,
+})
+```
+
+Register all kinds before you call it, because `Handle` and `HandleWith` panic afterward. Several calls can run at once, each with a table of its own. `queue.Close` stops `RelayOutbox`, which then returns nil or the error of the last `Settle`, and waits for it. Close your database after the queue. **Do not call `queue.Close` from the source or from `OnProblem`**, because it would wait for itself.
+
+A row of an unknown kind, such as after a rollback to an older program, waits together with the rows behind it. The relay reports `ProblemNoRoom` with `jobs.ErrUnknownKind` and the ID of the row, until a program that knows the kind starts. Two rows of an unknown kind do not wait. If the queue already has the job of the row, the relay settles it as usual. If the queue would refuse the row for another reason, such as its size, the relay [refuses it](#refused-rows).
+
+**A row whose kind no program will ever register blocks its table for good.** This happens in three cases:
+
+- SQL that you wrote by hand put a misspelled or empty kind into the codec.
+- You removed a kind while rows of it were unsettled.
+- Only your own wrapper around `queue.Dispatch` handles the kind.
+
+If the work is not owed, mark the row by hand as settled, with the reason in `refused`. Otherwise, register the kind. For a kind that only a wrapper handles, use a table of its own with `outbox.Run`.
 
 ### Rules for the outbox table
 

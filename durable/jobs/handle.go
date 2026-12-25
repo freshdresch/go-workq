@@ -2,16 +2,19 @@ package jobs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/freshdresch/go-workq/durable"
 )
 
-// ErrUnknownKind identifies a job whose kind has no function. Register it with [Handle].
+// ErrUnknownKind identifies a job whose kind has no function. Register it with [Handle] or
+// [HandleWith].
 var ErrUnknownKind = errors.New("unknown kind of job")
 
 // Args is the data of a job. It is stored as JSON, which leaves out unexported fields.
@@ -34,7 +37,39 @@ type Job[T Args] struct {
 
 type registration struct {
 	argsType reflect.Type
+	choices  KindOptions
 	run      func(ctx context.Context, delivery durable.Delivery) error
+}
+
+// KindOptions are the choices for all jobs of a kind, for [HandleWith]. The zero value has none.
+//
+// A field of [Options] or of an outbox row that is not zero wins. A zero one means the choice of
+// the kind, so a single job cannot go back to the maximum of the session, to PriorityNormal, to no
+// limit, or to stopping its key. To let some jobs past a limit, name one that is Unlimited.
+//
+// The choices apply when a job is stored, and older jobs keep their own. Leave an old limit in
+// Config.Store.Limits until its jobs are gone. Jobs from before the first limit of a kind run
+// without it, and Options.SkipIfWaiting does not match jobs with another limit. A submission
+// through [Queue.Durable] knows no kinds.
+type KindOptions struct {
+	// MaxAttempts replaces the maximum of the session, as in [durable.Entry].
+	MaxAttempts durable.Count
+	// Priority chooses among the ready jobs, as in [durable.Entry].
+	Priority durable.Priority
+	// LimitName names an entry of Config.Store.Limits, as in [durable.Entry].
+	LimitName string
+	// LeaveKeyWhenDead lets the later jobs of a SerialKey run once one is dead, as in
+	// [durable.Entry]. It means nothing for a job without a SerialKey.
+	LeaveKeyWhenDead bool
+}
+
+// fill is the only place that combines the choices of a kind with those of one job.
+func (o KindOptions) fill(entry durable.Entry) durable.Entry {
+	entry.MaxAttempts = cmp.Or(entry.MaxAttempts, o.MaxAttempts)
+	entry.Priority = cmp.Or(entry.Priority, o.Priority)
+	entry.LimitName = cmp.Or(entry.LimitName, o.LimitName)
+	entry.LeaveKeyWhenDead = entry.LeaveKeyWhenDead || o.LeaveKeyWhenDead
+	return entry
 }
 
 // Handle registers the function for the jobs of type T. The function can run again for the same
@@ -42,9 +77,19 @@ type registration struct {
 // error fails the attempt, unless it wraps [Final] or [Snooze].
 //
 // Handle panics if the kind is empty, too long for the store, or already registered, if function is
-// nil, and after Run or Close. It also panics if T is a pointer, an interface, or a struct with
-// only unexported fields that does not encode itself.
+// nil, and after Run, RelayOutbox, or Close. It also panics if T is a pointer, an interface, or a
+// struct with only unexported fields that does not encode itself.
 func Handle[T Args](queue *Queue, function func(context.Context, Job[T]) error) {
+	HandleWith(queue, function, KindOptions{})
+}
+
+// HandleWith is [Handle] with choices for all jobs of the kind. It also panics for a limit that is
+// not in Config.Store.Limits and for a priority that does not exist.
+func HandleWith[T Args](
+	queue *Queue,
+	function func(context.Context, Job[T]) error,
+	options KindOptions,
+) {
 	argsType := reflect.TypeFor[T]()
 	if argsType.Kind() == reflect.Pointer {
 		panic(fmt.Sprintf(
@@ -64,6 +109,7 @@ func Handle[T Args](queue *Queue, function func(context.Context, Job[T]) error) 
 	kind := kindOf[T]()
 	queue.register(kind, registration{
 		argsType: argsType,
+		choices:  options,
 		run: func(ctx context.Context, delivery durable.Delivery) error {
 			job := Job[T]{
 				ID: delivery.ID, Attempt: delivery.Attempt, MaxAttempts: delivery.MaxAttempts,
@@ -127,6 +173,15 @@ func (q *Queue) register(kind string, added registration) {
 	if durable.Bytes(len(kind)) > q.maxKind {
 		panic(fmt.Sprintf("jobs: kind %q is longer than MaxCodec of %d bytes", kind, q.maxKind))
 	}
+	if limit := added.choices.LimitName; limit != "" && !q.hasLimit(limit) {
+		panic(fmt.Sprintf(
+			"jobs: kind %q with limit %q, which Config.Store.Limits does not have", kind, limit,
+		))
+	}
+	priority := added.choices.Priority
+	if priority < durable.PriorityLow || priority > durable.PriorityHigh {
+		panic(fmt.Sprintf("jobs: kind %q with unknown %v", kind, priority))
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.sealed != "" {
@@ -139,6 +194,12 @@ func (q *Queue) register(kind string, added registration) {
 		))
 	}
 	q.kinds[kind] = added
+}
+
+func (q *Queue) hasLimit(name string) bool {
+	return slices.ContainsFunc(q.durable.Limits(), func(limit durable.LimitStats) bool {
+		return limit.Configured && limit.Limit.Name == name
+	})
 }
 
 func (q *Queue) registered(kind string) (registration, error) {
