@@ -416,7 +416,7 @@ The queue directory holds `queue.sqlite3`, `queue.sqlite3-wal`, `queue.sqlite3-s
 - **Do not remove, replace, or hard-link the files of a running queue.** Records can then disappear without an error.
 - **Never delete the WAL or `LOCK` to recover from an error.** The WAL can hold the newest records. Remove them only together with the whole store, when you restore a backup or start over.
 - **Do not copy the files of an open queue.** [Back up](#back-up-and-restore) a closed one.
-- **Do not delete `queue.sqlite3-journal` if `Open` refuses a directory because of it.** It can hold what is needed to undo an unfinished change to the database. Stop every process that uses the directory, and run `sqlite3 queue.sqlite3 'PRAGMA journal_mode=WAL'` in it, which undoes the change and removes the file.
+- **Do not delete `queue.sqlite3-journal` if `Open` refuses a directory because of it.** It can hold what is needed to undo an unfinished change to the database. Stop every process that uses the directory, and run `sqlite3 queue.sqlite3 'PRAGMA journal_mode=WAL'` in it, which undoes the change and removes the file. If `Open` then reports `database page format`, nothing was ever stored, so delete the directory.
 
 `Open` can notice a lost WAL only until the first checkpoint, and only if the creation of the store had finished. It then returns `ErrStorage`, also if the first commit in the WAL is damaged. After a checkpoint, `queue.sqlite3` is a valid older store without its WAL. If the WAL is damaged after its first commit, SQLite drops the damaged part and everything after it, so later records disappear without an error.
 
