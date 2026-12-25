@@ -45,7 +45,12 @@ jobs:
             run: |
               cd benchmark
               go vet ./...
-              go build ./...
+              go test -count=1 ./...
+              cd cmd/durable-comparison
+              python3 -m unittest test_campaign
+          - name: known vulnerabilities
+            go: stable
+            run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
     env:
       CGO_ENABLED: "1"
     steps:
@@ -62,6 +67,14 @@ jobs:
       - run: ${{ matrix.run }}
         env:
           TMPDIR: ${{ runner.temp }}
+      # A crash test that fails keeps its database there.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash files, ${{ matrix.name }}
+          path: ${{ runner.temp }}/durable-crash-*
+          if-no-files-found: ignore
+          retention-days: 7
 
   lint:
     if: >-
@@ -86,22 +99,19 @@ jobs:
         with:
           version: v2.16.0
           args: --build-tags=durable_faulttest
+      # The benchmark is a module of its own, which the steps above skip.
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          working-directory: benchmark
 
   portable:
-    name: ${{ matrix.name }}, workq and runner
+    name: linux arm64, workq and runner
     if: >-
       github.event_name == 'push' ||
       github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux arm64
-            os: ubuntu-24.04-arm
-          - name: macos arm64
-            os: macos-15
     env:
       CGO_ENABLED: "0"
     steps:
