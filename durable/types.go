@@ -447,9 +447,20 @@ type CommitResult struct{ Decision Decision }
 // have stored them.
 type SubmitResult struct {
 	Decision Decision
+	// Existing lists the entries whose ID the queue had already, in the order of the batch, with
+	// their state at that moment. They changed nothing. A dead one does not run again by itself, so
+	// call RetryNow for it. Existing is nil without one and with every error.
+	Existing []ExistingEntry
 	// Skipped lists the entries that Entry.SkipIfWaiting made redundant, in the order of the batch.
 	// It is nil without one and with every error.
 	Skipped []SkippedEntry
+}
+
+// ExistingEntry is an entry that repeats an earlier submission.
+type ExistingEntry struct {
+	ID ID
+	// Status is StatusPending, StatusDead, StatusAcknowledged, StatusDropped, or StatusExpired.
+	Status StatusKind
 }
 
 // SkippedEntry is an entry that was not stored, because a waiting record will do its work.

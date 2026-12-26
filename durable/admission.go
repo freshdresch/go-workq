@@ -80,9 +80,9 @@ type command struct {
 	limits []limitNumber
 	// limitedLanes are the lanes of limits in which a submission stored a ready record.
 	limitedLanes []limitLane
-	// skipped is where the coordinator leaves the skipped entries of a submission. It is nil if no
-	// entry has SkipIfWaiting. The caller reads it only after a success.
-	skipped *[]SkippedEntry
+	// found is where the coordinator leaves what a submission did not store. The caller reads it only
+	// after a success.
+	found *foundWork
 	// promoted is what the coordinator publishes after the commit of an Ack or a Drop.
 	promoted promotions
 	// dueAt is the earliest due time of the records that a submission or Snooze scheduled, or zero.

@@ -61,8 +61,9 @@ func arraysCharge(count Bytes, elements ...Bytes) (Bytes, error) {
 
 // submitCharge covers count entries, of which flagged ones have SkipIfWaiting.
 func submitCharge(count, flagged, payload, codecs, largestCodec Bytes) (Bytes, error) {
-	// These are the entry, its role, its limit, its producer, and the hash of its serial key.
-	charge, err := arraysCharge(count, 128, 1, 1, 16, 16)
+	// These are the entry, its role, its limit, its producer, the hash of its serial key, and its
+	// ExistingEntry.
+	charge, err := arraysCharge(count, 128, 1, 1, 16, 16, 32)
 	if err != nil {
 		return 0, err
 	}

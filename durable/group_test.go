@@ -59,7 +59,7 @@ func startClaims(t *testing.T, queue *Queue) {
 
 func submitCommand(entries ...Entry) *command {
 	return &command{
-		submit: true, entries: entries, keys: hashSerialKeys(entries), skipped: &[]SkippedEntry{},
+		submit: true, entries: entries, keys: hashSerialKeys(entries), found: &foundWork{},
 	}
 }
 

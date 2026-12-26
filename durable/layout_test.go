@@ -117,7 +117,7 @@ func TestLayoutMaximumSubmitCopy(t *testing.T) {
 	}
 	maximum, err := maximumSubmitCharge(config.Policy, config.Runtime.Batches)
 	require.NoError(t, err)
-	assert.Equal(t, Bytes(4265344), maximum)
+	assert.Equal(t, Bytes(4281728), maximum)
 	assert.LessOrEqual(t, allocation.charge, maximum)
 	t.Logf("maximum encoded input copy=%d bytes reservation=%d format maximum=%d payload=%d",
 		actual, allocation.charge, maximum, allocation.payload)
@@ -281,7 +281,7 @@ func TestLayoutMaximumSubmitPublicOwnership(t *testing.T) {
 	}()
 	waitForHandoff(t, queue, 2)
 	queue.mu.Lock()
-	assert.Equal(t, Bytes(4232576+256), queue.ordinary.retained)
+	assert.Equal(t, Bytes(4248960+256), queue.ordinary.retained)
 	owned := &queue.ordinary.slots[1]
 	assert.Len(t, owned.entries, 256)
 	assert.Equal(t, 256, cap(owned.entries))
