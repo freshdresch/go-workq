@@ -351,6 +351,14 @@ func stateConflict(id ID, state string) error {
 	return fmt.Errorf("record %s is %s: %w", id.text(), state, ErrConflict)
 }
 
+// A blocked record keeps the time of its acceptance, because a due time would make it scheduled.
+const (
+	retryReadyQuery = `UPDATE receipts SET state=0,state_at=?4,accept_order=?1
+ WHERE id=?2 AND state=?3`
+	retryBlockedQuery = `UPDATE receipts SET state=6,state_at=accepted_at,accept_order=?1
+ WHERE id=?2 AND state=?3`
+)
+
 func (q *Queue) applyRetryNow(
 	ctx context.Context,
 	slot *command,
@@ -406,16 +414,11 @@ func (q *Queue) applyRetryNow(
 		}
 	}
 	readyAt := storedMillis(time.Now())
-	err = storage.changeOne(
-		ctx,
-		`UPDATE receipts SET state=?1,state_at=CASE ?1 WHEN 6 THEN accepted_at ELSE ?2 END,
- accept_order=?3 WHERE id=?4 AND state=?5`,
-		retried,
-		readyAt[:],
-		record.order,
-		record.id,
-		state,
-	)
+	query, arguments := retryReadyQuery, []any{record.order, record.id, state, readyAt[:]}
+	if retried == receiptBlocked {
+		query, arguments = retryBlockedQuery, arguments[:3]
+	}
+	err = storage.changeOne(ctx, query, arguments...)
 	if err != nil {
 		return storeMetadata{}, err
 	}
@@ -576,12 +579,14 @@ func (m storeMetadata) withDead(choice keyChoice) storeMetadata {
 // without removes a waiting record from the counts of its state.
 func (m storeMetadata) without(record waitingRecord) storeMetadata {
 	if record.state == receiptDead {
+		m.retries.Dead--
 		m.stoppedKeys -= record.stopped()
+		return m
 	}
 	return m.withoutWaiting(record.state, record.failed, record.limit)
 }
 
-// withoutWaiting removes a record from the counts of its kind.
+// withoutWaiting removes a record that is not dead from the counts of its state.
 func (m storeMetadata) withoutWaiting(state int, failed bool, limit limitNumber) storeMetadata {
 	switch {
 	case state == receiptReady && limit != 0:
@@ -589,8 +594,6 @@ func (m storeMetadata) withoutWaiting(state int, failed bool, limit limitNumber)
 	case state == receiptReady:
 	case state == receiptBlocked:
 		m.blocked--
-	case state == receiptDead:
-		m.retries.Dead--
 	case failed:
 		m.retries.Scheduled--
 		if limit != 0 {
