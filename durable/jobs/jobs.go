@@ -35,8 +35,9 @@ type Config struct {
 	// durable.Config.Deliveries. With a Store.Runtime, its Delivery must have the room, or fewer
 	// functions run.
 	Workers int
-	// Timeout cancels the context of each attempt after this long. Zero means 1 minute, while the zero of
-	// worker.Config means no limit, as a negative value does here. A longer one needs a longer StopTimeout.
+	// Timeout cancels the context of each attempt after this long. Zero means 1 minute, while the
+	// zero of worker.Config means no limit, as a negative value does here. A longer one needs a
+	// longer StopTimeout.
 	Timeout time.Duration
 	// StopTimeout is how long a stop waits before it cancels running functions. Zero means 20
 	// seconds, and a negative value means no limit. It should exceed the normal time of a job,
@@ -116,7 +117,9 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 
 func validate(config Config) error {
 	if config.OnFailure == nil {
-		return fmt.Errorf("Config.OnFailure is required, for example LogFailures(logger): %w", durable.ErrInvalidInput)
+		return fmt.Errorf(
+			"Config.OnFailure is required, for example LogFailures(logger): %w", durable.ErrInvalidInput,
+		)
 	}
 	if config.Workers < 0 || uint64(config.Workers) > math.MaxUint32 {
 		return fmt.Errorf("%d workers: %w", config.Workers, durable.ErrInvalidInput)

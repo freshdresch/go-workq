@@ -78,18 +78,21 @@ type Options struct {
 	Key string
 	// RunAt is the earliest time of the first attempt, as in [durable.Entry].
 	RunAt time.Time
-	// MaxAttempts replaces the maximum of the kind or of the session, as in [durable.Entry].
+	// MaxAttempts replaces the maximum of the kind or of the session, as in [durable.Entry]. Zero
+	// means that of the kind.
 	MaxAttempts durable.Count
-	// Priority chooses among the ready jobs, as in [durable.Entry].
+	// Priority chooses among the ready jobs, as in [durable.Entry]. PriorityNormal is zero, so it
+	// means the priority of the kind.
 	Priority durable.Priority
 	// SerialKey makes the jobs with the same key run one at a time and in order, as in
 	// [durable.Entry].
 	SerialKey string
 	// LeaveKeyWhenDead lets the later jobs of the SerialKey run once this one is dead, as in
-	// [durable.Entry]. Do not set it if they build on the result of this one.
+	// [durable.Entry]. Do not set it if they build on the result of this one. False means the
+	// choice of the kind.
 	LeaveKeyWhenDead bool
 	// LimitName names the entry of Config.Store.Limits that says how often and how many jobs with it
-	// start, as in [durable.Entry].
+	// start, as in [durable.Entry]. Empty means the limit of the kind.
 	LimitName string
 	// SkipIfWaiting skips the job if an equal one waits, as in [durable.Entry]. Every attempt must
 	// read the current state, and Job.ID is not an idempotency key for its effect.
@@ -290,7 +293,8 @@ func contextError(ctx context.Context) error {
 
 // Encode returns the kind and the JSON of args, for the codec and the payload of a row in an
 // outbox table. The database gives the ID, and [Queue.RelayOutbox] stores the jobs with the choices
-// of their kinds. Encode cannot check that the kind has a function.
+// of their kinds. Encode cannot check that the kind has a function. A row of a kind that is
+// not registered stops its table until a program registers it.
 func Encode(args Args) (kind string, payload []byte, err error) {
 	value := reflect.ValueOf(args)
 	if !value.IsValid() || value.Kind() == reflect.Pointer && value.IsNil() {

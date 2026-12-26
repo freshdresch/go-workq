@@ -835,7 +835,10 @@ jobs.HandleWith(queue, sendWelcome, jobs.KindOptions{LimitName: "mail-api"})
 `HandleWith` panics if the configuration does not have the limit. `KindOptions` can also set `MaxAttempts`, `Priority`, and [`LeaveKeyWhenDead`](#let-later-records-run). They apply to every job of the kind from `Submit`, `SubmitWith`, `SubmitBatch`, and [`RelayOutbox`](#relay-typed-jobs).
 
 - **A choice in `jobs.Options` wins, and its zero value means the choice of the kind.** A single submission can therefore name another limit, but it cannot go back to no limit, to the normal priority, to the maximum of attempts of the session, or to stopping its key. To let some jobs past a limit, configure another one with `Unlimited`, and name it in their options.
-- **The choices apply when a job is stored.** Jobs that are already in the queue keep their own. If you change or remove the limit of a kind, leave the old one in the configuration until its jobs are gone, or they do not run. If you give a kind its first limit, the jobs that are already stored run without it, and [`SkipIfWaiting`](#skip-work-that-already-waits) does not match them.
+- **The choices apply when a job is stored.** Jobs that are already in the queue keep their own. If you change or remove the limit of a kind, leave the old one in the configuration until its jobs are gone, or they do not run. If you give a kind its first limit, the jobs that are already stored run without it.
+- **After a change, [`SkipIfWaiting`](#skip-work-that-already-waits) does not match older jobs** with another limit, `MaxAttempts`, or `LeaveKeyWhenDead`, or with a lower priority. For a while, one equal job of each form can wait.
+- **Kinds that share a `SerialKey` need the same `LeaveKeyWhenDead`,** because each job decides for itself whether it stops the key once it is dead. After a change, an older job still does what it was stored with.
+- **If several programs open the store, one after the other, register the kinds in one function that they share.** Otherwise, a program that lacks a choice stores jobs without it, and one that lacks a kind fails its jobs.
 - **A submission through `queue.Durable()` knows no kinds,** so its entries need their own `LimitName`. The `Entry` of a `Submission` already has the choices of its kind.
 
 ## Skip work that already waits
@@ -1082,9 +1085,9 @@ err := queue.RelayOutbox(ctx, outbox.Config{
 })
 ```
 
-Register all kinds before you call it, because `Handle` and `HandleWith` panic afterward. Several calls can run at once, each with a table of its own. `queue.Close` stops `RelayOutbox`, which then returns nil or the error of the last `Settle`, and waits for it. Close your database after the queue. **Do not call `queue.Close` from the source or from `OnProblem`**, because it would wait for itself.
+Register all kinds before you call it, because `Handle` and `HandleWith` panic afterward. Several calls can run at once, each with a table of its own. `queue.Close` stops `RelayOutbox`, which then returns nil or the error of the last `Settle`, and waits for it. Close your database after the queue. **A source or an `OnProblem` that ignores its canceled context blocks `Close`.** **Do not call `queue.Close` from the source or from `OnProblem`**, because it would wait for itself.
 
-A row of an unknown kind, such as after a rollback to an older program, waits together with the rows behind it. The relay reports `ProblemNoRoom` with `jobs.ErrUnknownKind` and the ID of the row, until a program that knows the kind starts. Two rows of an unknown kind do not wait. If the queue already has the job of the row, the relay settles it as usual. If the queue would refuse the row for another reason, such as its size, the relay [refuses it](#refused-rows).
+A row of an unknown kind, such as after a rollback to an older program, waits together with the rows behind it. The relay reports `ProblemNoRoom` with `jobs.ErrUnknownKind` and the ID of the row, until a program that knows the kind starts. In two cases, a row of an unknown kind does not wait. If the queue already has the job of the row, the relay settles it as usual. If the queue would refuse the row for another reason, such as its size, the relay [refuses it](#refused-rows).
 
 **A row whose kind no program will ever register blocks its table for good.** This happens in three cases:
 
