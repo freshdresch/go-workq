@@ -311,6 +311,7 @@ func (q *Queue) dispatch(ctx context.Context) error {
 
 // loadDeliveries loads records until the claims, the space, the records, or its turn runs out.
 func (q *Queue) loadDeliveries(ctx context.Context) error {
+	q.waitsForMemory = false
 	for range q.config.Runtime.Delivery.ScanRows {
 		q.mu.Lock()
 		if q.deliveryStopped {
@@ -447,6 +448,7 @@ func (q *Queue) loadDelivery(
 		// Without a claim, a Receive took the record to unload after the choice of the lane. The next
 		// dispatch then chooses again, and it pauses if no lane can load.
 		if index >= 0 {
+			q.waitsForMemory = true
 			q.pauseLoadingLocked()
 		}
 		q.mu.Unlock()

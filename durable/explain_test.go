@@ -166,26 +166,52 @@ func TestExplainReadyRecordWithoutRoom(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, explanation.AdmissionStopped && !explanation.DeliveryStopped)
 		require.NoError(t, queue.Close(t.Context()))
+	})
+}
 
+func TestExplainRecordsBehindOneThatDoesNotFit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := limitedConfig(t, Limit{Name: "full", MaxRunning: 1},
+			Limit{Name: "free", MaxRunning: 2}, Limit{Name: "urgent", MaxRunning: 1})
 		config.Policy.MaxPayload, config.Policy.MaxCodec = 1<<20, 0
 		runtime, err := DefaultRuntime(config.Policy)
 		require.NoError(t, err)
-		runtime.Delivery.Items, runtime.Delivery.ReceiveItems = 8, 8
-		runtime.Delivery.Retained = 3 << 20 // One of these records takes 2 MiB.
+		runtime.Delivery.Retained = 3 << 20 // One large record takes 2 MiB.
 		config.Runtime = runtime
-		queue = openInBubble(t, config)
-		for sequence := range uint64(2) {
-			submitEntries(t, queue, Entry{ID: ID{Sequence: sequence}, Payload: make([]byte, 1<<20)})
+		queue := openInBubble(t, config)
+		large := func(sequence uint64) Entry {
+			return Entry{ID: ID{Sequence: sequence}, Payload: make([]byte, 1<<20)}
 		}
+		less, more := limitedEntry(8, "urgent"), large(9)
+		less.Priority = PriorityLow
+		more.LimitName, more.Priority = "urgent", PriorityHigh
+		submitEntries(t, queue, large(0), less)
 		settleLoads(t, queue)
-		checkReason(t, queue, 1, ReasonReady, "ready since 00:00 UTC, but not loaded yet, "+
-			"with 0 held and 1 loaded of at most 8 records and 2.0 MiB of at most 3.0 MiB of memory")
-		explanation, err = queue.Explain(t.Context(), ID{Sequence: 1})
-		require.NoError(t, err)
-		assert.Equal(t, []Count{0, 1, 8},
-			[]Count{explanation.Held, explanation.Loaded, explanation.ItemsLimit})
-		assert.Equal(t, []Bytes{2<<20 + 256, 3 << 20},
-			[]Bytes{explanation.DeliveryRetained, explanation.DeliveryRetainedLimit})
+		submitEntries(t, queue, large(1), Entry{ID: ID{Sequence: 2}},
+			Entry{ID: ID{Sequence: 3}, Priority: PriorityLow},
+			limitedEntry(4, "full"), limitedEntry(5, "full"),
+			limitedEntry(6, "free"), limitedEntry(7, "free"))
+		settleLoads(t, queue)
+		const sentence = "ready since 00:00 UTC, but nothing loads until the next record fits in " +
+			"the memory, of which 2.0 MiB of 3.0 MiB are in use"
+		for _, sequence := range []uint64{1, 2, 3, 7} {
+			checkReason(t, queue, sequence, ReasonMemory, sentence)
+		}
+		checkReason(t, queue, 5, ReasonLimited, "ready since 00:00 UTC, but loaded records of its "+
+			`limit "full" go first and wait for a Receive call, and none is waiting`)
+		held := receiveSequence(t, queue, 0)
+		settleLoads(t, queue)
+		checkReason(t, queue, 2, ReasonMemory, sentence)
+
+		// The urgent record takes the place of the loaded one of its limit as soon as it fits.
+		submitEntries(t, queue, more)
+		settleLoads(t, queue)
+		checkReason(t, queue, 9, ReasonMemory, sentence)
+		ackOne(t, queue, held)
+		settleLoads(t, queue)
+		checkReason(t, queue, 9, ReasonLoaded,
+			"ready since 00:00 UTC and loaded, and waits for a Receive call, but none is waiting")
+		checkReason(t, queue, 1, ReasonMemory, sentence)
 		require.NoError(t, queue.Close(t.Context()))
 	})
 }

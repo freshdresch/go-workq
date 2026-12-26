@@ -139,6 +139,9 @@ type Queue struct {
 	// pausedLane is the most urgent lane that could load at the last choice, or the low lane, which
 	// can unload nothing.
 	pausedLane lane
+	// waitsForMemory means that the last dispatch paused because its next record did not fit in the
+	// free memory. Only the coordinator uses it.
+	waitsForMemory bool
 	// receivers counts the Receive calls that wait.
 	receivers int
 	// blockedStarts counts the Receive calls that wait for room for their Start.

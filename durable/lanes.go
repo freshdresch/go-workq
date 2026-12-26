@@ -324,19 +324,18 @@ func (c laneChoice) line() lane {
 	return c.lane
 }
 
-// markLoadableLocked finds the active lanes for whose records the group has room or can make it.
-func (q *Queue) markLoadableLocked(group *deliveryGroup, now time.Time) {
-	group.loadable = group.activeLanes()
-	group.full = group.loaded >= group.room(now)
-	if !group.full {
-		return
+// loadableLanes returns the active lanes for whose records the group has room or can make it.
+func (g *deliveryGroup) loadableLanes(now time.Time) (loadable [laneCount]bool, full bool) {
+	loadable = g.activeLanes()
+	if g.loaded < g.room(now) {
+		return loadable, false
 	}
 	replaceable := false
 	for each := lowLane; ; each-- {
-		group.loadable[each] = group.loadable[each] && replaceable
-		replaceable = replaceable || group.inLine[each] > 0
+		loadable[each] = loadable[each] && replaceable
+		replaceable = replaceable || g.inLine[each] > 0
 		if each == highLane {
-			return
+			return loadable, true
 		}
 	}
 }
@@ -370,7 +369,7 @@ func (q *Queue) groupsInTurn(urgent lane) iter.Seq[*deliveryGroup] {
 func (q *Queue) chooseLaneLocked(now time.Time) (chosen laneChoice, ok bool) {
 	var waiting [laneCount]bool
 	for group := range q.groups() {
-		q.markLoadableLocked(group, now)
+		group.loadable, group.full = group.loadableLanes(now)
 		if group.loadable != [laneCount]bool{} {
 			waiting[mostUrgent(group.loadable)] = true
 		}
