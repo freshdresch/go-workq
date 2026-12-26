@@ -163,6 +163,10 @@ var (
 		"The browser sent this change from another site, so nothing was changed. Behind a proxy that " +
 			"changes the host name, the application must set Config.TrustedOrigins.",
 	}
+	embedded = problem{
+		http.StatusForbidden, "Request from another site",
+		"A page of another site asked for this one. Open it with a link or its address.",
+	}
 	changesOff = problem{
 		http.StatusForbidden, "Changes are off",
 		"This page only shows the queue. The application can set Config.AllowChanges.",
