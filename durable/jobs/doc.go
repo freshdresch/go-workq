@@ -16,7 +16,9 @@
 //
 // Stored jobs outlive a release, so add fields, but do not rename them, reuse their names, or
 // change their types. Keep the function of an old kind until its jobs and its unsettled outbox rows
-// are gone. An older release drops the fields that it does not know. A new field changes the bytes,
-// so Options.SkipIfWaiting does not match older jobs, and a repeated Options.Key returns an error.
-// encoding/json replaces invalid UTF-8 in strings.
+// are gone. An older release drops the fields that it does not know. Give each new field omitzero or
+// omitempty, and leave it at zero for work from before. A field that is set changes the bytes, so
+// Options.SkipIfWaiting does not match older jobs, and a repeated Options.Key returns
+// [durable.ErrConflict]. The example SubmitFromAJob handles that. encoding/json replaces invalid
+// UTF-8 in strings.
 package jobs

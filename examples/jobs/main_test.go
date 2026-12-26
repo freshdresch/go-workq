@@ -41,7 +41,7 @@ func TestUsersAreGreetedOnce(t *testing.T) {
 	first := greet(t, directory, 2, "42", "43")
 	require.Len(t, first, 2)
 	assert.Contains(t, first[0]+first[1], "welcome, user 42 (message ")
-	second := greet(t, directory, 1, "42", "43", "44")
+	second := greet(t, directory, 1, "042", "43", "44")
 	require.Len(t, second, 1)
 	assert.Contains(t, second[0], "welcome, user 44 ")
 }

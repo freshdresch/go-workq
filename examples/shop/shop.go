@@ -86,7 +86,7 @@ func (o order) jobKey() string { return "order-" + o.Number }
 
 // JobPath leads to the job that charges the card.
 func (o order) JobPath() string {
-	return statusPrefix + "/records/" + jobs.KeyID(o.jobKey()).String()
+	return statusPrefix + "/records/" + jobs.KeyID(o.Kind(), o.jobKey()).String()
 }
 
 type (
@@ -205,7 +205,9 @@ func (s *teaShop) charge(ctx context.Context, job jobs.Job[order]) error {
 		return err
 	}
 	options := jobs.Options{Key: job.ID.String() + "/receipt", Priority: durable.PriorityHigh}
-	if _, err := s.queue.SubmitWith(ctx, receipt{Order: job.Args.Number}, options); err != nil {
+	_, err = s.queue.SubmitWith(ctx, receipt{Order: job.Args.Number}, options)
+	// After a conflict, an attempt of an older release has submitted the receipt with other fields.
+	if err != nil && !errors.Is(err, durable.ErrConflict) {
 		return err
 	}
 	return s.submitReport(ctx)

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"syscall"
 
+	"github.com/freshdresch/go-workq/durable"
 	"github.com/freshdresch/go-workq/durable/jobs"
 )
 
@@ -66,8 +67,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 			return fmt.Errorf("user ID: %w", err)
 		}
 		// With the key, a second start within 7 days does not greet the user again.
-		options := jobs.Options{Key: "welcome-" + user}
-		if _, err := queue.SubmitWith(ctx, WelcomeEmail{UserID: id}, options); err != nil {
+		options := jobs.Options{Key: "welcome-" + strconv.FormatInt(id, 10)}
+		_, err = queue.SubmitWith(ctx, WelcomeEmail{UserID: id}, options)
+		// After a conflict, an older version of this program has submitted the job with other fields.
+		if err != nil && !errors.Is(err, durable.ErrConflict) {
 			return err
 		}
 	}

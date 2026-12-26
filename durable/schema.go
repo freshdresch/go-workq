@@ -170,7 +170,8 @@ var receiptQueriesV1 = receiptQueries{
 	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state=1 LIMIT 1",
 	next: `SELECT accept_order,id FROM receipts
  WHERE state=0 AND (accept_order,id)>(?,?) ORDER BY accept_order,id LIMIT 1`,
-	stored: `SELECT p.has_retirement,p.retired_through,r.digest,coalesce(r.state,0),NULL` + storedEntrySource,
+	stored: `SELECT p.has_retirement,p.retired_through,r.digest,coalesce(r.state,0),NULL` +
+		storedEntrySource,
 	// v1 stores no times, and zero means unknown.
 	status: "SELECT state,zeroblob(8),zeroblob(8) FROM receipts WHERE id=?",
 }

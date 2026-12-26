@@ -36,11 +36,17 @@ func (g *generatedIDs) next() durable.ID {
 	return durable.ID{Producer: generatedProducer, Sequence: g.last.Add(1)}
 }
 
-// KeyID returns the ID that a job with key as Options.Key has, such as for Lookup or Explain of
-// [Queue.Durable]. It does not say whether the queue has such a job. An empty key has no
+// KeyID returns the ID that a job of the kind with key as Options.Key has, such as for Lookup or
+// Explain of [Queue.Durable]. It does not say whether the queue has such a job. An empty key has no
 // ID, because a job without a Key gets a generated one.
-func KeyID(key string) durable.ID {
-	hash := sha256.Sum256([]byte(key))
+//
+// The ID is the same in every store. If the queues of several services give their IDs to one
+// destination as idempotency keys, put the name of the service into the key.
+func KeyID(kind, key string) durable.ID {
+	// The length keeps a kind and a key apart from others that make the same text.
+	named := binary.BigEndian.AppendUint64(nil, uint64(len(kind)))
+	named = append(append(named, kind...), key...)
+	hash := sha256.Sum256(named)
 	return durable.ID{Producer: keyProducer, Sequence: binary.BigEndian.Uint64(hash[:8])}
 }
 
@@ -54,6 +60,10 @@ type Options struct {
 	// names the job. Use the name of a request, such as "order-123". Errors show the key, so do not
 	// put a secret into it.
 	//
+	// Each kind has keys of its own. In one batch, two jobs of a kind with the same key are
+	// [durable.ErrInvalidInput]. The ID is the same in every store, so add the name of the service if
+	// the queues of several services share a destination.
+	//
 	// The key stays taken while the job is pending, also while it is dead, and for 7 days after its
 	// end by default. A repeated submission does not revive a dead job. RetryNow of [Queue.Durable]
 	// does.
@@ -62,7 +72,9 @@ type Options struct {
 	// returns ErrConflict while the job is pending.
 	//
 	// A function that submits jobs needs a key, or each attempt submits them again. Make it from the
-	// ID of the running job: job.ID.String() + "/invoice".
+	// ID of the running job: job.ID.String() + "/invoice". If a new release changes the arguments
+	// between two attempts, the second one gets ErrConflict. The example SubmitFromAJob shows how
+	// to handle that.
 	Key string
 	// RunAt is the earliest time of the first attempt, as in [durable.Entry].
 	RunAt time.Time
@@ -213,7 +225,7 @@ func (q *Queue) entry(request Request) (durable.Entry, error) {
 		)
 	}
 
-	id := KeyID(options.Key)
+	id := KeyID(kind, options.Key)
 	if options.Key == "" {
 		id = q.ids.next()
 	}
