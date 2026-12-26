@@ -4,6 +4,7 @@ package durable
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -476,6 +477,120 @@ func TestRateSurvivesRestarts(t *testing.T) {
 				require.NoError(t, queue.Close(t.Context()))
 			})
 		})
+	}
+}
+
+// TestLimitsHoldAcrossSessions runs random work in sessions that end in several ways, some of them
+// without one of the limits, and then finishes everything.
+func TestLimitsHoldAcrossSessions(t *testing.T) {
+	// An even sequence has the first limit, and an odd one the second.
+	limits := []Limit{{Name: "rate", Starts: 3, Per: time.Minute}, {Name: "running", MaxRunning: 2}}
+	for range 12 {
+		seed := rand.Uint64()
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				random := rand.New(rand.NewPCG(seed, 0))
+				config := limitedConfig(t, limits...)
+				config.Durability = ProcessCrash
+				config.Retry = RetryConfig{Policy: retryAfter(time.Second), DeadRetention: -1}
+				queue := openInBubble(t, config)
+				directory, starts := queue.opened.owner.path, &startTimes{}
+				const sessions = 5
+				for session := range uint64(sessions) {
+					for sequence := session * 20; sequence < (session+1)*20; sequence++ {
+						entry := limitedEntry(sequence, limits[sequence%2].Name)
+						entry.Priority = Priority(random.IntN(3) - 1)
+						if random.IntN(3) == 0 {
+							entry.SerialKey, entry.LeaveKeyWhenDead = "k", true
+						}
+						_, err := queue.SubmitBatch(t.Context(), []Entry{entry})
+						require.True(t, err == nil || errors.Is(err, ErrUnknownLimit), "%v", err)
+					}
+					turns := 40
+					if session == sessions-1 {
+						turns = math.MaxInt
+					}
+					workLimited(t, queue, random, starts, turns)
+					if session%2 == 0 {
+						queue.Abort(nil)
+					}
+					// An abort is the terminal error.
+					_ = queue.Close(t.Context())
+
+					next := config
+					if session < sessions-2 && random.IntN(2) == 0 {
+						next.Limits = limits[random.IntN(2):][:1]
+					}
+					var err error
+					pending := pendingOf(queue)
+					queue, err = Open(t.Context(), directory, next)
+					require.NoError(t, err)
+					assert.Equal(t, pending, pendingOf(queue))
+				}
+				assert.Empty(t, pendingOf(queue))
+				require.NoError(t, queue.Close(t.Context()))
+				require.NotEmpty(t, starts.times)
+				checkBound(t, limits[0], starts.times)
+			})
+		})
+	}
+}
+
+// pendingOf returns the pending records of each limit that has some.
+func pendingOf(queue *Queue) map[string]Count {
+	pending := map[string]Count{}
+	for _, limit := range queue.Limits() {
+		if limit.Pending > 0 {
+			pending[limit.Limit.Name] = limit.Pending
+		}
+	}
+	return pending
+}
+
+// workLimited holds records and ends them at random until the turns are over or nothing is left.
+func workLimited(
+	t *testing.T,
+	queue *Queue,
+	random *rand.Rand,
+	starts *startTimes,
+	turns int,
+) {
+	t.Helper()
+	var held []Delivery
+	for range turns {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		deliveries, err := queue.Receive(ctx, 3)
+		cancel()
+		require.True(t, err == nil || errors.Is(err, context.DeadlineExceeded), "%v", err)
+		if len(pendingOf(queue)) == 0 {
+			return
+		}
+		held = append(held, deliveries...)
+		for _, delivery := range deliveries {
+			if delivery.ID.Sequence%2 == 0 {
+				starts.add(queue, []Delivery{delivery})
+			}
+		}
+		for _, limit := range queue.Limits() {
+			require.True(t, limit.Configured || limit.Held == 0)
+			require.True(t, limit.Limit.MaxRunning == 0 || limit.Held <= limit.Limit.MaxRunning)
+		}
+		for len(held) > 0 && random.IntN(4) > 0 {
+			token := held[0].Token
+			held = held[1:]
+			switch random.IntN(6) {
+			case 0:
+				_, err = queue.Fail(t.Context(), FailRequest{Token: token, Err: errWork})
+			case 1:
+				_, err = queue.Snooze(t.Context(), SnoozeRequest{Token: token, Delay: time.Minute})
+			case 2:
+				_, err = queue.Release(t.Context(), token)
+			default:
+				_, err = queue.AckBatch(t.Context(), []Token{token})
+			}
+			require.NoError(t, err)
+		}
 	}
 }
 

@@ -227,7 +227,8 @@ func (q *Queue) openGroups(now time.Time) {
 		group := &deliveryGroup{
 			limitSettings: limitSettings{Limit: Limit{Name: row.name}},
 			number:        row.number, withheld: true,
-			ready: q.opened.metadata.limited[row.number].ready,
+			pending: q.opened.metadata.limited[row.number].pending,
+			ready:   q.opened.metadata.limited[row.number].ready,
 		}
 		if place := order(row); place < len(limits) {
 			group.limitSettings, group.withheld = limits[place], false
