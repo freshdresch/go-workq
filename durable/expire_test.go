@@ -92,11 +92,11 @@ func TestDeadRetentionAppliesOnReopen(t *testing.T) {
 		age, retention time.Duration
 		expired        uint64
 	}{
+		{6 * day, 0, 0},
 		{8 * day, -1, 0},
 		{8 * day, 9 * day, 0},
 		{8 * day, math.MaxInt64, 0},
-		{6 * day, 0, 0},
-		{8 * day, 0, 1},
+		{8 * day, 7 * day, 1},
 	} {
 		setDeadAge(t, directory, ID{}, test.age)
 		younger := ID{Sequence: 1}
@@ -235,7 +235,7 @@ func TestExpiryAndCleanupShareATurnBetweenCommands(t *testing.T) {
 func TestCommandsRunBetweenExpiryBatches(t *testing.T) {
 	const total = 513 // Two full batches and one more record.
 	config := v2Config(t, Synchronized)
-	config.Retry.DeadRetention = -1
+	config.PauseRetention = true
 	config.Runtime.Maintenance.MaxCommandTurns = 1
 	queue, directory := openTestQueue(t, config)
 	submitSequences(t, queue, total)
@@ -260,7 +260,7 @@ func TestCommandsRunBetweenExpiryBatches(t *testing.T) {
 	}
 	<-entered
 	// The coordinator is paused, so the whole backlog becomes due with commands waiting.
-	queue.config.Retry.DeadRetention = 0
+	queue.config.PauseRetention = false
 	close(resume)
 	_, _, err = queue.await(t.Context(), &queue.ordinary, last)
 	require.NoError(t, err)

@@ -53,8 +53,8 @@ func (q *Queue) LookupAttempts(ctx context.Context, id ID) (AttemptRecord, error
 // ListFailures returns one page of scheduled or dead records in ID order. It leaves out scheduled
 // records that never failed. To get the next page, set query.After to the last ID. A limit whose
 // results do not fit in RuntimeConfig.Ordinary returns [ErrInvalidInput]. It returns
-// [ErrUnsupported] on sqlite-wal-v1. Before a separate tool opens the store to call this, set its
-// RetryConfig.DeadRetention, because zero applies 7 days to every dead record.
+// [ErrUnsupported] on sqlite-wal-v1. A separate tool that opens the store to call this should set
+// Config.PauseRetention, so that no dead record expires.
 func (q *Queue) ListFailures(ctx context.Context, query FailureQuery) ([]AttemptRecord, error) {
 	state := receiptScheduled
 	if query.State == RecordDead {

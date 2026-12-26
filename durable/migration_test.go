@@ -73,7 +73,7 @@ func migrationRecords(t *testing.T, directory string) []string {
 	t.Helper()
 	var records []string
 	for _, row := range logicalOfflineSnapshot(t, directory) {
-		changed := false
+		changed := strings.HasPrefix(row, "retention")
 		for _, key := range []int{metaSchema, metaProfile, metaPolicy} {
 			if strings.HasPrefix(row, fmt.Sprintf("meta[%d ", key)) {
 				changed = true

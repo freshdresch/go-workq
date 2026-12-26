@@ -28,9 +28,9 @@ var (
 	// and [Queue.Snapshot] shows the counts and pages.
 	//
 	// Finished work gives back MaxPendingItems, MaxPendingPayload, and pages of the database, but
-	// not MaxReceipts or MaxProducers. Receipts stay until [Queue.RetireThrough] or
-	// Config.ReceiptRetention removes them. Only ReceiptRetention removes producers, and only
-	// those without a retirement floor.
+	// not MaxReceipts or MaxProducers. Receipts stay until [Queue.RetireThrough] or the end of
+	// Config.ReceiptRetention, 7 days by default on sqlite-wal-v2. Only that end removes producers,
+	// and only those without a retirement floor.
 	ErrCapacity = errors.New("capacity")
 	// ErrStopped identifies a session cutoff.
 	ErrStopped = errors.New("stopped")

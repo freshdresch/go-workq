@@ -157,12 +157,15 @@ func startStoreObserved(
 	if err != nil {
 		return nil, err
 	}
+	next := opened.metadata
+	next.epoch, next.retention = epoch, next.retention.updated(config)
 	// Cancellation cannot interrupt an entered fencing transaction or namespace barrier.
 	boundary := context.WithoutCancel(ctx)
-	if err := opened.storage.writeEpochObserved(boundary, epoch, observer); err != nil {
+	err = opened.storage.writeEpochObserved(boundary, opened.metadata, next, observer)
+	if err != nil {
 		return nil, err
 	}
-	opened.metadata.epoch = epoch
+	opened.metadata = next
 	if observer != nil {
 		observer.Observe(startupAfterEpoch)
 	}
@@ -325,6 +328,10 @@ func (s *validatedStore) validate(
 		}
 	}
 	if err := s.storage.configurePolicy(ctx, path, metadata.policy); err != nil {
+		return recordCounts{}, err
+	}
+	metadata.retention, err = s.storage.readRetention(ctx, metadata.policy.Profile)
+	if err != nil {
 		return recordCounts{}, err
 	}
 	counts, records, err := s.storage.validateLogicalState(ctx, metadata)
@@ -500,6 +507,11 @@ func (s *store) initializeObserved(
 	if err := s.createSchemaForProfile(boundary, config.Policy.Profile); err != nil {
 		return err
 	}
+	if config.Policy.Profile == profileSQLiteWALV2 {
+		if _, err := s.conn.ExecContext(boundary, insertRetentionQuery); err != nil {
+			return err
+		}
+	}
 	var uuid UUID
 	if _, err := rand.Read(uuid[:]); err != nil {
 		return err
@@ -544,21 +556,26 @@ func (s *store) initializeObserved(
 	return err
 }
 
+// writeEpochObserved writes the epoch of next, and its retention periods if they differ.
 func (s *store) writeEpochObserved(
 	ctx context.Context,
-	epoch uint64,
+	previous, next storeMetadata,
 	observer startupObserver,
 ) (err error) {
 	if _, err := s.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
-	encoded := encodeUint64(epoch)
-	if _, err = s.conn.ExecContext(
+	encoded := encodeUint64(next.epoch)
+	_, err = s.conn.ExecContext(
 		ctx,
 		"UPDATE meta SET value=? WHERE key=?",
 		encoded[:],
 		metaEpoch,
-	); err != nil {
+	)
+	if err == nil && next.retention != previous.retention {
+		err = s.writeRetention(ctx, next.retention)
+	}
+	if err != nil {
 		_, rollbackErr := s.conn.ExecContext(ctx, "ROLLBACK")
 		return errors.Join(err, rollbackErr)
 	}

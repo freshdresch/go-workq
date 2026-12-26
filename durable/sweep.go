@@ -45,8 +45,12 @@ type receiptSweep struct {
 	ended, next time.Time
 }
 
+func (q *Queue) removesReceipts() bool {
+	return !q.config.PauseRetention && q.opened.metadata.effectiveRetention().receipts > 0
+}
+
 func (q *Queue) sweepDue(now time.Time) bool {
-	return q.config.ReceiptRetention > 0 && !now.Before(q.sweep.next)
+	return q.removesReceipts() && !now.Before(q.sweep.next)
 }
 
 // hurrySweep brings the next pass forward, but not closer than CheckpointInterval to the last.
@@ -96,7 +100,7 @@ func (s *store) randomReceipt(ctx context.Context) ([]byte, error) {
 
 func (q *Queue) endSweep() {
 	interval := max(
-		min(q.config.ReceiptRetention/10, maxSweepInterval),
+		min(q.opened.metadata.effectiveRetention().receipts/10, maxSweepInterval),
 		q.config.Runtime.SQLite.CheckpointInterval,
 	)
 	now := time.Now()
@@ -131,7 +135,7 @@ func (q *Queue) sweepRange(ctx context.Context, limit int) error {
 	if q.sweep.wrapped {
 		through = q.sweep.start
 	}
-	cutoff := time.Now().Add(-q.config.ReceiptRetention)
+	cutoff := time.Now().Add(-q.opened.metadata.effectiveRetention().receipts)
 	storage := q.opened.storage
 	ids, reached, err := storage.findOldReceipts(ctx, q.sweep.after, through, cutoff, limit)
 	if err != nil {

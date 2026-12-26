@@ -16,6 +16,8 @@ import (
 // and the record is dead if no attempts remain. The queue keeps database pages in
 // reserve for that. If a store has used them up, such as one that an earlier build filled, Open
 // returns [ErrStorage]. Call [Resize] with a larger DatabaseLimit, then open the store again.
+// It stores changed retention periods with the epoch of the session. If it is canceled before that,
+// it stores none, and if it fails later, it can have stored them.
 // Directory input and its absolute form must each fit 4095 bytes, and its resolved form 490.
 // Longer paths return [ErrInvalidInput]. Relative paths and symlinks work.
 func Open(ctx context.Context, directory string, config Config) (*Queue, error) {
@@ -47,9 +49,8 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 	if err != nil {
 		return nil, errors.Join(err, opened.close())
 	}
-	queue.snapshot.Store = StoreInfo{UUID: opened.metadata.uuid, Epoch: opened.metadata.epoch,
-		Policy: config.Policy, Durability: config.Durability, Counts: opened.metadata.counts,
-		Retries: opened.metadata.retries, Delayed: opened.metadata.delayed}
+	queue.snapshot.Store = opened.metadata.info()
+	queue.snapshot.RetentionPaused = config.PauseRetention
 	queue.snapshot.Outcomes = OutcomeStats{Interrupted: opened.interrupted, Dead: opened.dead}
 	queue.snapshot.Validation = opened.validation
 	queue.snapshot.Disk.Cache = config.Runtime.SQLite.Cache / 1024 * 1024

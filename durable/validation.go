@@ -23,6 +23,8 @@ type storeMetadata struct {
 	// Startup validation counts these, because the metadata table cannot store them.
 	retries RetryCounts
 	delayed Count
+	// Only v2 stores these, in a table of their own.
+	retention retentionPeriods
 }
 
 // checkConfig returns an ErrConfigMismatch that names each field that differs from the store.
@@ -57,6 +59,16 @@ func difference(name string, stored, given any) string {
 
 func mismatch(differences []string) error {
 	return fmt.Errorf("%s: %w", strings.Join(differences, ", "), ErrConfigMismatch)
+}
+
+// info leaves out the physical sizes, which metadata does not have.
+func (m storeMetadata) info() StoreInfo {
+	retention := m.effectiveRetention()
+	return StoreInfo{
+		UUID: m.uuid, Epoch: m.epoch, Policy: m.policy, Durability: m.durability,
+		Counts: m.counts, Retries: m.retries, Delayed: m.delayed,
+		ReceiptRetention: retention.receipts, DeadRetention: retention.dead,
+	}
 }
 
 // deliverableItems is what a drain waits for, besides delayed records that are due.

@@ -247,7 +247,7 @@ func logicalOfflineSnapshot(t *testing.T, directory string) []string {
 	var snapshot []string
 	tables := []string{"meta", "producers", "receipts", "payloads"}
 	if opened.metadata.policy.Profile == profileSQLiteWALV2 {
-		tables = append(tables, "failures")
+		tables = append(tables, "failures", "retention")
 	}
 	for _, table := range tables {
 		rows, err := opened.storage.conn.QueryContext(t.Context(), "SELECT * FROM "+table+" ORDER BY 1")

@@ -66,6 +66,13 @@ const failuresDDL = `CREATE TABLE failures (
 ) WITHOUT ROWID;
 `
 
+// Key 1 is the period of receipts, and key 2 that of dead records.
+const retentionDDL = `CREATE TABLE retention (
+ key INTEGER NOT NULL PRIMARY KEY CHECK(typeof(key)='integer' AND key IN (1,2)),
+ period BLOB NOT NULL CHECK(typeof(period)='blob' AND length(period)=8)
+) WITHOUT ROWID;
+`
+
 const payloadDDLV1 = `CREATE TABLE payloads (
  id BLOB NOT NULL PRIMARY KEY CHECK(typeof(id)='blob' AND length(id)=24),
  codec BLOB NOT NULL CHECK(typeof(codec)='blob' AND length(codec)<=64),
@@ -104,7 +111,7 @@ const payloadDDLV2 = `CREATE TABLE payloads (
 const schemaDDL = metadataDDL + producersDDL + receiptsDDLV1 + payloadDDLV1 +
 	receiptIndexDDLV1 + cleanupDDL
 const schemaDDLV2 = metadataDDL + producersDDL + receiptsDDLV2 + payloadDDLV2 + failuresDDL +
-	receiptIndexDDLV2 + cleanupDDL
+	retentionDDL + receiptIndexDDLV2 + cleanupDDL
 
 // receiptQueries holds every runtime statement whose text differs between the formats.
 type receiptQueries struct {

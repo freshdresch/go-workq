@@ -2,8 +2,9 @@
 // ends when no more work remains. A failed write is tried up to three times. If a record was not
 // acknowledged, the command returns an error that describes it.
 //
-// A repeated run uses the same IDs and bytes, so acknowledged records do not print again. A crash
-// between printing and the Ack can repeat output, because printing leaves no receipt.
+// A repeated run uses the same IDs and bytes, so acknowledged records do not print again until the
+// queue removes their receipts after 7 days. A crash between printing and the Ack can repeat
+// output, because printing leaves no receipt.
 //
 // The command cannot retry or drop a dead record, which expires after 7 days. To start over, use a
 // new directory. A directory from the earlier v1 example returns ErrConfigMismatch. To keep its
