@@ -20,6 +20,7 @@ const (
 func newHandler(shop *teaShop, password string) (http.Handler, error) {
 	page, err := statuspage.NewHandler(shop.queue.Durable(), statuspage.Config{
 		Prefix: statusPrefix, AllowChanges: true, FormatPayload: statuspage.JSON,
+		OnChange: shop.handleChange,
 	})
 	if err != nil {
 		return nil, err

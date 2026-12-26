@@ -205,6 +205,7 @@ func TestShopWithFailedCharges(t *testing.T) {
 	change(t, directory, `CREATE TRIGGER broken BEFORE UPDATE ON orders
  BEGIN SELECT RAISE(ABORT,'broken'); END`)
 	paid, late, missed := newOrderNumber(), newOrderNumber(), newOrderNumber()
+	dropped := newOrderNumber()
 	shop.order(paid, "ada", goodCard, http.StatusOK)
 	shop.order(late, "alan", goodCard, http.StatusOK)
 	shop.order(missed, "barbara", goodCard, http.StatusOK)
@@ -214,7 +215,7 @@ func TestShopWithFailedCharges(t *testing.T) {
 	}
 
 	// One order was paid before its job could finish, and the keys of the other two have expired. The
-	// shop learns that the last one is dead, but cannot store it.
+	// shop learns that the last one is dead and then dropped, but cannot store it.
 	change(t, directory, `DROP TRIGGER broken; UPDATE orders SET status='paid' WHERE number=?;
  UPDATE orders SET first_charge=1 WHERE number<>?;
  CREATE TRIGGER unflagged BEFORE UPDATE ON orders
@@ -222,8 +223,18 @@ func TestShopWithFailedCharges(t *testing.T) {
  BEGIN SELECT RAISE(ABORT,'unflagged'); END`, paid, paid)
 	shop.waitForPage(paidJob, "Finished.")
 	shop.waitForPage("/queue/lists/dead", missedJob)
+	shop.drop(missedJob)
+
+	// This card is charged, but the shop cannot store that, and an operator drops the job.
+	change(t, directory, `CREATE TRIGGER unpaid BEFORE UPDATE ON orders WHEN NEW.status='paid'
+ BEGIN SELECT RAISE(ABORT,'unpaid'); END`)
+	shop.order(dropped, "grace", goodCard, http.StatusOK)
+	droppedJob := shop.job(dropped)
+	shop.waitForPage(droppedJob, "unpaid")
+	shop.drop(droppedJob)
 	want := map[string]string{
-		paid: "ada paid no –", late: "alan needs attention no –", missed: "barbara open no –",
+		dropped: "grace needs attention 1× –",
+		paid:    "ada paid no –", late: "alan needs attention no –", missed: "barbara open no –",
 	}
 	shop.waitFor(func(rows map[string]string) bool { return maps.Equal(rows, want) })
 	shop.stop()
@@ -232,6 +243,20 @@ func TestShopWithFailedCharges(t *testing.T) {
 	shop = openShop(t, directory)
 	assert.Equal(t, "barbara needs attention no –", shop.rows()[missed])
 	shop.stop()
+}
+
+// drop tries again while the job runs, because only a waiting one can be dropped.
+func (v visitor) drop(job string) {
+	v.t.Helper()
+	shown := regexp.MustCompile(`name="shown" value="(.*?)"`)
+	require.Eventually(v.t, func() bool {
+		match := shown.FindStringSubmatch(v.request("GET", job+"/drop", nil, 200))
+		if match == nil {
+			return false
+		}
+		page := v.request("POST", job+"/drop", url.Values{"shown": match[1:]}, 200)
+		return strings.Contains(page, "Dropped")
+	}, time.Minute, 20*time.Millisecond, job)
 }
 
 func (v visitor) waitForPage(path, text string) {

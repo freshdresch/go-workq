@@ -86,8 +86,8 @@ func run(
 	// After serve, this only returns the error of its Close again.
 	defer func() { err = errors.Join(err, shop.queue.Close()) }()
 	shop.handleJobs()
-	if err := shop.flagDeadJobs(ctx); err != nil {
-		return fmt.Errorf("look at the dead jobs: %w", err)
+	if err := shop.flagLostOrders(ctx); err != nil {
+		return fmt.Errorf("look for orders without a job: %w", err)
 	}
 	// The last report was only in memory.
 	shop.submitReport(ctx)

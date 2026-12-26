@@ -56,7 +56,8 @@ func addJob(ctx context.Context, tx *sql.Tx, args jobs.Args, serialKey string) (
 	if err != nil {
 		return durable.ID{}, err
 	}
-	// Change the name after you restore a backup of the shop, because it uses old numbers again.
+	// Change the name after you restore a backup of the shop, because the table uses old numbers
+	// again.
 	id := durable.ID{Producer: durable.ProducerID("shop-outbox-1")}
 	err = tx.QueryRowContext(ctx, `INSERT INTO outbox(producer,codec,payload,serial_key)
  VALUES(?,?,?,?) RETURNING sequence`, id.Producer[:], kind, payload, serialKey).Scan(&id.Sequence)
