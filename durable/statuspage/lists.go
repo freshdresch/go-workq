@@ -14,7 +14,8 @@ import (
 
 const (
 	pageRecords = 50
-	pageCalls   = 8
+	// pageCalls search at most 32,768 rows for one page, and other commands run between two calls.
+	pageCalls = 32
 )
 
 // list is one of the lists of the queue, with the time that matters for its state.

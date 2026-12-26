@@ -315,7 +315,7 @@ func TestPagesOfAList(t *testing.T) {
 	t.Parallel()
 	queue := open(t, nil)
 	submit(t, queue, 0, 120, durable.Entry{Priority: durable.PriorityHigh, Codec: "first"})
-	// Eight calls read 32,768 records.
+	// 32 calls read 32,768 records.
 	submit(t, queue, 1000, 32_768, durable.Entry{Codec: "other"})
 	submit(t, queue, 50_000, 1, durable.Entry{Priority: durable.PriorityLow, Codec: "last"})
 	page := newClient(t, queue, statuspage.Config{})
@@ -714,17 +714,17 @@ func smallPages(t *testing.T) func(*durable.Config) {
 func TestSmallPagesOfAList(t *testing.T) {
 	t.Parallel()
 	queue := open(t, smallPages(t))
-	for sequence := range uint64(18) {
+	for sequence := range uint64(66) {
 		submit(t, queue, sequence, 1, durable.Entry{Codec: fmt.Sprint(sequence % 2)})
 	}
 	page := newClient(t, queue, statuspage.Config{})
 	target := "/lists/ready?kind=1"
-	for _, want := range []int{8, 1} {
+	for _, want := range []int{32, 1} {
 		body := page.get(target, http.StatusOK)
 		assert.Equal(t, want, strings.Count(body, `class="id"`))
 		links := linksOf(body)
 		target = links[len(links)-1]
-		assert.Equal(t, want == 8, strings.Contains(body, "Not all records were searched yet."))
+		assert.Equal(t, want == 32, strings.Contains(body, "Not all records were searched yet."))
 	}
 }
 
