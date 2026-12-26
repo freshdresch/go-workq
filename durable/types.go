@@ -642,7 +642,8 @@ func (l RecordList) String() string {
 type RecordQuery struct {
 	// List must be set.
 	List RecordList
-	// Codec selects only records with this codec. Empty means all of them.
+	// Codec selects only records with this codec. Empty means all of them, so no query selects only
+	// those with an empty codec.
 	Codec string
 	// After is RecordPage.Next of the previous page. The zero Cursor starts the list.
 	After Cursor

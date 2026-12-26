@@ -388,9 +388,9 @@ func (s *store) listRows(
 		return false, classifySQLError(err)
 	}
 	defer func() { err = errors.Join(err, classifySQLError(rows.Close())) }()
-	for len(list.ids) < list.limit {
-		if !rows.Next() {
-			return list.rows < maxPageRows, classifySQLError(rows.Err())
+	for rows.Next() {
+		if len(list.ids) == list.limit {
+			return false, nil
 		}
 		var listed bool
 		var encoded, first, second sql.RawBytes
@@ -408,7 +408,7 @@ func (s *store) listRows(
 		}
 		list.ids = append(list.ids, id)
 	}
-	return false, nil
+	return list.rows < maxPageRows, classifySQLError(rows.Err())
 }
 
 // heldPosition orders the records that callers hold.
