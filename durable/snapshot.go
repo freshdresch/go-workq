@@ -290,7 +290,7 @@ type Snapshot struct {
 	Overflow        bool
 	// BacklogSince is when the next record that delivery has not loaded became ready, or zero
 	// without one. With several priorities, it is the oldest time in BacklogByPriority. Its age is how
-	// far delivery is behind. Claimed records do not count, and neither do those that delivery must go
+	// far delivery is behind. Held records do not count, and neither do those that delivery must go
 	// back to, because they were released, retried, or blocked, made room for a more urgent record, or
 	// came due after it had loaded later ones of their priority. With serial keys, the age can be too
 	// small, because the next record may have been unblocked a moment ago while records behind it have

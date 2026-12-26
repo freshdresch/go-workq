@@ -107,8 +107,9 @@ type Entry struct {
 	// A repeated submission keeps the first accepted value. It must be zero on sqlite-wal-v1.
 	MaxAttempts Count
 	// Priority chooses among the ready records. It does not interrupt a handler, and it does not
-	// change the order within a SerialKey, so use one priority for each key. A repeated submission
-	// keeps the first accepted value. It must be PriorityNormal on sqlite-wal-v1.
+	// change the order within a SerialKey, so use one priority for each key. A less urgent record
+	// whose turn it is holds back the urgent ones while DeliveryConfig.Retained has no room for it. A
+	// repeated submission keeps the first accepted value. It must be PriorityNormal on sqlite-wal-v1.
 	Priority Priority
 	// SkipIfWaiting skips the entry if equal work already waits, so that many changes of the same
 	// thing need one record. Equal work has the same Codec, Payload, SerialKey, LeaveKeyWhenDead,

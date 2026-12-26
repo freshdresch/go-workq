@@ -763,6 +763,7 @@ An urgent record does not wait for the backlog. When the queue has already loade
 
 A tenth of the loaded records, rounded up, and at least the last one of each priority stay loaded. If that leaves too little room in `Delivery.Items` or `Delivery.Retained`, such as for very large payloads, the urgent record waits until a handler ends or `Receive` takes more of the loaded records.
 
+- **A large record can hold back urgent ones.** If it is the turn of a less urgent record and that record does not fit in the free part of `Delivery.Retained`, nothing else loads until handlers have freed enough memory. [`Explain`](#find-out-why-a-job-does-not-run) then returns `ReasonMemory` for the records that wait. Raise [`Delivery.Retained`](#process-records), or give large jobs a queue of their own.
 - **The shares count records, not time.** Long handlers of low records can hold every worker, and an urgent record then waits for one of them. Give long jobs a queue of their own, in another directory.
 - **Use one priority for each `SerialKey`.** An urgent record waits for a less urgent one that comes before it in its key.
 - A low record that was released or retried can wait about ten times longer than other low ones, because it shares one load in ten of its priority. Under a full load of all three priorities, that is one delivery in a thousand for all such low records together.
