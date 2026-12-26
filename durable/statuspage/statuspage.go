@@ -30,11 +30,16 @@ type Config struct {
 	// TrustedOrigins are other origins that may send changes, such as "https://ops.example.com". They
 	// are only for a proxy that changes the host name of the requests.
 	TrustedOrigins []string
-	// FormatPayload returns the text that the page shows for a payload, such as [JSON]. Data has at
-	// most the first 64 KiB, and it was cut if it is shorter than Size. The page shows at most 256 KiB
-	// of the result. The function must support concurrent calls. If it is nil, the page shows no
-	// payloads, because they can hold personal data.
-	FormatPayload func(durable.Payload) string
+	// FormatPayload returns the text that the page shows for a payload, such as [JSON]. It gets the
+	// context of the request. Data has at most the first 64 KiB, and it was cut if it is shorter than
+	// Size. The page shows at most 256 KiB of the result. The function must support concurrent calls.
+	// If it is nil, the page shows no payloads, because they can hold personal data.
+	FormatPayload func(context.Context, durable.Payload) string
+	// OnChange, if set, gets each change that someone asked for, such as for a log of who did what. It
+	// runs after the change and before the answer, once for each record. The context has the values of
+	// the request, such as the user that the sign-in put there. It has no deadline, and it does not end
+	// if the client leaves, so OnChange must limit its own time. It must support concurrent calls.
+	OnChange func(context.Context, Change)
 }
 
 // NewHandler returns the status page of queue. Mount it at Config.Prefix, behind the authentication
@@ -64,7 +69,7 @@ func NewHandler(queue *durable.Queue, config Config) (http.Handler, error) {
 	protection.SetDenyHandler(pages.problem(otherSite))
 
 	mux := http.NewServeMux()
-	addRoutes(mux, queue, pages, config.FormatPayload)
+	addRoutes(mux, queue, pages, config)
 	handler := refuseEmbedding(pages, protection.Handler(mux))
 	return withHeaders(withPrefix(prefix, pages.base, handler)), nil
 }
@@ -87,14 +92,14 @@ func addRoutes(
 	mux *http.ServeMux,
 	queue *durable.Queue,
 	pages site,
-	format func(durable.Payload) string,
+	config Config,
 ) {
 	line := gate{queue: queue, pages: pages, turn: make(chan struct{}, 1)}
 	record := pages.base + "/records/{producer}/{sequence}"
 	mux.Handle("GET "+pages.base+"/{$}", handleOverview(queue, pages))
 	mux.Handle("GET "+pages.base+"/lookup", handleLookup(pages))
 	mux.Handle("GET "+pages.base+"/lists/{list}", handleList(line))
-	mux.Handle("GET "+record, handleRecord(line, format))
+	mux.Handle("GET "+record, handleRecord(line, config.FormatPayload))
 
 	change := func(method, path string, next http.Handler) {
 		handler := pages.problem(changesOff)
@@ -107,9 +112,13 @@ func addRoutes(
 		mux.Handle(method+" "+path, handler)
 	}
 	change(http.MethodGet, record+"/drop", handleDropQuestion(line))
-	change(http.MethodPost, record+"/drop", handleChange(line, queue.Drop, outcome{Dropped: 1}))
-	change(http.MethodPost, record+"/retry", handleChange(line, queue.RetryNow, outcome{Retried: 1}))
-	change(http.MethodPost, pages.base+"/lists/dead/retry", handleRetrySelected(line))
+	report := config.OnChange
+	if report == nil {
+		report = func(context.Context, Change) {}
+	}
+	change(http.MethodPost, record+"/drop", handleChange(line, ActionDrop, report))
+	change(http.MethodPost, record+"/retry", handleChange(line, ActionRetry, report))
+	change(http.MethodPost, pages.base+"/lists/dead/retry", handleRetrySelected(line, report))
 }
 
 // answering returns a handler that chooses the answer of each request.

@@ -37,7 +37,7 @@ func pathID(r *http.Request) (durable.ID, error) {
 	return durable.ParseID(r.PathValue("producer") + "/" + r.PathValue("sequence"))
 }
 
-func handleRecord(line gate, format func(durable.Payload) string) http.Handler {
+func handleRecord(line gate, format formatFunc) http.Handler {
 	return answering(func(r *http.Request) http.Handler {
 		pages := line.currentPages()
 		id, err := pathID(r)
@@ -56,7 +56,7 @@ func readRecord(
 	queue *durable.Queue,
 	pages site,
 	id durable.ID,
-	format func(durable.Payload) string,
+	format formatFunc,
 ) http.Handler {
 	explanation, err := queue.Explain(ctx, id)
 	if errors.Is(err, durable.ErrNotFound) {
@@ -78,9 +78,9 @@ func readRecord(
 	if err != nil {
 		return pages.problem(problemOf(err))
 	}
-	return answering(func(*http.Request) http.Handler {
+	return answering(func(r *http.Request) http.Handler {
 		// The function of the application can take long, so it runs after the turn.
-		page.Payload = newPayloadText(payload, format)
+		page.Payload = newPayloadText(r.Context(), payload, format)
 		return pages.page(http.StatusOK, "record", "Record", page)
 	})
 }
