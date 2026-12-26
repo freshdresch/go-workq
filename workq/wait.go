@@ -70,11 +70,13 @@ func (q *Queue[T]) spinForItems(
 ) (received int, finished bool, err error) {
 	recording.resetPhaseEntry()
 	for poll := range q.consumerWait.Spins {
+		// This check comes before the load, so a close that came before the cancel wins.
+		done := poll%contextCheckInterval == 0 && isDone(ctx)
 		if q.consumers.load().closed() {
 			received, err = q.drainCheck(recording, dst)
 			return received, true, err
 		}
-		if poll%contextCheckInterval == 0 && isDone(ctx) {
+		if done {
 			return 0, true, ctx.Err()
 		}
 		if received = q.dequeueAttempt(recording, PhaseSpin, dst); received > 0 {
@@ -148,13 +150,14 @@ func (q *Queue[T]) pollRegistered(
 		q.flushConsumerProbe(recording)
 		return received, true, nil
 	}
-	// This load, not the one before the attempt, is the one that orders the drain check after
-	// an empty attempt, and it comes before the ctx check so a closed queue wins over a done ctx.
+	// This load, not the one before the attempt, is the one that orders the drain check after an
+	// empty attempt. It comes after the ctx check, so a close that came before the cancel wins.
+	done := isDone(ctx)
 	if q.consumers.load().closed() {
 		received, err = q.leavePollingAndDrain(recording, dst)
 		return received, true, err
 	}
-	if isDone(ctx) {
+	if done {
 		q.leaveConsumerPolling(recording)
 		err = ctx.Err()
 		q.flushConsumerProbe(recording)
