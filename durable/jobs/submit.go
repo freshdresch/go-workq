@@ -1,0 +1,270 @@
+package jobs
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"reflect"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/freshdresch/go-workq/durable"
+)
+
+// answerTimeout is how long a submission waits for the queue after the caller's context ended.
+const answerTimeout = 10 * time.Second
+
+// The store holds these producers, so they must never change. Each producer counts toward
+// MaxProducers, so all jobs share two.
+var (
+	generatedProducer = durable.ProducerID("go-workq/durable/jobs: generated")
+	keyProducer       = durable.ProducerID("go-workq/durable/jobs: key")
+)
+
+// generatedIDs starts at a random number in each session. It does not use the clock, so that jobs
+// after the restore of a backup do not get the IDs of lost ones.
+type generatedIDs struct{ last atomic.Uint64 }
+
+func (g *generatedIDs) start() { g.last.Store(rand.Uint64()) }
+
+func (g *generatedIDs) next() durable.ID {
+	return durable.ID{Producer: generatedProducer, Sequence: g.last.Add(1)}
+}
+
+func keyID(key string) durable.ID {
+	hash := sha256.Sum256([]byte(key))
+	return durable.ID{Producer: keyProducer, Sequence: binary.BigEndian.Uint64(hash[:8])}
+}
+
+// Options are the choices for one job. The zero value has none.
+type Options struct {
+	// Key makes a submission safe to repeat, because the ID is made from it. While the queue has the
+	// job or its receipt, 7 days after its end by default, a second submission with the key and the
+	// same arguments changes nothing, and one with others returns [durable.ErrConflict]. Use the
+	// name of a request, such as "order-123". All kinds share the keys. Errors show the key, so do
+	// not put a secret into it.
+	//
+	// The other options keep the values of the first submission, except that another SerialKey
+	// returns ErrConflict while the job is pending.
+	//
+	// A function that submits jobs needs a key, or each attempt submits them again. Make it from the
+	// ID of the running job: job.ID.String() + "/invoice".
+	Key string
+	// RunAt is the earliest time of the first attempt, as in [durable.Entry].
+	RunAt time.Time
+	// MaxAttempts overrides the maximum of the session, as in [durable.Entry].
+	MaxAttempts durable.Count
+	// Priority chooses among the ready jobs, as in [durable.Entry].
+	Priority durable.Priority
+	// SerialKey makes the jobs with the same key run one at a time and in order, as in
+	// [durable.Entry].
+	SerialKey string
+	// SkipIfWaiting skips the job if an equal one waits, as in [durable.Entry]. Every attempt must
+	// read the current state, and Job.ID is not an idempotency key for its effect.
+	SkipIfWaiting bool
+}
+
+// Request is one job of a batch.
+type Request struct {
+	Args    Args
+	Options Options
+}
+
+// Submission says what happened to one job.
+type Submission struct {
+	ID durable.ID
+	// Decision is Applied if the queue has the job, from this submission or an earlier one with the
+	// key, or if it skipped the job. NotApplied means that this submission stored nothing.
+	//
+	// Unknown means that the queue may have the job, because it stopped or did not answer within 10
+	// seconds after the context ended. Submit Entry again with SubmitBatch of [Queue.Durable], after
+	// the next start if the queue stopped. That changes nothing while the queue has the job or its
+	// receipt.
+	Decision durable.Decision
+	// Skipped is set if the queue skipped the job because of Options.SkipIfWaiting.
+	Skipped *durable.SkippedEntry
+	// Entry is what was submitted. It and ID are zero if an error came before that.
+	Entry durable.Entry
+}
+
+// Submit stores a job for the function of its kind. The errors are those of durable.SubmitBatch
+// for a full queue and for data that is too large, [ErrUnknownKind] for a kind without a function,
+// and [durable.ErrInvalidInput] for a type that differs from the registered one. args can be a
+// pointer to that type, but not nil.
+//
+// If ctx has ended before the call, Submit stores nothing. If it ends later, Submit still waits
+// for the answer of the queue, and returns nil if the job is stored. This normally takes some
+// milliseconds, but up to 10 seconds if the queue is busy, also for a caller that waits for its
+// turn.
+func (q *Queue) Submit(ctx context.Context, args Args) (Submission, error) {
+	return q.SubmitWith(ctx, args, Options{})
+}
+
+// SubmitWith is [Queue.Submit] with options.
+func (q *Queue) SubmitWith(ctx context.Context, args Args, options Options) (Submission, error) {
+	submissions, err := q.SubmitBatch(ctx, []Request{{Args: args, Options: options}})
+	return submissions[0], err
+}
+
+// SubmitBatch stores all jobs or none. It returns one [Submission] for each request, also with an
+// error, and all of them have the same decision. The limits are those of durable.BatchLimits, 256
+// jobs and 2 MiB by default.
+func (q *Queue) SubmitBatch(ctx context.Context, requests []Request) ([]Submission, error) {
+	submissions := make([]Submission, len(requests))
+	entries := make([]durable.Entry, len(requests))
+	for index, request := range requests {
+		entry, err := q.entry(request)
+		if err != nil {
+			setDecision(submissions, durable.NotApplied)
+			if len(requests) > 1 {
+				err = fmt.Errorf("job %d: %w", index, err)
+			}
+			return submissions, err
+		}
+		entries[index] = entry
+	}
+
+	result, err := q.submit(ctx, entries)
+	setDecision(submissions, result.Decision)
+	skipped := result.Skipped
+	for index, entry := range entries {
+		submissions[index].ID, submissions[index].Entry = entry.ID, entry
+		// Skipped has the order of the batch.
+		if len(skipped) > 0 && skipped[0].ID == entry.ID {
+			submissions[index].Skipped = &skipped[0]
+			skipped = skipped[1:]
+		}
+	}
+	return submissions, nameJob(err, requests, entries)
+}
+
+// nameJob adds the kind and the key to an error about a job with a key, because the ID in the
+// error is only a hash of the key.
+func nameJob(err error, requests []Request, entries []durable.Entry) error {
+	var about interface{ RecordID() durable.ID }
+	if !errors.As(err, &about) {
+		return err
+	}
+	index := slices.IndexFunc(entries, func(entry durable.Entry) bool {
+		return entry.ID == about.RecordID()
+	})
+	if index < 0 || requests[index].Options.Key == "" {
+		return err
+	}
+	job := "job"
+	if len(entries) > 1 {
+		job = fmt.Sprintf("job %d", index)
+	}
+	return fmt.Errorf(
+		"%s of kind %q with key %q: %w", job, entries[index].Codec, requests[index].Options.Key, err,
+	)
+}
+
+func setDecision(submissions []Submission, decision durable.Decision) {
+	for index := range submissions {
+		submissions[index].Decision = decision
+	}
+}
+
+func (q *Queue) entry(request Request) (durable.Entry, error) {
+	args, options := request.Args, request.Options
+	kind, payload, err := Encode(args)
+	if err != nil {
+		return durable.Entry{}, err
+	}
+	found, err := q.registered(kind)
+	if err != nil {
+		return durable.Entry{}, err
+	}
+	// An embedded or copied Kind would send the job to a function for another type.
+	if given := structType(args); given != found.argsType {
+		return durable.Entry{}, fmt.Errorf(
+			"kind %q is registered for %v, not for %v: %w",
+			kind, found.argsType, given, durable.ErrInvalidInput,
+		)
+	}
+
+	id := keyID(options.Key)
+	if options.Key == "" {
+		id = q.ids.next()
+	}
+	return durable.Entry{
+		ID:            id,
+		Codec:         kind,
+		Payload:       payload,
+		MaxAttempts:   options.MaxAttempts,
+		Priority:      options.Priority,
+		SkipIfWaiting: options.SkipIfWaiting,
+		RunAt:         options.RunAt,
+		SerialKey:     options.SerialKey,
+	}, nil
+}
+
+func structType(args Args) reflect.Type {
+	given := reflect.TypeOf(args)
+	if given.Kind() == reflect.Pointer {
+		return given.Elem()
+	}
+	return given
+}
+
+// submit waits for the answer of the queue although ctx ends, because a canceled submission can
+// still be stored. It never repeats one, because a job and its receipt can be gone by then.
+func (q *Queue) submit(ctx context.Context, entries []durable.Entry) (durable.SubmitResult, error) {
+	refused := durable.SubmitResult{Decision: durable.NotApplied}
+	if ctx == nil {
+		return refused, fmt.Errorf("nil context: %w", durable.ErrInvalidInput)
+	}
+	if ctx.Err() != nil {
+		return refused, errors.Join(ctx.Err(), context.Cause(ctx))
+	}
+
+	waiting, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	defer cancel(nil)
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-waiting.Done():
+		case <-time.After(answerTimeout):
+			cancel(context.DeadlineExceeded)
+		}
+	})
+	defer stop()
+	result, err := q.durable.SubmitBatch(waiting, entries)
+	if err != nil && ctx.Err() != nil {
+		err = errors.Join(ctx.Err(), context.Cause(ctx), err)
+	}
+	return result, err
+}
+
+// Encode returns the kind and the JSON of args, for the codec and the payload of a row in an
+// outbox table. The database gives the ID, and [Queue.Dispatch] accepts such jobs. Encode cannot
+// check that the kind has a function.
+func Encode(args Args) (kind string, payload []byte, err error) {
+	value := reflect.ValueOf(args)
+	if !value.IsValid() || value.Kind() == reflect.Pointer && value.IsNil() {
+		return "", nil, fmt.Errorf("nil args of type %T: %w", args, durable.ErrInvalidInput)
+	}
+	kind = args.Kind()
+	if kind == "" {
+		return "", nil, fmt.Errorf("the kind of %T is empty: %w", args, durable.ErrInvalidInput)
+	}
+	if value.Kind() != reflect.Pointer {
+		// Without a pointer, encoding/json does not see a MarshalJSON of a pointer receiver.
+		pointer := reflect.New(value.Type())
+		pointer.Elem().Set(value)
+		value = pointer
+	}
+	payload, err = json.Marshal(value.Interface())
+	if err != nil {
+		return "", nil, fmt.Errorf("encode job of kind %q: %w", kind, err)
+	}
+	if isNull(payload) {
+		return "", nil, fmt.Errorf("encode job of kind %q: %w", kind, errNull)
+	}
+	return kind, payload, nil
+}

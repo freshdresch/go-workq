@@ -1,10 +1,146 @@
 # Durable work queue
 
-`durable` is a job queue for one process. It keeps jobs in a SQLite database, so they survive a restart. You choose an ID and a byte encoding for each job. The package `durable/worker` calls your handler for each job, retries failures, and waits for running handlers when it stops.
+`durable` is a job queue for one process. It keeps jobs in a SQLite database, so they survive a restart. With the package `durable/jobs`, a job is a Go type, and you register a function for it. The package stores the jobs, retries failures, and waits for running functions when it stops.
 
 **A job can run more than once, such as after a crash between its effect and the report to the queue. Make its effects safe to repeat.** Give the destination the ID of the job as an idempotency key, or write the effect and a receipt for it in one transaction of the destination. [Applying external effects](external-effects.md) shows both, with runnable examples. Only [work that skips repeats](#skip-work-that-already-waits) must not use its ID for this.
 
-To run jobs, read the [quick start](#quick-start), [submit records](#submit-records), and [process records](#process-records). Read the other sections when you need them:
+## Quick start
+
+This program sends a welcome email to one user, and runs until you stop it with Ctrl+C or SIGTERM. It keeps its store in the directory `welcome-queue` in your home directory. `send` stands for your own effect:
+
+```go
+package main
+
+import (
+    "context"
+    "errors"
+    "fmt"
+    "log/slog"
+    "os"
+    "os/signal"
+    "path/filepath"
+    "syscall"
+
+    "github.com/freshdresch/go-workq/durable/jobs"
+)
+
+type WelcomeEmail struct {
+    UserID int64 `json:"user_id"`
+}
+
+func (WelcomeEmail) Kind() string { return "welcome_email" }
+
+func sendWelcome(ctx context.Context, job jobs.Job[WelcomeEmail]) error {
+    return send(ctx, job.Args.UserID, job.ID.String())
+}
+
+// send can be called again with the same key, which a real mail service would recognize.
+func send(_ context.Context, userID int64, key string) error {
+    fmt.Printf("welcome, user %d (message %s)\n", userID, key)
+    return nil
+}
+
+func main() {
+    if err := run(); err != nil {
+        slog.Error("queue stopped", "err", err)
+        os.Exit(1)
+    }
+}
+
+func run() (err error) {
+    ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+    defer stop()
+    // After the first signal, a second one ends the program at once.
+    context.AfterFunc(ctx, stop)
+
+    home, err := os.UserHomeDir()
+    if err != nil {
+        return err
+    }
+    queue, err := jobs.Open(ctx, filepath.Join(home, "welcome-queue"), jobs.Config{
+        OnFailure: jobs.LogFailures(slog.Default()),
+    })
+    if err != nil {
+        return err
+    }
+    defer func() { err = errors.Join(err, queue.Close()) }()
+
+    jobs.Handle(queue, sendWelcome)
+    options := jobs.Options{Key: "welcome-42"}
+    if _, err := queue.SubmitWith(ctx, WelcomeEmail{UserID: 42}, options); err != nil {
+        return err
+    }
+    return queue.Run(ctx)
+}
+```
+
+A second start within 7 days prints nothing, because the [`Key`](#repeat-a-submission) tells the queue that this is the same job.
+
+**Use an absolute path**, such as `/var/lib/shop/queue` for a service. With a relative one, a program that starts in another directory creates a new, empty store there. `Open` creates the directory, but not its parent, which must exist and be on a [supported filesystem](#guarantees-and-requirements).
+
+**Watch for dead jobs.** A job that fails is retried after a delay. It is dead after 25 failed attempts, or at once if its function returns `jobs.Final(err)`. After 7 days more, the queue deletes its data for good. `LogFailures` logs a dead job as an error. **A job that crashes the process on its last attempt is dead without a call of `OnFailure`**, so also [list the dead jobs](#handle-dead-records) at each start. That section shows how to retry them.
+
+By default, 16 functions run at the same time, and the context of each attempt ends after 1 minute. A stop waits 20 seconds before it cancels the functions that still run. An attempt that a stop canceled does not count, and the next start runs the job again. `Workers`, `Timeout`, and `StopTimeout` in `jobs.Config` change this. **If you raise `Timeout`, raise `StopTimeout` too**, or a long job is canceled at every restart and never finishes. If you raise `Workers` above about 30 or submit payloads above 64 KiB, also raise `Delivery.Retained`, as [process records](#process-records) explains.
+
+The [runnable example](../examples/jobs/main.go) is a similar program that takes the users as arguments:
+
+```sh
+go run ./examples/jobs -directory /path/on/local/disk/welcome-queue 42 43
+bazelisk run //examples/jobs -- -directory /path/on/local/disk/welcome-queue 42 43
+```
+
+`queue.Durable()` returns the `*durable.Queue` below, so everything in this guide also works with typed jobs. The other sections use its terms: a job is a [record](#terms), its kind is the codec, and its JSON is the payload.
+
+## Submit typed jobs
+
+`Submit` stores one job. `SubmitWith` adds options, and `SubmitBatch` stores several jobs or none of them. Submit from anywhere, also from the function of another job, and before, during, or without `Run`. Register each kind first, because `Submit` refuses a kind without a function with `jobs.ErrUnknownKind`.
+
+| Option | Effect |
+| --- | --- |
+| `Key` | Makes the submission [safe to repeat](#repeat-a-submission) |
+| `RunAt` | [Runs the job later](#run-work-later) |
+| `MaxAttempts` | Overrides the [number of attempts](#retry-failed-work) |
+| `Priority` | Puts [urgent jobs](#set-priorities) before others |
+| `SerialKey` | Runs the jobs of a key [in order](#run-records-in-order), one at a time |
+| `SkipIfWaiting` | [Skips the job](#skip-work-that-already-waits) if an equal one waits |
+
+After an error, `Decision` in the result says what happened. `NotApplied` means that this call stored nothing. If the context ends while a job is on its way, `Submit` still waits for the answer of the queue, and it returns nil if the job is stored. This normally takes some milliseconds, but it can take up to 10 seconds if the queue is busy. A context that has ended before the call stores nothing. `Unknown` means that the queue may have the job, because it stopped or did not answer in the 10 seconds. Then submit `Entry` of the result again with `Durable().SubmitBatch`, after the next start if the queue stopped. This changes nothing while the queue has the job or its [receipt](#receipts-and-capacity).
+
+To store a job in the transaction of a change in your own database, call `jobs.Encode`, and write the kind and the JSON into the codec and the payload of an [outbox table](#submit-jobs-with-a-database-transaction). `Run` handles these jobs like any others.
+
+### Repeat a submission
+
+Without a `Key`, every call of `Submit` is a new job. With a `Key`, a second submission with the same arguments changes nothing while the queue has the job or its [receipt](#receipts-and-capacity), which it keeps for 7 days after the job has finished. A submission with the same key and other arguments returns `ErrConflict`. Use the name of the request, such as `order-123`. All kinds share the keys, and errors show them, so do not put a secret into a key.
+
+The other options keep the values of the first submission. Only another `SerialKey` returns `ErrConflict` while the job is pending.
+
+**A function that submits other jobs needs a key, because each attempt submits them again.** Make the key from the ID of the running job:
+
+```go
+_, err := queue.SubmitWith(ctx, Invoice{Order: job.Args.Order}, jobs.Options{
+    Key: job.ID.String() + "/invoice",
+})
+```
+
+### Change the type of a job
+
+Jobs are stored as JSON and can wait for days, so a new release of your program must still read the old ones:
+
+- Add exported fields, because JSON leaves out the others. Do not rename a field, change its type, or use an old name for something else.
+- Keep the function of an old kind registered until its jobs are gone. A job of an unknown kind fails its attempts with `jobs.ErrUnknownKind` until it is dead.
+- An older release drops the fields that it does not know, so be careful when you go back to one.
+- A new field changes the bytes. `SkipIfWaiting` then does not match older jobs, and a repeated `Key` returns `ErrConflict`.
+- `encoding/json` replaces invalid UTF-8 in strings. Use a `[]byte` field for other data.
+
+### Process more jobs
+
+**A new store has room for about 8 jobs a second on average.** It keeps up to 5,000,000 receipts, each for 7 days after its job has finished, and then refuses new jobs with `ErrCapacity`. For more, set a shorter `ReceiptRetention` in `Config.Store`. With 1 day, the store has room for about 57 jobs a second. The period is also how long a `Key` works, so read [how long it must be](#remove-receipts-automatically) first. You can also set a higher `MaxReceipts` for a new store, but opening a store takes about 5 seconds for each million receipts.
+
+A new store also holds at most 100,000 pending jobs with 1 GiB of data, 64 KiB for each job, and a database of 8 GiB. To choose [other limits](#limits-of-a-store), set them in `Config.Store.Policy` before the first start, with a `MaxProducers` of at least 2, or change them later with [`Resize`](#change-the-limits-or-the-format).
+
+## Read on
+
+To use your own bytes and IDs in place of types, read [use your own bytes and IDs](#use-your-own-bytes-and-ids), [submit records](#submit-records), and [process records](#process-records). Read the other sections when you need them:
 
 - [Retry failed work](#retry-failed-work) and handle dead records
 - [Receipts and capacity](#receipts-and-capacity), before you use the queue in production
@@ -55,7 +191,9 @@ A finite set of tests qualified the format `sqlite-wal-v1` on Linux amd64, on WS
 
 On macOS, `Synchronized` commits are slower, because each one flushes the cache of the drive. The profile gives a [measurement](PROFILE.md#requirements-and-scope).
 
-## Quick start
+## Use your own bytes and IDs
+
+Use `durable` with `durable/worker` directly if your jobs are not Go types, or if their source gives each of them an ID. You then choose the ID and the byte encoding of each job.
 
 This program submits three orders, processes them, and runs until you stop it with Ctrl+C or SIGTERM:
 
@@ -158,11 +296,32 @@ The first start prints the three orders, in any order. A second start within 7 d
 
 **Watch for dead records.** A record is dead after 25 failed attempts, or at once if its handler returns `worker.Final`. After 7 days more, the queue deletes its payload for good. [Handle dead records](#handle-dead-records) shows how to notice them in time and how to keep them longer.
 
-The store keeps the limits and the durability, and every later `Open` must pass the same values. It also keeps the periods for receipts and dead records, which `Open` can change. The other settings belong to one session. The comments of `Policy` explain each limit. The program leaves out `Config.Runtime`, so the queue uses the defaults for its limits. **To change a runtime setting, start from the result of `DefaultRuntime(policy)`.** `Open` uses a `RuntimeConfig` with some fields set as it is, and refuses most fields that are still zero. Choose `sqlite-wal-v1` only for a store that must keep that format. It does not allow higher limits than those above, and it supports neither retries, delayed work, automatic removal of receipts, nor `worker.Run`.
+The program leaves out `Config.Runtime`, so the queue uses the defaults for its limits. **To change a runtime setting, start from the result of `DefaultRuntime(policy)`.** `Open` uses a `RuntimeConfig` with some fields set as it is, and refuses most fields that are still zero.
 
-`Open` creates the queue directory with mode 0700 if it does not exist. It does not create the parent directory, and returns `ErrStorage` if that is missing. The resolved path of the directory can be at most 490 bytes. Only one owner at a time can have a directory open. Any other `Open` returns `ErrInUse`, also in the same process.
+### Limits of a store
 
-The [runnable example](../examples/durable/main.go) processes a fixed set of records and then ends. Run it from the root of the repository, with a new directory on a supported filesystem:
+The store keeps the limits and the durability. In every `Open`, a field of `Config.Policy` that is zero means the value that the store holds, and a field that is set must match it, or `Open` returns `ErrConfigMismatch`. The durability must always match. The store also keeps the periods for receipts and dead records, which `Open` can change. The other settings belong to one session. The comments of `Policy` explain each limit, and `Snapshot().Store.Policy` shows the values that apply.
+
+A new store takes these defaults for the fields that are zero:
+
+| Field | Default |
+| --- | --- |
+| `Format` | `sqlite-wal-v2` |
+| `MaxPayload` | 64 KiB |
+| `MaxCodec` | 64 bytes |
+| `MaxPendingItems` | 100,000 |
+| `MaxPendingPayload` | 1 GiB |
+| `MaxReceipts` | 5,000,000, or `MaxPendingItems` if you set that higher |
+| `MaxProducers` | 1,024 |
+| `DatabaseLimit` | `MaxPendingPayload`, but at least 1 GiB, plus 256 bytes for each of `MaxReceipts`, but at least 7 GiB. This gives 8 GiB with the other defaults. |
+
+A default never becomes lower. If you set a low `MaxReceipts` or `MaxPendingPayload`, also set `MaxPendingItems` or `MaxPayload`, or `Open` returns `ErrInvalidInput`. A new store of `sqlite-wal-v1` has no defaults, so it needs every field except `MaxCodec`.
+
+Choose `sqlite-wal-v1` only for a store that must keep that format. It does not allow higher limits than those in the program above, and it supports neither retries, delayed work, automatic removal of receipts, nor `worker.Run`.
+
+`Open` creates the queue directory with mode 0700 if it does not exist. It does not create the parent directory, and returns `ErrStorage` if that is missing. Use an absolute path, because a relative one creates an empty store if the program starts elsewhere. The resolved path of the directory can be at most 490 bytes. Only one owner at a time can have a directory open. Any other `Open` returns `ErrInUse`, also in the same process.
+
+The [example without types](../examples/durable/main.go) processes a fixed set of records and then ends. Run it from the root of the repository, with a new directory on a supported filesystem:
 
 ```sh
 go run ./examples/durable -directory /path/on/local/disk/demo-queue
@@ -188,7 +347,7 @@ bazelisk run //examples/durable -- -directory /path/on/local/disk/demo-queue
   ```
 - Do not change the entries during the call. After it returns, you can reuse them, even after `Unknown`.
 
-**Use few producers.** Every new producer counts toward `MaxProducers`. If each record gets a producer of its own, such as a random UUID with a sequence of 1, the queue above refuses new producers with `ErrCapacity` after 256 records.
+**Use few producers.** Every new producer counts toward `MaxProducers`. If each record gets a producer of its own, such as a random UUID with a sequence of 1, the queue [above](#use-your-own-bytes-and-ids) refuses new producers with `ErrCapacity` after 256 records.
 
 If the queue is full, that is, if a submission would exceed `MaxPendingItems`, `MaxPendingPayload`, `MaxReceipts`, or `MaxProducers`, or if it does not fit in the database, it returns `NotApplied` with `ErrCapacity`. The session continues, and you can submit again once there is room. These submissions return `NotApplied` with `ErrInvalidInput`:
 
@@ -198,7 +357,7 @@ If the queue is full, that is, if a submission would exceed `MaxPendingItems`, `
 
 Limit the number of concurrent callers, because no setting bounds the total memory. The profile lists [what the budgets leave out](PROFILE.md#memory-outside-the-budgets).
 
-A record larger than about 64 MiB can commit and then [stop the session](#when-a-session-stops). If you submit such records, raise `SQLite.WALRefusal` in the [runtime settings](#quick-start) first.
+A record larger than about 64 MiB can commit and then [stop the session](#when-a-session-stops). If you submit such records, raise `SQLite.WALRefusal` in the [runtime settings](#use-your-own-bytes-and-ids) first.
 
 ### Withdraw a record
 
@@ -242,7 +401,18 @@ After a panic, the process continues, so data that handlers share can be damaged
 
 Several calls to `Run` can share a queue. Each gets any of its records, so every handler must accept every kind of record. If your handlers work on batches, [write your own loop](#write-your-own-loop).
 
-The queue can keep some workers idle. `Delivery.Items` in the `RuntimeConfig` is the most records that can be loaded at once, 256 by default. `Delivery.Retained` limits their memory, 4 MiB by default, and counts about twice the size of each payload. With the defaults and payloads of 64 KiB, 31 of 200 workers were busy. For many workers or large payloads, raise both. The profile has [starting values for memory and disk](PROFILE.md#calibration-and-provision), measured with the limits of `sqlite-wal-v1`.
+The queue can keep some workers idle. `Delivery.Items` in the `RuntimeConfig` is the most records that can be loaded at once, 256 by default. `Delivery.Retained` limits their memory, 4 MiB by default, and counts about twice the size of each payload. With the defaults and payloads of 64 KiB, 31 of 200 workers were busy. For many workers or large payloads, raise both. This allows 100 workers with payloads of 64 KiB:
+
+```go
+runtime, err := durable.DefaultRuntime(durable.Policy{})
+if err != nil {
+    return err
+}
+runtime.Delivery.Retained = 16 << 20
+config.Runtime = runtime
+```
+
+`DefaultRuntime` takes the defaults of a new store for zero fields. If your store holds a larger `MaxPayload` or `MaxCodec`, set it there. With typed jobs, assign the result to `Config.Store.Runtime`. The profile has [starting values for memory and disk](PROFILE.md#calibration-and-provision), measured with the limits of `sqlite-wal-v1`.
 
 ### Stop the workers
 
@@ -347,7 +517,7 @@ With `Config.PauseRetention`, a session removes no receipts because of their age
 The text of an `ErrCapacity` names the limit that you reached, and `Snapshot().Store` shows the counts and the pages:
 
 - `MaxPendingItems` and `MaxPendingPayload` count all pending records. Scheduled and dead records keep their payloads, so they can fill the queue.
-- `MaxReceipts` counts pending and finished records.
+- `MaxReceipts` counts pending and finished records. A shorter [`ReceiptRetention`](#remove-receipts-automatically) makes room for more.
 - `MaxProducers` counts every producer that has a receipt or a retirement floor. A producer with a floor is permanent, and so is every producer if receipts stay forever or the format is `sqlite-wal-v1`.
 - `DatabaseLimit` bounds the database file. The WAL and the overhead of the filesystem come on top.
 
@@ -827,7 +997,7 @@ To restore a backup:
 1. Stop every process that opens the queue.
 2. Use an empty directory, or remove all old files from it, including `LOCK`. If a WAL from another moment or another store stays beside the database, SQLite applies it and can replace the records in the database, and `Open` cannot notice this.
 3. Copy `queue.sqlite3` and, if the backup has one, `queue.sqlite3-wal` into the directory. Both must come from the same moment. The backup does not need `LOCK`.
-4. Open the store with `Config.PauseRetention`, and keep the rest of the configuration the same. For a `sqlite-wal-v1` store, leave it out, because that format removes nothing. Call `Open` before any offline operation, because those refuse a directory without `LOCK`. `Inspect` therefore cannot show the stored limits and durability, so take them from the code of the service.
+4. Open the store with `Config.PauseRetention`, and keep the rest of the configuration the same. For a `sqlite-wal-v1` store, leave it out, because that format removes nothing. Call `Open` before any offline operation, because those refuse a directory without `LOCK`. `Inspect` therefore cannot show the stored durability, so take it from the code of the service. Leave the fields of `Config.Policy` at zero if you do not know the limits.
 5. Retry or drop the dead records, and reconcile the source with the queue. If you use an outbox table, [make the rows unsettled again](#old-rows-and-restores) that were settled since the backup, start the relay, and wait until it has settled them.
 6. Close the store, and reopen it without `PauseRetention`. **Everything whose period has ended goes then, so retry or drop the dead records that you need first.** The backup also holds the periods of its time, so set yours if they have changed since.
 
@@ -861,7 +1031,7 @@ If a `MaintenanceError` comes back, read `WALBytes` only if `WALValid` is set, a
 2. Call `Inspect`. Use its `Store.UUID` as `UUID`, and its `Store.Policy` as `Expected`.
 3. Copy `Expected` to `Next`, and edit the limits. To migrate from v1, set `Next.Format` to `durable.FormatV2`. A migration back to v1 is not supported.
 4. Call `Resize`.
-5. Open the queue with the new limits. If you set `Config.Runtime`, start again from what `DefaultRuntime` returns for them.
+5. Open the queue. Each field of `Config.Policy` that your program sets must have its new value. If you set `Config.Runtime`, start again from what `DefaultRuntime` returns for them.
 
 If the new limits are lower, they must fit all pending records, all receipts, and all producers. `MaxPayload` and `MaxCodec` can become lower only if no finished record has a receipt left, because the store no longer knows the lengths of finished records. Otherwise, `Resize` returns `ErrCapacity`. In that case, open the queue with the old limits, retire the IDs or let their receipts reach the end of their period, wait until `Snapshot().Store.Counts` shows that their receipts are gone, close the queue, and call `Resize` again. A lower `DatabaseLimit` must fit the pages and the length of the file, and free pages still count. Call `Maintain` first, more than once if needed, to return them.
 

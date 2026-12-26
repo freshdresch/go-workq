@@ -27,9 +27,10 @@ type storeMetadata struct {
 	retention retentionPeriods
 }
 
-// checkConfig returns an ErrConfigMismatch that names each field that differs from the store.
+// checkConfig returns an ErrConfigMismatch that names each field that is set and differs from the
+// store.
 func (m storeMetadata) checkConfig(config Config) error {
-	differences := policyDifferences(m.policy, config.Policy)
+	differences := policyDifferences(m.policy, config.Policy.withZerosFrom(m.policy))
 	if m.durability != config.Durability {
 		differences = append(differences, difference("Durability", m.durability, config.Durability))
 	}

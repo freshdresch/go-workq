@@ -1,0 +1,18 @@
+// Package jobs runs typed jobs that survive a restart. A job is a Go type with a kind, and a
+// function handles each kind. The jobs are stored in a durable queue, which [Queue.Durable]
+// returns for everything that this package does not cover. The example shows the calls. In the
+// repository, examples/jobs is a complete program, and the guide durable/README.md explains the
+// operation of a store.
+//
+// A job can run more than once, such as after a crash between its effect and the report to the
+// queue, so its effect must be safe to repeat. Give the destination the text of Job.ID as an
+// idempotency key.
+//
+// # Changing a type
+//
+// Stored jobs outlive a release, so add fields, but do not rename them, reuse their names, or
+// change their types. Keep the function of an old kind until its jobs are gone. An older release
+// drops the fields that it does not know. A new field changes the bytes, so Options.SkipIfWaiting
+// does not match older jobs, and a repeated Options.Key returns an error. encoding/json replaces
+// invalid UTF-8 in strings.
+package jobs

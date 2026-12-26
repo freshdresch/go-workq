@@ -1,0 +1,25 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "jobs_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/freshdresch/go-workq/examples/jobs",
+    visibility = ["//visibility:private"],
+    deps = ["//durable/jobs"],
+)
+
+go_binary(
+    name = "jobs",
+    embed = [":jobs_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "jobs_test",
+    srcs = ["main_test.go"],
+    embed = [":jobs_lib"],
+    deps = [
+        "@com_github_stretchr_testify//assert:assert",
+        "@com_github_stretchr_testify//require:require",
+    ],
+)

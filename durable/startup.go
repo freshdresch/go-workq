@@ -25,6 +25,8 @@ type validatedStore struct {
 	metadata   storeMetadata
 	validation ValidationStats
 	main       *os.File
+	// config is that of the session, with the stored policy. Offline operations leave it empty.
+	config Config
 	// interrupted and dead count what recoverAttempts settled.
 	interrupted, dead uint64
 }
@@ -87,7 +89,9 @@ func startStoreObserved(
 	if ctx == nil || directory == "" {
 		return nil, ErrInvalidInput
 	}
-	if err := validateConfig(config); err != nil {
+	// This refuses what no store allows. Its SQLite settings do not depend on the policy.
+	provisional, err := config.forPolicy(config.Policy.loosest())
+	if err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -121,14 +125,19 @@ func startStoreObserved(
 	}
 	path := filepath.Join(owner.path, databaseName)
 	if !hasDatabase {
-		if err := opened.createDatabase(ctx, config, observer); err != nil {
+		complete, err := config.forPolicy(config.Policy.forNewStore())
+		if err != nil {
+			return nil, config.Policy.newStoreError(err)
+		}
+		if err := opened.createDatabase(ctx, complete, observer); err != nil {
 			return nil, err
 		}
 	}
-	counts, err := opened.openExisting(ctx, path, config.Runtime.SQLite, &config)
+	counts, err := opened.openExisting(ctx, path, provisional.Runtime.SQLite, &config)
 	if err != nil {
 		return nil, err
 	}
+	config = opened.config
 	if err := owner.removeUnfinished(); err != nil {
 		return nil, err
 	}
@@ -308,7 +317,7 @@ func (s *validatedStore) openExisting(
 	return counts, s.storage.configurePolicy(ctx, path, s.metadata.policy)
 }
 
-// validate accepts any policy and durability if expected is nil.
+// validate accepts any policy and durability if expected is nil. Otherwise, it sets s.config.
 func (s *validatedStore) validate(
 	ctx context.Context,
 	path string,
@@ -324,6 +333,10 @@ func (s *validatedStore) validate(
 	}
 	if expected != nil {
 		if err := metadata.checkConfig(*expected); err != nil {
+			return recordCounts{}, err
+		}
+		s.config, err = expected.forPolicy(metadata.policy)
+		if err != nil {
 			return recordCounts{}, err
 		}
 	}

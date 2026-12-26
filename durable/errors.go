@@ -56,19 +56,33 @@ var (
 type capacityError struct {
 	limit string
 	value uint64
+	// remedy follows the limit in the text, or is empty.
+	remedy string
 	// kind is ErrCapacity or errPendingFull.
 	kind error
 }
 
 func (e *capacityError) Error() string {
-	return fmt.Sprintf("no room under %s of %d: %v", e.limit, e.value, ErrCapacity)
+	return fmt.Sprintf("no room under %s of %d%s: %v", e.limit, e.value, e.remedy, ErrCapacity)
 }
 
 func (e *capacityError) Unwrap() error { return e.kind }
 
-func (id ID) text() string { return fmt.Sprintf("%x/%d", id.Producer, id.Sequence) }
+func (id ID) text() string { return id.String() }
 
-func retired(id ID) error { return fmt.Errorf("record %s: %w", id.text(), ErrRetired) }
+func retired(id ID) error {
+	return &recordError{id: id, err: fmt.Errorf("record %s: %w", id.text(), ErrRetired)}
+}
+
+// recordError tells durable/jobs which record of a batch an error is about, through RecordID.
+type recordError struct {
+	id  ID
+	err error
+}
+
+func (e *recordError) Error() string { return e.err.Error() }
+func (e *recordError) Unwrap() error { return e.err }
+func (e *recordError) RecordID() ID  { return e.id }
 
 // MaintenanceError preserves bounded observations from an incomplete offline checkpoint.
 // It matches ErrMaintenanceRequired. WALBytes requires WALValid, and checkpoint

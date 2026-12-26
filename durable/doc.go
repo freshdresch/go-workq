@@ -5,11 +5,15 @@
 //
 // # Getting started
 //
-// Choose a [Policy], and call [Open]. Use [FormatV2] for a new store. The policy and the
-// [Durability] are stored, and each later Open must pass the same values. The runtime settings have
-// defaults. To change some, start from [DefaultRuntime]. Submit records with [Queue.SubmitBatch],
-// and process them with the package durable/worker, or in a loop of your own with [Queue.Receive].
-// To submit a record in the transaction of a change in your own database, use durable/outbox.
+// To run typed jobs, start with the package durable/jobs, which chooses the IDs and the encoding.
+// Use this package directly for your own bytes and IDs, and for the operation of a store.
+//
+// Call [Open]. The zero [Config] is a good start. A field of [Policy] that is zero means the stored
+// value, or a default for a new store. The policy and the [Durability] are stored, and a later Open
+// that sets other values fails. The runtime settings have defaults too. To change some, start from
+// [DefaultRuntime]. Submit records with [Queue.SubmitBatch], and process them with the package
+// durable/worker, or in a loop of your own with [Queue.Receive]. To submit a record in the
+// transaction of a change in your own database, use durable/outbox.
 //
 // Keep the same [ID], codec, and payload when you submit a record again. After a result of
 // [Unknown], the change may still happen or may be stored. While the session runs, find out with
