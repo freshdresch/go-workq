@@ -164,6 +164,26 @@ func TestExplainReadyRecordWithoutRoom(t *testing.T) {
 	})
 }
 
+func TestExplainRecordsThatADrainLeaves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := openInBubble(t, retryConfig(t, 2, time.Hour))
+		submitEntries(t, queue, keyed(1, "a"), keyed(2, "a"))
+		failOne(t, queue, FailRequest{})
+		first := keyed(3, "b")
+		first.RunAt = time.Now().Add(time.Hour)
+		submitEntries(t, queue, first)
+		submitEntries(t, queue, keyed(4, "b"))
+		queue.StopAdmission()
+		const retry = "scheduled for a retry at 01:00 UTC after 1 failed attempt"
+		const left = "scheduled for 01:00 UTC, and a drain does not wait for it"
+		checkReason(t, queue, 1, ReasonScheduled, retry)
+		checkReason(t, queue, 2, ReasonBlocked, "blocked by producer/1, which is "+retry)
+		checkReason(t, queue, 3, ReasonScheduled, left)
+		checkReason(t, queue, 4, ReasonBlocked, "blocked by producer/3, which is "+left)
+		require.NoError(t, queue.Close(t.Context()))
+	})
+}
+
 func TestExplainRecordsBehindOneThatDoesNotFit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		config := limitedConfig(t, Limit{Name: "full", MaxRunning: 1},
