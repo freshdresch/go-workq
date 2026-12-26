@@ -39,14 +39,15 @@ func (q *Queue) updateBacklogLocked(ctx context.Context) {
 }
 
 // unloadedLocked reports whether ready records wait beyond the main cursor. Every ready record
-// before it is claimed or counted as released.
+// before it is claimed, listed, or counted as released.
 func (q *Queue) unloadedLocked() bool {
 	metadata := q.opened.metadata
 	if metadata.policy.Format != FormatV2 {
 		return false
 	}
 	ready := metadata.deliverableItems() - metadata.retries.Scheduled
-	return int(ready) > int(q.snapshot.Delivery.Claims)+q.scan.released
+	loaded := int(q.snapshot.Delivery.Claims) + len(q.scan.listed) + q.scan.released
+	return int(ready) > loaded
 }
 
 func (s *store) backlogSince(ctx context.Context, after scanPosition) (time.Time, error) {

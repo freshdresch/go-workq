@@ -339,6 +339,7 @@ func (s *validatedStore) validate(
 		return recordCounts{}, err
 	}
 	metadata.retries, metadata.delayed = counts.retries, counts.delayed
+	metadata.blocked = counts.blocked
 	s.metadata = metadata
 	s.validation = ValidationStats{LogicalRecords: records, Duration: time.Since(started)}
 	return counts, nil

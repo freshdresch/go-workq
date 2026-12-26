@@ -267,36 +267,45 @@ func TestListRecordsPages(t *testing.T) {
 	require.ErrorIs(t, queue.Close(t.Context()), ErrMaintenanceRequired)
 }
 
-func TestDrainWaitsForHandedOffRetryNow(t *testing.T) {
-	queue, _ := openTestQueue(t, retryConfig(t, 0, time.Hour))
-	submitSequences(t, queue, 1)
-	failOne(t, queue, FailRequest{Final: true})
-	queue.StopAdmission()
-	entered, resume := make(chan struct{}), make(chan struct{})
-	gate, err := queue.reserve(t.Context(), &queue.ordinary, fixedCharge, false)
-	require.NoError(t, err)
-	gate.observer = executionGate{entered: entered, release: resume}
-	require.NoError(t, queue.handoff(t.Context(), gate))
-	<-entered
-	queue.mu.Lock()
-	target := queue.lastSequence + 1
-	queue.mu.Unlock()
-	retried := make(chan error, 1)
-	go func() {
-		_, err := queue.RetryNow(t.Context(), ID{})
-		retried <- err
-	}()
-	waitForHandoff(t, queue, target)
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	_, err = queue.Receive(ctx, 1)
-	assert.ErrorIs(t, err, context.DeadlineExceeded, "not ErrDrained")
+func TestDrainWaitsForHandedOffRetryNowAndDrop(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*Queue, context.Context, ID) (CommitResult, error)
+		next   Delivery
+	}{
+		{"RetryNow", (*Queue).RetryNow, Delivery{Attempt: 2}},
+		{"Drop", (*Queue).Drop, Delivery{ID: ID{Sequence: 1}, Attempt: 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			queue, _ := openTestQueue(t, retryConfig(t, 0, time.Hour))
+			submitEntries(t, queue, keyed(0, "a"), keyed(1, "a"))
+			failOne(t, queue, FailRequest{Final: true})
+			queue.StopAdmission()
+			entered, resume := make(chan struct{}), make(chan struct{})
+			gate, err := queue.reserve(t.Context(), &queue.ordinary, fixedCharge, false)
+			require.NoError(t, err)
+			gate.observer = executionGate{entered: entered, release: resume}
+			require.NoError(t, queue.handoff(t.Context(), gate))
+			<-entered
+			queue.mu.Lock()
+			target := queue.lastSequence + 1
+			queue.mu.Unlock()
+			changed := make(chan error, 1)
+			go func() { changed <- errorOf(test.change(queue, t.Context(), ID{})) }()
+			waitForHandoff(t, queue, target)
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			_, err = queue.Receive(ctx, 1)
+			assert.ErrorIs(t, err, context.DeadlineExceeded, "not ErrDrained")
 
-	close(resume)
-	_, _, err = queue.await(t.Context(), &queue.ordinary, gate)
-	require.NoError(t, err)
-	require.NoError(t, <-retried)
-	assert.Equal(t, Count(2), receiveOne(t, queue).Attempt)
+			close(resume)
+			_, _, err = queue.await(t.Context(), &queue.ordinary, gate)
+			require.NoError(t, err)
+			require.NoError(t, <-changed)
+			next := receiveOne(t, queue)
+			assert.Equal(t, test.next, Delivery{ID: next.ID, Attempt: next.Attempt})
+		})
+	}
 }
 
 // TestDrainBesideNewCommands is for the race detector.

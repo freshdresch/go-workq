@@ -34,13 +34,22 @@
 //
 // A dead record keeps using capacity until [Queue.RetryNow] or [Queue.Drop], or until it expires
 // after RetryConfig.DeadRetention, 7 days by default. Its payload is then gone for good. Drop also
-// withdraws a ready or scheduled record that no caller holds.
+// withdraws any other pending record that no caller holds.
+//
+// On sqlite-wal-v2, records with the same Entry.SerialKey run one at a time, in the order in which
+// the queue accepted them. A dead record stops its key until it is retried and acknowledged, is
+// dropped, or expires.
+//
+// With [Synchronized], a record starts only after the end of the one before it is safe from a power
+// loss. With [ProcessCrash], a power loss can undo recent Acks, so a record can run again after the
+// next one of its key ran. A restored backup does the same with both settings.
 //
 // # Shutdown
 //
 // To drain the queue, stop the sources, call [Queue.StopAdmission], and process records until
-// Receive returns [ErrDrained]. A drain waits for scheduled retries, but not for dead records or
-// for scheduled records that never failed and are not due yet. To stop at once, call
+// Receive returns [ErrDrained]. A drain waits for scheduled retries, but not for dead records, for
+// scheduled records that never failed and are not due yet, or for records blocked behind one of
+// those, except behind a dead record whose period has ended. To stop at once, call
 // [Queue.StopDelivery], cancel and join the workers, and release their unfinished attempts. Give
 // Release a context that the stop does not cancel, because it releases nothing with an ended one.
 //

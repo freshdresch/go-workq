@@ -69,6 +69,10 @@ type command struct {
 	order      []byte
 	retirement ID
 	entries    []Entry
+	// keys holds the hash of each entry's SerialKey.
+	keys []serialKey
+	// promoted is what the coordinator publishes after the commit of an Ack or a Drop.
+	promoted promotions
 	// dueAt is the earliest due time of the records that a submission or Snooze scheduled, or zero.
 	dueAt    time.Time
 	ids      []ID
@@ -116,7 +120,8 @@ type Queue struct {
 	// scheduled. It is zero without one. Only Open and the coordinator change it, with mu held.
 	nextDue time.Time
 	// oldestDead is when the longest-dead record died, or earlier if that record is no longer
-	// dead. It is zero only without a dead record. Only the coordinator uses it.
+	// dead. It is zero only without a dead record. Only Open and the coordinator change it, with mu
+	// held.
 	oldestDead time.Time
 	sweep      receiptSweep
 	// backlogStale is set by each dispatch until BacklogSince is current. Only the coordinator

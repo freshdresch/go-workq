@@ -38,24 +38,26 @@ func TestSubmitCapacityBeforeAddition(t *testing.T) {
 				{ID: ID{Producer: [16]byte{3}}, Payload: []byte{3}},
 			}
 			before := metadata
-			next, fresh, _, err := queue.validateStoredSubmit(
+			next, roles, _, err := queue.validateStoredSubmit(
 				t.Context(),
 				entries[:1],
+				hashSerialKeys(entries[:1]),
 				time.Now(),
 				metadata,
 			)
 			require.NoError(t, err)
-			assert.Equal(t, []bool{true}, fresh)
+			assert.Equal(t, []entryRole{entryFresh}, roles)
 			assert.Greater(t, next.lastOrder, before.lastOrder)
-			next, fresh, _, err = queue.validateStoredSubmit(
+			next, roles, _, err = queue.validateStoredSubmit(
 				t.Context(),
 				entries,
+				hashSerialKeys(entries),
 				time.Now(),
 				metadata,
 			)
 			require.ErrorIs(t, err, ErrCapacity)
 			assert.Equal(t, storeMetadata{}, next)
-			assert.Nil(t, fresh)
+			assert.Nil(t, roles)
 			assert.Equal(t, before, metadata)
 			for _, table := range []string{"receipts", "payloads", "producers"} {
 				var count int
@@ -313,9 +315,9 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 	lower, upper := encodeID(ID{}), encodeID(ID{Sequence: 512})
 	producer := make([]byte, 16)
 	cases := []queryPlanCase{
-		{"stored producer", storedEntryQuery, "SEARCH p USING PRIMARY KEY (producer=?)",
+		{"stored producer", queries.stored, "SEARCH p USING PRIMARY KEY (producer=?)",
 			[]any{producer, lower[:]}},
-		{"stored receipt", storedEntryQuery, "SEARCH r USING PRIMARY KEY (id=?)",
+		{"stored receipt", queries.stored, "SEARCH r USING PRIMARY KEY (id=?)",
 			[]any{producer, lower[:]}},
 		{"delivery", deliveryKeyQuery, "SEARCH receipts USING COVERING INDEX pending_order",
 			[]any{make([]byte, 8), lower[:]}},
@@ -337,7 +339,7 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 				"SEARCH receipts USING COVERING INDEX state_order (state=? AND state_at<?)",
 				[]any{make([]byte, 8), dueBatch}},
 			{"expired", findExpiredQuery,
-				"SEARCH receipts USING COVERING INDEX state_order (state=? AND state_at<?)",
+				"SEARCH receipts USING INDEX state_order (state=? AND state_at<?)",
 				[]any{make([]byte, 8), expiryBatch}},
 			{"backlog", backlogQuery, "SEARCH receipts USING INDEX pending_order",
 				[]any{make([]byte, 8), lower[:]}},
@@ -356,6 +358,17 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 				"SEARCH receipts USING PRIMARY KEY (id>? AND id<?)",
 				[]any{producer, lower[:], upper[:]}},
 			{"attempts", lookupRecordQuery, "SEARCH r USING PRIMARY KEY (id=?)", []any{lower[:]}},
+			{"blocking", lookupRecordQuery,
+				"SEARCH b USING COVERING INDEX key_order (serial_key=? AND accept_order>?)",
+				[]any{lower[:]}},
+			{"key in use", keyInUseQuery,
+				"SEARCH receipts USING COVERING INDEX key_order (serial_key=?)", []any{producer}},
+			{"promotion", promoteQuery,
+				"SEARCH receipts USING COVERING INDEX key_order (serial_key=?)",
+				[]any{producer, make([]byte, 8)}},
+			{"key order", validationKeyOrderQuery, "SEARCH r USING INDEX key_order", nil},
+			{"key predecessor", validationKeyOrderQuery,
+				"SEARCH p USING COVERING INDEX key_order (serial_key=? AND accept_order<?)", nil},
 			{"failures", listRecordsQuery,
 				"SEARCH r USING INDEX failure_order (state=? AND id>?)",
 				[]any{receiptDead, lower[:], 256}},

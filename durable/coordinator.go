@@ -101,6 +101,12 @@ func (q *Queue) coordinate() {
 				q.mu.Unlock()
 			case <-ticker.C:
 				q.idleTurn(ctx)
+				q.mu.Lock()
+				if q.admissionStopped {
+					// Ticks can keep the timer above from ever firing, and a drain needs its signal.
+					q.signalLocked()
+				}
+				q.mu.Unlock()
 			}
 			q.mu.Lock()
 			continue
@@ -340,7 +346,7 @@ func (q *Queue) finishLocked(
 	}
 	slot.tokens, slot.entries, slot.ids, slot.observer = nil, nil, nil, nil
 	slot.deliveries, slot.failure, slot.read, slot.order = nil, nil, nil, nil
-	slot.snooze = nil
+	slot.snooze, slot.keys, slot.promoted = nil, nil, promotions{}
 	slot.result, slot.statuses, slot.err = result, statuses, err
 	slot.finished = true
 	if slot.abandoned {

@@ -162,6 +162,37 @@ func TestDrainEndsAfterDueTimeOfDroppedRecord(t *testing.T) {
 	})
 }
 
+func TestDrainEndsAfterClockMovedBackDespiteTicks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := v2Config(t, Synchronized)
+		config.Runtime.SQLite.CheckpointInterval = time.Second
+		queue, _ := openTestQueue(t, config)
+		due := time.Now().Add(time.Hour)
+		submitAt(t, queue, 0, due)
+		queue.StopAdmission()
+		synctest.Wait()
+		setNextDue := func(at time.Time) {
+			queue.mu.Lock()
+			defer queue.mu.Unlock()
+			queue.nextDue = at
+		}
+
+		setNextDue(time.Now())
+		received := make(chan error, 1)
+		go func() {
+			_, err := queue.Receive(t.Context(), 1)
+			received <- err
+		}()
+		synctest.Wait()
+		// Seen from a clock that moved back, the due time is in the future again.
+		setNextDue(due)
+		started := time.Now()
+		require.ErrorIs(t, <-received, ErrDrained)
+		assert.LessOrEqual(t, time.Since(started), 2*time.Second)
+		require.NoError(t, queue.Close(t.Context()))
+	})
+}
+
 func TestAcceptedAtNeverChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		config := retryConfig(t, 0, time.Hour)

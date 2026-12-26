@@ -177,7 +177,7 @@ func resizeObserved(
 	expected := opened.metadata
 	expected.policy = request.Next
 	// The metadata table does not hold these, so a fresh read has none.
-	expected.retries, expected.delayed = RetryCounts{}, 0
+	expected.retries, expected.delayed, expected.blocked = RetryCounts{}, 0, 0
 	expected.retention = retentionPeriods{}
 	if metadata != expected {
 		return result, ErrStorage

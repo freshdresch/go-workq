@@ -90,7 +90,7 @@ func TestSnapshotUnpublishedReservation(t *testing.T) {
 	queue.mu.Unlock()
 	slot, err := queue.reserve(t.Context(), &queue.ordinary, 512, true)
 	require.NoError(t, err)
-	slot.entries = []Entry{{}}
+	slot.entries, slot.keys = []Entry{{}}, make([]serialKey, 1)
 	require.NoError(t, queue.handoff(t.Context(), slot))
 	<-gate.entered
 	snapshot := queue.Snapshot()

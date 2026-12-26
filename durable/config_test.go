@@ -47,11 +47,7 @@ func TestConfigRelationsBeforeOpening(t *testing.T) {
 			cfg.Runtime.Batches.SubmitEncoded = 17000
 			cfg.Runtime.Ordinary.Retained = 18000
 		}},
-		{"progress ack", func(cfg *Config) { cfg.Runtime.Progress.Retained = 32768 }},
-		{"progress control", func(cfg *Config) {
-			cfg.Runtime.Batches.AckItems = 1
-			cfg.Runtime.Progress.Retained = 383
-		}},
+		{"progress ack", func(cfg *Config) { cfg.Runtime.Progress.Retained = 49152 }},
 		{"group operations", func(cfg *Config) { cfg.Runtime.Group.Operations = 255 }},
 		{"group bytes", func(cfg *Config) { cfg.Runtime.Group.Encoded = 1 << 20 }},
 		{"delivery record", func(cfg *Config) { cfg.Runtime.Delivery.Retained = 16384 }},
@@ -116,12 +112,12 @@ func TestRetainedBudgetBoundaries(t *testing.T) {
 		lookup     Count
 		wantSubmit Bytes
 	}{
-		{"defaults", 16384, 64, 256, 2 << 20, 256, 4240256},
-		{"single8193", 8193, 0, 1, 8281, 1, 16896},
-		{"noCodec", 16384, 0, 256, 2 << 20, 256, 4207360},
-		{"tinyPayload", 1, 0, 256, 22784, 1, 58624},
-		{"encodedLimited", 1, 0, 256, 89, 1, 512},
-		{"lookupMaximum", 1, 0, 1, 89, 256, 512},
+		{"defaults", 16384, 64, 256, 2 << 20, 256, 4256640},
+		{"single8193", 8193, 0, 1, 8281, 1, 16960},
+		{"noCodec", 16384, 0, 256, 2 << 20, 256, 4223744},
+		{"tinyPayload", 1, 0, 256, 22784, 1, 75008},
+		{"encodedLimited", 1, 0, 256, 89, 1, 576},
+		{"lookupMaximum", 1, 0, 1, 89, 256, 576},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -184,11 +180,11 @@ func TestConfigExactRelationBoundaries(t *testing.T) {
 			cfg.Runtime.Delivery.ReadScratch = 17664
 		}, func(cfg *Config) { cfg.Runtime.Delivery.ReadScratch-- }},
 		{"progress ack", func(cfg *Config) {
-			cfg.Runtime.Progress.Retained = 33024
+			cfg.Runtime.Progress.Retained = 54016
 		}, func(cfg *Config) { cfg.Runtime.Progress.Retained-- }},
-		{"progress control", func(cfg *Config) {
+		{"progress single ack", func(cfg *Config) {
 			cfg.Runtime.Batches.AckItems = 1
-			cfg.Runtime.Progress.Retained = 384
+			cfg.Runtime.Progress.Retained = 480
 		}, func(cfg *Config) { cfg.Runtime.Progress.Retained-- }},
 		{"group ack bytes", func(cfg *Config) {
 			cfg.Policy.MaxPayload, cfg.Policy.MaxCodec = 1, 0

@@ -21,8 +21,8 @@ type storeMetadata struct {
 	lastOrder  uint64
 	counts     StoreCounts
 	// Startup validation counts these, because the metadata table cannot store them.
-	retries RetryCounts
-	delayed Count
+	retries          RetryCounts
+	delayed, blocked Count
 	// Only v2 stores these, in a table of their own.
 	retention retentionPeriods
 }
@@ -67,19 +67,20 @@ func (m storeMetadata) info() StoreInfo {
 	return StoreInfo{
 		UUID: m.uuid, Epoch: m.epoch, Policy: m.policy, Durability: m.durability,
 		Counts: m.counts, Retries: m.retries, Delayed: m.delayed,
+		Blocked:          m.blocked,
 		ReceiptRetention: retention.receipts, DeadRetention: retention.dead,
 	}
 }
 
 // deliverableItems is what a drain waits for, besides delayed records that are due.
 func (m storeMetadata) deliverableItems() Count {
-	return m.counts.PendingItems - m.retries.Dead - m.delayed
+	return m.counts.PendingItems - m.retries.Dead - m.delayed - m.blocked
 }
 
 type recordCounts struct {
 	StoreCounts
-	retries RetryCounts
-	delayed Count
+	retries          RetryCounts
+	delayed, blocked Count
 	// interrupted is set when a record has an unresolved attempt.
 	interrupted bool
 }
@@ -324,7 +325,7 @@ func (s *store) validateRecordsObserved(
 	format := metadata.policy.Format
 	lastState := receiptAcknowledged
 	if format == FormatV2 {
-		lastState = receiptExpired
+		lastState = receiptBlocked
 	}
 	rows, err := s.conn.QueryContext(ctx, validationProducersQuery)
 	if err != nil {
@@ -376,7 +377,8 @@ func (s *store) validateRecordsObserved(
 		columns := []any{&key, &digest, &state, &order, &token}
 		if format == FormatV2 {
 			columns = append(columns, &attempts.failed, &attempts.maximum, &attempts.failedAt,
-				&attempts.stateAt, &attempts.started, &attempts.acceptedAt, &attempts.errorLength)
+				&attempts.stateAt, &attempts.started, &attempts.acceptedAt, &attempts.key,
+				&attempts.errorLength)
 		}
 		if err := rows.Scan(columns...); err != nil {
 			return counts, records, err
@@ -409,7 +411,8 @@ func (s *store) validateRecordsObserved(
 		if len(floor) != 8 {
 			return counts, records, corrupt("producer floor")
 		}
-		pending := state == receiptReady || state == receiptScheduled || state == receiptDead
+		pending := state == receiptReady || state == receiptScheduled || state == receiptDead ||
+			state == receiptBlocked
 		if retired == 1 && bytes.Compare(key[16:], floor) <= 0 {
 			if pending || cleanup == 0 {
 				return counts, records, corrupt("retirement relationship")
@@ -466,6 +469,8 @@ func (s *store) validateRecordsObserved(
 			}
 			counts.PendingPayload += Bytes(length)
 			switch {
+			case state == receiptBlocked:
+				counts.blocked++
 			case state == receiptDead:
 				counts.retries.Dead++
 			case state == receiptScheduled && attempts.anyFailed():
@@ -510,6 +515,14 @@ func (s *store) validateRecordsObserved(
 	if storedErrors != errorRows {
 		return counts, records, corrupt("error relationship")
 	}
+	var misplaced bool
+	err = s.conn.QueryRowContext(ctx, validationKeyOrderQuery).Scan(&misplaced)
+	if err != nil {
+		return counts, records, err
+	}
+	if misplaced {
+		return counts, records, corrupt("order of a serial key")
+	}
 	return counts, records, nil
 }
 
@@ -538,12 +551,13 @@ func (m storeMetadata) validateStoredToken(key, stored []byte) error {
 
 // attemptColumns holds what only a v2 receipt has, including the length of its error row.
 type attemptColumns struct {
-	failed, maximum, failedAt, stateAt, acceptedAt []byte
-	started, errorLength                           sql.NullInt64
+	failed, maximum, failedAt, stateAt, acceptedAt, key []byte
+	started, errorLength                                sql.NullInt64
 }
 
 func (a attemptColumns) scanDestinations() int {
-	return cap(a.failed) + cap(a.maximum) + cap(a.failedAt) + cap(a.stateAt) + cap(a.acceptedAt)
+	return cap(a.failed) + cap(a.maximum) + cap(a.failedAt) + cap(a.stateAt) + cap(a.acceptedAt) +
+		cap(a.key)
 }
 
 // anyFailed requires a pending record's validated columns.
@@ -562,12 +576,13 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	if len(a.acceptedAt) != 8 {
 		return corrupt("acceptance time shape")
 	}
-	if binary.BigEndian.Uint64(a.acceptedAt) > math.MaxInt64 {
+	acceptedAt := binary.BigEndian.Uint64(a.acceptedAt)
+	if acceptedAt > math.MaxInt64 {
 		return corrupt("acceptance time")
 	}
 	if !pending {
 		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil &&
-			!a.started.Valid && !a.errorLength.Valid
+			!a.started.Valid && !a.errorLength.Valid && a.key == nil
 		if !empty {
 			return corrupt("attempts of a finished record")
 		}
@@ -594,6 +609,14 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	}
 	if a.started.Int64 == 1 && state != receiptReady {
 		return corrupt("started attempt")
+	}
+	if _, err := decodeSerialKey(a.key); err != nil {
+		return err
+	}
+	if state == receiptBlocked {
+		if a.key == nil || failed != 0 || stateAt < acceptedAt {
+			return corrupt("blocked record")
+		}
 	}
 	if a.errorLength.Valid {
 		validLength := a.errorLength.Int64 >= 0 && a.errorLength.Int64 <= maxErrorBytes
@@ -744,6 +767,12 @@ const validationProducersQuery = `SELECT
  CASE WHEN typeof(cleanup_needed)='integer' THEN cleanup_needed ELSE -1 END
  FROM producers ORDER BY producer`
 
+// A record must be blocked exactly if another one precedes it in its key. A store without keys has
+// an empty index, which the query names so that it never reads the table instead.
+const validationKeyOrderQuery = `SELECT EXISTS(SELECT 1 FROM receipts r INDEXED BY key_order
+ WHERE r.serial_key IS NOT NULL AND (r.state=6)<>EXISTS(SELECT 1 FROM receipts p
+ WHERE p.serial_key=r.serial_key AND p.accept_order<r.accept_order) LIMIT 1)`
+
 const validationReceiptColumns = `
  CASE WHEN typeof(id)='blob' AND length(id)=24 THEN id END,
  CASE WHEN typeof(digest)='blob' AND length(digest)=32 THEN digest END,
@@ -764,5 +793,7 @@ const validationAttemptColumns = `
  WHEN typeof(state_at)='blob' AND length(state_at)=8 THEN state_at ELSE x'00' END,
  CASE WHEN started IS NULL THEN NULL WHEN typeof(started)='integer' THEN started ELSE -1 END,
  CASE WHEN typeof(accepted_at)='blob' AND length(accepted_at)=8 THEN accepted_at END,
+ CASE WHEN serial_key IS NULL THEN NULL
+ WHEN typeof(serial_key)='blob' AND length(serial_key)=16 THEN serial_key ELSE x'00' END,
  (SELECT CASE WHEN typeof(error)='blob' THEN length(error) ELSE -1 END
  FROM failures WHERE failures.id=receipts.id)`

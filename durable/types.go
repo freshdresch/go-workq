@@ -82,6 +82,23 @@ type Entry struct {
 	// change it, drop the record and submit it under a new ID. A time that 64 bits of milliseconds
 	// cannot hold is refused. It must be zero on sqlite-wal-v1.
 	RunAt time.Time
+	// SerialKey makes the records with the same key run one at a time, in the order in which the
+	// queue accepted them, whatever their producers. Empty means no key. Each other record of the key
+	// is blocked until the one before it is acknowledged, dropped, or expired. It must be empty on
+	// sqlite-wal-v1. The store keeps only a hash of the key, which does not hide a key that can be
+	// guessed, such as an account number.
+	//
+	// To keep the order of a source, submit the records of a key in one batch, or each one only after
+	// the one before it is Applied. The key of a pending record cannot change, so a repeated
+	// submission with another one returns ErrConflict. A record that is submitted again after its
+	// receipt was removed runs again, and then after its successors.
+	//
+	// A dead record stops its key until RetryNow and an Ack, a Drop, or RetryConfig.DeadRetention.
+	// StoreInfo.Retries.Dead and StoreInfo.Blocked are then both above zero. The blocked records
+	// still count toward Policy.MaxPendingItems, so one stopped key can fill the queue for all.
+	//
+	// Never wait for a record while you hold another one of its key, because that never ends.
+	SerialKey string
 }
 
 // Policy contains persistent logical limits and the main database cap.
@@ -93,7 +110,7 @@ type Policy struct {
 	Format     Format
 	MaxPayload Bytes
 	MaxCodec   Bytes
-	// MaxPendingItems counts ready, held, scheduled, and dead records.
+	// MaxPendingItems counts ready, held, scheduled, dead, and blocked records.
 	MaxPendingItems Count
 	// MaxPendingPayload bounds the payloads of all pending records together.
 	MaxPendingPayload Bytes
@@ -263,8 +280,8 @@ type SQLiteConfig struct {
 }
 
 // StoreCounts contains the six transactionally maintained logical counts.
-// PendingItems and PendingPayload include scheduled and dead records. Dropped and expired
-// records count only in Receipts.
+// PendingItems and PendingPayload include scheduled, dead, and blocked records. Dropped and
+// expired records count only in Receipts.
 type StoreCounts struct {
 	PendingItems     Count
 	PendingPayload   Bytes
@@ -362,6 +379,9 @@ const (
 	// RecordDead is not delivered again unless RetryNow makes it ready. It expires
 	// after RetryConfig.DeadRetention.
 	RecordDead
+	// RecordBlocked waits until the records before it with the same Entry.SerialKey have finished.
+	// It then becomes ready, or scheduled if its Entry.RunAt is still ahead.
+	RecordBlocked
 )
 
 // String returns the state name or RecordState(n) for an undeclared value.
@@ -375,6 +395,8 @@ func (s RecordState) String() string {
 		return "scheduled"
 	case RecordDead:
 		return "dead"
+	case RecordBlocked:
+		return "blocked"
 	default:
 		return "RecordState(" + strconv.Itoa(int(s)) + ")"
 	}
@@ -386,7 +408,10 @@ type Record struct {
 	State RecordState
 	// Held is true from the start of an attempt until its result is stored. State is then
 	// RecordReady.
-	Held           bool
+	Held bool
+	// Blocking is true if other records of the same Entry.SerialKey wait for this one, and it waits
+	// for none.
+	Blocking       bool
 	FailedAttempts Count
 	// MaxAttempts is the effective maximum in this session. FailedAttempts can be larger.
 	MaxAttempts Count
@@ -427,8 +452,8 @@ const (
 	// StatusAbsent has no receipt and is above any retirement floor. On sqlite-wal-v2, it can also
 	// be finished work whose receipt was removed after Config.ReceiptRetention, 7 days by default.
 	StatusAbsent
-	// StatusPending is accepted work that remains an obligation, including scheduled work.
-	// LookupRecord tells them apart.
+	// StatusPending is accepted work that remains an obligation, including scheduled and blocked
+	// work. LookupRecord tells them apart.
 	StatusPending
 	// StatusAcknowledged is retained completed work. It, StatusDropped, and StatusExpired last
 	// until the ID is retired or Config.ReceiptRetention ends.

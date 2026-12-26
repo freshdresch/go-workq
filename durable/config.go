@@ -209,6 +209,10 @@ func validateConfig(config Config) error {
 	if err != nil {
 		return err
 	}
+	ackRetained, err := ackCharge(Bytes(runtime.Batches.AckItems))
+	if err != nil {
+		return err
+	}
 	deliveryRetained, err := deliveryCharge(config.Policy.MaxPayload, config.Policy.MaxCodec)
 	if err != nil {
 		return err
@@ -222,8 +226,7 @@ func validateConfig(config Config) error {
 		runtime.Delivery.ReadScratch >= deliveryScratch &&
 		runtime.Ordinary.Retained >= submitRetained &&
 		runtime.Ordinary.Retained >= lookupRetained &&
-		runtime.Progress.Retained >= 256+128*Bytes(runtime.Batches.AckItems) &&
-		runtime.Progress.Retained >= fixedCharge &&
+		runtime.Progress.Retained >= ackRetained &&
 		runtime.Group.Operations >= max(runtime.Batches.SubmitItems, runtime.Batches.AckItems) &&
 		runtime.Group.Encoded >= maximumSubmit &&
 		runtime.Group.Encoded >= 56*Bytes(runtime.Batches.AckItems) &&
@@ -283,6 +286,7 @@ func runtimeWorkingCharge(runtime RuntimeConfig) (Bytes, error) {
 		{Bytes(runtime.Ordinary.Commands), Bytes(unsafe.Sizeof(command{}))},
 		{Bytes(runtime.Progress.Commands), Bytes(unsafe.Sizeof(command{}))},
 		{Bytes(runtime.Delivery.Items), Bytes(unsafe.Sizeof(claim{}))},
+		{Bytes(runtime.Delivery.Items), Bytes(unsafe.Sizeof(scanPosition{}))},
 		{Bytes(capacity), Bytes(unsafe.Sizeof(int(0)))},
 		{Bytes(capacity), 8}, {Bytes(capacity), 8},
 		{Bytes(runtime.Group.Commands), Bytes(unsafe.Sizeof(groupedCommand{}))},

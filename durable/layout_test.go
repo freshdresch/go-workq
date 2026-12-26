@@ -122,7 +122,7 @@ func TestLayoutMaximumSubmitCopy(t *testing.T) {
 	}
 	maximum, err := maximumSubmitCharge(config.Policy, config.Runtime.Batches)
 	require.NoError(t, err)
-	assert.Equal(t, Bytes(4240256), maximum)
+	assert.Equal(t, Bytes(4256640), maximum)
 	assert.LessOrEqual(t, allocation.charge, maximum)
 	t.Logf("maximum encoded input copy=%d bytes reservation=%d format maximum=%d payload=%d",
 		actual, allocation.charge, maximum, allocation.payload)
@@ -152,10 +152,10 @@ func TestLayoutReservationCleanup(t *testing.T) {
 		queue.ordinary = admissionPool{slots: make([]command, 1),
 			budget: CommandBudget{Commands: 1, Retained: 33024}}
 		queue.progress = admissionPool{slots: make([]command, 1),
-			budget: CommandBudget{Commands: 1, Retained: 33024}}
+			budget: CommandBudget{Commands: 1, Retained: 54016}}
 		ordinary, err := queue.reserve(t.Context(), &queue.ordinary, 33024, false)
 		require.NoError(t, err)
-		progress, err := queue.reserve(t.Context(), &queue.progress, 33024, false)
+		progress, err := queue.reserve(t.Context(), &queue.progress, 54016, false)
 		require.NoError(t, err)
 		ordinary.ids = make([]ID, 256)
 		progress.tokens = make([]Token, 256)
@@ -287,7 +287,7 @@ func TestLayoutMaximumSubmitPublicOwnership(t *testing.T) {
 	}()
 	waitForHandoff(t, queue, 2)
 	queue.mu.Lock()
-	assert.Equal(t, Bytes(4207488+256), queue.ordinary.retained)
+	assert.Equal(t, Bytes(4223872+256), queue.ordinary.retained)
 	owned := &queue.ordinary.slots[1]
 	assert.Len(t, owned.entries, 256)
 	assert.Equal(t, 256, cap(owned.entries))
@@ -344,7 +344,7 @@ func TestLayoutMaximumSubmitPublicOwnership(t *testing.T) {
 		received += len(deliveries)
 	}
 	require.NoError(t, reopened.Close(t.Context()))
-	t.Log("public Submit: 2097152 encoded bytes, 4195200 reserved, detached after cancellation")
+	t.Log("public Submit: 2097152 encoded bytes, 4211584 reserved, detached after cancellation")
 }
 
 func TestLayoutStartupValidationScratch(t *testing.T) {
@@ -420,6 +420,7 @@ func TestLayoutConfiguredWorkingStorage(t *testing.T) {
 			Bytes(config.Runtime.Ordinary.Commands) * Bytes(unsafe.Sizeof(command{})),
 			Bytes(config.Runtime.Progress.Commands) * Bytes(unsafe.Sizeof(command{})),
 			Bytes(items) * Bytes(unsafe.Sizeof(claim{})),
+			Bytes(items) * Bytes(unsafe.Sizeof(scanPosition{})),
 			Bytes(capacity) * Bytes(unsafe.Sizeof(int(0))),
 			Bytes(capacity) * 8, Bytes(capacity) * 8,
 			Bytes(config.Runtime.Group.Commands) * Bytes(unsafe.Sizeof(groupedCommand{})),

@@ -300,8 +300,9 @@ func TestRetryNowBeforeExpiryStrandsNothing(t *testing.T) {
 	require.Equal(t, reports[0].deadAt, queue.oldestDead)
 
 	// The coordinator calls this when the retried record would have expired.
-	commits := queue.Snapshot().Outcomes.Commits
+	commits, changed := queue.Snapshot().Outcomes.Commits, queue.changed
 	require.NoError(t, queue.expireDeadRecords(t.Context()))
+	assert.NotEqual(t, changed, queue.changed, "a drain that waited for the expiry looks again")
 	assert.Equal(t, commits, queue.Snapshot().Outcomes.Commits)
 	// An earlier time would repeat this at once, and a later or zero one would keep the record.
 	assert.Equal(t, reports[1].deadAt, queue.oldestDead)

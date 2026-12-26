@@ -17,9 +17,11 @@ const recordCharge Bytes = 2048
 const interruptedText = "attempt interrupted"
 
 const recordColumns = `SELECT r.id,r.state,r.failed_attempts,r.max_attempts,r.failed_at,
- r.state_at,r.accepted_at,r.started,f.error FROM receipts r LEFT JOIN failures f ON f.id=r.id`
+ r.state_at,r.accepted_at,r.started,f.error,r.state<>6 AND EXISTS(SELECT 1 FROM receipts b
+ WHERE b.serial_key=r.serial_key AND b.accept_order>r.accept_order)
+ FROM receipts r LEFT JOIN failures f ON f.id=r.id`
 
-const lookupRecordQuery = recordColumns + ` WHERE r.id=? AND r.state IN (0,2,3) LIMIT 1`
+const lookupRecordQuery = recordColumns + ` WHERE r.id=? AND r.state IN (0,2,3,6) LIMIT 1`
 
 // The query repeats the condition of failure_order, or SQLite does not use that index.
 const listRecordsQuery = recordColumns +
@@ -34,7 +36,7 @@ type recordRead struct {
 	records   []Record
 }
 
-// LookupRecord returns a record that is ready, scheduled, or dead, and [ErrNotFound] for any other.
+// LookupRecord returns a pending record, and [ErrNotFound] for any other ID.
 // It runs after every earlier command, like [Queue.Lookup]. It returns [ErrInvalidInput] if
 // RuntimeConfig.Ordinary.Retained is below 2,304 bytes, and [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) LookupRecord(ctx context.Context, id ID) (Record, error) {
@@ -54,10 +56,11 @@ func (q *Queue) LookupRecord(ctx context.Context, id ID) (Record, error) {
 
 // ListRecords returns one page of scheduled or dead records in ID order. It leaves out scheduled
 // records that never failed, and listing those is not supported, so RecordScheduled without
-// query.Failed returns [ErrInvalidInput]. To get the next page, set query.After to the last ID.
-// Only an empty page ends the list. A limit whose results do not fit in RuntimeConfig.Ordinary also
-// returns ErrInvalidInput. It returns [ErrUnsupported] on sqlite-wal-v1. A separate tool that opens
-// the store to call this should set Config.PauseRetention, so that no dead record expires.
+// query.Failed returns [ErrInvalidInput], and so does RecordBlocked. To get the next page, set
+// query.After to the last ID. Only an empty page ends the list. A limit whose results do not fit in
+// RuntimeConfig.Ordinary also returns ErrInvalidInput. It returns [ErrUnsupported] on
+// sqlite-wal-v1. A separate tool that opens the store to call this should set
+// Config.PauseRetention, so that no dead record expires.
 func (q *Queue) ListRecords(ctx context.Context, query RecordQuery) ([]Record, error) {
 	if q.config.Policy.Format != FormatV2 {
 		return nil, ErrUnsupported
@@ -115,7 +118,7 @@ func (q *Queue) readRecords(
 // RetryNow makes a scheduled or dead record ready and keeps its failed attempts and last error.
 // A record with no attempts left runs once more and keeps its maximum. At the largest count of
 // failed attempts, RetryNow returns [ErrCapacity]. A ready or held record is Applied without a
-// change. An acknowledged, dropped, or expired record returns [ErrConflict], a retired one
+// change. A blocked, acknowledged, dropped, or expired record returns [ErrConflict], a retired one
 // [ErrRetired], and an absent one [ErrNotFound]. RetryNow works after StopAdmission. Cancellation
 // after handoff can return Unknown. Check that with [Queue.LookupRecord], because repeating
 // RetryNow can grant another attempt. It returns [ErrUnsupported] on sqlite-wal-v1.
@@ -123,14 +126,14 @@ func (q *Queue) RetryNow(ctx context.Context, id ID) (CommitResult, error) {
 	return q.changeRecord(ctx, retryNowCommand, id)
 }
 
-// Drop gives up on a pending record that no caller holds. It deletes the payload and the error,
-// and keeps the receipt, so submitting the same entry again changes nothing. After Applied, no
-// Receive returns the record. A dropped or expired record is Applied without a change. A record
-// that a caller holds or that was acknowledged returns [ErrConflict], a retired one [ErrRetired],
-// and an absent one [ErrNotFound]. Cancellation after handoff can return Unknown, and Drop is
-// safe to repeat. If RetryNow follows a Fail or Snooze of the same record before that has returned,
-// Drop can return ErrConflict although nobody holds the record. Repeat it then. Drop returns
-// [ErrUnsupported] on sqlite-wal-v1.
+// Drop gives up on a pending record that no caller holds. It deletes the payload and the error, and
+// keeps the receipt, so submitting the same entry again changes nothing. After Applied, no Receive
+// returns the record. If the record blocked another one, that one takes its place. A dropped or
+// expired record is Applied without a change. A record that a caller holds or that was acknowledged
+// returns [ErrConflict], a retired one [ErrRetired], and an absent one [ErrNotFound]. Cancellation
+// after handoff can return Unknown, and Drop is safe to repeat. If RetryNow follows a Fail or
+// Snooze of the same record before that has returned, Drop can return ErrConflict although nobody
+// holds the record. Repeat it then. Drop returns [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) Drop(ctx context.Context, id ID) (CommitResult, error) {
 	return q.changeRecord(ctx, dropCommand, id)
 }
@@ -171,6 +174,7 @@ func (s *store) readRecords(
 func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 	var id, failed, maximum, failedAt, stateAt, acceptedAt []byte
 	var state, started int
+	var blocking bool
 	var text sql.NullString
 	err := rows.Scan(
 		&id,
@@ -182,6 +186,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 		&acceptedAt,
 		&started,
 		&text,
+		&blocking,
 	)
 	if err != nil {
 		return Record{}, err
@@ -190,6 +195,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 	record := Record{
 		State:          RecordReady,
 		Held:           started == 1,
+		Blocking:       blocking,
 		FailedAttempts: Count(binary.BigEndian.Uint32(failed)),
 		MaxAttempts:    cmp.Or(Count(binary.BigEndian.Uint32(maximum)), sessionMaximum),
 		LastError:      text.String,
@@ -205,6 +211,8 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 		record.State, record.DueAt = RecordScheduled, since
 	case receiptDead:
 		record.State, record.DeadAt = RecordDead, since
+	case receiptBlocked:
+		record.State = RecordBlocked
 	}
 	if record.FailedAttempts > 0 && !text.Valid {
 		record.LastError = interruptedText
@@ -270,6 +278,8 @@ func (q *Queue) applyRetryNow(
 		return storeMetadata{}, stateConflict(slot.id, "dropped")
 	case receiptExpired:
 		return storeMetadata{}, stateConflict(slot.id, "expired")
+	case receiptBlocked:
+		return storeMetadata{}, stateConflict(slot.id, "blocked by an earlier one with its serial key")
 	}
 
 	id := encodeID(slot.id)
@@ -320,19 +330,23 @@ func (q *Queue) applyDrop(
 
 	id := encodeID(slot.id)
 	record := waitingRecord{id: id[:], state: state}
-	var order []byte
+	var order, encodedKey []byte
 	err = storage.conn.QueryRowContext(ctx,
-		"SELECT accept_order,failed_attempts>zeroblob(4) FROM receipts WHERE id=?", id[:]).
-		Scan(&order, &record.failed)
+		"SELECT accept_order,failed_attempts>zeroblob(4),serial_key FROM receipts WHERE id=?", id[:]).
+		Scan(&order, &record.failed, &encodedKey)
 	if err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
+	}
+	record.key, err = decodeSerialKey(encodedKey)
+	if err != nil {
+		return storeMetadata{}, err
 	}
 	if state == receiptReady {
 		if err := q.withdrawReady(slot, order); err != nil {
 			return storeMetadata{}, err
 		}
 	}
-	return storage.endRecord(ctx, record, receiptDropped, metadata)
+	return storage.endRecord(ctx, record, receiptDropped, metadata, &slot.promoted)
 }
 
 // withdrawReady keeps receivers from a ready record, or returns ErrConflict if one acquired it.
@@ -356,14 +370,17 @@ type waitingRecord struct {
 	id     []byte
 	state  int
 	failed bool
+	key    serialKey
 }
 
-// endRecord drops or expires a record and keeps its receipt.
+// endRecord drops or expires a record and keeps its receipt. If the record blocked others, it
+// promotes the next one and adds that to promoted.
 func (s *store) endRecord(
 	ctx context.Context,
 	record waitingRecord,
 	end int,
 	metadata storeMetadata,
+	promoted *promotions,
 ) (storeMetadata, error) {
 	counts, err := s.countsWithout(ctx, record.id, metadata.counts)
 	if err != nil {
@@ -373,7 +390,7 @@ func (s *store) endRecord(
 	err = s.changeOne(
 		ctx,
 		`UPDATE receipts SET state=?,failed_attempts=NULL,max_attempts=NULL,failed_at=NULL,
- state_at=?,started=NULL WHERE id=? AND state=?`,
+ state_at=?,started=NULL,serial_key=NULL WHERE id=? AND state=?`,
 		end,
 		finishedAt[:],
 		record.id,
@@ -386,13 +403,16 @@ func (s *store) endRecord(
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	metadata.counts = counts
-	return metadata.withoutWaiting(record.state, record.failed), nil
+	metadata = metadata.withoutWaiting(record.state, record.failed)
+	return promoted.promoteNext(ctx, s, record.key, metadata)
 }
 
 // withoutWaiting removes a record from the count of its kind. Ready records have none.
 func (m storeMetadata) withoutWaiting(state int, failed bool) storeMetadata {
 	switch {
 	case state == receiptReady:
+	case state == receiptBlocked:
+		m.blocked--
 	case state == receiptDead:
 		m.retries.Dead--
 	case failed:

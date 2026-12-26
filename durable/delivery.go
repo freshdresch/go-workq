@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+	"slices"
+	"time"
 )
 
 type claim struct {
@@ -92,19 +94,25 @@ func (q *Queue) claimLocked(id ID) int {
 // Receive acquires up to limit available attempts without waiting to fill the batch. It never
 // returns more than DeliveryConfig.ReceiveItems, even if limit is larger. A limit that is not
 // positive returns [ErrInvalidInput].
-// Ready records load in acceptance order, and those released or retried get a share of the
-// loads. Each of them loads eventually, even under a backlog that never empties, but the wait
-// grows with their number. While the next record does not fit in the free part of
-// DeliveryConfig.Retained, nothing else loads. Acknowledge, fail, snooze, or release held
-// deliveries without waiting to receive more, or Receive can block forever.
+// Ready records load in acceptance order. A record that was blocked usually loads before those
+// that were accepted later. Those released or retried get a share of the loads. Each of them loads
+// eventually, even under a backlog that never empties, but the wait grows with their number. While
+// the next record does not fit in the free part of DeliveryConfig.Retained, nothing else loads.
+// Acknowledge, fail, snooze, or release held deliveries without waiting to receive more, or Receive
+// can block forever.
 //
 // Once acquisition wins, cancellation and StopDelivery no longer stop it. On sqlite-wal-v2,
 // Receive then waits until the start of each attempt commits, and returns [ErrStopped] if the
 // session ends first. An attempt still held when the session ends counts as failed.
 //
-// After StopAdmission, Receive returns [ErrDrained] once every remaining record is dead, or is
-// scheduled without a failed attempt and not due yet. It still waits for scheduled retries.
-// An error always returns nil deliveries.
+// One Receive returns at most one record of each Entry.SerialKey. Do not hold a record while you
+// wait here for the next one of its key, because that one stays blocked until the first ends.
+//
+// After StopAdmission, Receive returns [ErrDrained] once every remaining record is dead, is
+// scheduled without a failed attempt and not due yet, or is blocked behind such a record. It still
+// waits for scheduled retries. It also waits for a Drop that has started and, while records are
+// blocked, for the expiry of dead records whose period has ended, because both can unblock a
+// record. An error always returns nil deliveries.
 func (q *Queue) Receive(ctx context.Context, limit int) ([]Delivery, error) {
 	return q.receiveObserved(ctx, limit, nil)
 }
@@ -232,13 +240,17 @@ func (q *Queue) drainedLocked() bool {
 	if !q.admissionStopped || q.deliverable != 0 || q.maybeDueLocked() {
 		return false
 	}
+	// An expiry that is overdue can unblock a record. Its turn wakes the callers in every case.
+	if q.snapshot.Store.Blocked > 0 && q.expiryDue(time.Now()) {
+		return false
+	}
 	for index := range q.ordinary.slots {
 		slot := &q.ordinary.slots[index]
 		// Before the handoff, the caller still writes its slot without the mutex.
 		if !slot.used || !slot.handed || slot.finished {
 			continue
 		}
-		if slot.submit || slot.kind == retryNowCommand {
+		if slot.submit || slot.kind == retryNowCommand || slot.kind == dropCommand {
 			return false
 		}
 	}
@@ -301,8 +313,8 @@ func deliveryCharge(payload, codec Bytes) (Bytes, error) {
 	return checkedAdd(charge, 256)
 }
 
-// mainLoadsPerRetry gives released records one load in ten while new records wait.
-const mainLoadsPerRetry = 9
+// loadsPerRetry gives released records one load in ten while other records wait.
+const loadsPerRetry = 9
 
 type deliverySide uint8
 
@@ -310,6 +322,7 @@ const (
 	noSide deliverySide = iota
 	mainSide
 	retrySide
+	listSide
 )
 
 // scanPosition is a pending record's key. The zero position precedes every record.
@@ -318,17 +331,31 @@ type scanPosition struct {
 	id    ID
 }
 
+func decodePosition(order, encoded []byte) (scanPosition, error) {
+	if len(order) != 8 {
+		return scanPosition{}, ErrStorage
+	}
+	id, err := decodeID(encoded)
+	if err != nil {
+		return scanPosition{}, err
+	}
+	return scanPosition{order: [8]byte(order), id: id}, nil
+}
+
 // deliveryScan chooses which pending record loads next. Only the coordinator uses it.
 type deliveryScan struct {
-	// Every ready record at or behind main is claimed or released.
+	// Every ready record at or behind main is claimed, listed, or released.
 	main scanPosition
+	// listed holds promoted records in the order of their promotions.
+	listed []scanPosition
 	// retry searches for released records in passes, each from the start to retryEnd.
 	retry scanPosition
 	// retryEnd is fixed for each pass, because main can advance faster than retry.
 	retryEnd     scanPosition
 	retryWrapped bool
 	released     int
-	mainLoads    int
+	// loads counts the loads since the last one of a released record.
+	loads int
 	// side stays set until its record loads, so nothing overtakes one waiting for space.
 	side deliverySide
 }
@@ -351,9 +378,31 @@ func (s *deliveryScan) addReady(order []byte) {
 	}
 }
 
+// addPromoted lists a ready record that main cannot reach. If the list is full, the record counts
+// as released, which only delays it.
+func (s *deliveryScan) addPromoted(position scanPosition, limit int) {
+	switch {
+	case !s.passed(position.order[:]):
+	case len(s.listed) < limit:
+		s.listed = append(s.listed, position)
+	default:
+		s.addReleased()
+	}
+}
+
+func (s *deliveryScan) listedIndex(order []byte) int {
+	return slices.IndexFunc(s.listed, func(listed scanPosition) bool {
+		return bytes.Equal(listed.order[:], order)
+	})
+}
+
 // removeReady forgets a ready record that ended before it loaded.
 func (s *deliveryScan) removeReady(order []byte) {
 	if !s.passed(order) {
+		return
+	}
+	if index := s.listedIndex(order); index >= 0 {
+		s.listed = slices.Delete(s.listed, index, index+1)
 		return
 	}
 	s.released--
@@ -367,18 +416,25 @@ func (s *deliveryScan) chooseSide() {
 	if s.side != noSide {
 		return
 	}
-	s.side = mainSide
-	if s.released > 0 && s.mainLoads >= mainLoadsPerRetry {
+	switch {
+	case s.released > 0 && s.loads >= loadsPerRetry:
 		s.side = retrySide
+	case len(s.listed) > 0:
+		s.side = listSide
+	default:
+		s.side = mainSide
 	}
 }
 
 func (s *deliveryScan) advance(position scanPosition) {
-	if s.side == retrySide {
+	switch s.side {
+	case retrySide:
 		s.retry = position
-		return
+	case listSide:
+		s.listed = s.listed[1:]
+	default:
+		s.main = position
 	}
-	s.main = position
 }
 
 func (s *deliveryScan) finishLoad(position scanPosition) {
@@ -386,15 +442,21 @@ func (s *deliveryScan) finishLoad(position scanPosition) {
 	if s.side == retrySide {
 		s.released--
 		s.retryWrapped = false
-		s.mainLoads = 0
+		s.loads = 0
 	} else {
-		s.mainLoads++
+		s.loads++
 	}
 	s.side = noSide
 }
 
-// finishRange moves on from a side with no record left. It is idle if neither has one.
+// finishRange moves on from a side with no record left. It is idle if no side has one.
 func (s *deliveryScan) finishRange() (idle bool) {
+	// Drop can empty the list, and it can take the record that kept main chosen while others joined.
+	chooseAgain := s.side == listSide || (s.side == mainSide && len(s.listed) > 0)
+	if chooseAgain {
+		s.side = noSide
+		return false
+	}
 	if s.side == mainSide {
 		if s.released == 0 {
 			s.side = noSide
@@ -471,7 +533,9 @@ func (q *Queue) loadDeliveries(ctx context.Context) error {
 		q.mu.Lock()
 		claimed := q.claimLocked(position.id) >= 0
 		q.mu.Unlock()
-		if claimed {
+		// The search for released records also meets listed ones, whose turn comes from the list.
+		listed := q.scan.side == retrySide && q.scan.listedIndex(position.order[:]) >= 0
+		if claimed || listed {
 			q.scan.advance(position)
 			continue
 		}
@@ -494,6 +558,12 @@ func (q *Queue) loadDeliveries(ctx context.Context) error {
 }
 
 func (q *Queue) nextDelivery(ctx context.Context) (scanPosition, bool, error) {
+	if q.scan.side == listSide {
+		if len(q.scan.listed) == 0 {
+			return scanPosition{}, false, nil
+		}
+		return q.scan.listed[0], true, nil
+	}
 	after := q.scan.main
 	if q.scan.side == retrySide {
 		after = q.scan.retry
@@ -508,14 +578,10 @@ func (q *Queue) nextDelivery(ctx context.Context) (scanPosition, bool, error) {
 	if err != nil {
 		return scanPosition{}, false, err
 	}
-	if len(order) != 8 {
-		return scanPosition{}, false, ErrStorage
-	}
-	id, err := decodeID(encoded)
+	position, err := decodePosition(order, encoded)
 	if err != nil {
 		return scanPosition{}, false, err
 	}
-	position := scanPosition{order: [8]byte(order), id: id}
 	pastRetryRange := q.scan.side == retrySide &&
 		bytes.Compare(position.order[:], q.scan.retryEnd.order[:]) > 0
 	if pastRetryRange {

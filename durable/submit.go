@@ -45,7 +45,7 @@ func (q *Queue) submitBatchObserved(
 	if err != nil {
 		return refused, err
 	}
-	slot.entries = copyEntries(entries, allocation.payload)
+	slot.entries, slot.keys = copyEntries(entries, allocation.payload), hashSerialKeys(entries)
 	slot.observer = observer
 	if err := q.handoff(ctx, slot); err != nil {
 		q.mu.Lock()
@@ -92,10 +92,10 @@ func (q *Queue) validateSubmit(
 				index, payloadBytes, q.config.Policy.MaxPayload, ErrInvalidInput,
 			)
 		}
-		needsV2 := entry.MaxAttempts != 0 || !entry.RunAt.IsZero()
+		needsV2 := entry.MaxAttempts != 0 || !entry.RunAt.IsZero() || entry.SerialKey != ""
 		if needsV2 && q.config.Policy.Format != FormatV2 {
 			return submitAllocation{}, fmt.Errorf(
-				"entry %d: MaxAttempts or RunAt on %s: %w",
+				"entry %d: MaxAttempts, RunAt, or SerialKey on %s: %w",
 				index, q.config.Policy.Format, ErrInvalidInput,
 			)
 		}
@@ -148,6 +148,7 @@ func (q *Queue) validateSubmit(
 	return submitAllocation{payload: int(payload), charge: charge}, nil
 }
 
+// copyEntries leaves out the serial keys, because the queue keeps only their hashes.
 func copyEntries(entries []Entry, payloadBytes int) []Entry {
 	if len(entries) == 0 {
 		return nil
@@ -173,12 +174,23 @@ func (e Entry) firstDue(now time.Time) time.Time {
 	return ceilMillis(e.RunAt)
 }
 
-// earliestDue is zero if every fresh entry can run now.
-func earliestDue(entries []Entry, fresh []bool, now time.Time) time.Time {
+// entryRole is what a submission does with one entry.
+type entryRole uint8
+
+const (
+	// entryRepeated is already stored, so it changes nothing.
+	entryRepeated entryRole = iota
+	entryFresh
+	// entryBlocked is fresh and waits for an earlier record with its serial key.
+	entryBlocked
+)
+
+// earliestDue is zero if no fresh entry becomes scheduled.
+func earliestDue(entries []Entry, roles []entryRole, now time.Time) time.Time {
 	var earliest time.Time
 	for index, entry := range entries {
 		due := entry.firstDue(now)
-		if !fresh[index] || due.IsZero() {
+		if roles[index] != entryFresh || due.IsZero() {
 			continue
 		}
 		if earliest.IsZero() || due.Before(earliest) {
@@ -188,17 +200,17 @@ func earliestDue(entries []Entry, fresh []bool, now time.Time) time.Time {
 	return earliest
 }
 
-func countFreshAfter(fresh []bool, index int) int {
+func countFreshAfter(roles []entryRole, index int) int {
 	count := 0
-	for _, value := range fresh[index+1:] {
-		if value {
+	for _, role := range roles[index+1:] {
+		if role != entryRepeated {
 			count++
 		}
 	}
 	return count
 }
 
-const storedEntryQuery = `SELECT p.has_retirement,p.retired_through,r.digest
+const storedEntrySource = `
  FROM (SELECT 1) LEFT JOIN producers p ON p.producer=? LEFT JOIN receipts r ON r.id=? LIMIT 1`
 
 // storedEntry is what the store holds for an ID. The digest is nil without a receipt.
@@ -206,18 +218,29 @@ type storedEntry struct {
 	knownProducer bool
 	retired       bool
 	digest        []byte
+	// key is only known while the record is pending.
+	pending bool
+	key     serialKey
 }
 
-func (s *store) readEntry(ctx context.Context, id ID) (storedEntry, error) {
+func (s *store) readEntry(ctx context.Context, format Format, id ID) (storedEntry, error) {
 	encoded := encodeID(id)
 	var hasRetirement sql.NullBool
-	var floor, digest []byte
-	err := s.conn.QueryRowContext(ctx, storedEntryQuery, id.Producer[:], encoded[:]).
-		Scan(&hasRetirement, &floor, &digest)
+	var pending bool
+	var floor, digest, encodedKey []byte
+	query := receiptQueriesForFormat(format).stored
+	err := s.conn.QueryRowContext(ctx, query, id.Producer[:], encoded[:]).
+		Scan(&hasRetirement, &floor, &digest, &pending, &encodedKey)
 	if err != nil {
 		return storedEntry{}, err
 	}
-	stored := storedEntry{knownProducer: hasRetirement.Valid, digest: digest}
+	key, err := decodeSerialKey(encodedKey)
+	if err != nil {
+		return storedEntry{}, err
+	}
+	stored := storedEntry{
+		knownProducer: hasRetirement.Valid, digest: digest, pending: pending, key: key,
+	}
 	if !stored.knownProducer {
 		return stored, nil
 	}
@@ -232,18 +255,20 @@ func (s *store) readEntry(ctx context.Context, id ID) (storedEntry, error) {
 // errPendingFull is an ErrCapacity that removing receipts cannot help.
 var errPendingFull = fmt.Errorf("pending work: %w", ErrCapacity)
 
-// validateStoredSubmit returns the metadata after the submission, which entries are fresh, and
-// their unknown producers.
+// validateStoredSubmit returns the metadata after the submission, the role of each entry, and the
+// unknown producers of the fresh ones.
 func (q *Queue) validateStoredSubmit(
 	ctx context.Context,
 	entries []Entry,
+	keys []serialKey,
 	now time.Time,
 	metadata storeMetadata,
-) (_ storeMetadata, fresh []bool, producers [][16]byte, err error) {
-	fresh = make([]bool, len(entries))
+) (_ storeMetadata, roles []entryRole, producers [][16]byte, err error) {
+	roles = make([]entryRole, len(entries))
 	producers = make([][16]byte, 0, len(entries))
+	usedKeys := make(map[serialKey]struct{})
 	for index, entry := range entries {
-		stored, err := q.opened.storage.readEntry(ctx, entry.ID)
+		stored, err := q.opened.storage.readEntry(ctx, metadata.policy.Format, entry.ID)
 		if err != nil {
 			return storeMetadata{}, nil, nil, errors.Join(ErrStorage, err)
 		}
@@ -258,9 +283,14 @@ func (q *Queue) validateStoredSubmit(
 					entry.ID.text(), ErrConflict,
 				)
 			}
+			if stored.pending && stored.key != keys[index] {
+				return storeMetadata{}, nil, nil, fmt.Errorf(
+					"record %s is pending with another serial key: %w", entry.ID.text(), ErrConflict,
+				)
+			}
 			continue
 		}
-		fresh[index] = true
+		roles[index] = entryFresh
 		metadata.lastOrder, err = nextIdentity(metadata.lastOrder)
 		if err != nil {
 			return storeMetadata{}, nil, nil, err
@@ -285,7 +315,23 @@ func (q *Queue) validateStoredSubmit(
 		metadata.counts.PendingItems++
 		metadata.counts.PendingPayload += Bytes(len(entry.Payload))
 		metadata.counts.Receipts++
-		if !entry.firstDue(now).IsZero() {
+		if key := keys[index]; key != (serialKey{}) {
+			_, used := usedKeys[key]
+			if !used {
+				used, err = q.opened.storage.keyInUse(ctx, key)
+				if err != nil {
+					return storeMetadata{}, nil, nil, errors.Join(ErrStorage, err)
+				}
+				usedKeys[key] = struct{}{}
+			}
+			if used {
+				roles[index] = entryBlocked
+			}
+		}
+		switch {
+		case roles[index] == entryBlocked:
+			metadata.blocked++
+		case !entry.firstDue(now).IsZero():
 			metadata.delayed++
 		}
 		if stored.knownProducer || slices.Contains(producers, entry.ID.Producer) {
@@ -299,7 +345,7 @@ func (q *Queue) validateStoredSubmit(
 		producers = append(producers, entry.ID.Producer)
 		metadata.counts.Producers++
 	}
-	return metadata, fresh, producers, nil
+	return metadata, roles, producers, nil
 }
 
 func (s *store) insertProducers(ctx context.Context, producers [][16]byte) error {
@@ -313,45 +359,60 @@ func (s *store) insertProducers(ctx context.Context, producers [][16]byte) error
 	return nil
 }
 
-// insertFresh stores the entries that fresh marks. metadata has the state after them.
+// insertFresh stores the entries that are not repeated. metadata has the state after them.
 func (s *store) insertFresh(
 	ctx context.Context,
 	entries []Entry,
-	fresh []bool,
+	keys []serialKey,
+	roles []entryRole,
 	now time.Time,
 	metadata storeMetadata,
 ) error {
 	for index, entry := range entries {
-		if !fresh[index] {
+		if roles[index] == entryRepeated {
 			continue
 		}
-		order := metadata.lastOrder - uint64(countFreshAfter(fresh, index))
-		if err := s.insertEntry(ctx, metadata.policy.Format, entry, now, order); err != nil {
+		record := newRecord{
+			entry:      entry,
+			key:        keys[index],
+			blocked:    roles[index] == entryBlocked,
+			order:      metadata.lastOrder - uint64(countFreshAfter(roles, index)),
+			acceptedAt: now,
+		}
+		if err := s.insertRecord(ctx, metadata.policy.Format, record); err != nil {
 			return errors.Join(ErrStorage, err)
 		}
 	}
 	return nil
 }
 
-func (s *store) insertEntry(
-	ctx context.Context,
-	format Format,
-	entry Entry,
-	now time.Time,
-	order uint64,
-) error {
+type newRecord struct {
+	entry      Entry
+	key        serialKey
+	blocked    bool
+	order      uint64
+	acceptedAt time.Time
+}
+
+func (s *store) insertRecord(ctx context.Context, format Format, record newRecord) error {
+	entry := record.entry
 	encoded := encodeID(entry.ID)
 	digest := entryDigest(entry.Codec, entry.Payload)
-	encodedOrder := encodeUint64(order)
+	encodedOrder := encodeUint64(record.order)
 	receipt := []any{encoded[:], digest[:], encodedOrder[:]}
 	if format == FormatV2 {
-		acceptedAt := storedMillis(now)
+		acceptedAt := storedMillis(record.acceptedAt)
 		state, stateAt := receiptReady, acceptedAt
-		if due := entry.firstDue(now); !due.IsZero() {
+		if due := entry.firstDue(record.acceptedAt); !due.IsZero() {
 			state, stateAt = receiptScheduled, storedMillis(due)
 		}
+		if record.blocked {
+			state = receiptBlocked
+		}
 		maximum := binary.BigEndian.AppendUint32(nil, uint32(entry.MaxAttempts))
-		receipt = append(receipt, maximum, state, stateAt[:], acceptedAt[:])
+		receipt = append(
+			receipt, maximum, state, stateAt[:], acceptedAt[:], record.key.encoded(),
+		)
 	}
 	insert := receiptQueriesForFormat(format).insert
 	if _, err := s.conn.ExecContext(ctx, insert, receipt...); err != nil {

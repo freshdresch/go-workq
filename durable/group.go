@@ -170,7 +170,13 @@ func (q *Queue) applyCommand(
 	storage := q.opened.storage
 	if slot.submit {
 		now := time.Now()
-		next, fresh, producers, err := q.validateStoredSubmit(ctx, slot.entries, now, metadata)
+		next, roles, producers, err := q.validateStoredSubmit(
+			ctx,
+			slot.entries,
+			slot.keys,
+			now,
+			metadata,
+		)
 		if err != nil {
 			return storeMetadata{}, err
 		}
@@ -178,18 +184,18 @@ func (q *Queue) applyCommand(
 			if err := storage.insertProducers(ctx, producers); err != nil {
 				return err
 			}
-			return storage.insertFresh(ctx, slot.entries, fresh, now, next)
+			return storage.insertFresh(ctx, slot.entries, slot.keys, roles, now, next)
 		}
 		storesNew := next.counts.Receipts > metadata.counts.Receipts
 		if nearLimit && storesNew {
-			err = storage.insertNew(ctx, next, filledPages(slot.entries, fresh), insert)
+			err = storage.insertNew(ctx, next, filledPages(slot.entries, roles), insert)
 		} else {
 			err = insert()
 		}
 		if err != nil {
 			return storeMetadata{}, err
 		}
-		slot.dueAt = earliestDue(slot.entries, fresh, now)
+		slot.dueAt = earliestDue(slot.entries, roles, now)
 		return next, nil
 	}
 	if slot.kind == retireCommand {
@@ -214,10 +220,11 @@ func (q *Queue) applyCommand(
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	if err := q.applyAck(ctx, slot.tokens, work); err != nil {
+	metadata.counts = counts
+	metadata, err = q.applyAck(ctx, slot, work, metadata)
+	if err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
-	metadata.counts = counts
 	return metadata, nil
 }
 
@@ -342,7 +349,7 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			q.clearAttemptLocked(command.slot.token)
 			result := command.slot.failure.result
 			q.expectDueLocked(result.RetryAt)
-			q.expectDead(command.slot.failure.deadAt)
+			q.expectDeadLocked(command.slot.failure.deadAt)
 			q.addCounterLocked(&q.snapshot.Outcomes.Failures, 1)
 			if result.Dead {
 				q.addCounterLocked(&q.snapshot.Outcomes.Dead, 1)
@@ -356,6 +363,7 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 				q.scan.removeReady(command.slot.order)
 			}
 		}
+		q.publishPromotionsLocked(command.slot.promoted)
 	}
 	q.mu.Unlock()
 	return nil

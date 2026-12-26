@@ -9,6 +9,7 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 - [Retry failed work](#retry-failed-work) and handle dead records
 - [Receipts and capacity](#receipts-and-capacity), before you use the queue in production
 - [Run work later](#run-work-later) or on a schedule
+- [Run records in order](#run-records-in-order), one at a time for each key
 - [Operate a store](#operate-a-store): monitoring, backup and restore, upgrades, and offline changes
 - [Write your own loop](#write-your-own-loop) in place of `worker.Run`
 
@@ -16,7 +17,7 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 
 | Term | Meaning |
 | --- | --- |
-| Record | One job. You submit it as a `durable.Entry` with an ID, a codec, and a payload. |
+| Record | One job. You submit it as a `durable.Entry` with an ID, a codec, and a payload. With a `SerialKey`, it also [runs in order](#run-records-in-order) with the other records of that key. |
 | ID | A producer and a sequence. The producer is 16 bytes that name a source, such as a table, a stream, or a schedule. The sequence is the position of the record in that source, a 64-bit number. |
 | Payload and codec | Your bytes, and your own label for their encoding. The queue stores both and returns them, but interprets neither. |
 | Attempt | One delivery of a record to a handler. |
@@ -24,7 +25,7 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 | Ready | The record can be delivered now. |
 | Scheduled | The record waits for a due time, before its first attempt, after a failure, or after a snooze. |
 | Dead | An attempt failed and none are left, or its error was final. The queue does not deliver it again unless you ask, and by default it deletes the payload after 7 days. |
-| Pending | Not finished. Ready, scheduled, and dead records are pending, and so is a record that a handler holds. A record is finished when it is acknowledged, dropped, or expired. |
+| Pending | Not finished. Ready, scheduled, dead, and blocked records are pending, and so is a record that a handler holds. A blocked record waits for an earlier one with the same `Entry.SerialKey`. A record is finished when it is acknowledged, dropped, or expired. |
 | Receipt | What the queue keeps about an ID, also after the record has finished. Because of it, submitting the same record again changes nothing. By default, the receipt of a finished record goes after 7 days on `sqlite-wal-v2`. |
 | Retirement floor | A sequence that you set for a producer. No ID up to it is accepted again, so the queue can delete their receipts. |
 | Session | The time from `Open` to the end of `Close` or `Abort`. |
@@ -175,7 +176,7 @@ bazelisk run //examples/durable -- -directory /path/on/local/disk/demo-queue
 | `NotApplied`, error | This call changed nothing. An earlier call can still have stored the records. |
 | `Unknown`, error | The call can still run, or it may have committed. Keep the IDs, and [find out](#resolve-an-unknown). |
 
-- Take each ID from a durable position in the source, or store it before you submit. A retry must use the same producer, sequence, codec, and payload. With other bytes, it returns `ErrConflict`. With a new ID, it is a new record, and the work runs again.
+- Take each ID from a durable position in the source, or store it before you submit. A retry must use the same producer, sequence, codec, and payload. With other bytes, it returns `ErrConflict`, and so does another `SerialKey` while the record is pending. With a new ID, it is a new record, and the work runs again.
 - Every value of the producer and the sequence is valid. The codec and the payload can be empty.
 - **Do not copy a name longer than 16 bytes into the producer.** Two names with the same first 16 bytes are then the same producer. If both submit the same sequence, codec, and payload, the second submission looks like a repeat, so it returns `Applied` and its job never runs. Use `ProducerID`, which returns the first 16 bytes of the SHA-256 hash of the name. The result for a name never changes, so you can store it:
 
@@ -249,7 +250,7 @@ To stop one `Run`, cancel its `ctx`. To stop every `Run` on the queue for the re
 - **Set `StopTimeout` longer than a handler normally takes.** An attempt that a stop cancels does not count, so work that is canceled at every restart never finishes and never becomes dead.
 - Return from the handler when its context ends. `Run` cannot end a handler that ignores it, and waits for it. A retry policy that blocks also blocks `Run`.
 
-To finish the remaining work instead, call `StopAdmission`. The queue then accepts no more records, and `Run` returns once the queue is drained. A queue is drained when only two kinds of records remain: dead records, and scheduled records that never failed and are not due yet. A later session delivers the scheduled ones. A drain does wait for scheduled retries, which can take days.
+To finish the remaining work instead, call `StopAdmission`. The queue then accepts no more records, and `Run` returns once the queue is drained. A queue is drained when only three kinds of records remain: dead records, scheduled records that never failed and are not due yet, and records that are blocked behind one of those. It is not drained while such a dead record is due to expire, because the next record of its key can then run. A later session delivers the scheduled ones, and each blocked one after the record before it has ended. A drain does wait for scheduled retries, which can take days.
 
 `Run` returns nil after a stop or a drain. The queue is drained only if `ctx.Err()` is nil and the channel from `DeliveryStopped` is still open.
 
@@ -257,7 +258,7 @@ If the queue itself stops, because of `Close`, `Abort`, a fault, or [maintenance
 
 ## Retry failed work
 
-Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, or `Entry.RunAt` returns `ErrInvalidInput`, and so does `Config.PauseRetention`. To migrate, use [`Resize`](#change-the-limits-or-the-format).
+Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, `Entry.RunAt`, or `Entry.SerialKey` returns `ErrInvalidInput`, and so does `Config.PauseRetention`. To migrate, use [`Resize`](#change-the-limits-or-the-format).
 
 After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead. `worker.Final` makes it dead at once.
 
@@ -271,7 +272,7 @@ Due times, the retention of dead records, the removal of receipts, and all repor
 
 ### Handle dead records
 
-**A dead record expires 7 days after it became dead. The queue then deletes the payload and the error text, and neither can be recovered.** To change the period, set `Config.Retry.DeadRetention`. To keep dead records until you act, set it to a negative value. `Open` [stores the period](#how-the-store-keeps-the-periods), and it applies to records that are already dead.
+**A dead record expires 7 days after it became dead. The queue then deletes the payload and the error text, and neither can be recovered.** Until then, a dead record with a `SerialKey` [stops the later records of its key](#run-records-in-order). To change the period, set `Config.Retry.DeadRetention`. To keep dead records until you act, set it to a negative value. `Open` [stores the period](#how-the-store-keeps-the-periods), and it applies to records that are already dead.
 
 In every other program that opens the store, such as an operator's tool, set `Config.PauseRetention`. The session then expires no dead records, removes no receipts because of their age, and leaves the stored periods as they are. Also set the `MaxAttempts` of the service, because the store does not keep it and `Open` applies it to attempts that were interrupted.
 
@@ -405,6 +406,49 @@ If the application was down or the run was snoozed, the run does its work late. 
 
 A function that also submits missed runs needs a longer period than the default, because a late retry can then submit a run that finished long ago. The period must exceed the longest time from the first to the last attempt of one run, about 20 days with the default retries, plus the longest outage.
 
+## Run records in order
+
+Set `SerialKey` to run the records that share a key one at a time, in the order in which the queue accepted them. Records with other keys, or without one, run in parallel as usual. Keys need the format `sqlite-wal-v2`:
+
+```go
+entry := durable.Entry{
+    ID:        durable.ID{Producer: source, Sequence: number},
+    SerialKey: "account-" + account,
+    Payload:   payload,
+}
+```
+
+The next record of a key can run once the one before it is acknowledged, dropped, or expired. A record that waits for a retry, a snooze, or its `RunAt` holds back the later ones of its key. A key belongs to the whole queue, so two producers that use the same key share one line. The queue stores only a hash of the key, so no tool can show it. The hash does not hide a key that can be guessed, such as an account number.
+
+**The order is the order of acceptance.** Submit the records of a key in one batch, or submit each one only after the one before it returned `Applied`. If a submission returns `ErrCapacity` and you submit the next record first, their order is reversed.
+
+**A dead record stops its key.** The later records wait until you retry the dead one and it is acknowledged, until you drop it, or until it expires after `DeadRetention`, 7 days by default. If a key must never continue without a decision, set `DeadRetention` to a negative value.
+
+**The line of a stopped key can fill the queue for all others**, because blocked records count toward `MaxPendingItems`, `MaxPendingPayload`, and `MaxReceipts`. Alert when `Snapshot().Store.Retries.Dead` and `Snapshot().Store.Blocked` are both above zero. `ListRecords` returns the dead records, and `Blocking` is true for each one that holds back another.
+
+If the later records should run even though one failed for good, drop the dead record in `OnFailure`. Pass the result of this function to `worker.Config`:
+
+```go
+func dropDead(queue *durable.Queue) func(context.Context, worker.Failure) {
+    return func(ctx context.Context, failure worker.Failure) {
+        if !failure.Result.Dead {
+            return
+        }
+        if _, err := queue.Drop(ctx, failure.Delivery.ID); err != nil {
+            slog.ErrorContext(ctx, "drop dead record", "err", err)
+        }
+    }
+}
+```
+
+A crash between the failure and the drop leaves the key stopped. So does an attempt that was interrupted and that `Open` counts as the last one, because `OnFailure` does not see it. List the dead records at each start, and drop them there too.
+
+- **Do not wait for a later record of the same key while you hold one.** A handler that submits a record with its own key and waits for its result waits forever. So does a loop of your own that keeps a record while it waits in `Receive` for the next one.
+- **Do not submit a finished record again after its receipt was removed.** It then runs again, after the records that came after it. To prevent that, [retire its ID](#retire-ids) with `RetireThrough`, or set a longer [`ReceiptRetention`](#remove-receipts-automatically).
+- A key runs at most one record for each commit, so many records with few keys are slow. In a test on a laptop with `Synchronized` and batches of 32, 1,000 keys reached about 9,000 records per second, and 10 keys about 1,000.
+- With `ProcessCrash`, a power loss can undo recent Acks, so a record can run again after a later one of its key ran. With `Synchronized`, it cannot, if the storage honors sync. A restored backup can repeat records in this way with both settings.
+- Repeat a submission with the same key. While the record is pending, another key returns `ErrConflict`.
+
 ## Operate a store
 
 ### Monitor the queue
@@ -417,12 +461,13 @@ Three calls show the state of the queue. `Snapshot` returns cached counts for th
 | `Store.Retries.Dead` | Dead records. Alert when it rises above zero, because they expire. |
 | `Store.Retries.Scheduled` | Scheduled records with a failed attempt |
 | `Store.Delayed` | Scheduled records that never failed. `ListRecords` leaves them out. |
+| `Store.Blocked` | Records that wait for an earlier one with the same `SerialKey`. If `Store.Retries.Dead` is also above zero, a dead record may have [stopped its key](#run-records-in-order). |
 | `Store.ReceiptRetention`, `Store.DeadRetention` | [The stored periods](#how-the-store-keeps-the-periods), negative for forever |
 | `RetentionPaused` | The session applies neither period. A service should not run this way for long. |
 | `Outcomes.Expired`, `Outcomes.ReceiptsRemoved` | Expired records and removed receipts in this session |
 | `BacklogSince` | How far delivery is behind |
 
-`BacklogSince` is the time at which the next record that was not loaded yet became ready, or zero without one. It ignores the records that handlers hold. It also ignores records that became ready again behind the current position, through a release, a retry, or a due time. For one record, `LookupRecord` returns the same time as `ReadyAt`.
+`BacklogSince` is the time at which the next record that was not loaded yet became ready, or zero without one. It ignores the records that handlers hold. It also ignores records that became ready behind the current position, through a release, a retry, a due time, or the end of an earlier record with the same `Entry.SerialKey`. With serial keys, its age can be too small, because the next record may have been unblocked a moment ago while records behind it have been ready for longer. For one record, `LookupRecord` returns the same time as `ReadyAt`.
 
 ### When a session stops
 
@@ -533,14 +578,14 @@ The example receives a batch, calls the handler, and reports the result before i
 
 ### Receive records
 
-`Receive` returns up to `limit` records, but never more than `Delivery.ReceiveItems`. If you set that above `Batches.AckItems`, acknowledge a full batch in parts. Each comes with a token, which identifies the attempt. A token works only until the attempt ends or the session closes, except that you can repeat an `AckBatch` while the session accepts changes and the receipt exists. It protects the queue from an old worker, but not the destination.
+`Receive` returns up to `limit` records, but never more than `Delivery.ReceiveItems`. If you set that above `Batches.AckItems`, 256 by default, acknowledge a full batch in parts. To raise `Batches.AckItems`, raise `Group.Operations` to at least the same value. Above 1,247, `Progress.Retained` must also exceed its default of 256 KiB, and the profile has [its minimum](PROFILE.md#parameterized-working-memory-ledger). Each record comes with a token, which identifies the attempt. A token works only until the attempt ends or the session closes, except that you can repeat an `AckBatch` while the session accepts changes and the receipt exists. It protects the queue from an old worker, but not the destination.
 
 - Only the caller that received a record may work on it. An attempt has no time limit, so the queue never takes a record back during a session.
 - Once `Receive` has taken a record, a canceled context does not stop it.
 - Call `Receive` from one goroutine or a few, and hand the records to your workers. Each change of the queue wakes every waiting `Receive`, so hundreds of them slow it down.
 - On v2, `Receive` commits the start of each attempt before it returns, and `Release` also writes, so a full disk can stop the session in either call. On v1, neither writes.
 
-Ready records load in the order in which they were accepted, and released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number.
+Ready records load in the order in which they were accepted. A record that was blocked usually loads before those that were accepted later, once the one before it ends. Released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number.
 
 **Report the records that you hold without waiting to receive more.** If the next record does not fit in the free part of `Delivery.Retained`, nothing else loads until an Ack, `Fail`, `Snooze`, `Release`, or `Drop` frees enough space for it. To hold more large records at once, raise `Delivery.Retained`.
 

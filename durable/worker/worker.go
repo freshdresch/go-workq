@@ -43,7 +43,10 @@ type Config struct {
 	// OnFailure, if set, is called after a handler failed and the queue stored the result. Calls
 	// can overlap. Its context carries the values of Run's context and never ends, and Run waits
 	// for the call. It misses the attempts that the end of a session interrupted. A panic in it is
-	// not caught.
+	// not caught. If a dead record must not stop its durable.Entry.SerialKey, drop it here. A crash
+	// before the Drop leaves the key stopped, so also list the dead records at each start. Do not
+	// wait here for the record that the Drop unblocks. During a drain, it starts only after a
+	// handler that still runs has finished, together with its OnFailure.
 	OnFailure func(ctx context.Context, failure Failure)
 }
 

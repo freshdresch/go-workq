@@ -39,9 +39,10 @@ func checkedMultiply(left, right Bytes) (Bytes, error) {
 	return left * right, nil
 }
 
-func submitCharge(count, payload, codecs, largestCodec Bytes) (Bytes, error) {
+// arraysCharge covers a command with one array of count elements for each element size.
+func arraysCharge(count Bytes, elements ...Bytes) (Bytes, error) {
 	charge := commandBase
-	for _, element := range []Bytes{96, 1, 16} {
+	for _, element := range elements {
 		size, err := checkedMultiply(count, element)
 		if err != nil {
 			return 0, err
@@ -54,6 +55,15 @@ func submitCharge(count, payload, codecs, largestCodec Bytes) (Bytes, error) {
 		if err != nil {
 			return 0, err
 		}
+	}
+	return charge, nil
+}
+
+func submitCharge(count, payload, codecs, largestCodec Bytes) (Bytes, error) {
+	// These are the entry, its role, its producer, and the hash of its serial key.
+	charge, err := arraysCharge(count, 112, 1, 16, 16)
+	if err != nil {
+		return 0, err
 	}
 	arena, err := allocationCharge(payload)
 	if err != nil {
@@ -69,22 +79,13 @@ func submitCharge(count, payload, codecs, largestCodec Bytes) (Bytes, error) {
 }
 
 func lookupCharge(count Bytes) (Bytes, error) {
-	charge := commandBase
-	for _, element := range []Bytes{24, 88} {
-		size, err := checkedMultiply(count, element)
-		if err != nil {
-			return 0, err
-		}
-		allowance, err := allocationCharge(size)
-		if err != nil {
-			return 0, err
-		}
-		charge, err = checkedAdd(charge, allowance)
-		if err != nil {
-			return 0, err
-		}
-	}
-	return charge, nil
+	return arraysCharge(count, 24, 88)
+}
+
+func ackCharge(count Bytes) (Bytes, error) {
+	// These are the token, its ackWork, and the position of the record that it promotes. The room
+	// for allocator rounding also covers the spare capacity that append leaves in the last one.
+	return arraysCharge(count, 56, 17, 32)
 }
 
 func maximumSubmitCharge(policy Policy, limits BatchLimits) (Bytes, error) {

@@ -36,7 +36,7 @@ const receiptsDDLV1 = `CREATE TABLE receipts (
 ) WITHOUT ROWID;
 `
 
-// A state above receiptExpired is for a later release, and validation refuses it until then.
+// A state above receiptBlocked is for a later release, and validation refuses it until then.
 // Every extension, even a new state, must raise the schema version in the same transaction, before
 // it writes anything new. Otherwise an older release reports ErrStorage, not ErrUnsupported.
 const receiptsDDLV2 = `CREATE TABLE receipts (
@@ -52,6 +52,7 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
   CHECK(typeof(state_at)='blob' AND length(state_at)=8 AND state_at<>zeroblob(8)),
  started INTEGER,
  accepted_at BLOB NOT NULL CHECK(typeof(accepted_at)='blob' AND length(accepted_at)=8),
+ serial_key BLOB,
  CHECK((state<>1 AND ack_token IS NULL) OR
   (state=1 AND typeof(ack_token)='blob' AND length(ack_token)=16)),
  CHECK((failed_attempts IS NULL AND max_attempts IS NULL AND
@@ -59,7 +60,9 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
   (typeof(failed_attempts)='blob' AND length(failed_attempts)=4 AND
    typeof(max_attempts)='blob' AND length(max_attempts)=4 AND
    typeof(failed_at)='blob' AND length(failed_at)=8 AND
-   typeof(started)='integer' AND started IN (0,1)))
+   typeof(started)='integer' AND started IN (0,1))),
+ CHECK(serial_key IS NULL OR (failed_attempts IS NOT NULL AND
+  typeof(serial_key)='blob' AND length(serial_key)=16 AND serial_key<>zeroblob(16)))
 ) WITHOUT ROWID;
 `
 
@@ -93,7 +96,8 @@ const receiptIndexDDLV2 = `CREATE INDEX pending_order ON receipts(accept_order,i
 CREATE INDEX state_order ON receipts(state,state_at,id) WHERE state IN (2,3);
 CREATE INDEX failure_order ON receipts(state,id)
  WHERE state IN (2,3) AND failed_attempts>zeroblob(4);
-CREATE INDEX pending_producer ON receipts(id) WHERE state IN (0,2,3);
+CREATE INDEX pending_producer ON receipts(id) WHERE state IN (0,2,3,6);
+CREATE INDEX key_order ON receipts(serial_key,accept_order) WHERE serial_key IS NOT NULL;
 `
 
 const cleanupDDL = `CREATE INDEX cleanup_producers ON producers(producer) WHERE cleanup_needed=1;
@@ -119,6 +123,8 @@ const schemaDDLV2 = metadataDDL + producersDDL + receiptsDDLV2 + payloadDDLV2 + 
 // receiptQueries holds every runtime statement whose text differs between the formats.
 type receiptQueries struct {
 	validate, insert, deliver, claimed, acknowledge, findPending, findCleanup, hasCleanup string
+	// stored returns what storedEntry holds.
+	stored string
 	// status returns the state, accepted_at, and state_at, whose meaning depends on the state.
 	status string
 }
@@ -129,12 +135,13 @@ var receiptQueriesV1 = receiptQueries{
 	deliver: `SELECT p.payload,p.codec,r.digest,NULL,NULL
  FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
 	// v1 records no starts, so every ready record counts as started.
-	claimed:     "SELECT state,ack_token,1 FROM receipts WHERE id=?",
+	claimed:     "SELECT state,ack_token,1,NULL FROM receipts WHERE id=?",
 	acknowledge: "UPDATE receipts SET state=1,ack_token=? WHERE id=? AND state=0",
 	findPending: "SELECT 1 FROM receipts WHERE state=0 AND id>=? AND id<=? LIMIT 1",
 	findCleanup: `SELECT id FROM receipts
  WHERE id>=? AND id<=? AND state=1 ORDER BY id LIMIT ?`,
 	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state=1 LIMIT 1",
+	stored:     `SELECT p.has_retirement,p.retired_through,r.digest,0,NULL` + storedEntrySource,
 	// v1 stores no times, and zero means unknown.
 	status: "SELECT state,zeroblob(8),zeroblob(8) FROM receipts WHERE id=?",
 }
@@ -143,18 +150,21 @@ var receiptQueriesV2 = receiptQueries{
 	validate: `SELECT` + validationReceiptColumns + `,` + validationAttemptColumns +
 		` FROM receipts ORDER BY id`,
 	insert: `INSERT INTO receipts
- VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0,?7)`,
+ VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0,?7,?8)`,
 	deliver: `SELECT p.payload,p.codec,r.digest,r.failed_attempts,r.max_attempts
  FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
-	claimed: "SELECT state,ack_token,coalesce(started,0) FROM receipts WHERE id=?",
+	claimed: "SELECT state,ack_token,coalesce(started,0),serial_key FROM receipts WHERE id=?",
 	acknowledge: `UPDATE receipts SET state=1,ack_token=?1,failed_attempts=NULL,max_attempts=NULL,
- failed_at=NULL,state_at=?3,started=NULL WHERE id=?2 AND state=0`,
+ failed_at=NULL,state_at=?3,started=NULL,serial_key=NULL WHERE id=?2 AND state=0`,
 	// SQLite uses pending_producer only when the query repeats the index's own condition.
-	findPending: "SELECT 1 FROM receipts WHERE state IN (0,2,3) AND id>=? AND id<=? LIMIT 1",
+	findPending: "SELECT 1 FROM receipts WHERE state IN (0,2,3,6) AND id>=? AND id<=? LIMIT 1",
 	findCleanup: `SELECT id FROM receipts
  WHERE id>=? AND id<=? AND state IN (1,4,5) ORDER BY id LIMIT ?`,
 	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state IN (1,4,5) LIMIT 1",
-	status:     "SELECT state,accepted_at,state_at FROM receipts WHERE id=?",
+	// Only a pending record has failed_attempts.
+	stored: `SELECT p.has_retirement,p.retired_through,r.digest,r.failed_attempts IS NOT NULL,
+ r.serial_key` + storedEntrySource,
+	status: "SELECT state,accepted_at,state_at FROM receipts WHERE id=?",
 }
 
 func receiptQueriesForFormat(format Format) *receiptQueries {
