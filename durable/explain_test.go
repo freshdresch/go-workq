@@ -193,7 +193,7 @@ func TestExplainRecordsBehindOneThatDoesNotFit(t *testing.T) {
 			checkReason(t, queue, sequence, ReasonMemory, sentence)
 		}
 		checkReason(t, queue, 5, ReasonLimited, "ready since 00:00 UTC, but loaded records of its "+
-			`limit "full" go first and wait for a Receive call, and none is waiting`)
+			`limit "full" go first and wait for a Receive call, but none is waiting`)
 		held := receiveSequence(t, queue, 0)
 		settleLoads(t, queue)
 		checkReason(t, queue, 2, ReasonMemory, sentence)
@@ -258,7 +258,7 @@ func TestReceiversAreCountedWhileTheyWait(t *testing.T) {
 		submitEntries(t, queue, Entry{ID: ID{Sequence: 1}})
 		check(3)
 		checkReason(t, queue, 1, ReasonLoaded,
-			"ready since 00:00 UTC and loaded, and waits for a Receive call")
+			"ready since 00:00 UTC and loaded, and waits for room in Progress to store its start")
 		queue.mu.Lock()
 		queue.clearLocked(&queue.progress, room)
 		queue.mu.Unlock()

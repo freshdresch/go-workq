@@ -123,6 +123,8 @@ type Explanation struct {
 	AdmissionStopped bool
 
 	at time.Time
+	// startWaits means that a Receive call waits for room in RuntimeConfig.Progress to store its start.
+	startWaits bool
 }
 
 // Explain says why a pending record does not run. It returns [ErrNotFound] for any other ID, and
@@ -198,7 +200,7 @@ func (q *Queue) explain(ctx context.Context, id ID) (Explanation, error) {
 	explanation := Explanation{
 		Record: records[0], Delivery: q.deliveryStatsLocked(),
 		DeliveryStopped: q.deliveryStopped, AdmissionStopped: q.admissionStopped,
-		at: time.Now(),
+		at: time.Now(), startWaits: q.blockedStarts > 0,
 	}
 	switch record.State {
 	case RecordScheduled:
@@ -309,11 +311,7 @@ func (e Explanation) reasonText() string {
 	case ReasonHeld, ReasonScheduled:
 		return e.stateText(e.Record)
 	case ReasonLoaded:
-		text := e.stateText(e.Record) + " and loaded, and waits for a Receive call"
-		if e.Delivery.Receivers == 0 {
-			return text + ", but none is waiting"
-		}
-		return text
+		return e.stateText(e.Record) + " and loaded, and waits " + e.receiveText("its")
 	case ReasonReady:
 		return fmt.Sprintf(
 			"%s, but not loaded yet, with %d held and %d loaded of at most %d records "+
@@ -347,6 +345,18 @@ func (e Explanation) reasonText() string {
 	}
 }
 
+// receiveText says what the loaded records wait for.
+func (e Explanation) receiveText(whose string) string {
+	switch {
+	case e.startWaits:
+		return "for room in Progress to store " + whose + " start"
+	case e.Delivery.Receivers == 0:
+		return "for a Receive call, but none is waiting"
+	default:
+		return "for a Receive call"
+	}
+}
+
 func (e Explanation) limitText() string {
 	limit := fmt.Sprintf("its limit %q ", e.Record.LimitName)
 	switch {
@@ -355,11 +365,7 @@ func (e Explanation) limitText() string {
 	case e.LimitCause == LimitCauseRate:
 		return limit + "allows the next start in " + e.waitText(e.NextStart)
 	case e.LimitCause == LimitCauseLoaded:
-		text := "loaded records of " + limit + "go first and wait for a Receive call"
-		if e.Delivery.Receivers == 0 {
-			return text + ", and none is waiting"
-		}
-		return text
+		return "loaded records of " + limit + "go first and wait " + e.receiveText("their")
 	case e.LongestHeld.State == RecordUnknown:
 		return limit + "has no free place"
 	default:
