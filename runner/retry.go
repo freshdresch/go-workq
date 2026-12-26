@@ -111,7 +111,8 @@ func (r *Runner[T]) invokeHeld(
 	outcomes []ItemOutcome,
 	metadata []retryItem,
 ) {
-	results := r.config.Handler(r.ctx, batch)
+	// Capping the slice keeps an append in the handler away from items that wait for a retry.
+	results := r.config.Handler(r.ctx, batch[:len(batch):len(batch)])
 	if err := validateResults(results, len(batch), r.AbortCause() != nil); err != nil {
 		r.recordFailureAndAbort(BoundaryResultValidation, index, err)
 		for position := range batch {

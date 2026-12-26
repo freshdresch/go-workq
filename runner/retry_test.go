@@ -493,3 +493,53 @@ func TestTerminalDeltasPublishedBeforeRetryWait(t *testing.T) {
 		}
 	}
 }
+
+func TestAppendingHandlerKeepsWaitingRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts, finished := map[string]int{}, map[string]int{}
+		retry := &RetryPolicy{MaxAttempts: 2, Delay: func(_ int, err error) (time.Duration, bool) {
+			if err.Error() == "later" {
+				return time.Minute, true
+			}
+			return time.Second, true
+		}}
+		runner, err := New(Config[string]{
+			Capacity: 2, Workers: 1, Retry: retry,
+			Handler: func(_ context.Context, batch []string) []Result {
+				_ = append(batch, "appended")
+				results := make([]Result, len(batch))
+				for index, item := range batch {
+					attempts[item]++
+					if attempts[item] == 1 {
+						results[index] = Result{State: ResultFailed, Err: errors.New(item)}
+					}
+				}
+				return results
+			},
+			OnTerminal: func(item string, _ ItemOutcome) error {
+				finished[item]++
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		_, err = runner.SubmitBatch(t.Context(), []string{"soon", "later"})
+		require.NoError(t, err)
+		require.NoError(t, runner.Shutdown(t.Context()))
+		assert.Equal(t, map[string]int{"soon": 1, "later": 1}, finished)
+	})
+}
+
+func TestPeerCanceledWithoutAbortIsInvalid(t *testing.T) {
+	runner, err := New(Config[int]{
+		Capacity: 1, Workers: 1, FailureMode: Continue,
+		Handler: func(ctx context.Context, _ []int) []Result {
+			timeout, cancel := context.WithTimeout(ctx, 0)
+			defer cancel()
+			return []Result{PeerCanceled(timeout)}
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, runner.Submit(t.Context(), 1))
+	require.ErrorIs(t, runner.Shutdown(t.Context()), context.DeadlineExceeded)
+	assert.EqualValues(t, 1, runner.Summary().Failed)
+}

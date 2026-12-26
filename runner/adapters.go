@@ -5,6 +5,8 @@ import "context"
 // Items adapts a per-item handler. Ordinary errors, including context errors, become failures.
 // It continues after failures and checks cancellation between items. Uncalled positions are
 // unattempted. Failure policy therefore takes effect after the entire batch response returns.
+// Call the adapter with the context that the runner passes, and put timeouts inside handler. If
+// another context ends first, the unattempted positions make the response invalid.
 func Items[T any](handler func(context.Context, T) error) func(context.Context, []T) []Result {
 	if handler == nil {
 		return nil
@@ -47,9 +49,9 @@ func WholeBatch[T any](
 	}
 }
 
-// PeerCanceled reports an attempted operation interrupted by the supplied handler context.
-// The context must already be canceled when called. Later cancellation cannot validate a marker
-// created with a live context. An independent context error should instead use ResultFailed.
+// PeerCanceled reports an attempted operation that a runner abort interrupted. Call it only after
+// ctx is canceled. Without a runner abort, it makes the whole response invalid, so report your own
+// timeout or a canceled sibling with ResultFailed.
 func PeerCanceled(ctx context.Context) Result {
 	err := ctx.Err()
 	return Result{State: ResultInterrupted, Err: err, peerCanceled: err != nil}
