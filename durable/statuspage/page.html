@@ -142,12 +142,12 @@
 {{if .Limits}}
 <h2>Limits</h2>
 <table class="records" role="table">
-<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Limit</th><th scope="col" role="columnheader">Ready</th><th scope="col" role="columnheader">Held</th><th scope="col" role="columnheader">Next by rate</th><th scope="col" role="columnheader">Oldest held since</th><th scope="col" role="columnheader">Backlog since</th></tr></thead>
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Limit</th><th scope="col" role="columnheader">Pending</th><th scope="col" role="columnheader">Ready</th><th scope="col" role="columnheader">Held</th><th scope="col" role="columnheader">Next by rate</th><th scope="col" role="columnheader">Oldest held since</th><th scope="col" role="columnheader">Backlog since</th></tr></thead>
 <tbody role="rowgroup">
 {{- $stopped := .DeliveryStopped}}
 {{- range .Limits}}
 <tr role="row"{{if .Alert}} class="alert"{{end}}><th scope="row" role="rowheader" data-label="Limit"><span><bdi>{{display .Limit.Name}}</bdi> {{if .Alert}}<strong>not configured, so its records do not start</strong>{{else if not .Configured}}<small>not configured</small>{{else}}<small>{{.Settings}}</small>{{end}}</span></th>
-<td role="cell" data-label="Ready" class="number">{{count .Ready}}</td><td role="cell" data-label="Held" class="number">{{.HeldText}}</td><td role="cell" data-label="Next by rate">{{if or $stopped (not .Configured)}}not in this session{{else if not .Limit.Starts}}no rate{{else if .NextStart.IsZero}}now{{else}}{{template "when" (when $.Now .NextStart)}}{{end}}</td><td role="cell" data-label="Oldest held since">{{if .HeldSince.IsZero}}<span class="quiet">none held</span>{{else}}{{template "when" (when $.Now .HeldSince)}}{{end}}</td><td role="cell" data-label="Backlog since">{{if .BacklogSince.IsZero}}<span class="quiet">no backlog</span>{{else}}{{template "when" (when $.Now .BacklogSince)}}{{end}}</td></tr>
+<td role="cell" data-label="Pending" class="number">{{count .Pending}}</td><td role="cell" data-label="Ready" class="number">{{count .Ready}}</td><td role="cell" data-label="Held" class="number">{{.HeldText}}</td><td role="cell" data-label="Next by rate">{{if or $stopped (not .Configured)}}not in this session{{else if not .Limit.Starts}}no rate{{else if .NextStart.IsZero}}now{{else}}{{template "when" (when $.Now .NextStart)}}{{end}}</td><td role="cell" data-label="Oldest held since">{{if .HeldSince.IsZero}}<span class="quiet">none held</span>{{else}}{{template "when" (when $.Now .HeldSince)}}{{end}}</td><td role="cell" data-label="Backlog since">{{if .BacklogSince.IsZero}}<span class="quiet">no backlog</span>{{else}}{{template "when" (when $.Now .BacklogSince)}}{{end}}</td></tr>
 {{- end}}
 </tbody>
 </table>
