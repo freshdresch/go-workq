@@ -1,6 +1,6 @@
 # Operate a store
 
-This guide is for the people who run a program with a durable queue. The [guide to the queue](README.md) explains the [terms](README.md#terms) and how to submit and process work. To make the effects of a job safe to repeat, read [applying external effects](external-effects.md).
+This guide is for the people who run a program with a durable queue. The [guide to the queue](README.md) explains the [terms](README.md#terms) and how to submit and process work. In the examples, `queue` is a `*durable.Queue`. With typed jobs, it is the result of `queue.Durable()`, a record is a job, its codec is the kind, and its payload is the JSON. To make the effects of a job safe to repeat, read [applying external effects](external-effects.md).
 
 ## Monitor the queue
 
@@ -134,12 +134,12 @@ Your application can link to a record. Its address is `Prefix + "/records/" + ID
 | `Prefix` | The path of the page. Every link starts with it. Empty means the root of the server. |
 | `AllowChanges` | Adds buttons that retry and drop records, also one that retries all dead records of a page. It is off by default, and the page then refuses every change. |
 | `TrustedOrigins` | Origins that can also send changes, such as `https://ops.example.com`, in lower case and without a default port, as browsers send them. You need it only behind a proxy that changes the host name of the requests. |
-| `OnChange` | Gets each change that someone asked for: the action, the ID, the decision, and the error. Use it to log who did what. |
+| `OnChange` | Gets each change that the page tried: the action, the ID, the decision, and the error. Use it to log who did what. |
 | `FormatPayload` | Shows the payloads. It gets the context of the request and a `durable.Payload`, and returns the text for the page, which shows at most 256 KiB of it. `Data` has at most the first 64 KiB, and it was cut if it is shorter than `Size`. `statuspage.JSON` indents JSON and quotes everything else, so it suits typed jobs. It shows the beginning of a cut payload as it is. |
 
 - **Payloads are hidden by default, because they can hold personal data.** With `FormatPayload`, everyone who can open the page can read them. Your function can leave out what they should not see.
 - **The page of a record always shows the text of its last error.** It holds whatever your handler put into it, which can be sensitive.
-- **To log who changed what, set `OnChange` and let your sign-in put the user into the context of the request.** The [tested example](statuspage/example_test.go) shows both. `OnChange` runs after the change and before the answer, also for a change that the queue refused. Its context has the values of the request, but it does not end if the browser leaves and has no deadline, so give slow work a time limit of its own. If the process dies right after a change, `OnChange` does not see it.
+- **To log who changed what, set `OnChange` and let your sign-in put the user into the context of the request.** The [tested example](statuspage/example_test.go) shows both. `OnChange` runs after the change and before the answer, also for a change that the queue refused, but not for a request that the page refused before it asked the queue, such as one from another site or one that found the queue too busy. Its context has the values of the request, but it does not end if the browser leaves and has no deadline, so give slow work a time limit of its own. If the process dies right after a change, `OnChange` does not see it.
 - **`AllowChanges` has no roles.** Everyone who can open the page can then drop a record, which deletes its payload for good. To let some people only read, mount two handlers at two paths.
 - **Everyone who can open the page can slow the queue down**, because its reads run between the commands of your application. In a test on a busy laptop with `ProcessCrash`, one caller made about 600 submissions a second in the median. Beside one loop that reloaded a filtered list over 33,000 records, it made about 250. The handler lets only one request at a time ask the queue, so 64 such loops were not much worse, with about 240 a second. Each handler has a line of its own, so two of them can ask at the same time.
 - With `FormatPayload`, SQLite loads the whole payload for each view of a record, however large it is. This guide has the [times of `ReadPayload`](#list-the-records).

@@ -1,6 +1,6 @@
 # Write your own loop
 
-[`worker.Run`](README.md#process-records) handles everything on this page for you. Write a loop of your own if your handlers work on batches, or if you use `sqlite-wal-v1`. A mistake in such a loop loses or repeats work, so start from the [batch example](../examples/batches/main.go), which needs `sqlite-wal-v2`.
+[`worker.Run`](README.md#process-records) handles everything on this page for you. Write a loop of your own if your handlers work on batches, or if you use `sqlite-wal-v1`. A mistake in such a loop loses or repeats work, so start from the [batch example](../examples/batches/main.go), which needs `sqlite-wal-v2`. Such a loop works with a `*durable.Queue`, which [typed jobs](README.md#submit-typed-jobs) have too, as the result of `queue.Durable()`. Its handler can call `Dispatch` for each delivery of a typed job.
 
 The example receives a batch, calls the handler, and reports the result before it receives the next one. A crash therefore costs only the attempts of the batch in the handler, and a successful batch needs one Ack commit instead of one for each record. An error fails every record of a batch, so one bad record can use up the attempts of the others. To avoid that, report each record on its own if the handler can tell which one failed.
 
