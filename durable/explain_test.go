@@ -26,12 +26,7 @@ func checkReason(t *testing.T, queue *Queue, sequence uint64, reason Reason, sen
 	require.NoError(t, err)
 	assert.Equal(t, record, explanation.Record)
 	assert.Equal(t, reason == ReasonBlocked, explanation.Head.State != RecordUnknown)
-	delivery := queue.Snapshot().Delivery
-	assert.Equal(t, delivery, DeliveryStats{
-		Receivers: explanation.Receivers, Held: explanation.Held, Loaded: explanation.Loaded,
-		ItemsLimit: explanation.ItemsLimit, Retained: explanation.DeliveryRetained,
-		RetainedLimit: explanation.DeliveryRetainedLimit,
-	})
+	assert.Equal(t, queue.Snapshot().Delivery, explanation.Delivery)
 }
 
 // openInBubble leaves Close to the test, because a cleanup runs outside the bubble.
@@ -51,7 +46,7 @@ func TestExplainBlockedRecordAndEachStateOfItsHead(t *testing.T) {
 		const loaded = "ready since 00:00 UTC and loaded, " +
 			"and waits for a Receive call, but none is waiting"
 		checkReason(t, queue, 1, ReasonLoaded, loaded)
-		checkReason(t, queue, 3, ReasonBlocked, blocked+"ready since 00:00 UTC")
+		checkReason(t, queue, 3, ReasonBlocked, blocked+loaded)
 
 		time.Sleep(time.Hour)
 		held := receiveOne(t, queue)
@@ -76,12 +71,16 @@ func TestExplainBlockedRecordAndEachStateOfItsHead(t *testing.T) {
 
 		failOne(t, queue, FailRequest{})
 		const dead = "dead since 04:00 UTC after 2 attempts"
-		checkReason(t, queue, 1, ReasonDead, dead+", and expires at 2000-01-09 04:00 UTC")
-		checkReason(t, queue, 2, ReasonBlocked, blocked+dead)
+		const expires = ", and expires at 2000-01-09 04:00 UTC"
+		checkReason(t, queue, 1, ReasonDead, dead+expires)
+		checkReason(t, queue, 2, ReasonBlocked, blocked+dead+expires)
 		explanation, err = queue.Explain(t.Context(), ID{Sequence: 1})
 		require.NoError(t, err)
 		assert.Equal(t, explanation.Record.DeadAt.Add(7*day), explanation.ExpiresAt)
 		assert.NotContains(t, explanation.String(), errWork.Error())
+		behind, err := queue.Explain(t.Context(), ID{Sequence: 2})
+		require.NoError(t, err)
+		assert.Equal(t, explanation.ExpiresAt, behind.ExpiresAt)
 
 		// After a stop, a due record stays scheduled.
 		submitAt(t, queue, 5, time.Now().Add(time.Hour))
@@ -89,7 +88,7 @@ func TestExplainBlockedRecordAndEachStateOfItsHead(t *testing.T) {
 		time.Sleep(2 * time.Hour)
 		const stopped = ", and this session delivers no more records"
 		checkReason(t, queue, 5, ReasonScheduled, "due since 05:00 UTC"+stopped)
-		checkReason(t, queue, 2, ReasonBlocked, blocked+dead+stopped)
+		checkReason(t, queue, 2, ReasonBlocked, blocked+dead+expires+stopped)
 		require.NoError(t, queue.Close(t.Context()))
 	})
 }
@@ -124,10 +123,11 @@ func TestExplainDeadRecordThatDoesNotExpire(t *testing.T) {
 			stop: func(queue *Queue) {
 				queue.mu.Lock()
 				defer queue.mu.Unlock()
-				_ = queue.enterMaintenanceLocked(WALEnvelopeExceeded)
+				_ = queue.enterMaintenanceLocked(MaintenanceWALRefusal)
 			},
-			sentence: kept + ", and this session delivers no more records",
-			closed:   ErrMaintenanceRequired,
+			sentence: kept +
+				", and this session delivers no more records, because it needs maintenance",
+			closed: ErrMaintenanceRequired,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -166,26 +166,72 @@ func TestExplainReadyRecordWithoutRoom(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, explanation.AdmissionStopped && !explanation.DeliveryStopped)
 		require.NoError(t, queue.Close(t.Context()))
+	})
+}
 
+func TestExplainRecordsThatADrainLeaves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := openInBubble(t, retryConfig(t, 2, time.Hour))
+		submitEntries(t, queue, keyed(1, "a"), keyed(2, "a"))
+		failOne(t, queue, FailRequest{})
+		first := keyed(3, "b")
+		first.RunAt = time.Now().Add(time.Hour)
+		submitEntries(t, queue, first)
+		submitEntries(t, queue, keyed(4, "b"))
+		queue.StopAdmission()
+		const retry = "scheduled for a retry at 01:00 UTC after 1 failed attempt"
+		const left = "scheduled for 01:00 UTC, and a drain does not wait for it"
+		checkReason(t, queue, 1, ReasonScheduled, retry)
+		checkReason(t, queue, 2, ReasonBlocked, "blocked by producer/1, which is "+retry)
+		checkReason(t, queue, 3, ReasonScheduled, left)
+		checkReason(t, queue, 4, ReasonBlocked, "blocked by producer/3, which is "+left)
+		require.NoError(t, queue.Close(t.Context()))
+	})
+}
+
+func TestExplainRecordsBehindOneThatDoesNotFit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := limitedConfig(t, Limit{Name: "full", MaxRunning: 1},
+			Limit{Name: "free", MaxRunning: 2}, Limit{Name: "urgent", MaxRunning: 1})
 		config.Policy.MaxPayload, config.Policy.MaxCodec = 1<<20, 0
 		runtime, err := DefaultRuntime(config.Policy)
 		require.NoError(t, err)
-		runtime.Delivery.Items, runtime.Delivery.ReceiveItems = 8, 8
-		runtime.Delivery.Retained = 3 << 20 // One of these records takes 2 MiB.
+		runtime.Delivery.Retained = 3 << 20 // One large record takes 2 MiB.
 		config.Runtime = runtime
-		queue = openInBubble(t, config)
-		for sequence := range uint64(2) {
-			submitEntries(t, queue, Entry{ID: ID{Sequence: sequence}, Payload: make([]byte, 1<<20)})
+		queue := openInBubble(t, config)
+		large := func(sequence uint64) Entry {
+			return Entry{ID: ID{Sequence: sequence}, Payload: make([]byte, 1<<20)}
 		}
+		less, more := limitedEntry(8, "urgent"), large(9)
+		less.Priority = PriorityLow
+		more.LimitName, more.Priority = "urgent", PriorityHigh
+		submitEntries(t, queue, large(0), less)
 		settleLoads(t, queue)
-		checkReason(t, queue, 1, ReasonReady, "ready since 00:00 UTC, but not loaded yet, "+
-			"with 0 held and 1 loaded of at most 8 records and 2.0 MiB of at most 3.0 MiB of memory")
-		explanation, err = queue.Explain(t.Context(), ID{Sequence: 1})
-		require.NoError(t, err)
-		assert.Equal(t, []Count{0, 1, 8},
-			[]Count{explanation.Held, explanation.Loaded, explanation.ItemsLimit})
-		assert.Equal(t, []Bytes{2<<20 + 256, 3 << 20},
-			[]Bytes{explanation.DeliveryRetained, explanation.DeliveryRetainedLimit})
+		submitEntries(t, queue, large(1), Entry{ID: ID{Sequence: 2}},
+			Entry{ID: ID{Sequence: 3}, Priority: PriorityLow},
+			limitedEntry(4, "full"), limitedEntry(5, "full"),
+			limitedEntry(6, "free"), limitedEntry(7, "free"))
+		settleLoads(t, queue)
+		const sentence = "ready since 00:00 UTC, but nothing loads until the next record fits in " +
+			"the memory, of which 2.0 MiB of 3.0 MiB are in use"
+		for _, sequence := range []uint64{1, 2, 3, 7} {
+			checkReason(t, queue, sequence, ReasonMemory, sentence)
+		}
+		checkReason(t, queue, 5, ReasonLimited, "ready since 00:00 UTC, but loaded records of its "+
+			`limit "full" go first and wait for a Receive call, but none is waiting`)
+		held := receiveSequence(t, queue, 0)
+		settleLoads(t, queue)
+		checkReason(t, queue, 2, ReasonMemory, sentence)
+
+		// The urgent record takes the place of the loaded one of its limit as soon as it fits.
+		submitEntries(t, queue, more)
+		settleLoads(t, queue)
+		checkReason(t, queue, 9, ReasonMemory, sentence)
+		ackOne(t, queue, held)
+		settleLoads(t, queue)
+		checkReason(t, queue, 9, ReasonLoaded,
+			"ready since 00:00 UTC and loaded, and waits for a Receive call, but none is waiting")
+		checkReason(t, queue, 1, ReasonMemory, sentence)
 		require.NoError(t, queue.Close(t.Context()))
 	})
 }
@@ -237,7 +283,7 @@ func TestReceiversAreCountedWhileTheyWait(t *testing.T) {
 		submitEntries(t, queue, Entry{ID: ID{Sequence: 1}})
 		check(3)
 		checkReason(t, queue, 1, ReasonLoaded,
-			"ready since 00:00 UTC and loaded, and waits for a Receive call")
+			"ready since 00:00 UTC and loaded, and waits for room in Progress to store its start")
 		queue.mu.Lock()
 		queue.clearLocked(&queue.progress, room)
 		queue.mu.Unlock()

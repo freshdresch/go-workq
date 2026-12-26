@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/freshdresch/go-workq/durable"
 )
@@ -28,13 +29,21 @@ type Config struct {
 	// AllowChanges lets everyone who can open the page retry and drop records.
 	AllowChanges bool
 	// TrustedOrigins are other origins that may send changes, such as "https://ops.example.com". They
-	// are only for a proxy that changes the host name of the requests.
+	// are only for a proxy that changes the host name of the requests. Write them as browsers send
+	// them, in lower case and without a default port.
 	TrustedOrigins []string
-	// FormatPayload returns the text that the page shows for a payload, such as [JSON]. Data has at
-	// most the first 64 KiB, and it was cut if it is shorter than Size. The page shows at most 256 KiB
-	// of the result. The function must support concurrent calls. If it is nil, the page shows no
-	// payloads, because they can hold personal data.
-	FormatPayload func(durable.Payload) string
+	// FormatPayload returns the text that the page shows for a payload, such as [JSON]. It gets the
+	// context of the request. Data has at most the first 64 KiB, and it was cut if it is shorter than
+	// Size. The page shows at most 256 KiB of the result. The function must support concurrent calls.
+	// If it is nil, the page shows no payloads, because they can hold personal data.
+	FormatPayload func(context.Context, durable.Payload) string
+	// OnChange, if set, gets each change that the page tried, also one that the queue refused, such
+	// as for a log of who did what. It does not get a request that the page refused before that,
+	// such as one from another site. It runs after the change and before the answer, once for each
+	// record. The context has the values of the request, such as the user that the sign-in put
+	// there. It has no deadline, and it does not end if the client leaves, so OnChange must limit
+	// its own time. It must support concurrent calls.
+	OnChange func(context.Context, Change)
 }
 
 // NewHandler returns the status page of queue. Mount it at Config.Prefix, behind the authentication
@@ -57,6 +66,9 @@ func NewHandler(queue *durable.Queue, config Config) (http.Handler, error) {
 	pages := site{base: (&url.URL{Path: prefix}).EscapedPath(), changes: config.AllowChanges}
 	protection := http.NewCrossOriginProtection()
 	for _, origin := range config.TrustedOrigins {
+		if err := checkOrigin(origin); err != nil {
+			return nil, err
+		}
 		if err := protection.AddTrustedOrigin(origin); err != nil {
 			return nil, fmt.Errorf("trusted origin %q: %w: %w", origin, durable.ErrInvalidInput, err)
 		}
@@ -64,8 +76,9 @@ func NewHandler(queue *durable.Queue, config Config) (http.Handler, error) {
 	protection.SetDenyHandler(pages.problem(otherSite))
 
 	mux := http.NewServeMux()
-	addRoutes(mux, queue, pages, config.FormatPayload)
-	return withHeaders(withPrefix(prefix, pages.base, protection.Handler(mux))), nil
+	addRoutes(mux, queue, pages, config)
+	handler := refuseEmbedding(pages, protection.Handler(mux))
+	return withHeaders(withPrefix(prefix, pages.base, handler)), nil
 }
 
 func parsePrefix(prefix string) (string, error) {
@@ -73,7 +86,8 @@ func parsePrefix(prefix string) (string, error) {
 	if trimmed == "" {
 		return "", nil
 	}
-	if trimmed[0] != '/' || path.Clean(trimmed) != trimmed {
+	clean := trimmed[0] == '/' && trimmed != "/" && path.Clean(trimmed) == trimmed
+	if !clean {
 		return "", fmt.Errorf(
 			"prefix %q is not a clean path such as /queue: %w", prefix, durable.ErrInvalidInput,
 		)
@@ -81,42 +95,70 @@ func parsePrefix(prefix string) (string, error) {
 	return trimmed, nil
 }
 
+// checkOrigin refuses what no browser sends, because such an origin would never match.
+func checkOrigin(origin string) error {
+	refused := func(reason string) error {
+		return fmt.Errorf("trusted origin %q %s: %w", origin, reason, durable.ErrInvalidInput)
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return refused("is not a URL")
+	}
+	isASCII := !strings.ContainsFunc(origin, func(char rune) bool { return char > unicode.MaxASCII })
+	defaultPorts := map[string]string{"http": "80", "https": "443"}
+	switch port := parsed.Port(); {
+	case origin != strings.ToLower(origin):
+		return refused("has upper case letters, but browsers send lower case")
+	case !isASCII:
+		return refused("has other letters than ASCII, but browsers send them as xn--")
+	case strings.HasSuffix(parsed.Host, ":"):
+		return refused("has an empty port")
+	case port != "" && port == defaultPorts[parsed.Scheme]:
+		return refused("names the default port, which browsers leave out")
+	default:
+		return nil
+	}
+}
+
 func addRoutes(
 	mux *http.ServeMux,
 	queue *durable.Queue,
 	pages site,
-	format func(durable.Payload) string,
+	config Config,
 ) {
 	line := gate{queue: queue, pages: pages, turn: make(chan struct{}, 1)}
 	record := pages.base + "/records/{producer}/{sequence}"
 	mux.Handle("GET "+pages.base+"/{$}", handleOverview(queue, pages))
 	mux.Handle("GET "+pages.base+"/lookup", handleLookup(pages))
-	mux.Handle("GET "+pages.base+"/lists/{list}", line.handler(listOutcome, askList(queue)))
-	mux.Handle("GET "+record, line.handler(recordOutcome, askRecord(queue, format)))
+	mux.Handle("GET "+pages.base+"/lists/{list}", handleList(line))
+	mux.Handle("GET "+record, handleRecord(line, config.FormatPayload))
 
-	change := func(method, path string, next question) {
+	change := func(method, path string, next http.Handler) {
 		handler := pages.problem(changesOff)
 		if pages.changes {
-			handler = line.handler(noOutcome, refuseInMaintenance(next))
+			handler = refuseInMaintenance(line, next)
 		}
 		if pages.changes && method == http.MethodPost {
 			handler = withForm(pages, handler)
 		}
 		mux.Handle(method+" "+path, handler)
 	}
-	drop := askChange(queue, queue.Drop, outcome{Dropped: 1})
-	retry := askChange(queue, queue.RetryNow, outcome{Retried: 1})
-	change(http.MethodGet, record+"/drop", askBeforeDrop(queue))
-	change(http.MethodPost, record+"/drop", drop)
-	change(http.MethodPost, record+"/retry", retry)
-	change(http.MethodPost, pages.base+"/lists/dead/retry", askRetrySelected(queue))
+	change(http.MethodGet, record+"/drop", handleDropQuestion(line))
+	report := config.OnChange
+	if report == nil {
+		report = func(context.Context, Change) {}
+	}
+	change(http.MethodPost, record+"/drop", handleChange(line, ActionDrop, report))
+	change(http.MethodPost, record+"/retry", handleChange(line, ActionRetry, report))
+	change(http.MethodPost, pages.retryPath(), handleRetrySelected(line, report))
 }
 
-// question checks a request without the queue. It returns either the answer to a request that it
-// refuses, or a function that asks the queue. The answer of that function must not ask it again.
-type question func(r *http.Request, pages site) (refusal http.Handler, ask askFunc)
-
-type askFunc func(context.Context) http.Handler
+// answering returns a handler that chooses the answer of each request.
+func answering(choose func(*http.Request) http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		choose(r).ServeHTTP(w, r)
+	})
+}
 
 // gate lets one request at a time ask the queue, because each read delays the commands of the
 // application.
@@ -126,20 +168,15 @@ type gate struct {
 	turn  chan struct{}
 }
 
-func (g gate) handler(outcomeOf func(*http.Request) outcome, next question) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pages := g.pages.inState(g.queue.Snapshot().State)
-		pages.outcome = outcomeOf(r)
-		answer, ask := next(r, pages)
-		if answer == nil {
-			// The turn ends before the answer, because a slow client could otherwise hold it.
-			answer = g.takeTurn(r, pages, ask)
-		}
-		answer.ServeHTTP(w, r)
-	})
-}
+func (g gate) currentPages() site { return g.pages.inState(g.queue.Snapshot().State) }
 
-func (g gate) takeTurn(r *http.Request, pages site, ask askFunc) http.Handler {
+// ask waits for the turn and then calls next. The turn ends before the answer of next, because a
+// slow client could otherwise hold it. So that answer must not ask the queue.
+func (g gate) ask(
+	r *http.Request,
+	pages site,
+	next func(context.Context) http.Handler,
+) http.Handler {
 	waiting, stopWaiting := context.WithTimeout(r.Context(), turnLimit)
 	defer stopWaiting()
 	select {
@@ -157,7 +194,7 @@ func (g gate) takeTurn(r *http.Request, pages site, ask askFunc) http.Handler {
 	// The queue still runs a command whose caller has left, so a client that hangs up keeps its turn.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), askLimit)
 	defer cancel()
-	return ask(ctx)
+	return next(ctx)
 }
 
 // withPrefix adds a missing prefix, because the redirects of ServeMux repeat the path of a request.
@@ -178,6 +215,20 @@ func withPrefix(prefix, escaped string, next http.Handler) http.Handler {
 	})
 }
 
+// refuseEmbedding refuses reads that a page of another site makes with the sign-in of its visitor.
+// A link to this page is a navigation, and old browsers and other clients do not send the headers.
+func refuseEmbedding(pages site, next http.Handler) http.Handler {
+	return answering(func(r *http.Request) http.Handler {
+		origin, mode := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Sec-Fetch-Mode")
+		fromOtherSite := origin == "cross-site" || origin == "same-site"
+		isRead := r.Method == http.MethodGet || r.Method == http.MethodHead
+		if isRead && fromOtherSite && mode != "" && mode != "navigate" {
+			return pages.problem(embedded)
+		}
+		return next
+	})
+}
+
 func withHeaders(next http.Handler) http.Handler {
 	policy := "default-src 'none'; style-src '" + styleHash() + "'; form-action 'self'; " +
 		"frame-ancestors 'none'; base-uri 'none'"
@@ -185,6 +236,7 @@ func withHeaders(next http.Handler) http.Handler {
 		header := w.Header()
 		header.Set("Cache-Control", "no-store")
 		header.Set("Content-Security-Policy", policy)
+		header.Set("Cross-Origin-Resource-Policy", "same-origin")
 		header.Set("Referrer-Policy", "same-origin")
 		header.Set("X-Content-Type-Options", "nosniff")
 		next.ServeHTTP(w, r)

@@ -68,18 +68,6 @@ func TestDropFreesDeliveryMemoryAndEndsDrain(t *testing.T) {
 	assert.ErrorIs(t, err, ErrDrained)
 }
 
-func TestDropResetsOnlyTheRetrySide(t *testing.T) {
-	for side, want := range map[deliverySide]deliverySide{mainSide: mainSide, retrySide: noSide} {
-		scan := deliveryScan{
-			main: scanPosition{order: encodeUint64(5)}, released: 1, side: side,
-		}
-		dropped := encodeUint64(4)
-		scan.removeReady(dropped[:])
-		assert.Zero(t, scan.released)
-		assert.Equal(t, want, scan.side, "a large record may wait on the main side")
-	}
-}
-
 func TestConcurrentDropAndReceiveHaveOneWinner(t *testing.T) {
 	config := v2Config(t, ProcessCrash)
 	config.Runtime.Delivery.Items, config.Runtime.Delivery.ReceiveItems = 8, 1

@@ -52,6 +52,26 @@ func (e *ResultError) Error() string {
 // Unwrap returns the queue's error, not the handler's.
 func (e *ResultError) Unwrap() error { return e.Err }
 
+// ResultErrors returns every [*ResultError] in the tree of err, such as an error of [Run], in its
+// order. errors.As finds only the first one.
+func ResultErrors(err error) []*ResultError {
+	if result, ok := err.(*ResultError); ok {
+		return []*ResultError{result}
+	}
+	switch wrapper := err.(type) {
+	case interface{ Unwrap() error }:
+		return ResultErrors(wrapper.Unwrap())
+	case interface{ Unwrap() []error }:
+		var results []*ResultError
+		for _, each := range wrapper.Unwrap() {
+			results = append(results, ResultErrors(each)...)
+		}
+		return results
+	default:
+		return nil
+	}
+}
+
 type finalError struct{ err error }
 
 func (e *finalError) Error() string { return e.err.Error() }

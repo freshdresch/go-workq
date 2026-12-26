@@ -103,10 +103,13 @@ func (p Policy) loosest() Policy {
 // A zero field of policy counts as the default of a new store. If a store holds a larger MaxPayload
 // or MaxCodec, set that field.
 func DefaultRuntime(policy Policy) (RuntimeConfig, error) {
-	return defaultRuntime(policy.forNewStore())
+	return defaultRuntime(policy.forNewStore(), 0)
 }
 
-func defaultRuntime(policy Policy) (RuntimeConfig, error) {
+// maxDeliveryRoom is the most that Open sets by itself for several records.
+const maxDeliveryRoom Bytes = 512 << 20
+
+func defaultRuntime(policy Policy, deliveries Count) (RuntimeConfig, error) {
 	if err := validatePolicy(policy); err != nil {
 		return RuntimeConfig{}, err
 	}
@@ -152,7 +155,17 @@ func defaultRuntime(policy Policy) (RuntimeConfig, error) {
 	}
 	runtime.Ordinary.Retained = max(runtime.Ordinary.Retained, submit, lookup)
 	runtime.Group.Encoded = max(runtime.Group.Encoded, runtime.Batches.SubmitEncoded)
-	runtime.Delivery.Retained = max(runtime.Delivery.Retained, delivery)
+	// Both formats bound the charge of a record far below the overflow of this product.
+	room := Bytes(deliveries) * delivery
+	if deliveries > 1 && room > maxDeliveryRoom {
+		return RuntimeConfig{}, fmt.Errorf(
+			"%d deliveries at once with a MaxPayload of %d can need %d bytes, above %d, "+
+				"so allow fewer, or set Runtime with your own Delivery.Retained: %w",
+			deliveries, policy.MaxPayload, room, maxDeliveryRoom, ErrInvalidInput,
+		)
+	}
+	runtime.Delivery.Items = max(runtime.Delivery.Items, deliveries)
+	runtime.Delivery.Retained = max(runtime.Delivery.Retained, delivery, room)
 	runtime.Delivery.ReadScratch = max(runtime.Delivery.ReadScratch, scratch)
 	if err := validateConfig(Config{Policy: policy, Runtime: runtime}); err != nil {
 		return RuntimeConfig{}, err
@@ -173,45 +186,73 @@ func validatePolicy(policy Policy) error {
 	}
 	if policy.MaxReceipts < policy.MaxPendingItems {
 		return fmt.Errorf(
-			"MaxReceipts of %d is below MaxPendingItems of %d: %w",
+			"Policy.MaxReceipts of %d is below the MaxPendingItems of %d: %w",
 			policy.MaxReceipts, policy.MaxPendingItems, ErrInvalidInput,
 		)
 	}
 	if policy.MaxPendingPayload < policy.MaxPayload {
 		return fmt.Errorf(
-			"MaxPendingPayload of %d is below MaxPayload of %d: %w",
+			"Policy.MaxPendingPayload of %d is below the MaxPayload of %d: %w",
 			policy.MaxPendingPayload, policy.MaxPayload, ErrInvalidInput,
 		)
 	}
 	if policy.Format == FormatV2 {
 		return validatePolicyV2(policy)
 	}
-	valid := policy.MaxPayload > 0 && policy.MaxPayload <= maxPayload &&
-		policy.MaxCodec <= maxCodec &&
-		policy.MaxPendingItems > 0 && policy.MaxPendingItems <= 4096 &&
-		policy.MaxPendingPayload <= 16<<20 && policy.MaxReceipts <= 16384 &&
-		policy.MaxProducers > 0 && policy.MaxProducers <= 256 &&
-		policy.DatabaseLimit > 0 && policy.DatabaseLimit <= 1<<30 &&
-		policy.DatabaseLimit%pageSize == 0
-	if !valid {
-		return fmt.Errorf("durable limits: %w", ErrInvalidInput)
+	return checkPolicyRanges(policy, []policyRange{
+		{"Policy.MaxPayload", uint64(policy.MaxPayload), 1, uint64(maxPayload)},
+		{"Policy.MaxCodec", uint64(policy.MaxCodec), 0, uint64(maxCodec)},
+		{"Policy.MaxPendingItems", uint64(policy.MaxPendingItems), 1, 4096},
+		{"Policy.MaxPendingPayload", uint64(policy.MaxPendingPayload), 1, 16 << 20},
+		{"Policy.MaxReceipts", uint64(policy.MaxReceipts), 1, 16384},
+		{"Policy.MaxProducers", uint64(policy.MaxProducers), 1, 256},
+		{"Policy.DatabaseLimit", uint64(policy.DatabaseLimit), 1, 1 << 30},
+	})
+}
+
+type policyRange struct {
+	name               string
+	value, least, most uint64
+}
+
+func checkPolicyRanges(policy Policy, ranges []policyRange) error {
+	for _, field := range ranges {
+		if field.value < field.least || field.value > field.most {
+			return fmt.Errorf(
+				"%s of %d must be from %d to %d on %s: %w",
+				field.name, field.value, field.least, field.most, policy.Format, ErrInvalidInput,
+			)
+		}
+	}
+	if policy.DatabaseLimit%pageSize != 0 {
+		return fmt.Errorf(
+			"Policy.DatabaseLimit of %d must be a multiple of %d: %w",
+			policy.DatabaseLimit, pageSize, ErrInvalidInput,
+		)
 	}
 	return nil
 }
 
 func validatePolicyV2(policy Policy) error {
-	valid := policy.MaxPayload > 0 && policy.MaxPendingItems > 0 && policy.MaxProducers > 0 &&
-		policy.DatabaseLimit > 0 && policy.DatabaseLimit%pageSize == 0 &&
-		policy.DatabaseLimit/pageSize <= sqliteMaxPages
-	if !valid {
-		return fmt.Errorf("durable limits: %w", ErrInvalidInput)
+	err := checkPolicyRanges(policy, []policyRange{
+		{"Policy.MaxPayload", uint64(policy.MaxPayload), 1, uint64(sqliteMaxLength)},
+		{"Policy.MaxCodec", uint64(policy.MaxCodec), 0, uint64(sqliteMaxLength)},
+		{"Policy.MaxPendingItems", uint64(policy.MaxPendingItems), 1, math.MaxUint32},
+		{"Policy.MaxProducers", uint64(policy.MaxProducers), 1, math.MaxUint32},
+		{"Policy.DatabaseLimit", uint64(policy.DatabaseLimit), 1, uint64(sqliteMaxPages * pageSize)},
+	})
+	if err != nil {
+		return err
 	}
 	row, err := payloadRowLimit(policy)
 	if err != nil {
 		return err
 	}
 	if row > sqliteMaxLength {
-		return fmt.Errorf("SQLite record length: %w", ErrInvalidInput)
+		return fmt.Errorf(
+			"a record with a MaxPayload of %d and a MaxCodec of %d is above the %d of SQLite: %w",
+			policy.MaxPayload, policy.MaxCodec, sqliteMaxLength, ErrInvalidInput,
+		)
 	}
 	_, err = allocationCharge(row)
 	return err
@@ -235,55 +276,49 @@ func validateConfig(config Config) error {
 	if config.Durability > ProcessCrash {
 		return fmt.Errorf("durability %d: %w", config.Durability, ErrInvalidInput)
 	}
-	retry := config.Retry
-	retries := retry.MaxAttempts != 0 || retry.Policy != nil || retry.DeadRetention != 0
-	if retries && config.Policy.Format != FormatV2 {
-		return fmt.Errorf("retries on %s: %w", config.Policy.Format, ErrInvalidInput)
+	if err := validateFormatSettings(config); err != nil {
+		return err
 	}
-	if retry.DeadRetention > 0 && retry.DeadRetention < minimumRetention {
-		return fmt.Errorf("dead retention %v: %w", retry.DeadRetention, ErrInvalidInput)
+	retention := "%s of %v is below %v, use a negative value to keep them forever: %w"
+	if period := config.Retry.DeadRetention; period > 0 && period < minimumRetention {
+		return fmt.Errorf(
+			retention, "Config.Retry.DeadRetention", period, minimumRetention, ErrInvalidInput,
+		)
 	}
-	retention := config.ReceiptRetention
-	if retention != 0 && config.Policy.Format != FormatV2 {
-		return fmt.Errorf("receipt retention on %s: %w", config.Policy.Format, ErrInvalidInput)
+	if period := config.ReceiptRetention; period > 0 && period < minimumRetention {
+		return fmt.Errorf(
+			retention, "Config.ReceiptRetention", period, minimumRetention, ErrInvalidInput,
+		)
 	}
-	if config.PauseRetention && config.Policy.Format != FormatV2 {
-		return fmt.Errorf("retention pause on %s: %w", config.Policy.Format, ErrInvalidInput)
-	}
-	if retention > 0 && retention < minimumRetention {
-		return fmt.Errorf("receipt retention %v: %w", retention, ErrInvalidInput)
-	}
-	if len(config.Limits) > 0 && config.Policy.Format != FormatV2 {
-		return fmt.Errorf("limits on %s: %w", config.Policy.Format, ErrInvalidInput)
-	}
+
 	runtime := config.Runtime
-	counts := []Count{
-		runtime.Ordinary.Commands, runtime.Progress.Commands,
-		runtime.Batches.SubmitItems, runtime.Batches.AckItems, runtime.Batches.LookupItems,
-		runtime.Group.Commands, runtime.Group.Operations, runtime.Delivery.Items,
-		runtime.Delivery.ReceiveItems, runtime.Delivery.ScanRows,
-		runtime.Maintenance.CleanupRows, runtime.Maintenance.MaxCommandTurns,
-	}
-	for _, count := range counts {
-		if count == 0 {
+	for _, setting := range []struct {
+		name  string
+		value Bytes
+	}{
+		{"Ordinary.Commands", Bytes(runtime.Ordinary.Commands)},
+		{"Ordinary.Retained", runtime.Ordinary.Retained},
+		{"Progress.Commands", Bytes(runtime.Progress.Commands)},
+		{"Progress.Retained", runtime.Progress.Retained},
+		{"Batches.SubmitItems", Bytes(runtime.Batches.SubmitItems)},
+		{"Batches.SubmitEncoded", runtime.Batches.SubmitEncoded},
+		{"Batches.AckItems", Bytes(runtime.Batches.AckItems)},
+		{"Batches.LookupItems", Bytes(runtime.Batches.LookupItems)},
+		{"Group.Commands", Bytes(runtime.Group.Commands)},
+		{"Group.Operations", Bytes(runtime.Group.Operations)},
+		{"Group.Encoded", runtime.Group.Encoded},
+		{"Delivery.Items", Bytes(runtime.Delivery.Items)},
+		{"Delivery.Retained", runtime.Delivery.Retained},
+		{"Delivery.ReceiveItems", Bytes(runtime.Delivery.ReceiveItems)},
+		{"Delivery.ScanRows", Bytes(runtime.Delivery.ScanRows)},
+		{"Delivery.ReadScratch", runtime.Delivery.ReadScratch},
+		{"Maintenance.CleanupRows", Bytes(runtime.Maintenance.CleanupRows)},
+		{"Maintenance.CleanupEncoded", runtime.Maintenance.CleanupEncoded},
+		{"Maintenance.MaxCommandTurns", Bytes(runtime.Maintenance.MaxCommandTurns)},
+	} {
+		if setting.value == 0 {
 			return fmt.Errorf(
-				"a count in Config.Runtime is zero, start from DefaultRuntime: %w", ErrInvalidInput,
-			)
-		}
-		if _, err := allocationLength(Bytes(count)); err != nil {
-			return err
-		}
-	}
-	byteLimits := []Bytes{
-		runtime.Ordinary.Retained, runtime.Progress.Retained, runtime.Batches.SubmitEncoded,
-		runtime.Group.Encoded, runtime.Delivery.Retained, runtime.Delivery.ReadScratch,
-		runtime.Maintenance.CleanupEncoded,
-	}
-	for _, limit := range byteLimits {
-		if limit == 0 {
-			return fmt.Errorf(
-				"a byte limit in Config.Runtime is zero, start from DefaultRuntime: %w",
-				ErrInvalidInput,
+				"Config.Runtime.%s is zero, start from DefaultRuntime: %w", setting.name, ErrInvalidInput,
 			)
 		}
 	}
@@ -316,39 +351,101 @@ func validateConfig(config Config) error {
 	if err != nil {
 		return err
 	}
-	valid := runtime.Batches.SubmitEncoded >= 88+record &&
-		runtime.Delivery.Retained >= deliveryRetained &&
-		runtime.Delivery.ReadScratch >= deliveryScratch &&
-		runtime.Ordinary.Retained >= submitRetained &&
-		runtime.Ordinary.Retained >= lookupRetained &&
-		runtime.Progress.Retained >= ackRetained &&
-		runtime.Group.Operations >= max(runtime.Batches.SubmitItems, runtime.Batches.AckItems) &&
-		runtime.Group.Encoded >= maximumSubmit &&
-		runtime.Group.Encoded >= 56*Bytes(runtime.Batches.AckItems) &&
-		runtime.Group.Encoded >= 24 &&
-		runtime.Delivery.ReceiveItems <= runtime.Delivery.Items &&
-		runtime.Maintenance.CleanupEncoded >= 24+32+1+8+56+26
-	if !valid {
-		return fmt.Errorf("runtime budget relation: %w", ErrInvalidInput)
+	const largestRecord = "a record of MaxPayload and MaxCodec"
+	operations := max(runtime.Batches.SubmitItems, runtime.Batches.AckItems)
+	for _, setting := range []struct {
+		name         string
+		value, least Bytes
+		neededBy     string
+	}{
+		{"Batches.SubmitEncoded", runtime.Batches.SubmitEncoded, 88 + record, largestRecord},
+		{"Delivery.Retained", runtime.Delivery.Retained, deliveryRetained, largestRecord},
+		{"Delivery.ReadScratch", runtime.Delivery.ReadScratch, deliveryScratch, largestRecord},
+		{"Delivery.Items", Bytes(runtime.Delivery.Items), Bytes(runtime.Delivery.ReceiveItems),
+			"Delivery.ReceiveItems"},
+		{"Ordinary.Retained", runtime.Ordinary.Retained, submitRetained, "a full batch to submit"},
+		{"Ordinary.Retained", runtime.Ordinary.Retained, lookupRetained, "Batches.LookupItems"},
+		{"Progress.Retained", runtime.Progress.Retained, ackRetained, "Batches.AckItems"},
+		{"Group.Operations", Bytes(runtime.Group.Operations), Bytes(operations),
+			"the largest batch"},
+		{"Group.Encoded", runtime.Group.Encoded, maximumSubmit, "a full batch to submit"},
+		{"Group.Encoded", runtime.Group.Encoded, 56 * Bytes(runtime.Batches.AckItems),
+			"Batches.AckItems"},
+		{"Maintenance.CleanupEncoded", runtime.Maintenance.CleanupEncoded, 24 + 32 + 1 + 8 + 56 + 26,
+			"one receipt"},
+	} {
+		if setting.value < setting.least {
+			return fmt.Errorf(
+				"Config.Runtime.%s of %d is below the %d that %s needs: %w",
+				setting.name, setting.value, setting.least, setting.neededBy, ErrInvalidInput,
+			)
+		}
 	}
-	sqlite := runtime.SQLite
-	validSQLite := sqlite.Cache/1024 > 0 && sqlite.Cache/1024 <= math.MaxInt32 &&
-		sqlite.Mmap <= math.MaxInt64 && sqlite.CheckpointTrigger > 0 &&
-		sqlite.CheckpointTrigger < sqlite.WALRefusal && sqlite.WALRefusal <= math.MaxInt64 &&
-		sqlite.CheckpointInterval > 0 && sqlite.BusyTimeout >= 0 &&
-		sqlite.BusyTimeout/time.Millisecond <= math.MaxInt32 && runtime.Group.MaxDelay >= 0
-	if !validSQLite {
-		return fmt.Errorf("SQLite tuning: %w", ErrInvalidInput)
+	return runtime.SQLite.validate()
+}
+
+// validateFormatSettings refuses what only sqlite-wal-v2 can store.
+func validateFormatSettings(config Config) error {
+	if config.Policy.Format == FormatV2 {
+		return nil
+	}
+	retry := config.Retry
+	for _, setting := range []struct {
+		name string
+		set  bool
+	}{
+		{"Config.Retry", retry.MaxAttempts != 0 || retry.Policy != nil || retry.DeadRetention != 0},
+		{"Config.ReceiptRetention", config.ReceiptRetention != 0},
+		{"Config.PauseRetention", config.PauseRetention},
+		{"Config.Limits", len(config.Limits) > 0},
+	} {
+		if setting.set {
+			return fmt.Errorf(
+				"%s must not be set on %s: %w", setting.name, config.Policy.Format, ErrInvalidInput,
+			)
+		}
 	}
 	return nil
+}
+
+func (c SQLiteConfig) validate() error {
+	refused := func(name string, value any, rule string) error {
+		return fmt.Errorf(
+			"Config.Runtime.SQLite.%s of %v must be %s: %w", name, value, rule, ErrInvalidInput,
+		)
+	}
+	switch {
+	case c.Cache < 1024 || c.Cache/1024 > math.MaxInt32:
+		return refused("Cache", c.Cache, "from 1 KiB to 2 TiB")
+	case c.Mmap > math.MaxInt64:
+		return refused("Mmap", c.Mmap, "below 8 EiB")
+	case c.WALRefusal > math.MaxInt64:
+		return refused("WALRefusal", c.WALRefusal, "below 8 EiB")
+	case c.CheckpointTrigger == 0 || c.CheckpointTrigger >= c.WALRefusal:
+		return refused(
+			"CheckpointTrigger", c.CheckpointTrigger,
+			fmt.Sprintf("above 0 and below the WALRefusal of %d", c.WALRefusal),
+		)
+	case c.CheckpointInterval <= 0:
+		return refused("CheckpointInterval", c.CheckpointInterval, "above 0")
+	case c.BusyTimeout < 0 || c.BusyTimeout/time.Millisecond > math.MaxInt32:
+		return refused("BusyTimeout", c.BusyTimeout, "from 0 to 24 days")
+	default:
+		return nil
+	}
 }
 
 // forPolicy returns the valid configuration of a session whose store holds policy. It fills in the
 // runtime settings whose zero value means a default.
 func (c Config) forPolicy(policy Policy) (Config, error) {
 	c.Policy, c.Limits = policy, slices.Clone(c.Limits)
+	if c.Deliveries != 0 && c.Runtime != (RuntimeConfig{}) {
+		return Config{}, fmt.Errorf(
+			"both Runtime and Deliveries, set Runtime.Delivery instead: %w", ErrInvalidInput,
+		)
+	}
 	if c.Runtime == (RuntimeConfig{}) {
-		runtime, err := defaultRuntime(policy)
+		runtime, err := defaultRuntime(policy, c.Deliveries)
 		if err != nil {
 			return Config{}, err
 		}
@@ -370,7 +467,10 @@ const maxDeliveryItems = 1 << 30
 // Caller-owned results, diagnostics, and SQLite native memory remain separate.
 func runtimeWorkingCharge(runtime RuntimeConfig) (Bytes, error) {
 	if runtime.Delivery.Items > maxDeliveryItems {
-		return 0, ErrInvalidInput
+		return 0, fmt.Errorf(
+			"Config.Runtime.Delivery.Items of %d is above %d: %w",
+			runtime.Delivery.Items, maxDeliveryItems, ErrInvalidInput,
+		)
 	}
 	arrays := []struct{ count, size Bytes }{
 		{Bytes(runtime.Ordinary.Commands), Bytes(unsafe.Sizeof(command{}))},
@@ -403,6 +503,7 @@ func runtimeWorkingCharge(runtime RuntimeConfig) (Bytes, error) {
 		{Bytes(runtime.Batches.SubmitItems), Bytes(unsafe.Sizeof(entryRole(0)))},
 		{Bytes(runtime.Batches.SubmitItems), Bytes(unsafe.Sizeof(limitNumber(0)))},
 		{Bytes(runtime.Batches.SubmitItems), 16},
+		{Bytes(runtime.Batches.SubmitItems), Bytes(unsafe.Sizeof(ExistingEntry{}))},
 		{Bytes(runtime.Batches.SubmitItems), Bytes(unsafe.Sizeof(SkippedEntry{}))},
 		{Bytes(runtime.Batches.AckItems), Bytes(unsafe.Sizeof(Token{}))},
 		{Bytes(runtime.Batches.LookupItems), Bytes(unsafe.Sizeof(ID{}))},

@@ -262,6 +262,18 @@ func TestLimitsKeepOrder(t *testing.T) {
 	})
 }
 
+func TestTooLargeBatchIsHalved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := queueConfig(t)
+		config.Runtime.Batches.SubmitItems = 8
+		queue := openQueue(t, config)
+		source := &table{rows: rows(1, 16)}
+		start(t, queue, outbox.Config{Source: source})
+		assert.Len(t, source.settled, 16)
+		assert.Equal(t, uint64(2), queue.Snapshot().Outcomes.Commits)
+	})
+}
+
 func TestRowWaitsForTheConfigurationOfItsLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		config := queueConfig(t)

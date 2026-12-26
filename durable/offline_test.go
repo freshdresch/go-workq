@@ -433,7 +433,7 @@ func testOfflinePinnedReader(t *testing.T, failClose bool) {
 	var diagnostic *MaintenanceError
 	require.ErrorAs(t, err, &diagnostic)
 	assert.Equal(t, CheckpointOperation, diagnostic.Operation)
-	assert.Equal(t, CheckpointBlocked, diagnostic.Reason)
+	assert.Equal(t, MaintenanceCheckpointBlocked, diagnostic.Reason)
 	assert.True(t, diagnostic.WALValid)
 	assert.Positive(t, diagnostic.WALBytes)
 	assert.True(t, diagnostic.Checkpoint.Valid)
@@ -647,7 +647,7 @@ func TestOfflineCheckpointRetainedReader(t *testing.T) {
 			var diagnostic *MaintenanceError
 			require.ErrorAs(t, err, &diagnostic)
 			assert.Equal(t, CheckpointOperation, diagnostic.Operation)
-			assert.Equal(t, CheckpointBlocked, diagnostic.Reason)
+			assert.Equal(t, MaintenanceCheckpointBlocked, diagnostic.Reason)
 			assert.Equal(t, failure != "wal", diagnostic.WALValid)
 			assert.False(t, diagnostic.Checkpoint.Valid)
 			assert.Zero(t, diagnostic.Checkpoint.Busy)

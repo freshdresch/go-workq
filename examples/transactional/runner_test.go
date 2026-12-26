@@ -20,7 +20,7 @@ import (
 
 var errFixtureUnknown = errors.New("destination observation lost, resolve original key")
 
-// This adapter is a test fixture, not another dispatcher. durable/README.md describes how to
+// This adapter is a test fixture, not another dispatcher. durable/own-loop.md describes how to
 // supervise a runner. Losing one successful Apply observation models destination uncertainty.
 func effectRunnerHandler(
 	store *inventory.Store,

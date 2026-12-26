@@ -65,7 +65,6 @@ func TestConfigRelationsBeforeOpening(t *testing.T) {
 		{"v1 retention", func(cfg *Config) { cfg.Retry.DeadRetention = -1 }},
 		{"v1 receipt retention", func(cfg *Config) { cfg.ReceiptRetention = time.Hour }},
 		{"v1 pause", func(cfg *Config) { cfg.PauseRetention = true }},
-		{"group delay", func(cfg *Config) { cfg.Runtime.Group.MaxDelay = -time.Millisecond }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -112,12 +111,12 @@ func TestRetainedBudgetBoundaries(t *testing.T) {
 		lookup     Count
 		wantSubmit Bytes
 	}{
-		{"defaults", 16384, 64, 256, 2 << 20, 256, 4265344},
-		{"single8193", 8193, 0, 1, 8281, 1, 17008},
-		{"noCodec", 16384, 0, 256, 2 << 20, 256, 4232448},
-		{"tinyPayload", 1, 0, 256, 22784, 1, 83712},
-		{"encodedLimited", 1, 0, 256, 89, 1, 624},
-		{"lookupMaximum", 1, 0, 1, 89, 256, 624},
+		{"defaults", 16384, 64, 256, 2 << 20, 256, 4281728},
+		{"single8193", 8193, 0, 1, 8281, 1, 17072},
+		{"noCodec", 16384, 0, 256, 2 << 20, 256, 4248832},
+		{"tinyPayload", 1, 0, 256, 22784, 1, 100096},
+		{"encodedLimited", 1, 0, 256, 89, 1, 688},
+		{"lookupMaximum", 1, 0, 1, 89, 256, 688},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

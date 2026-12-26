@@ -4,6 +4,7 @@ package durable
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -72,7 +73,8 @@ func TestLimitSettings(t *testing.T) {
 		{Limit{Starts: 19}, 52_631_579, time.Second, 2},
 		{Limit{Starts: 1000}, time.Millisecond, time.Second, 100},
 		{Limit{Starts: 1000, Per: time.Minute, Burst: 7}, 60 * time.Millisecond, time.Minute, 7},
-		{Limit{Starts: 1, Per: day}, day, day, 2},
+		{Limit{Starts: 1, Per: day}, day, day, 1},
+		{Limit{Starts: 2}, time.Second / 2, time.Second, 2},
 		{Limit{Starts: 1000, Per: 1}, 1, 1, math.MaxUint32},
 	} {
 		test.limit.Name = "api"
@@ -103,10 +105,10 @@ func TestLimitSettings(t *testing.T) {
 		assert.ErrorIs(t, err, ErrInvalidInput, name)
 		assert.Nil(t, queue)
 	}
-	_, err := resolveLimits([]Limit{{Name: "api", Starts: 1, Per: 40 * year}})
+	_, err := resolveLimits([]Limit{{Name: "api", Starts: 1, Per: 70 * year}})
 	require.ErrorIs(t, err, ErrInvalidInput)
 	assert.Contains(t, err.Error(),
-		"Burst 2 with Starts 1 and Per 350400h0m0s takes more than 64 years")
+		"Burst 1 with Starts 1 and Per 613200h0m0s takes more than 64 years")
 	v1 := testConfig(t)
 	v1.Limits = []Limit{valid}
 	_, err = Open(t.Context(), filepath.Join(t.TempDir(), "queue"), v1)
@@ -446,7 +448,7 @@ func TestRateSurvivesRestarts(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				config := limitedConfig(t, Limit{Name: "api", Starts: 1, Per: day})
+				config := limitedConfig(t, Limit{Name: "api", Starts: 1, Per: day, Burst: 2})
 				queue := openInBubble(t, config)
 				submitMany(t, queue, 0, 20, limitedEntry(0, "api"))
 				starts := 0
@@ -471,16 +473,130 @@ func TestRateSurvivesRestarts(t *testing.T) {
 					}
 					cancel()
 				}
-				assert.InDelta(t, test.starts, starts, 0.1)
+				assert.Equal(t, test.starts, starts)
 				require.NoError(t, queue.Close(t.Context()))
 			})
 		})
 	}
 }
 
+// TestLimitsHoldAcrossSessions runs random work in sessions that end in several ways, some of them
+// without one of the limits, and then finishes everything.
+func TestLimitsHoldAcrossSessions(t *testing.T) {
+	// An even sequence has the first limit, and an odd one the second.
+	limits := []Limit{{Name: "rate", Starts: 3, Per: time.Minute}, {Name: "running", MaxRunning: 2}}
+	for range 12 {
+		seed := rand.Uint64()
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				random := rand.New(rand.NewPCG(seed, 0))
+				config := limitedConfig(t, limits...)
+				config.Durability = ProcessCrash
+				config.Retry = RetryConfig{Policy: retryAfter(time.Second), DeadRetention: -1}
+				queue := openInBubble(t, config)
+				directory, starts := queue.opened.owner.path, &startTimes{}
+				const sessions = 5
+				for session := range uint64(sessions) {
+					for sequence := session * 20; sequence < (session+1)*20; sequence++ {
+						entry := limitedEntry(sequence, limits[sequence%2].Name)
+						entry.Priority = Priority(random.IntN(3) - 1)
+						if random.IntN(3) == 0 {
+							entry.SerialKey, entry.LeaveKeyWhenDead = "k", true
+						}
+						_, err := queue.SubmitBatch(t.Context(), []Entry{entry})
+						require.True(t, err == nil || errors.Is(err, ErrUnknownLimit), "%v", err)
+					}
+					turns := 40
+					if session == sessions-1 {
+						turns = math.MaxInt
+					}
+					workLimited(t, queue, random, starts, turns)
+					if session%2 == 0 {
+						queue.Abort(nil)
+					}
+					// An abort is the terminal error.
+					_ = queue.Close(t.Context())
+
+					next := config
+					if session < sessions-2 && random.IntN(2) == 0 {
+						next.Limits = limits[random.IntN(2):][:1]
+					}
+					var err error
+					pending := pendingOf(queue)
+					queue, err = Open(t.Context(), directory, next)
+					require.NoError(t, err)
+					assert.Equal(t, pending, pendingOf(queue))
+				}
+				assert.Empty(t, pendingOf(queue))
+				require.NoError(t, queue.Close(t.Context()))
+				require.NotEmpty(t, starts.times)
+				checkBound(t, limits[0], starts.times)
+			})
+		})
+	}
+}
+
+// pendingOf returns the pending records of each limit that has some.
+func pendingOf(queue *Queue) map[string]Count {
+	pending := map[string]Count{}
+	for _, limit := range queue.Limits() {
+		if limit.Pending > 0 {
+			pending[limit.Limit.Name] = limit.Pending
+		}
+	}
+	return pending
+}
+
+// workLimited holds records and ends them at random until the turns are over or nothing is left.
+func workLimited(
+	t *testing.T,
+	queue *Queue,
+	random *rand.Rand,
+	starts *startTimes,
+	turns int,
+) {
+	t.Helper()
+	var held []Delivery
+	for range turns {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		deliveries, err := queue.Receive(ctx, 3)
+		cancel()
+		require.True(t, err == nil || errors.Is(err, context.DeadlineExceeded), "%v", err)
+		if len(pendingOf(queue)) == 0 {
+			return
+		}
+		held = append(held, deliveries...)
+		for _, delivery := range deliveries {
+			if delivery.ID.Sequence%2 == 0 {
+				starts.add(queue, []Delivery{delivery})
+			}
+		}
+		for _, limit := range queue.Limits() {
+			require.True(t, limit.Configured || limit.Held == 0)
+			require.True(t, limit.Limit.MaxRunning == 0 || limit.Held <= limit.Limit.MaxRunning)
+		}
+		for len(held) > 0 && random.IntN(4) > 0 {
+			token := held[0].Token
+			held = held[1:]
+			switch random.IntN(6) {
+			case 0:
+				_, err = queue.Fail(t.Context(), FailRequest{Token: token, Err: errWork})
+			case 1:
+				_, err = queue.Snooze(t.Context(), SnoozeRequest{Token: token, Delay: time.Minute})
+			case 2:
+				_, err = queue.Release(t.Context(), token)
+			default:
+				_, err = queue.AckBatch(t.Context(), []Token{token})
+			}
+			require.NoError(t, err)
+		}
+	}
+}
+
 func TestRateSurvivesASessionWithoutItsLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		config := limitedConfig(t, Limit{Name: "api", Starts: 1, Per: day})
+		config := limitedConfig(t, Limit{Name: "api", Starts: 1, Per: day, Burst: 2})
 		queue := openInBubble(t, config)
 		submitMany(t, queue, 0, 2, limitedEntry(0, "api"))
 		started := time.Now()
@@ -520,14 +636,14 @@ func TestFullBurstNeedsNoTimer(t *testing.T) {
 
 func TestLimitsShowTheValuesThatApply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		queue := openInBubble(t, limitedConfig(t, Limit{Name: "api", Starts: 1}))
+		queue := openInBubble(t, limitedConfig(t, Limit{Name: "api", Starts: 2}))
 		submitMany(t, queue, 0, 4, limitedEntry(0, "api"))
 		started := time.Now()
 		receiveSequence(t, queue, 0)
 		time.Sleep(time.Minute)
 		receiveSequence(t, queue, 1)
 		stats := queue.Limits()[0]
-		assert.Equal(t, Limit{Name: "api", Starts: 1, Per: time.Second, Burst: 2}, stats.Limit)
+		assert.Equal(t, Limit{Name: "api", Starts: 2, Per: time.Second, Burst: 2}, stats.Limit)
 		assert.Equal(t, started.Round(0), stats.HeldSince)
 		assert.Equal(t, []Count{2, 2}, []Count{stats.Held, stats.Ready})
 		require.NoError(t, queue.Close(t.Context()))
@@ -624,7 +740,8 @@ func TestRecordsOfAnUnknownLimitAreHeldBack(t *testing.T) {
 			`but its limit "old" is not in the configuration of this session`)
 		limits := queue.Limits()
 		require.Len(t, limits, 3)
-		assert.Equal(t, LimitStats{Limit: Limit{Name: "old"}, Ready: 4, BacklogSince: ready}, limits[2])
+		old := LimitStats{Limit: Limit{Name: "old"}, Pending: 4, Ready: 4, BacklogSince: ready}
+		assert.Equal(t, old, limits[2])
 		assert.Zero(t, queue.Snapshot().BacklogSince)
 
 		dropSequence(t, queue, 3)
@@ -690,12 +807,12 @@ func TestExplainLimitedRecords(t *testing.T) {
 				"and waits for a Receive call, but none is waiting")
 		checkReason(t, queue, 4, ReasonLimited, "ready since 00:00 UTC, "+
 			`but loaded records of its limit "running" go first and wait for a Receive call, `+
-			"and none is waiting")
+			"but none is waiting")
 		explanation, err := queue.Explain(t.Context(), ID{Sequence: 2})
 		require.NoError(t, err)
 		assert.Equal(t, LimitCauseLoaded, explanation.LimitCause)
 		assert.Zero(t, explanation.NextStart)
-		explanation.Receivers = 1
+		explanation.Delivery.Receivers = 1
 		assert.True(t, strings.HasSuffix(explanation.String(), "wait for a Receive call"))
 		started := time.Now()
 		receiveSequence(t, queue, 1)
@@ -720,10 +837,10 @@ func TestExplainLimitedRecords(t *testing.T) {
 		limits := queue.Limits()
 		assert.Zero(t, queue.Snapshot().BacklogSince)
 		assert.Equal(t, []LimitStats{
-			{Limit: config.Limits[0], Configured: true, Ready: 1, Held: 1,
+			{Limit: config.Limits[0], Configured: true, Pending: 2, Ready: 1, Held: 1,
 				NextStart: started.Add(time.Minute).Round(0),
 				HeldSince: started.Round(0), BacklogSince: limits[0].BacklogSince},
-			{Limit: config.Limits[1], Configured: true, Ready: 1, Held: 1,
+			{Limit: config.Limits[1], Configured: true, Pending: 2, Ready: 1, Held: 1,
 				HeldSince: started.Add(5 * time.Second).Round(0), BacklogSince: limits[1].BacklogSince},
 		}, limits)
 		assert.False(t, limits[0].BacklogSince.IsZero() || limits[1].BacklogSince.IsZero())
@@ -751,7 +868,7 @@ func TestReadyListMergesTheLimits(t *testing.T) {
 	queue, err := Open(t.Context(), directory, config)
 	require.NoError(t, err)
 	for _, limit := range []int{1, 4, 0} {
-		query := RecordQuery{State: RecordReady, Limit: limit}
+		query := RecordQuery{List: ListReady, Limit: limit}
 		records, _ := walkList(t, queue, query, func(int) {})
 		assert.Equal(t, want, sequencesOf(records), "pages of %d", limit)
 		assert.Equal(t, []string{"b", "", "a"},

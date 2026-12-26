@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 	"unicode/utf8"
 )
@@ -25,8 +26,11 @@ type failure struct {
 // after handoff can return Unknown. It returns [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) Fail(ctx context.Context, request FailRequest) (FailResult, error) {
 	refused := FailResult{Decision: NotApplied}
-	if ctx == nil || request.Err == nil {
-		return refused, ErrInvalidInput
+	if ctx == nil {
+		return refused, errNilContext
+	}
+	if request.Err == nil {
+		return refused, fmt.Errorf("FailRequest.Err is nil: %w", ErrInvalidInput)
 	}
 	if q.config.Policy.Format != FormatV2 {
 		return refused, ErrUnsupported

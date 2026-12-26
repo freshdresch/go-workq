@@ -11,6 +11,7 @@ import (
 func (q *Queue) cleanupTurn(ctx context.Context) error {
 	return q.commitMaintenance(
 		ctx,
+		q.config.Durability,
 		func() (storeMetadata, error) { return q.deleteRetiredReceipts(ctx) },
 		func(previous storeMetadata) {
 			before, after := previous.counts, q.opened.metadata.counts

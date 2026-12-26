@@ -5,7 +5,10 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/freshdresch/go-workq/examples/jobs",
     visibility = ["//visibility:private"],
-    deps = ["//durable/jobs"],
+    deps = [
+        "//durable",
+        "//durable/jobs",
+    ],
 )
 
 go_binary(

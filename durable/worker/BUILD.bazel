@@ -14,7 +14,10 @@ go_library(
 
 go_test(
     name = "worker_test",
-    srcs = ["worker_test.go"],
+    srcs = [
+        "example_test.go",
+        "worker_test.go",
+    ],
     deps = [
         ":worker",
         "//durable",

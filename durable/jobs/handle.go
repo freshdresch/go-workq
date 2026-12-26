@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/freshdresch/go-workq/durable"
 )
@@ -27,7 +29,9 @@ type Args interface {
 // Job is one attempt to run a job.
 type Job[T Args] struct {
 	// ID is the same in every attempt, so ID.String is an idempotency key for the effect. The
-	// exception is a job with Options.SkipIfWaiting, whose attempts can serve different changes.
+	// exception is a job with Options.SkipIfWaiting, whose attempts can serve different changes. With
+	// an Options.Key, the ID is the same in every store, so services that share a destination need
+	// different keys.
 	ID durable.ID
 	// Attempt starts at 1.
 	Attempt     durable.Count
@@ -49,8 +53,9 @@ type registration struct {
 //
 // The choices apply when a job is stored, and older jobs keep their own. Leave an old limit in
 // Config.Store.Limits until its jobs are gone. Jobs from before the first limit of a kind run
-// without it, and Options.SkipIfWaiting does not match jobs with another limit. A submission
-// through [Queue.Durable] knows no kinds.
+// without it. Options.SkipIfWaiting does not match older jobs with another MaxAttempts, LimitName,
+// or LeaveKeyWhenDead, or with a lower priority. A submission through [Queue.Durable] knows no
+// kinds.
 type KindOptions struct {
 	// MaxAttempts replaces the maximum of the session, as in [durable.Entry].
 	MaxAttempts durable.Count
@@ -59,7 +64,8 @@ type KindOptions struct {
 	// LimitName names an entry of Config.Store.Limits, as in [durable.Entry].
 	LimitName string
 	// LeaveKeyWhenDead lets the later jobs of a SerialKey run once one is dead, as in
-	// [durable.Entry]. It means nothing for a job without a SerialKey.
+	// [durable.Entry]. It means nothing for a job without a SerialKey. Kinds that share a SerialKey
+	// need the same value. A stored job keeps its own, so an older dead one can still stop its key.
 	LeaveKeyWhenDead bool
 }
 
@@ -74,11 +80,14 @@ func (o KindOptions) fill(entry durable.Entry) durable.Entry {
 
 // Handle registers the function for the jobs of type T. The function can run again for the same
 // job. Its results mean what those of a worker.Handler mean: nil finishes the job, and any other
-// error fails the attempt, unless it wraps [Final] or [Snooze].
+// error fails the attempt, unless it wraps [Final] or [Snooze]. The function must return soon after
+// its context is canceled, or it blocks [Queue.Close] and the end of [Queue.Run].
 //
 // Handle panics if the kind is empty, too long for the store, or already registered, if function is
-// nil, and after Run, RelayOutbox, or Close. It also panics if T is a pointer, an interface, or a
-// struct with only unexported fields that does not encode itself.
+// nil, and after Run, RelayOutbox, or Close. It also panics if T is a pointer, an interface, a
+// struct of which JSON leaves out all fields, or one that embeds a pointer to an unexported struct,
+// because encoding/json cannot decode the fields of that struct. A type that encodes itself is not
+// checked for the last two.
 func Handle[T Args](queue *Queue, function func(context.Context, Job[T]) error) {
 	HandleWith(queue, function, KindOptions{})
 }
@@ -100,8 +109,20 @@ func HandleWith[T Args](
 	if argsType.Kind() == reflect.Interface {
 		panic(fmt.Sprintf("jobs: Handle with the interface %v, use a struct type", argsType))
 	}
-	if losesFields[T]() {
-		panic(fmt.Sprintf("jobs: %v has only unexported fields, which JSON leaves out", argsType))
+	if argsType.Kind() == reflect.Struct && !encodesItself(new(T)) {
+		if embedsHiddenPointer(argsType) {
+			panic(fmt.Sprintf(
+				"jobs: %v embeds a pointer to an unexported struct, whose fields JSON cannot decode, "+
+					"so embed the struct itself",
+				argsType,
+			))
+		}
+		if hasFields(argsType) && encodesToNothing(new(T)) {
+			panic(fmt.Sprintf(
+				"jobs: JSON leaves out all fields of %v, because they are unexported or tagged with \"-\"",
+				argsType,
+			))
+		}
 	}
 	if function == nil {
 		panic(fmt.Sprintf("jobs: Handle with a nil function for %v", argsType))
@@ -122,33 +143,48 @@ func HandleWith[T Args](
 	})
 }
 
-// losesFields reports whether a struct has only unexported fields and does not encode them.
-func losesFields[T Args]() bool {
-	argsType := reflect.TypeFor[T]()
-	if argsType.Kind() != reflect.Struct {
-		return false
+func encodesItself(args any) bool {
+	switch args.(type) {
+	case json.Marshaler, encoding.TextMarshaler:
+		return true
 	}
-	unexported := false
-	// VisibleFields also has the fields of embedded structs, as JSON does.
-	for _, field := range reflect.VisibleFields(argsType) {
-		if field.IsExported() {
-			return false
-		}
-		unexported = unexported || field.Name != "_"
-	}
-	return unexported && encodesToNothing(new(T))
+	return false
 }
 
-// encodesToNothing is false if the type cannot encode this value, because it may encode others.
+func embedsHiddenPointer(argsType reflect.Type) bool {
+	// VisibleFields also has the fields of embedded structs, as JSON does.
+	return slices.ContainsFunc(reflect.VisibleFields(argsType), func(field reflect.StructField) bool {
+		return field.Anonymous && !field.IsExported() && field.Tag.Get("json") != "-" &&
+			field.Type.Kind() == reflect.Pointer && field.Type.Elem().Kind() == reflect.Struct
+	})
+}
+
+// hasFields reports whether a struct has fields and none that JSON leaves out only while it is
+// empty.
+func hasFields(argsType reflect.Type) bool {
+	found := false
+	for _, field := range reflect.VisibleFields(argsType) {
+		tag, kind := field.Tag.Get("json"), field.Type.Kind()
+		stored := (field.IsExported() || field.Anonymous) && tag != "-"
+		optional := strings.Contains(tag, ",omit") || field.Anonymous && kind == reflect.Pointer
+		if stored && optional {
+			return false
+		}
+		embedded := field.Anonymous && kind == reflect.Struct
+		if field.Name != "_" && !embedded {
+			found = true
+		}
+	}
+	return found
+}
+
+// encodesToNothing is false if a field cannot encode this value, because it may encode others.
 func encodesToNothing(args any) (nothing bool) {
 	defer func() {
 		if recover() != nil {
 			nothing = false
 		}
 	}()
-	if _, custom := args.(json.Marshaler); custom {
-		return false // It can leave out fields that are empty.
-	}
 	encoded, err := json.Marshal(args)
 	return err == nil && string(encoded) == "{}"
 }

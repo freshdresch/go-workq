@@ -14,6 +14,6 @@ Shared support came from these original paths at the same revision:
 | `benchmark/compare_test.go` | Topology and adapter outcome tests, abort sentinel/count, and error/goroutine helpers in `engine_support_checks_test.go` |
 | `benchmark/impls_test.go` | `newTestRing` in `engine_support_checks_test.go` |
 
-The extracted adapter bodies keep their original branches. They call public ring packages from `go-data-structures v0.0.0-20261103091550-0af75a87ce83`. No ring implementation was copied. The nested module replaces only `go-workq` with its parent directory. The external ring module resolves by its published version without a local replacement.
+The extracted adapter bodies keep their original branches. They call public ring packages from `go-data-structures v0.1.0`. No ring implementation was copied. The nested module replaces only `go-workq` with its parent directory. The external ring module resolves by its published version without a local replacement.
 
 New durable campaigns hash both modules, their selected dependency source files and module files, and the Python harness. Their manifests also record the selected external ring module path, version, and module checksums. Existing campaign approval requirements still apply.

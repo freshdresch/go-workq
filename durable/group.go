@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -59,19 +60,18 @@ func (c *command) work() (Count, Bytes) {
 		}
 		return Count(len(c.entries)), encoded
 	}
-	if c.kind == ackCommand {
+	switch c.kind {
+	case ackCommand:
 		return Count(len(c.tokens)), 56 * Bytes(len(c.tokens))
-	}
-	if c.kind == startCommand {
+	case startCommand:
 		return Count(len(c.deliveries)), 24 * Bytes(len(c.deliveries))
-	}
-	if c.kind == failCommand {
+	case failCommand:
 		return 1, 56 + Bytes(len(c.failure.text))
-	}
-	if c.kind == snoozeCommand {
+	case snoozeCommand:
 		return 1, 56
+	default:
+		return 1, 24
 	}
-	return 1, 24
 }
 
 // committedGroup describes the last commit that was not only Starts. Its callers are those that
@@ -119,6 +119,7 @@ func (q *Queue) collectGroupLocked(
 	if delay == 0 {
 		delay, expected = q.lastGroup.wait(), q.lastGroup.callers
 	}
+	delay = max(delay, 0)
 	if first.kind == startCommand {
 		delay = 0
 	}
@@ -211,39 +212,38 @@ func (q *Queue) applyCommand(
 		}
 		slot.dueAt = earliestDue(slot.entries, plan.roles, now)
 		slot.readyLanes, slot.limitedLanes = readyLanes(slot, plan.roles, now)
-		if len(plan.skipped) > 0 {
-			*slot.skipped = plan.skipped
+		if len(plan.found.existing)+len(plan.found.skipped) > 0 {
+			*slot.found = plan.found
 		}
 		return plan.metadata, nil
 	}
-	if slot.kind == retireCommand {
+	switch slot.kind {
+	case retireCommand:
 		return q.applyRetirement(ctx, slot.retirement, metadata, nearLimit)
-	}
-	if slot.kind == startCommand {
+	case startCommand:
 		return metadata, q.applyStart(ctx, slot.deliveries)
-	}
-	if slot.kind == failCommand {
+	case failCommand:
 		return q.applyFail(ctx, slot, metadata, nearLimit)
-	}
-	if slot.kind == snoozeCommand {
+	case snoozeCommand:
 		return q.applySnooze(ctx, slot, metadata)
-	}
-	if slot.kind == retryNowCommand {
+	case retryNowCommand:
 		return q.applyRetryNow(ctx, slot, metadata)
-	}
-	if slot.kind == dropCommand {
+	case dropCommand:
 		return q.applyDrop(ctx, slot, metadata)
+	case ackCommand:
+		counts, work, err := q.validateAck(ctx, slot.tokens, metadata.counts)
+		if err != nil {
+			return storeMetadata{}, err
+		}
+		metadata.counts = counts
+		metadata, err = q.applyAck(ctx, slot, work, metadata)
+		if err != nil {
+			return storeMetadata{}, errors.Join(ErrStorage, err)
+		}
+		return metadata, nil
+	default:
+		return storeMetadata{}, fmt.Errorf("command kind %d writes nothing: %w", slot.kind, ErrStorage)
 	}
-	counts, work, err := q.validateAck(ctx, slot.tokens, metadata.counts)
-	if err != nil {
-		return storeMetadata{}, err
-	}
-	metadata.counts = counts
-	metadata, err = q.applyAck(ctx, slot, work, metadata)
-	if err != nil {
-		return storeMetadata{}, errors.Join(ErrStorage, err)
-	}
-	return metadata, nil
 }
 
 func (g *commandGroup) fail(attempted int, result CommitResult, err error) {
@@ -355,18 +355,18 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 		if command.err != nil {
 			continue
 		}
-		if command.slot.skipped != nil {
-			skipped := uint64(len(*command.slot.skipped))
+		if command.slot.found != nil {
+			skipped := uint64(len(command.slot.found.skipped))
 			q.addCounterLocked(&q.snapshot.Outcomes.Skipped, skipped)
 		}
 		q.expectDueLocked(command.slot.dueAt)
 		for each, ready := range command.slot.readyLanes {
 			if ready {
-				q.wakeLane(0, lane(each).priority())
+				q.wakeLane(0, lane(each))
 			}
 		}
 		for _, ready := range command.slot.limitedLanes {
-			q.wakeLane(ready.limit, ready.lane.priority())
+			q.wakeLane(ready.limit, ready.lane)
 		}
 		switch command.slot.kind {
 		case ackCommand:
@@ -386,7 +386,8 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			}
 		case retryNowCommand:
 			if command.slot.order != nil {
-				q.wakeLane(command.slot.limit, command.slot.priority).addReady(command.slot.order)
+				q.wakeLane(command.slot.limit, laneOf(command.slot.priority)).
+					addReady(command.slot.order)
 			}
 		case dropCommand:
 			if command.slot.order != nil {

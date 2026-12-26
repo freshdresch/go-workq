@@ -103,7 +103,7 @@ total: 10100
 
 `New` picks the engine from the sides that the caller declares. The engine is the ring buffer under the package.
 
-The engines come from [`ring/frontier`](https://github.com/freshdresch/go-data-structures/blob/0af75a87ce83467f2b92090dba80c8b764ad93bc/ring/README.md), whose concurrent callers on one side finish in any order without waiting for one another, and [`ring/dpdk`](https://github.com/freshdresch/go-data-structures/blob/0af75a87ce83467f2b92090dba80c8b764ad93bc/ring/dpdk/README.md), modeled on DPDK's `rte_ring`. SPSC means a single producer and a single consumer, and MPMC means multiple producers and multiple consumers. MPSC and SPMC mix the two.
+The engines come from [`ring/frontier`](https://github.com/freshdresch/go-data-structures/blob/v0.1.0/ring/README.md), whose concurrent callers on one side finish in any order without waiting for one another, and [`ring/dpdk`](https://github.com/freshdresch/go-data-structures/blob/v0.1.0/ring/dpdk/README.md), modeled on DPDK's `rte_ring`. SPSC means a single producer and a single consumer, and MPMC means multiple producers and multiple consumers. MPSC and SPMC mix the two.
 
 | Declared | Engine |
 |---|---|

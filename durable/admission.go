@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -80,9 +81,9 @@ type command struct {
 	limits []limitNumber
 	// limitedLanes are the lanes of limits in which a submission stored a ready record.
 	limitedLanes []limitLane
-	// skipped is where the coordinator leaves the skipped entries of a submission. It is nil if no
-	// entry has SkipIfWaiting. The caller reads it only after a success.
-	skipped *[]SkippedEntry
+	// found is where the coordinator leaves what a submission did not store. The caller reads it only
+	// after a success.
+	found *foundWork
 	// promoted is what the coordinator publishes after the commit of an Ack or a Drop.
 	promoted promotions
 	// dueAt is the earliest due time of the records that a submission or Snooze scheduled, or zero.
@@ -139,6 +140,9 @@ type Queue struct {
 	// pausedLane is the most urgent lane that could load at the last choice, or the low lane, which
 	// can unload nothing.
 	pausedLane lane
+	// waitsForMemory means that the last dispatch paused because its next record did not fit in the
+	// free memory. Only the coordinator uses it.
+	waitsForMemory bool
 	// receivers counts the Receive calls that wait.
 	receivers int
 	// blockedStarts counts the Receive calls that wait for room for their Start.
@@ -171,7 +175,11 @@ func cancellation(ctx context.Context) error {
 	if ctx.Err() == nil {
 		return nil
 	}
-	return errors.Join(ctx.Err(), context.Cause(ctx))
+	cause := context.Cause(ctx)
+	if errors.Is(cause, ctx.Err()) {
+		return cause // A joined error would say the same twice.
+	}
+	return errors.Join(ctx.Err(), cause)
 }
 
 func (q *Queue) gateLocked(submit bool) error {
@@ -193,7 +201,7 @@ func (q *Queue) reserve(
 	submit bool,
 ) (*command, error) {
 	if ctx == nil {
-		return nil, ErrInvalidInput
+		return nil, errNilContext
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -201,7 +209,10 @@ func (q *Queue) reserve(
 		return nil, err
 	}
 	if charge > pool.budget.Retained {
-		return nil, ErrInvalidInput
+		return nil, fmt.Errorf(
+			"the call needs %d bytes, above the Retained of %d of its budget: %w",
+			charge, pool.budget.Retained, ErrInvalidInput,
+		)
 	}
 	if pool.waiting.Len() == 0 {
 		if slot := q.takeLocked(pool, charge, submit); slot != nil {

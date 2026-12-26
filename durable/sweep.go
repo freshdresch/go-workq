@@ -107,9 +107,9 @@ func (q *Queue) endSweep() {
 	q.sweep = receiptSweep{ended: now, next: now.Add(interval)}
 }
 
-// sweepReceipts runs one turn of a pass. It may remove one more receipt for each entry
-// accepted or skipped since the last turn, so that removal keeps up with submissions. Close and
-// Abort wait for at most one of its transactions.
+// sweepReceipts runs one turn of a pass. It may remove one more receipt for each entry accepted,
+// skipped, or retried at the end of its line since the last turn, so that removal keeps up with
+// submissions. Close and Abort wait for at most one of its transactions.
 func (q *Queue) sweepReceipts(ctx context.Context) error {
 	if !q.sweep.running {
 		if err := q.startSweep(ctx); err != nil {
@@ -200,8 +200,10 @@ func (s *store) findOldReceipts(
 }
 
 func (q *Queue) removeReceipts(ctx context.Context, ids [][]byte) error {
+	// A power loss brings only old receipts back, and the next pass removes them again.
 	return q.commitMaintenance(
 		ctx,
+		ProcessCrash,
 		func() (storeMetadata, error) {
 			return q.opened.storage.deleteReceipts(ctx, ids, q.opened.metadata)
 		},

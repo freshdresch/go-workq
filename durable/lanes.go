@@ -259,7 +259,7 @@ func (q *Queue) unloadLocked(index int) {
 	slot := &q.claims[index]
 	position := scanPosition{order: slot.order, id: slot.delivery.ID}
 	group := q.groupOf(slot.limit)
-	q.wakeLane(slot.limit, slot.lane.priority()).
+	q.wakeLane(slot.limit, slot.lane).
 		addUnloaded(position, group.mostRoom(len(q.claims)))
 	q.removeLoadedLocked(index)
 	q.deliveryRetained -= slot.charge
@@ -268,8 +268,8 @@ func (q *Queue) unloadLocked(index int) {
 
 // wakeLane returns the lane of a record that became ready, and makes the coordinator read it. Every
 // path that makes a record ready goes through here. Only the coordinator may call it.
-func (q *Queue) wakeLane(limit limitNumber, priority Priority) *deliveryScan {
-	scan := &q.groupOf(limit).lanes[laneOf(priority)]
+func (q *Queue) wakeLane(limit limitNumber, woken lane) *deliveryScan {
+	scan := &q.groupOf(limit).lanes[woken]
 	scan.active = true
 	return scan
 }
@@ -294,19 +294,6 @@ func (q *Queue) unlistedLocked(group *deliveryGroup) bool {
 	return ready > known
 }
 
-// wakeMissedLanesLocked makes the coordinator search all lanes of a group again if they went idle
-// by mistake. It does so only once until a record loads, so a wrong count cannot repeat this
-// forever.
-func (q *Queue) wakeMissedLanesLocked() {
-	for group := range q.groups() {
-		allIdle := group.activeLanes() == [laneCount]bool{}
-		if allIdle && !group.searchedAgain && q.unlistedLocked(group) {
-			group.searchedAgain = true
-			group.wakeLanes(q.config.Policy.Format)
-		}
-	}
-}
-
 // laneChoice is the lane that loads next.
 type laneChoice struct {
 	group *deliveryGroup
@@ -324,19 +311,18 @@ func (c laneChoice) line() lane {
 	return c.lane
 }
 
-// markLoadableLocked finds the active lanes for whose records the group has room or can make it.
-func (q *Queue) markLoadableLocked(group *deliveryGroup, now time.Time) {
-	group.loadable = group.activeLanes()
-	group.full = group.loaded >= group.room(now)
-	if !group.full {
-		return
+// loadableLanes returns the active lanes for whose records the group has room or can make it.
+func (g *deliveryGroup) loadableLanes(now time.Time) (loadable [laneCount]bool, full bool) {
+	loadable = g.activeLanes()
+	if g.loaded < g.room(now) {
+		return loadable, false
 	}
 	replaceable := false
 	for each := lowLane; ; each-- {
-		group.loadable[each] = group.loadable[each] && replaceable
-		replaceable = replaceable || group.inLine[each] > 0
+		loadable[each] = loadable[each] && replaceable
+		replaceable = replaceable || g.inLine[each] > 0
 		if each == highLane {
-			return
+			return loadable, true
 		}
 	}
 }
@@ -370,7 +356,7 @@ func (q *Queue) groupsInTurn(urgent lane) iter.Seq[*deliveryGroup] {
 func (q *Queue) chooseLaneLocked(now time.Time) (chosen laneChoice, ok bool) {
 	var waiting [laneCount]bool
 	for group := range q.groups() {
-		q.markLoadableLocked(group, now)
+		group.loadable, group.full = group.loadableLanes(now)
 		if group.loadable != [laneCount]bool{} {
 			waiting[mostUrgent(group.loadable)] = true
 		}
@@ -399,7 +385,6 @@ func (q *Queue) chooseLaneLocked(now time.Time) (chosen laneChoice, ok bool) {
 // countLoad ends the turn of a lane after its record has loaded.
 func (q *Queue) countLoad(loaded laneChoice) {
 	loaded.group.loadTurns.count(loaded.lane)
-	loaded.group.searchedAgain = false
 	q.loadTurns.count(loaded.urgent)
 	q.lastServed[loaded.urgent] = loaded.group.place
 }

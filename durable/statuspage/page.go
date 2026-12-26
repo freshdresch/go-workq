@@ -30,6 +30,7 @@ var pageTemplate = template.Must(template.New("").Funcs(template.FuncMap{
 	"display": display,
 	"latency": roundLatency,
 	"shown":   shownState,
+	"names":   func() listNames { return names },
 	"when":    newWhen,
 }).Parse(pageSource))
 
@@ -56,6 +57,7 @@ func (s site) inState(state durable.OperationalState) site {
 }
 
 func (s site) listPath(name string) string     { return s.base + "/lists/" + name }
+func (s site) retryPath() string               { return s.listPath(names.Dead) + "/retry" }
 func (s site) recordPath(id durable.ID) string { return s.base + "/records/" + id.String() }
 
 func withQuery(path string, query url.Values) string {
@@ -88,8 +90,8 @@ func (v view) RecordPath(id durable.ID) string { return v.site.recordPath(id) }
 // Outcome leaves out a drop if the page shows the record in another state.
 func (v view) Outcome() outcome {
 	result := v.site.outcome
-	status, _ := v.Body.(durable.Status)
-	if status.Kind != durable.StatusDropped && !v.Problem() {
+	status, _ := v.Body.(statusPage)
+	if !status.Dropped() && !v.Problem() {
 		result.Dropped = 0
 	}
 	return result
@@ -108,7 +110,7 @@ func (v view) Subject() string {
 		return body.Record.ID.String()
 	case durable.Record:
 		return body.ID.String()
-	case durable.Status:
+	case statusPage:
 		return body.ID.String()
 	default:
 		return ""
@@ -162,6 +164,10 @@ var (
 		http.StatusForbidden, "Request from another site",
 		"The browser sent this change from another site, so nothing was changed. Behind a proxy that " +
 			"changes the host name, the application must set Config.TrustedOrigins.",
+	}
+	embedded = problem{
+		http.StatusForbidden, "Request from another site",
+		"A page of another site asked for this one. Open it with a link or its address.",
 	}
 	changesOff = problem{
 		http.StatusForbidden, "Changes are off",

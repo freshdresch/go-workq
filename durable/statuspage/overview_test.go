@@ -111,30 +111,32 @@ func TestOverviewShowsLimits(t *testing.T) {
 			Limit: durable.Limit{
 				Name: "mail<b>", Starts: 5, Per: time.Second, Burst: 2, MaxRunning: 3,
 			},
-			Configured: true, Ready: 1200, Held: 3,
+			Configured: true, Pending: 1210, Ready: 1200, Held: 3,
 			NextStart: at(1), HeldSince: at(2), BacklogSince: at(3),
 		},
 		{
 			Limit:      durable.Limit{Name: "daily", Starts: 1, Per: 24 * time.Hour, Burst: 1},
-			Configured: true, Held: 4,
+			Configured: true, Pending: 4, Held: 4,
 		},
 		{Limit: durable.Limit{Name: "open", Unlimited: true}, Configured: true},
-		{Limit: durable.Limit{Name: "gone"}, Ready: 6, BacklogSince: at(4)},
+		{Limit: durable.Limit{Name: "places", MaxRunning: 2}, Configured: true, Pending: 2, Held: 2},
+		{Limit: durable.Limit{Name: "gone"}, Pending: 7, BacklogSince: at(4)},
 		{Limit: durable.Limit{Name: "old"}},
 	}
 	rows := rowsOf(durable.Snapshot{}, limits...)
-	pattern := `^mail&lt;b&gt; 5 per 1s, burst 2, at most 3 held 1,200 3 of 3 ` +
+	pattern := `^mail&lt;b&gt; 5 per 1s, burst 2, at most 3 held 1,210 1,200 3 of 3 ` +
 		`2026-12-24 01:00:00 UTC .* 2026-12-24 02:00:00 UTC .* 2026-12-24 03:00:00 UTC `
 	assert.Regexp(t, regexp.MustCompile("(?m)"+pattern), strings.Join(rows, "\n"))
 	assert.Contains(t, rows, "Ready 0 wait for a worker or a limit")
-	assert.Contains(t, rows, "daily 1 per 24h, burst 1 0 4 now none held no backlog")
-	assert.Contains(t, rows, "open unlimited 0 0 now none held no backlog")
-	missing := "(?m)^gone not configured, so its records do not start 6 0 not in this session " +
+	assert.Contains(t, rows, "daily 1 per 24h, burst 1 4 0 4 now none held no backlog")
+	assert.Contains(t, rows, "open unlimited 0 0 0 no rate none held no backlog")
+	assert.Contains(t, rows, "places at most 2 held 2 0 2 of 2 no rate none held no backlog")
+	missing := "(?m)^gone not configured, so its records do not start 7 0 0 not in this session " +
 		"none held 2026-12-24 04:00:00 UTC "
 	assert.Regexp(t, regexp.MustCompile(missing), strings.Join(rows, "\n"))
-	assert.Contains(t, rows, "old not configured 0 0 not in this session none held no backlog")
+	assert.Contains(t, rows, "old not configured 0 0 0 not in this session none held no backlog")
 	stopped := rowsOf(durable.Snapshot{DeliveryStopped: true}, limits...)
-	assert.Contains(t, stopped, "open unlimited 0 0 not in this session none held no backlog")
+	assert.Contains(t, stopped, "open unlimited 0 0 0 not in this session none held no backlog")
 }
 
 func TestShortDuration(t *testing.T) {

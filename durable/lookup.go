@@ -11,7 +11,7 @@ import (
 // input is an ordered barrier. An error returns nil and never implies StatusAbsent.
 func (q *Queue) Lookup(ctx context.Context, ids []ID) ([]Status, error) {
 	if ctx == nil {
-		return nil, ErrInvalidInput
+		return nil, errNilContext
 	}
 	if len(ids) > int(q.config.Runtime.Batches.LookupItems) {
 		return nil, fmt.Errorf(
@@ -54,6 +54,22 @@ func (s *store) lookup(ctx context.Context, format Format, ids []ID) ([]Status, 
 	return statuses, nil
 }
 
+// statusOf returns the status of a record with a receipt.
+func statusOf(state int) StatusKind {
+	switch state {
+	case receiptAcknowledged:
+		return StatusAcknowledged
+	case receiptDead:
+		return StatusDead
+	case receiptDropped:
+		return StatusDropped
+	case receiptExpired:
+		return StatusExpired
+	default:
+		return StatusPending
+	}
+}
+
 func (s *store) lookupID(ctx context.Context, format Format, id ID) (Status, error) {
 	status := Status{ID: id, Kind: StatusAbsent}
 	var hasRetirement int
@@ -90,26 +106,17 @@ func (s *store) lookupID(ctx context.Context, format Format, id ID) (Status, err
 	if err != nil {
 		return Status{}, err
 	}
-	switch state {
-	case receiptAcknowledged:
-		status.Kind = StatusAcknowledged
-	case receiptDead:
-		status.Kind = StatusDead
-	case receiptDropped:
-		status.Kind = StatusDropped
-	case receiptExpired:
-		status.Kind = StatusExpired
-	default:
-		status.Kind = StatusPending
+	status.Kind = statusOf(state)
+	if status.Kind == StatusPending && !isPending(state) {
+		return Status{}, corrupt("state of a record")
 	}
 
 	status.AcceptedAt, err = decodeTime(acceptedAt)
 	if err != nil {
 		return Status{}, err
 	}
-	finished := state == receiptAcknowledged || state == receiptDropped || state == receiptExpired
 	// Without an acceptance time, state_at can be the time of the migration from v1.
-	if !finished || status.AcceptedAt.IsZero() {
+	if isPending(state) || status.AcceptedAt.IsZero() {
 		return status, nil
 	}
 	status.FinishedAt, err = decodeTime(stateAt)

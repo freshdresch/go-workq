@@ -149,7 +149,7 @@ func (q *Queue) publishPromotionsLocked(promoted promotions) {
 		return
 	}
 	for _, record := range promoted.ready {
-		q.wakeLane(record.limit, record.priority).
+		q.wakeLane(record.limit, laneOf(record.priority)).
 			addPromoted(record.position, q.groupOf(record.limit).mostRoom(len(q.claims)))
 		q.deliveryDirty = true
 	}

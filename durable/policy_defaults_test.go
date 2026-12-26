@@ -56,6 +56,32 @@ func TestZeroPolicyFieldsOfNewStore(t *testing.T) {
 	}
 }
 
+func TestDeliveriesFitTheStoredPolicy(t *testing.T) {
+	t.Parallel()
+	stored := Policy{MaxPayload: 16 << 20}
+	directory := filepath.Join(t.TempDir(), "queue")
+	_, err := Open(t.Context(), directory, Config{Policy: stored, Deliveries: 16})
+	require.ErrorIs(t, err, ErrInvalidInput)
+	assert.ErrorContains(t, err, "above 536870912")
+	assert.NoDirExists(t, directory)
+
+	openedPolicy(t, directory, Config{Policy: stored})
+	record, err := deliveryCharge(stored.MaxPayload, defaultPolicy.MaxCodec)
+	require.NoError(t, err)
+	for deliveries, want := range map[Count]Bytes{1: record, 15: 15 * record} {
+		queue, err := Open(t.Context(), directory, Config{Deliveries: deliveries})
+		require.NoError(t, err)
+		assert.Equal(t, want, queue.Snapshot().Delivery.RetainedLimit)
+		require.NoError(t, queue.Close(t.Context()))
+	}
+	runtime, err := DefaultRuntime(stored)
+	require.NoError(t, err)
+	for _, config := range []Config{{Deliveries: 16}, {Deliveries: 1, Runtime: runtime}} {
+		_, err = Open(t.Context(), directory, config)
+		assert.ErrorIs(t, err, ErrInvalidInput)
+	}
+}
+
 func TestZeroPolicyFieldsKeepStoredValues(t *testing.T) {
 	t.Parallel()
 	old := testPolicy()
@@ -109,10 +135,10 @@ func TestInvalidPolicyIsRefusedBeforeCreation(t *testing.T) {
 	// An existing store could hold the rest of these, but a new one has no fitting defaults.
 	for text, policy := range map[string]Policy{
 		"every field but MaxCodec": {Format: FormatV1, MaxPayload: 1},
-		"default MaxPendingItems: MaxReceipts of 1000 is below MaxPendingItems of 100000": {
+		"default MaxPendingItems: Policy.MaxReceipts of 1000 is below the MaxPendingItems of 100000": {
 			MaxReceipts: 1000,
 		},
-		"default MaxPayload: MaxPendingPayload of 9 is below MaxPayload of 65536": {
+		"default MaxPayload: Policy.MaxPendingPayload of 9 is below the MaxPayload of 65536": {
 			MaxPendingPayload: 9,
 		},
 	} {

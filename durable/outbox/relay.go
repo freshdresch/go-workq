@@ -13,7 +13,7 @@ import (
 type relay struct {
 	queue  *durable.Queue
 	config Config
-	// confirmed holds the accepted rows that Settle confirmed since the last read.
+	// confirmed holds the accepted rows that Settle confirmed since the last read without an error.
 	confirmed map[durable.ID]struct{}
 }
 

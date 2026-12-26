@@ -116,7 +116,7 @@ func (q *Queue) moveDueRecords(ctx context.Context) error {
 		q.opened.metadata = q.opened.metadata.
 			withoutWaiting(receiptScheduled, record.failed, record.limit).
 			withReady(record.limit)
-		q.wakeLane(record.limit, record.priority).addReady(record.order)
+		q.wakeLane(record.limit, laneOf(record.priority)).addReady(record.order)
 	}
 	q.mu.Lock()
 	q.cacheCountsLocked()

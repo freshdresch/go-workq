@@ -29,9 +29,8 @@ type validatedStore struct {
 	sessionLimits []limitSettings
 	// config is that of the session, with the stored policy. Offline operations leave it empty.
 	config Config
-	// limits are the rows of the limits table, and pendingOfLimit counts the records of each.
-	limits         []storedLimit
-	pendingOfLimit [maxStoredLimits + 1]Count
+	// limits are the rows of the limits table.
+	limits []storedLimit
 	// interrupted and dead count what recoverAttempts settled.
 	interrupted, dead uint64
 }
@@ -91,8 +90,8 @@ func startStoreObserved(
 	observer startupObserver,
 ) (_ *validatedStore, err error) {
 	defer func() { err = classifyStartupError(err) }()
-	if ctx == nil || directory == "" {
-		return nil, ErrInvalidInput
+	if err := checkOfflineInput(ctx, directory); err != nil {
+		return nil, err
 	}
 	// This refuses what no store allows. Its SQLite settings do not depend on the policy.
 	provisional, err := config.forPolicy(config.Policy.loosest())
@@ -101,9 +100,6 @@ func startStoreObserved(
 	}
 	limits, err := resolveLimits(config.Limits)
 	if err != nil {
-		return nil, err
-	}
-	if _, err := limitsWorkingCharge(limits, provisional.Runtime.Delivery.Items); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -370,7 +366,7 @@ func (s *validatedStore) validate(
 	metadata.retries, metadata.delayed = counts.retries, counts.delayed
 	metadata.blocked, metadata.limited = counts.blocked, counts.limited
 	metadata.stoppedKeys = counts.stoppedKeys
-	s.limits, s.pendingOfLimit = counts.limits, counts.pendingOfLimit
+	s.limits = counts.limits
 	s.metadata = metadata
 	s.validation = ValidationStats{LogicalRecords: records, Duration: time.Since(started)}
 	return counts, nil

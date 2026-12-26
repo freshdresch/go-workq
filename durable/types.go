@@ -107,15 +107,16 @@ type Entry struct {
 	// A repeated submission keeps the first accepted value. It must be zero on sqlite-wal-v1.
 	MaxAttempts Count
 	// Priority chooses among the ready records. It does not interrupt a handler, and it does not
-	// change the order within a SerialKey, so use one priority for each key. A repeated submission
-	// keeps the first accepted value. It must be PriorityNormal on sqlite-wal-v1.
+	// change the order within a SerialKey, so use one priority for each key. A less urgent record
+	// whose turn it is holds back the urgent ones while DeliveryConfig.Retained has no room for it. A
+	// repeated submission keeps the first accepted value. It must be PriorityNormal on sqlite-wal-v1.
 	Priority Priority
 	// SkipIfWaiting skips the entry if equal work already waits, so that many changes of the same
 	// thing need one record. Equal work has the same Codec, Payload, SerialKey, LeaveKeyWhenDead,
-	// and LimitName, and was also submitted with SkipIfWaiting. The record must be pending, neither
-	// held nor dead, at least as urgent, and with a SerialKey the last one in its line. After a
-	// failure that leaves a record one attempt, it no longer counts, whatever the maximum of a later
-	// session.
+	// LimitName, and MaxAttempts, and was also submitted with SkipIfWaiting. The record must be
+	// pending, neither held nor dead, at least as urgent, and with a SerialKey the last one in its
+	// line. After a failure that leaves a record one attempt, it no longer counts, whatever the
+	// maximum of a later session.
 	// SubmitResult.Skipped lists the skipped entries. They leave no receipt, so Lookup reports
 	// StatusAbsent for them.
 	//
@@ -133,7 +134,7 @@ type Entry struct {
 	// earlier one, such as the steps of a process or the changes of a balance.
 	//
 	// RetryNow then puts the dead record at the end of the line of its key, because later records may
-	// have run. It gets a new place in the order of acceptance, so it also goes behind all waiting
+	// have run. It gets a new place in the order of acceptance, so it also goes behind the ready
 	// records of its priority, which can be a large backlog. If it dies again, it leaves again. Each
 	// record decides for itself, so use the same value for all records of a key. It means nothing
 	// without a SerialKey. A repeated submission keeps the first accepted value. It must be false on
@@ -183,10 +184,11 @@ type Limit struct {
 	Starts Count
 	// Per is one second by default. It must be zero without Starts.
 	Per time.Duration
-	// Burst is how many records can start at once after a pause. Zero means the starts of a tenth of a
-	// second, and at least two. With a Burst of one, two starts are never closer together than
-	// Per / Starts, but each delay of the queue lowers the rate a little. It must be zero without
-	// Starts. Burst times Per / Starts can be at most 64 years, also for the default Burst.
+	// Burst is how many records can start at once after a pause. Zero means one if Per / Starts is a
+	// second or longer. Otherwise, it means the starts of a tenth of a second, and at least two. With
+	// a Burst of one, two starts are never closer together than Per / Starts, but each delay of the
+	// queue lowers the rate a little. It must be zero without Starts. Burst times Per / Starts can be
+	// at most 64 years, also for the default Burst.
 	Burst Count
 	// MaxRunning is how many records callers can hold at once, until the Ack, Fail, Snooze, or Release
 	// of each one or the end of the session. Zero means no limit. A handler that still runs after its
@@ -202,7 +204,6 @@ type Limit struct {
 // that the field names. A field that is set must match the store. sqlite-wal-v1 has no defaults,
 // so a new store of it needs every field except MaxCodec. Queue.Snapshot shows the values that
 // apply.
-// Format selects storage format, not a resource preset or qualification claim.
 // Select sqlite-wal-v2 for expanded limits and retries.
 // The limits do not promise that the database, the disk, or the memory can hold that much.
 // Changes require exclusive offline ownership through [Resize].
@@ -256,7 +257,12 @@ type Config struct {
 	// Otherwise, a zero field does not request a default, except SQLiteConfig.WALRefusal and
 	// GroupConfig.MaxDelay, and Open returns ErrInvalidInput if the settings do not fit that policy.
 	Runtime RuntimeConfig
-	Retry   RetryConfig
+	// Deliveries is how many records callers want to hold at once, such as the number of workers.
+	// Open then makes room for that many of the largest records that the policy allows. It returns
+	// ErrInvalidInput if several of them need more than 512 MiB in all, at about twice the size of
+	// each payload. Zero means the room of DefaultRuntime. It must be zero if Runtime is set.
+	Deliveries Count
+	Retry      RetryConfig
 	// ReceiptRetention is how long the receipt of an acknowledged, dropped, or expired record
 	// stays. The queue then removes it, and the producer with its last receipt, unless
 	// RetireThrough gave the producer a floor. Zero keeps the period that the store holds, or 7 days
@@ -354,8 +360,8 @@ type GroupConfig struct {
 	Encoded    Bytes
 	// MaxDelay is how long a group waits for more commands. Zero, the default, waits only after a
 	// commit that took at least 1 ms, for the callers that it released, and for at most 1/8 of its
-	// time, up to 1 ms. Linux rounds such a wait up to about 1 ms. One nanosecond turns the wait off,
-	// because it has passed before the wait begins.
+	// time, up to 1 ms. Linux rounds such a wait up to about 1 ms. A negative value turns the wait
+	// off.
 	MaxDelay time.Duration
 }
 
@@ -447,9 +453,20 @@ type CommitResult struct{ Decision Decision }
 // have stored them.
 type SubmitResult struct {
 	Decision Decision
+	// Existing lists the entries whose ID the queue had already, in the order of the batch, with
+	// their state at that moment. They changed nothing. A dead one does not run again by itself, so
+	// call RetryNow for it. Existing is nil without one and with every error.
+	Existing []ExistingEntry
 	// Skipped lists the entries that Entry.SkipIfWaiting made redundant, in the order of the batch.
 	// It is nil without one and with every error.
 	Skipped []SkippedEntry
+}
+
+// ExistingEntry is an entry that repeats an earlier submission.
+type ExistingEntry struct {
+	ID ID
+	// Status is StatusPending, StatusDead, StatusAcknowledged, StatusDropped, or StatusExpired.
+	Status StatusKind
 }
 
 // SkippedEntry is an entry that was not stored, because a waiting record will do its work.
@@ -458,8 +475,9 @@ type SkippedEntry struct {
 	// WaitingID is that record, which can be an earlier entry of the same batch. If several qualify,
 	// it is a ready one, or else the one that is due first.
 	WaitingID ID
-	// DueAt is when that record is due. It is zero if the record is ready or blocked. If you cannot
-	// wait that long, call RetryNow with WaitingID.
+	// DueAt is when that record is due. It is zero if the record is ready or blocked. A blocked one
+	// also waits for the records before it in its key, which can be due much later or be dead. If you
+	// cannot wait that long for a record without a SerialKey, call RetryNow with WaitingID.
 	DueAt time.Time
 }
 
@@ -578,17 +596,55 @@ type Record struct {
 	LastError string
 }
 
+// RecordList names one of the lists of pending records. [Queue.ListRecords] describes their order.
+type RecordList uint8
+
+// The hash of a cursor covers the number of its list, so a number must not get another meaning.
+const (
+	// ListUnknown is the zero value, which no query can use.
+	ListUnknown RecordList = iota
+	// ListReady has the ready records that no caller holds.
+	ListReady
+	// ListHeld has the records that callers hold.
+	ListHeld
+	// ListScheduled has all scheduled records.
+	ListScheduled
+	// ListRetrying has the scheduled records with a failed attempt.
+	ListRetrying
+	// ListDead has the records without attempts left.
+	ListDead
+	// ListBlocked has the records that wait for an earlier one of the same Entry.SerialKey.
+	ListBlocked
+)
+
+// String returns the list name, or RecordList(n) for an undeclared value n.
+func (l RecordList) String() string {
+	switch l {
+	case ListUnknown:
+		return "unknown"
+	case ListReady:
+		return "ready"
+	case ListHeld:
+		return "held"
+	case ListScheduled:
+		return "scheduled"
+	case ListRetrying:
+		return "retrying"
+	case ListDead:
+		return "dead"
+	case ListBlocked:
+		return "blocked"
+	default:
+		return "RecordList(" + strconv.Itoa(int(l)) + ")"
+	}
+}
+
 // RecordQuery selects the records of one list and a page of it.
 type RecordQuery struct {
-	// State must be set. It also decides the order, as [Queue.ListRecords] describes.
-	State RecordState
-	// Held selects the records that callers hold. It needs RecordReady, which otherwise leaves them
-	// out.
-	Held bool
-	// Failed selects only records with a failed attempt. It needs RecordScheduled or RecordDead. A
-	// dead record always has one, so it changes nothing for RecordDead.
-	Failed bool
-	// Codec selects only records with this codec. Empty means all of them.
+	// List must be set.
+	List RecordList
+	// Codec selects only records with this codec. Empty means all of them, so no query selects only
+	// those with an empty codec.
 	Codec string
 	// After is RecordPage.Next of the previous page. The zero Cursor starts the list.
 	After Cursor
@@ -606,8 +662,8 @@ type RecordPage struct {
 }
 
 // Cursor is a place in the list of one [RecordQuery]. It is opaque text that fits into a URL as it
-// is. It works only with the same State, Held, Failed, and Codec, but any Limit. It belongs to one
-// store, and for held records to one session, which the queue does not check.
+// is. It works only with the same List and Codec, but any Limit. It belongs to one
+// store, and for ListHeld to one session. [Queue.ListRecords] refuses any other.
 type Cursor string
 
 // Payload is the beginning of the payload of a pending record.

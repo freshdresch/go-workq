@@ -34,6 +34,7 @@ func submitFlagged(t *testing.T, queue *Queue, entries ...Entry) []SkippedEntry 
 
 func TestSkipDependsOnTheExistingRecord(t *testing.T) {
 	nothing := func(*Entry) {}
+	twoAttempts := func(entry *Entry) { entry.MaxAttempts = 2 }
 	for _, test := range []struct {
 		// arrangeRecord knows most states.
 		name, state   string
@@ -50,12 +51,13 @@ func TestSkipDependsOnTheExistingRecord(t *testing.T) {
 		{"revived", "revived", nothing, nothing, false},
 		{"acknowledged", "acknowledged", nothing, nothing, false},
 		{"dropped", "dropped", nothing, nothing, false},
-		{"last attempt", "scheduled", func(e *Entry) { e.MaxAttempts = 2 }, nothing, false},
+		{"last attempt", "scheduled", twoAttempts, twoAttempts, false},
 		{"last attempt of the session", "failed twice", nothing, nothing, false},
 		{"interrupted", "interrupted", nothing, nothing, true},
 		{"interrupted before the last attempt", "interrupted",
-			func(e *Entry) { e.MaxAttempts = 2 }, nothing, false},
-		{"only attempt", "", func(e *Entry) { e.MaxAttempts = 1 }, nothing, true},
+			twoAttempts, twoAttempts, false},
+		{"same attempts", "", twoAttempts, twoAttempts, true},
+		{"other attempts", "", twoAttempts, nothing, false},
 		{"codec", "", nothing, func(e *Entry) { e.Codec = "c" }, false},
 		{"payload", "", nothing, func(e *Entry) { e.Payload = nil }, false},
 		{"new key", "", nothing, func(e *Entry) { e.SerialKey = "other" }, false},
@@ -225,8 +227,8 @@ func TestSkipSeesTheEarlierCommandsOfItsGroup(t *testing.T) {
 	for _, command := range group.commands {
 		require.NoError(t, command.err)
 	}
-	require.Len(t, *submission.skipped, 1)
-	assert.Equal(t, first[1].ID, (*submission.skipped)[0].WaitingID, "the retried record")
+	require.Len(t, submission.found.skipped, 1)
+	assert.Equal(t, first[1].ID, submission.found.skipped[0].WaitingID, "the retried record")
 }
 
 func TestSkipFitsIntoAFullQueue(t *testing.T) {
@@ -345,8 +347,8 @@ func (m *changeModel) work() bool {
 
 // revive retries dead records and those that an abort interrupted, which wait for a second or more.
 func (m *changeModel) revive() {
-	for _, state := range []RecordState{RecordScheduled, RecordDead} {
-		for record, err := range m.queue.Records(m.Context(), RecordQuery{State: state, Failed: true}) {
+	for _, list := range []RecordList{ListRetrying, ListDead} {
+		for record, err := range m.queue.Records(m.Context(), RecordQuery{List: list}) {
 			require.NoError(m, err)
 			require.NoError(m, errorOf(m.queue.RetryNow(m.Context(), record.ID)))
 		}

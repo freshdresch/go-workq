@@ -25,7 +25,7 @@ func (q *Queue) ackBatchObserved(
 ) (CommitResult, error) {
 	refused := CommitResult{Decision: NotApplied}
 	if ctx == nil {
-		return refused, ErrInvalidInput
+		return refused, errNilContext
 	}
 	if err := cancellation(ctx); err != nil {
 		return refused, err
@@ -81,7 +81,8 @@ func (q *Queue) ackBatchObserved(
 // nothing. Cancellation after handoff can return Unknown. Repeat the call then, with a ctx that has
 // not ended, because Applied and ErrStaleToken both mean that the attempt has ended.
 // On sqlite-wal-v2 it writes to the store, and a failed write returns [ErrStorage] and stops the
-// session.
+// session. Even with Synchronized, a power loss can undo an Applied release, and the next Open then
+// counts the attempt.
 func (q *Queue) Release(ctx context.Context, token Token) (ReleaseResult, error) {
 	slot, err := q.reserve(ctx, &q.progress, fixedCharge, false)
 	if err != nil {
@@ -141,7 +142,7 @@ func (q *Queue) executeRelease(ctx context.Context, token Token) (CommitResult, 
 func (q *Queue) releaseClaimLocked(index int) {
 	limit, released := q.claims[index].limit, q.claims[index].lane
 	q.clearClaimLocked(index)
-	q.wakeLane(limit, released.priority()).addReleased()
+	q.wakeLane(limit, released).addReleased()
 }
 
 // currentAttempt is an attempt that its caller has not resolved, with the key and the limit of its
@@ -221,6 +222,9 @@ func (q *Queue) validateAck(
 	work = make([]ackWork, len(tokens))
 	for index, token := range tokens {
 		attempt, acknowledged, err := q.findAttempt(ctx, token)
+		if err != nil && len(tokens) > 1 {
+			return StoreCounts{}, nil, fmt.Errorf("token %d: %w", index, err)
+		}
 		if err != nil {
 			return StoreCounts{}, nil, err
 		}
@@ -299,7 +303,8 @@ func (q *Queue) applyAck(
 			return storeMetadata{}, err
 		}
 		// Its other counts already went with countsWithout.
-		metadata = metadata.withoutWaiting(receiptReady, failedBefore, work[index].limit)
+		metadata = metadata.withoutWaiting(receiptReady, failedBefore, work[index].limit).
+			withoutPending(work[index].limit)
 		metadata, err = slot.promoted.promoteNext(ctx, q.opened.storage, work[index].key, metadata)
 		if err != nil {
 			return storeMetadata{}, err

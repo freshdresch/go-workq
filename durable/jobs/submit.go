@@ -36,11 +36,17 @@ func (g *generatedIDs) next() durable.ID {
 	return durable.ID{Producer: generatedProducer, Sequence: g.last.Add(1)}
 }
 
-// KeyID returns the ID that a job with key as Options.Key has, such as for Lookup or Explain of
-// [Queue.Durable]. It does not say whether the queue has such a job. An empty key has no
-// ID, because a job without a Key gets a generated one.
-func KeyID(key string) durable.ID {
-	hash := sha256.Sum256([]byte(key))
+// KeyID returns the ID that a job of the kind with key as Options.Key has, such as for Lookup or
+// Explain of [Queue.Durable]. It does not say whether the queue has such a job. For an empty
+// key, no job has the result, because a job without a Key gets a generated ID.
+//
+// The ID is the same in every store. If the queues of several services give their IDs to one
+// destination as idempotency keys, put the name of the service into the key.
+func KeyID(kind, key string) durable.ID {
+	// The length keeps a kind and a key apart from others that make the same text.
+	named := binary.BigEndian.AppendUint64(nil, uint64(len(kind)))
+	named = append(append(named, kind...), key...)
+	hash := sha256.Sum256(named)
 	return durable.ID{Producer: keyProducer, Sequence: binary.BigEndian.Uint64(hash[:8])}
 }
 
@@ -48,32 +54,45 @@ func KeyID(key string) durable.ID {
 // and LeaveKeyWhenDead win over those of the kind, whose choice applies if they are zero. See
 // [KindOptions] for what a submission can therefore not do.
 type Options struct {
-	// Key makes a submission safe to repeat, because the ID is that of [KeyID]. While the queue
-	// has the job or its receipt, 7 days after its end by default, a second submission with the
-	// key and the same arguments changes nothing, and one with others returns
-	// [durable.ErrConflict]. Use the name of a request, such as "order-123". All kinds share the
-	// keys. Errors show the key, so do not put a secret into it.
+	// Key makes a submission safe to repeat, because the ID is that of [KeyID]. While the queue has
+	// the job or its receipt, a second submission of the kind with the key and the same arguments
+	// changes nothing, and Submission.Existing names the job. One with other arguments returns
+	// [durable.ErrConflict]. Use the name of a request, such as "order-123". Errors show the key, so
+	// do not put a secret into it.
+	//
+	// Each kind has keys of its own. A batch with two jobs of a kind and the same key returns
+	// [durable.ErrInvalidInput]. The ID is the same in every store, so add the name of the service if
+	// the queues of several services share a destination.
+	//
+	// The key stays taken while the job is pending, also while it is dead, and for 7 days after its
+	// end by default. A repeated submission does not revive a dead job. RetryNow of [Queue.Durable]
+	// does.
 	//
 	// The other options keep the values of the first submission, except that another SerialKey
 	// returns ErrConflict while the job is pending.
 	//
 	// A function that submits jobs needs a key, or each attempt submits them again. Make it from the
-	// ID of the running job: job.ID.String() + "/invoice".
+	// ID of the running job: job.ID.String() + "/invoice". If a new release changes the arguments
+	// between two attempts, the second one gets ErrConflict. The example SubmitFromAJob shows how
+	// to handle that.
 	Key string
 	// RunAt is the earliest time of the first attempt, as in [durable.Entry].
 	RunAt time.Time
-	// MaxAttempts replaces the maximum of the kind or of the session, as in [durable.Entry].
+	// MaxAttempts replaces the maximum of the kind or of the session, as in [durable.Entry]. Zero
+	// means that of the kind.
 	MaxAttempts durable.Count
-	// Priority chooses among the ready jobs, as in [durable.Entry].
+	// Priority chooses among the ready jobs, as in [durable.Entry]. PriorityNormal is zero, so it
+	// means the priority of the kind.
 	Priority durable.Priority
 	// SerialKey makes the jobs with the same key run one at a time and in order, as in
 	// [durable.Entry].
 	SerialKey string
 	// LeaveKeyWhenDead lets the later jobs of the SerialKey run once this one is dead, as in
-	// [durable.Entry]. Do not set it if they build on the result of this one.
+	// [durable.Entry]. Do not set it if they build on the result of this one. False means the
+	// choice of the kind.
 	LeaveKeyWhenDead bool
 	// LimitName names the entry of Config.Store.Limits that says how often and how many jobs with it
-	// start, as in [durable.Entry].
+	// start, as in [durable.Entry]. Empty means the limit of the kind.
 	LimitName string
 	// SkipIfWaiting skips the job if an equal one waits, as in [durable.Entry]. Every attempt must
 	// read the current state, and Job.ID is not an idempotency key for its effect.
@@ -90,13 +109,18 @@ type Request struct {
 type Submission struct {
 	ID durable.ID
 	// Decision is Applied if the queue has the job, from this submission or an earlier one with the
-	// key, or if it skipped the job. NotApplied means that this submission stored nothing.
+	// key, or if it skipped the job. It does not mean that the job will run, because the earlier one
+	// can be finished or dead, as Existing says. NotApplied means that this submission stored nothing.
 	//
 	// Unknown means that the queue may have the job, because it stopped or did not answer within 10
 	// seconds after the context ended. Submit Entry again with SubmitBatch of [Queue.Durable], after
 	// the next start if the queue stopped. That changes nothing while the queue has the job or its
 	// receipt.
 	Decision durable.Decision
+	// Existing is set if the queue had a job with the key already, so that this submission changed
+	// nothing. Its Status says whether that job is pending, finished, or dead. A dead one does not run
+	// again by itself, so call RetryNow of [Queue.Durable] for it.
+	Existing *durable.ExistingEntry
 	// Skipped is set if the queue skipped the job because of Options.SkipIfWaiting.
 	Skipped *durable.SkippedEntry
 	// Entry is what was submitted. It and ID are zero if an error came before that.
@@ -142,10 +166,14 @@ func (q *Queue) SubmitBatch(ctx context.Context, requests []Request) ([]Submissi
 
 	result, err := q.submit(ctx, entries)
 	setDecision(submissions, result.Decision)
-	skipped := result.Skipped
+	existing, skipped := result.Existing, result.Skipped
 	for index, entry := range entries {
 		submissions[index].ID, submissions[index].Entry = entry.ID, entry
-		// Skipped has the order of the batch.
+		// Both lists have the order of the batch.
+		if len(existing) > 0 && existing[0].ID == entry.ID {
+			submissions[index].Existing = &existing[0]
+			existing = existing[1:]
+		}
 		if len(skipped) > 0 && skipped[0].ID == entry.ID {
 			submissions[index].Skipped = &skipped[0]
 			skipped = skipped[1:]
@@ -157,12 +185,12 @@ func (q *Queue) SubmitBatch(ctx context.Context, requests []Request) ([]Submissi
 // nameJob adds the kind and the key to an error about a job with a key, because the ID in the
 // error is only a hash of the key.
 func nameJob(err error, requests []Request, entries []durable.Entry) error {
-	var about interface{ RecordID() durable.ID }
+	var about *durable.RecordError
 	if !errors.As(err, &about) {
 		return err
 	}
 	index := slices.IndexFunc(entries, func(entry durable.Entry) bool {
-		return entry.ID == about.RecordID()
+		return entry.ID == about.ID
 	})
 	if index < 0 || requests[index].Options.Key == "" {
 		return err
@@ -200,7 +228,7 @@ func (q *Queue) entry(request Request) (durable.Entry, error) {
 		)
 	}
 
-	id := KeyID(options.Key)
+	id := KeyID(kind, options.Key)
 	if options.Key == "" {
 		id = q.ids.next()
 	}
@@ -234,7 +262,7 @@ func (q *Queue) submit(ctx context.Context, entries []durable.Entry) (durable.Su
 		return refused, fmt.Errorf("nil context: %w", durable.ErrInvalidInput)
 	}
 	if ctx.Err() != nil {
-		return refused, errors.Join(ctx.Err(), context.Cause(ctx))
+		return refused, contextError(ctx)
 	}
 
 	waiting, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
@@ -249,14 +277,24 @@ func (q *Queue) submit(ctx context.Context, entries []durable.Entry) (durable.Su
 	defer stop()
 	result, err := q.durable.SubmitBatch(waiting, entries)
 	if err != nil && ctx.Err() != nil {
-		err = errors.Join(ctx.Err(), context.Cause(ctx), err)
+		err = errors.Join(contextError(ctx), err)
 	}
 	return result, err
 }
 
+// contextError returns why ctx ended, with its cause if that says more.
+func contextError(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	if errors.Is(cause, ctx.Err()) {
+		return cause
+	}
+	return errors.Join(ctx.Err(), cause)
+}
+
 // Encode returns the kind and the JSON of args, for the codec and the payload of a row in an
 // outbox table. The database gives the ID, and [Queue.RelayOutbox] stores the jobs with the choices
-// of their kinds. Encode cannot check that the kind has a function.
+// of their kinds. Encode cannot check that the kind has a function. A row of a kind that is
+// not registered stops its table until a program registers it.
 func Encode(args Args) (kind string, payload []byte, err error) {
 	value := reflect.ValueOf(args)
 	if !value.IsValid() || value.Kind() == reflect.Pointer && value.IsNil() {

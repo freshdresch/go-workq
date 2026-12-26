@@ -42,7 +42,7 @@ func (q *Queue) recordsCharge(count int) (Bytes, error) {
 }
 
 // readStore runs read on the coordinator, after every earlier command. After an error, read can
-// still run, so the caller must not touch what it writes.
+// still be running, so the caller must not touch what it writes.
 func (q *Queue) readStore(
 	ctx context.Context,
 	charge Bytes,
@@ -159,7 +159,7 @@ func (s *store) readPayload(ctx context.Context, id ID, limit Bytes) (_ Payload,
 // record with no attempts left runs once more and keeps its maximum. At the largest count of
 // failed attempts, RetryNow returns [ErrCapacity]. A dead record with Entry.LeaveKeyWhenDead gets
 // a new place in the order of acceptance, so it goes to the end of the line of its key and behind
-// all waiting records of its priority. It is blocked while other records of the key wait or run,
+// the ready records of its priority. It is blocked while other records of the key wait or run,
 // and it then does not expire. This can return [ErrExhausted]. A ready or held record, and a
 // blocked one that was retried like this, is Applied without a change. Any other blocked record
 // returns [ErrConflict], and so does an acknowledged, dropped, or expired one. A retired one
@@ -351,6 +351,14 @@ func stateConflict(id ID, state string) error {
 	return fmt.Errorf("record %s is %s: %w", id.text(), state, ErrConflict)
 }
 
+// A blocked record keeps the time of its acceptance, because a due time would make it scheduled.
+const (
+	retryReadyQuery = `UPDATE receipts SET state=0,state_at=?4,accept_order=?1
+ WHERE id=?2 AND state=?3`
+	retryBlockedQuery = `UPDATE receipts SET state=6,state_at=accepted_at,accept_order=?1
+ WHERE id=?2 AND state=?3`
+)
+
 func (q *Queue) applyRetryNow(
 	ctx context.Context,
 	slot *command,
@@ -406,16 +414,11 @@ func (q *Queue) applyRetryNow(
 		}
 	}
 	readyAt := storedMillis(time.Now())
-	err = storage.changeOne(
-		ctx,
-		`UPDATE receipts SET state=?1,state_at=CASE ?1 WHEN 6 THEN accepted_at ELSE ?2 END,
- accept_order=?3 WHERE id=?4 AND state=?5`,
-		retried,
-		readyAt[:],
-		record.order,
-		record.id,
-		state,
-	)
+	query, arguments := retryReadyQuery, []any{record.order, record.id, state, readyAt[:]}
+	if retried == receiptBlocked {
+		query, arguments = retryBlockedQuery, arguments[:3]
+	}
+	err = storage.changeOne(ctx, query, arguments...)
 	if err != nil {
 		return storeMetadata{}, err
 	}
@@ -469,7 +472,7 @@ func (q *Queue) withdrawReady(slot *command, order []byte) error {
 		return nil
 	}
 	if q.claims[index].acquired {
-		return stateConflict(slot.id, "held by a caller")
+		return stateConflict(slot.id, "held by a caller, or its last attempt is just ending")
 	}
 	q.removeLoadedLocked(index)
 	q.clearClaimLocked(index)
@@ -540,14 +543,31 @@ func (s *store) endRecord(
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	metadata.counts = counts
-	metadata = metadata.without(record)
+	metadata = metadata.without(record).withoutPending(record.limit)
 	return promoted.promoteNext(ctx, s, record.key, metadata)
 }
 
-// limitCounts counts the ready records of a limit and the scheduled ones that failed before. Only
-// for a limit that the session does not have does anything read retrying. It is still kept for each
-// limit, so that all records follow the same rules and the counts equal those of a validation.
-type limitCounts struct{ ready, retrying Count }
+// limitCounts counts all pending records of a limit, and of these the ready ones and the scheduled
+// ones that failed before. Only for a limit that the session does not have does anything read
+// retrying. It is still kept for each limit, so that all records follow the same rules and the
+// counts equal those of a validation.
+type limitCounts struct{ pending, ready, retrying Count }
+
+// withPending counts a new record. The counts of its state come on top.
+func (m storeMetadata) withPending(limit limitNumber) storeMetadata {
+	if limit != 0 {
+		m.limited[limit].pending++
+	}
+	return m
+}
+
+// withoutPending removes a record that ended.
+func (m storeMetadata) withoutPending(limit limitNumber) storeMetadata {
+	if limit != 0 {
+		m.limited[limit].pending--
+	}
+	return m
+}
 
 // withReady counts a record that became ready. Only those with a limit have a count.
 func (m storeMetadata) withReady(limit limitNumber) storeMetadata {
@@ -576,12 +596,14 @@ func (m storeMetadata) withDead(choice keyChoice) storeMetadata {
 // without removes a waiting record from the counts of its state.
 func (m storeMetadata) without(record waitingRecord) storeMetadata {
 	if record.state == receiptDead {
+		m.retries.Dead--
 		m.stoppedKeys -= record.stopped()
+		return m
 	}
 	return m.withoutWaiting(record.state, record.failed, record.limit)
 }
 
-// withoutWaiting removes a record from the counts of its kind.
+// withoutWaiting removes a record that is not dead from the counts of its state.
 func (m storeMetadata) withoutWaiting(state int, failed bool, limit limitNumber) storeMetadata {
 	switch {
 	case state == receiptReady && limit != 0:
@@ -589,8 +611,6 @@ func (m storeMetadata) withoutWaiting(state int, failed bool, limit limitNumber)
 	case state == receiptReady:
 	case state == receiptBlocked:
 		m.blocked--
-	case state == receiptDead:
-		m.retries.Dead--
 	case failed:
 		m.retries.Scheduled--
 		if limit != 0 {

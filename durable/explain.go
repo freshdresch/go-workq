@@ -29,6 +29,10 @@ const (
 	// start at the moment, or none beyond those of its loaded records, which go first.
 	// Explanation.LimitCause says which.
 	ReasonLimited
+	// ReasonMemory means that the record is ready, but that the next record to load does not fit in
+	// the free part of DeliveryConfig.Retained. Until it does, no other record loads either. The
+	// next one can be this record or another one.
+	ReasonMemory
 )
 
 // String returns the reason name, or Reason(n) for an undeclared value n.
@@ -50,6 +54,8 @@ func (r Reason) String() string {
 		return "dead"
 	case ReasonLimited:
 		return "limited"
+	case ReasonMemory:
+		return "memory"
 	default:
 		return "Reason(" + strconv.Itoa(int(r)) + ")"
 	}
@@ -69,7 +75,7 @@ const (
 	// LimitCauseMissing means that Config.Limits does not have the limit in this session.
 	LimitCauseMissing
 	// LimitCauseLoaded means that the limit allows a start, but that loaded records of it go first.
-	// They wait for a Receive call, so look at Explanation.Receivers.
+	// They wait for a Receive call, so look at Explanation.Delivery.
 	LimitCauseLoaded
 )
 
@@ -97,8 +103,8 @@ type Explanation struct {
 	Reason Reason
 	// Head is the record that holds the serial key. It is zero unless Reason is ReasonBlocked.
 	Head Record
-	// ExpiresAt is when a dead record expires. It is zero for any other Reason, and if this session
-	// does not expire the record.
+	// ExpiresAt is when the dead record expires, which is Head if Reason is ReasonBlocked. It is zero
+	// without a dead record, and if this session does not expire it.
 	ExpiresAt time.Time
 	// LimitCause is LimitCauseNone unless Reason is ReasonLimited.
 	LimitCause LimitCause
@@ -108,25 +114,23 @@ type Explanation struct {
 	// LongestHeld is the record of the limit that a caller has held the longest. It is zero unless
 	// LimitCause is LimitCauseRunning, and also if a caller received it only during Explain.
 	LongestHeld Record
-	// Receivers counts the Receive calls that wait, and not free workers, because worker.Run makes
-	// one call for all of its free workers. It is zero once delivery has stopped. If it is zero
-	// while the record is ready, all workers are busy, or none runs.
-	Receivers Count
-	// Held counts the records that callers hold, and Loaded those that the next Receive can take.
-	// ItemsLimit is DeliveryConfig.Items, the limit for both together.
-	Held       Count
-	Loaded     Count
-	ItemsLimit Count
-	// DeliveryRetained is the memory of the held and loaded records. DeliveryRetainedLimit is
-	// DeliveryConfig.Retained.
-	DeliveryRetained      Bytes
-	DeliveryRetainedLimit Bytes
+	// Delivery describes the whole queue. If its Receivers is zero while the record is ready, all
+	// workers are busy, or none runs.
+	Delivery DeliveryStats
 	// DeliveryStopped means that this session does not start the record anymore, whatever the Reason.
 	DeliveryStopped bool
-	// AdmissionStopped means that this session accepts no more records, such as during a drain.
+	// AdmissionStopped means that this session accepts no more records, such as during a drain. A
+	// drain does not wait for a record that is scheduled without a failed attempt, nor for one that is
+	// blocked behind it, so a later session runs them.
 	AdmissionStopped bool
 
 	at time.Time
+	// startWaits means that a Receive call waits for room in Progress to store its start.
+	startWaits bool
+	// maintenance means that the session needs maintenance, which stops delivery.
+	maintenance bool
+	// headText says why Head does not run.
+	headText string
 }
 
 // Explain says why a pending record does not run. It returns [ErrNotFound] for any other ID, and
@@ -199,41 +203,54 @@ func (q *Queue) explain(ctx context.Context, id ID) (Explanation, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.markHeldLocked(records)
-	delivery := q.deliveryStatsLocked()
 	explanation := Explanation{
-		Record:    records[0],
-		Receivers: delivery.Receivers,
-		Held:      delivery.Held, Loaded: delivery.Loaded, ItemsLimit: delivery.ItemsLimit,
-		DeliveryRetained: delivery.Retained, DeliveryRetainedLimit: delivery.RetainedLimit,
+		Delivery:        q.deliveryStatsLocked(),
 		DeliveryStopped: q.deliveryStopped, AdmissionStopped: q.admissionStopped,
-		at: time.Now(),
+		at: time.Now(), startWaits: q.blockedStarts > 0, maintenance: q.maintenance,
 	}
+	if record.State == RecordBlocked {
+		head := q.withReasonLocked(explanation, records[1])
+		explanation.Record, explanation.Reason = records[0], ReasonBlocked
+		explanation.Head, explanation.ExpiresAt = records[1], head.ExpiresAt
+		explanation.headText = head.reasonText()
+		return explanation, nil
+	}
+	explanation = q.withReasonLocked(explanation, records[0])
+	if explanation.LimitCause == LimitCauseRunning && len(records) > 1 {
+		explanation.LongestHeld = records[1]
+	}
+	return explanation, nil
+}
+
+// withReasonLocked adds a record that is not blocked, and why it does not run.
+func (q *Queue) withReasonLocked(explanation Explanation, record Record) Explanation {
+	explanation.Record = record
 	switch record.State {
 	case RecordScheduled:
 		explanation.Reason = ReasonScheduled
-	case RecordBlocked:
-		explanation.Reason, explanation.Head = ReasonBlocked, records[1]
+		return explanation
 	case RecordDead:
 		explanation.Reason = ReasonDead
 		// Nothing expires while the session needs maintenance or ends.
 		if q.healthyLocked() {
 			explanation.ExpiresAt = q.expiryOf(record.DeadAt)
 		}
-	default:
-		explanation.Reason = q.readyReasonLocked(id)
-		if explanation.Reason != ReasonReady {
-			break
-		}
-		explanation.LimitCause, explanation.NextStart = q.limitCauseLocked(record.LimitName)
-		if explanation.LimitCause == LimitCauseNone {
-			break
-		}
-		explanation.Reason = ReasonLimited
-		if explanation.LimitCause == LimitCauseRunning && len(records) > 1 {
-			explanation.LongestHeld = records[1]
-		}
+		return explanation
 	}
-	return explanation, nil
+
+	explanation.Reason = q.readyReasonLocked(record.ID)
+	if explanation.Reason != ReasonReady {
+		return explanation
+	}
+	if q.memoryHoldsBackLocked(record, explanation.at) {
+		explanation.Reason = ReasonMemory
+		return explanation
+	}
+	explanation.LimitCause, explanation.NextStart = q.limitCauseLocked(record.LimitName)
+	if explanation.LimitCause != LimitCauseNone {
+		explanation.Reason = ReasonLimited
+	}
+	return explanation
 }
 
 // longestHeld returns the record that has been held the longest among those with the limit of a
@@ -271,6 +288,20 @@ func (q *Queue) limitCauseLocked(name string) (cause LimitCause, nextStart time.
 	}
 }
 
+// memoryHoldsBackLocked reports whether a ready record that is not loaded waits only for the next
+// one to fit in the memory, and not for its own limit.
+func (q *Queue) memoryHoldsBackLocked(record Record, now time.Time) bool {
+	if !q.waitsForMemory || q.deliveryStopped {
+		return false
+	}
+	group := &q.unlimited
+	if record.LimitName != "" {
+		group = q.groupNamed(record.LimitName)
+	}
+	loadable, _ := group.loadableLanes(now)
+	return loadable[laneOf(record.Priority)]
+}
+
 func (q *Queue) readyReasonLocked(id ID) Reason {
 	index := q.claimLocked(id)
 	switch {
@@ -287,11 +318,27 @@ func (q *Queue) readyReasonLocked(id ID) Reason {
 // The wording can change with each release.
 func (e Explanation) String() string {
 	text := e.reasonText()
+	switch {
+	case e.maintenance && e.Reason != ReasonHeld:
+		return text + ", and this session delivers no more records, because it needs maintenance"
 	// A record that a caller holds still runs.
-	if e.DeliveryStopped && e.Reason != ReasonHeld {
-		text += ", and this session delivers no more records"
+	case e.DeliveryStopped && e.Reason != ReasonHeld:
+		return text + ", and this session delivers no more records"
+	case e.AdmissionStopped && e.leftByDrain():
+		return text + ", and a drain does not wait for it"
+	default:
+		return text
 	}
-	return text
+}
+
+// leftByDrain reports whether the record, or the one that holds its key, is scheduled for a later
+// time without a failed attempt.
+func (e Explanation) leftByDrain() bool {
+	first := e.Record
+	if e.Reason == ReasonBlocked {
+		first = e.Head
+	}
+	return first.State == RecordScheduled && first.FailedAttempts == 0 && e.at.Before(first.DueAt)
 }
 
 func (e Explanation) reasonText() string {
@@ -299,26 +346,30 @@ func (e Explanation) reasonText() string {
 	case ReasonHeld, ReasonScheduled:
 		return e.stateText(e.Record)
 	case ReasonLoaded:
-		text := e.stateText(e.Record) + " and loaded, and waits for a Receive call"
-		if e.Receivers == 0 {
-			return text + ", but none is waiting"
-		}
-		return text
+		return e.stateText(e.Record) + " and loaded, and waits " + e.receiveText("its")
 	case ReasonReady:
 		return fmt.Sprintf(
 			"%s, but not loaded yet, with %d held and %d loaded of at most %d records "+
 				"and %s of at most %s of memory",
 			e.stateText(e.Record),
-			e.Held,
-			e.Loaded,
-			e.ItemsLimit,
-			bytesText(e.DeliveryRetained),
-			bytesText(e.DeliveryRetainedLimit),
+			e.Delivery.Held,
+			e.Delivery.Loaded,
+			e.Delivery.ItemsLimit,
+			bytesText(e.Delivery.Retained),
+			bytesText(e.Delivery.RetainedLimit),
+		)
+	case ReasonMemory:
+		return fmt.Sprintf(
+			"%s, but nothing loads until the next record fits in the memory, "+
+				"of which %s of %s are in use",
+			e.stateText(e.Record),
+			bytesText(e.Delivery.Retained),
+			bytesText(e.Delivery.RetainedLimit),
 		)
 	case ReasonLimited:
 		return e.stateText(e.Record) + ", but " + e.limitText()
 	case ReasonBlocked:
-		return "blocked by " + e.Head.ID.text() + ", which is " + e.stateText(e.Head)
+		return "blocked by " + e.Head.ID.text() + ", which is " + e.headText
 	case ReasonDead:
 		if e.ExpiresAt.IsZero() {
 			return e.stateText(e.Record) + ", and does not expire in this session"
@@ -326,6 +377,18 @@ func (e Explanation) reasonText() string {
 		return e.stateText(e.Record) + ", and expires at " + e.timeText(e.ExpiresAt)
 	default:
 		return e.Reason.String()
+	}
+}
+
+// receiveText says what the loaded records wait for.
+func (e Explanation) receiveText(whose string) string {
+	switch {
+	case e.startWaits:
+		return "for room in Progress to store " + whose + " start"
+	case e.Delivery.Receivers == 0:
+		return "for a Receive call, but none is waiting"
+	default:
+		return "for a Receive call"
 	}
 }
 
@@ -337,11 +400,7 @@ func (e Explanation) limitText() string {
 	case e.LimitCause == LimitCauseRate:
 		return limit + "allows the next start in " + e.waitText(e.NextStart)
 	case e.LimitCause == LimitCauseLoaded:
-		text := "loaded records of " + limit + "go first and wait for a Receive call"
-		if e.Receivers == 0 {
-			return text + ", and none is waiting"
-		}
-		return text
+		return "loaded records of " + limit + "go first and wait " + e.receiveText("their")
 	case e.LongestHeld.State == RecordUnknown:
 		return limit + "has no free place"
 	default:

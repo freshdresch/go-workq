@@ -34,7 +34,7 @@ func TestSkipIfWaitingWithFreeWorkers(t *testing.T) {
 				queue, err := jobs.Open(t.Context(), filepath.Join(t.TempDir(), "queue"), jobs.Config{
 					OnFailure: func(context.Context, worker.Failure) {},
 					Store: durable.Config{Durability: durable.ProcessCrash, Limits: []durable.Limit{
-						{Name: "report", Starts: 1, Per: 10 * time.Second, Burst: 1},
+						{Name: "report", Starts: 1, Per: 10 * time.Second},
 					}},
 				})
 				require.NoError(t, err)

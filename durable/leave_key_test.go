@@ -252,6 +252,30 @@ func TestEqualWorkOfAKeyMakesTheSameChoice(t *testing.T) {
 	assert.Equal(t, []SkippedEntry{skipped(7, 5)}, submitFlagged(t, queue, entry(7, "", true)))
 }
 
+func TestRetriesAndSubmissionsShareACommit(t *testing.T) {
+	queue := groupFixture(t, retryConfig(t, 0, 0))
+	runGroup(t, queue, submitCommand(leaving(0, "a"), leaving(1, "b")))
+	_, err := queue.opened.storage.conn.ExecContext(t.Context(),
+		"UPDATE receipts SET state=3,failed_attempts=x'00000001',failed_at=state_at")
+	require.NoError(t, err)
+	queue.opened.metadata.retries.Dead = 2
+
+	group := runGroup(t, queue,
+		&command{kind: retryNowCommand, id: ID{Sequence: 0}},
+		submitCommand(leaving(2, "a")),
+		&command{kind: retryNowCommand, id: ID{Sequence: 1}},
+	)
+	for _, command := range group.commands {
+		require.NoError(t, command.err)
+	}
+	metadata := queue.opened.metadata
+	assert.Equal(t, uint64(5), metadata.lastOrder)
+	counts, _, err := queue.opened.storage.validateLogicalState(t.Context(), metadata)
+	require.NoError(t, err)
+	assert.Equal(t, Count(1), counts.blocked, "record 2 comes after the retried one")
+	assert.Equal(t, metadata.blocked, counts.blocked)
+}
+
 func TestRetryNeedsANumberOfTheOrder(t *testing.T) {
 	queue := groupFixture(t, retryConfig(t, 0, 0))
 	submission := submitCommand(leaving(0, "a"))

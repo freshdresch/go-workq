@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"math/bits"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -114,6 +116,22 @@ func TestExpiredWave(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, current.acknowledged.Load())
 	require.NoError(t, queue.Close(context.Background()))
+}
+
+// TestReportHasTheCurrentConfig keeps the report that the validator is tested with, and so the
+// validator, in step with the configuration.
+func TestReportHasTheCurrentConfig(t *testing.T) {
+	content, err := os.ReadFile("testdata/valid-report.json")
+	require.NoError(t, err)
+	var report struct {
+		Config json.RawMessage `json:"resolved_config"`
+	}
+	require.NoError(t, json.Unmarshal(content, &report))
+	config, err := queueConfig(options{Policy: "FULL", Batch: 1})
+	require.NoError(t, err)
+	current, err := json.Marshal(config)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(current), string(report.Config))
 }
 
 func TestInspectionOracle(t *testing.T) {

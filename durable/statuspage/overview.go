@@ -81,7 +81,7 @@ func (l limitRow) HeldText() string {
 }
 
 // Alert leaves out a limit that the store keeps only for its rate.
-func (l limitRow) Alert() bool { return !l.Configured && l.Ready > 0 }
+func (l limitRow) Alert() bool { return !l.Configured && l.Pending > 0 }
 
 // shortDuration leaves out the zeros at the end of a text such as 24h0m0s.
 func shortDuration(duration time.Duration) string {

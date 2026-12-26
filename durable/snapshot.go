@@ -234,23 +234,23 @@ type CleanupStats struct {
 type MaintenanceReason uint8
 
 const (
-	// NoMaintenance means no pressure transition has occurred.
-	NoMaintenance MaintenanceReason = iota
-	// CheckpointBlocked means a checked checkpoint could not finish.
-	CheckpointBlocked
-	// WALEnvelopeExceeded means an observation exceeded SQLiteConfig.WALRefusal.
-	WALEnvelopeExceeded
+	// MaintenanceNone means no pressure transition has occurred.
+	MaintenanceNone MaintenanceReason = iota
+	// MaintenanceCheckpointBlocked means a checked checkpoint could not finish.
+	MaintenanceCheckpointBlocked
+	// MaintenanceWALRefusal means an observation exceeded SQLiteConfig.WALRefusal.
+	MaintenanceWALRefusal
 )
 
 // String returns the maintenance reason name.
 func (r MaintenanceReason) String() string {
 	switch r {
-	case NoMaintenance:
+	case MaintenanceNone:
 		return "none"
-	case CheckpointBlocked:
+	case MaintenanceCheckpointBlocked:
 		return "checkpoint-blocked"
-	case WALEnvelopeExceeded:
-		return "wal-envelope-exceeded"
+	case MaintenanceWALRefusal:
+		return "wal-refusal"
 	default:
 		return "unknown"
 	}
@@ -290,7 +290,7 @@ type Snapshot struct {
 	Overflow        bool
 	// BacklogSince is when the next record that delivery has not loaded became ready, or zero
 	// without one. With several priorities, it is the oldest time in BacklogByPriority. Its age is how
-	// far delivery is behind. Claimed records do not count, and neither do those that delivery must go
+	// far delivery is behind. Held records do not count, and neither do those that delivery must go
 	// back to, because they were released, retried, or blocked, made room for a more urgent record, or
 	// came due after it had loaded later ones of their priority. With serial keys, the age can be too
 	// small, because the next record may have been unblocked a moment ago while records behind it have
@@ -363,7 +363,8 @@ func (q *Queue) cacheCountsLocked() {
 	q.snapshot.Store.Blocked = metadata.blocked
 	q.snapshot.Store.StoppedKeys = metadata.stoppedKeys
 	for _, group := range q.limited {
-		group.ready = metadata.limited[group.number].ready
+		counts := metadata.limited[group.number]
+		group.pending, group.ready = counts.pending, counts.ready
 	}
 }
 

@@ -21,7 +21,8 @@ func expectedAllocation(size int) Bytes {
 
 func expectedSubmit(entries []Entry) Bytes {
 	charge := Bytes(256) + expectedAllocation(128*len(entries)) +
-		2*expectedAllocation(len(entries)) + 2*expectedAllocation(16*len(entries))
+		2*expectedAllocation(len(entries)) + 2*expectedAllocation(16*len(entries)) +
+		expectedAllocation(32*len(entries))
 	payload, largestCodec := 0, 0
 	for _, entry := range entries {
 		payload += len(entry.Payload)
@@ -69,12 +70,13 @@ func TestCommandAllocationLayouts(t *testing.T) {
 	t.Parallel()
 	assert.LessOrEqual(t, unsafe.Sizeof(Entry{}), uintptr(128))
 	assert.LessOrEqual(t, unsafe.Sizeof(ID{}), uintptr(24))
+	assert.LessOrEqual(t, unsafe.Sizeof(ExistingEntry{}), uintptr(32))
 	assert.LessOrEqual(t, unsafe.Sizeof(Status{}), uintptr(88))
 	assert.LessOrEqual(t, unsafe.Sizeof(Token{}), uintptr(56))
 	assert.LessOrEqual(t, unsafe.Sizeof(ackWork{}), uintptr(18))
 	assert.LessOrEqual(t, unsafe.Sizeof(scanPosition{}), uintptr(32))
 	assert.LessOrEqual(t, unsafe.Sizeof(promotedRecord{}), uintptr(40))
-	assert.LessOrEqual(t, Bytes(unsafe.Sizeof(deliveryGroup{})), deliveryGroupCharge)
+	assert.LessOrEqual(t, unsafe.Sizeof(deliveryGroup{}), uintptr(1024), "see PROFILE.md")
 	assert.Equal(t, uintptr(1), unsafe.Sizeof(false))
 	assert.Equal(t, uintptr(16), unsafe.Sizeof([16]byte{}))
 	assert.Less(t, unsafe.Sizeof(Queue{})+128*unsafe.Sizeof(command{}), uintptr(1<<20))

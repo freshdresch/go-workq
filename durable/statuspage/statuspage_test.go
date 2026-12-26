@@ -148,6 +148,14 @@ func linksOf(page string) (links []string) {
 	return links
 }
 
+var tagPattern = regexp.MustCompile(`(?s)<style>.*?</style>|<[^>]*>`)
+
+// textOf returns what a visitor reads, with one space between the parts.
+func textOf(page string) string {
+	text := html.UnescapeString(tagPattern.ReplaceAllString(page, " "))
+	return strings.Join(strings.Fields(text), " ")
+}
+
 func TestEveryLinkStaysUnderThePrefix(t *testing.T) {
 	t.Parallel()
 	queue := open(t, nil)
@@ -232,32 +240,28 @@ func TestViews(t *testing.T) {
 		submit(t, queue, 15, 1, durable.Entry{Codec: "ready", Priority: durable.PriorityLow})
 		time.Sleep(200 * time.Millisecond)
 
-		escaped := "&#34;&#39;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&amp;after=x#%00?\u202e"
-		const midnight = "2000-01-02 01:00:00 UTC</time> <span class=\"age\">now"
+		visible := strings.ToValidUTF8(hostile, "?")
+		const midnight = "2000-01-02 01:00:00 UTC now"
 		for target, wants := range map[string][]string{
 			"/": {
-				"Running", `<span>Ready</span><strong>1<`, `<span>Held</span><strong>1<`,
-				`<span>Scheduled</span><strong>2<`, "Retries: 1", `<span>Blocked</span><strong>1<`,
-				`<span>Dead</span><strong>1<`, "6 of 100,000", "under 1%",
-				"Expired</th><td class=\"number\">1<", "Commit time, mean",
+				"Running", "Ready 1 ", "Held 1 ", "Scheduled 2 Retries: 1", "Blocked 1 ", "Dead 1 ",
+				"6 of 100,000", "under 1%", "Expired 1 ", "Commit time, mean",
 			},
-			"/lists/ready": {"<bdi>ready</bdi>", ">low<", "0 of 3", "Ready since", midnight},
-			"/lists/held":  {"<bdi>held</bdi>", "Held since", midnight},
+			"/lists/ready": {" ready ", " low ", "0 of 3", "Ready since", midnight},
+			"/lists/held":  {" held ", "Held since", midnight},
 			"/lists/scheduled": {
-				"<bdi>failed</bdi>", "1 of 3", "<bdi>scheduled</bdi>", "2000-01-03 03:00:00 UTC", "in 1 d 1 h",
+				" failed ", "1 of 3", " scheduled ", "2000-01-03 03:00:00 UTC", "in 1 d 1 h",
 			},
-			"/lists/retries":         {"<bdi>failed</bdi>", "1 of 3"},
-			"/lists/blocked":         {"<bdi>blocked</bdi>", "Accepted", midnight},
-			"/lists/dead":            {"<bdi>" + escaped + "</bdi>", "Dead since", midnight},
+			"/lists/retries":         {" failed ", "1 of 3"},
+			"/lists/blocked":         {" blocked ", "Accepted", midnight},
+			"/lists/dead":            {visible, "Dead since", midnight},
 			"/lists/dead?kind=other": {"No record of this kind."},
 			recordPath(10): {
 				"Dead since 01:00 UTC after 1 attempt, and expires at 2000-01-03 01:00 UTC.",
-				"It stops its serial key.", "<bdi>" + escaped + "</bdi>",
-				`<pre dir="auto">` + escaped + "</pre>", "9 bytes", "{\n  &#34;a&#34;: [\n    1\n  ]\n}",
+				"It stops its serial key.", "Kind " + visible, "Last error " + visible,
+				"9 bytes", `{ "a": [ 1 ] }`,
 			},
-			recordPath(11): {
-				"Blocked by " + durable.ID{Sequence: 10}.String(), `href="` + recordPath(10) + `"`,
-			},
+			recordPath(11):                 {"Blocked by " + durable.ID{Sequence: 10}.String()},
 			recordPath(14):                 {"Held by a caller since 01:00 UTC."},
 			recordPath(15):                 {"Ready since 01:00 UTC and loaded, and waits for a Receive"},
 			recordPath(1):                  {"Expired.", "2000-01-02 00:00:00 UTC"},
@@ -266,18 +270,19 @@ func TestViews(t *testing.T) {
 		} {
 			body := page.get(target, http.StatusOK)
 			for _, want := range wants {
-				assert.Contains(t, body, want, target)
+				assert.Contains(t, textOf(body), want, target)
 			}
 			assert.NotContains(t, body, "<script", target)
 		}
+		assert.Contains(t, linksOf(page.get(recordPath(11), http.StatusOK)), recordPath(10))
 		assert.NotContains(t, page.get("/lists/dead", http.StatusOK), "<pre", "a list has no error texts")
 		for target, status := range map[string]int{
-			recordPath(99): http.StatusNotFound, "/records/x/1": http.StatusNotFound,
-			"/lists/other":                           http.StatusNotFound,
+			"/records/x/1": http.StatusNotFound, "/lists/other": http.StatusNotFound,
 			"/lookup?id=" + url.QueryEscape(hostile): http.StatusBadRequest,
 		} {
 			assert.NotContains(t, page.get(target, status), "<script", target)
 		}
+		assert.Contains(t, textOf(page.get(recordPath(99), http.StatusNotFound)), "Not known.")
 		for target, want := range map[string]string{
 			"/lists/dead?after=x":                         "This address is damaged",
 			"/lists/dead?kind=" + strings.Repeat("k", 65): "at most 64 bytes",
@@ -298,6 +303,7 @@ func TestHeadersAllowOnlyTheInlineStyle(t *testing.T) {
 		assert.Equal(t, "no-store", response.Header.Get("Cache-Control"))
 		assert.Equal(t, "nosniff", response.Header.Get("X-Content-Type-Options"))
 		assert.Equal(t, "same-origin", response.Header.Get("Referrer-Policy"))
+		assert.Equal(t, "same-origin", response.Header.Get("Cross-Origin-Resource-Policy"))
 		_, rest, styled := strings.Cut(body, "<style>")
 		if !styled {
 			continue
@@ -311,11 +317,36 @@ func TestHeadersAllowOnlyTheInlineStyle(t *testing.T) {
 	}
 }
 
+func TestOtherSitesCanOnlyLinkToThePage(t *testing.T) {
+	t.Parallel()
+	page := newClient(t, open(t, nil), statuspage.Config{})
+	for _, test := range []struct {
+		site, mode string
+		status     int
+	}{
+		{"cross-site", "no-cors", http.StatusForbidden},
+		{"same-site", "cors", http.StatusForbidden},
+		{"cross-site", "navigate", http.StatusOK},
+		{"cross-site", "", http.StatusOK},
+		{"same-origin", "cors", http.StatusOK},
+		{"none", "navigate", http.StatusOK},
+		{"", "", http.StatusOK},
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			request := httptest.NewRequest(method, "/", nil)
+			request.Header.Set("Sec-Fetch-Site", test.site)
+			request.Header.Set("Sec-Fetch-Mode", test.mode)
+			response, _ := page.do(request)
+			assert.Equal(t, test.status, response.StatusCode, "%s %+v", method, test)
+		}
+	}
+}
+
 func TestPagesOfAList(t *testing.T) {
 	t.Parallel()
 	queue := open(t, nil)
 	submit(t, queue, 0, 120, durable.Entry{Priority: durable.PriorityHigh, Codec: "first"})
-	// Eight calls read 32,768 records.
+	// 32 calls read 32,768 records.
 	submit(t, queue, 1000, 32_768, durable.Entry{Codec: "other"})
 	submit(t, queue, 50_000, 1, durable.Entry{Priority: durable.PriorityLow, Codec: "last"})
 	page := newClient(t, queue, statuspage.Config{})
@@ -356,11 +387,11 @@ func TestPayloads(t *testing.T) {
 	assert.NotContains(t, hidden, "sss")
 
 	for name, test := range map[string]struct {
-		format func(durable.Payload) string
+		format func(context.Context, durable.Payload) string
 		want   string
 	}{
 		"cut": {
-			func(payload durable.Payload) string {
+			func(_ context.Context, payload durable.Payload) string {
 				assert.Equal(t, "large", payload.Codec)
 				assert.Len(t, payload.Data, 64<<10)
 				assert.Equal(t, durable.Bytes(100<<10), payload.Size)
@@ -369,7 +400,7 @@ func TestPayloads(t *testing.T) {
 			"The first 64 KiB of 100 KiB. Only the beginning of the text is shown.",
 		},
 		"panic": {
-			func(durable.Payload) string { panic(hostile) },
+			func(context.Context, durable.Payload) string { panic(hostile) },
 			"Config.FormatPayload panicked: &#34;&#39;&gt;&lt;script&gt;",
 		},
 	} {
@@ -385,7 +416,7 @@ func TestPayloads(t *testing.T) {
 func TestJSON(t *testing.T) {
 	t.Parallel()
 	format := func(data string) string {
-		return statuspage.JSON(durable.Payload{Data: []byte(data)})
+		return statuspage.JSON(t.Context(), durable.Payload{Data: []byte(data)})
 	}
 	nested := func(depth int) string {
 		return strings.Repeat("[", depth) + strings.Repeat("]", depth)
@@ -403,6 +434,14 @@ func TestJSON(t *testing.T) {
 	}
 	assert.Contains(t, format(nested(32)), "\n")
 
+	cut := func(data string) string {
+		payload := durable.Payload{Data: []byte(data), Size: 100}
+		return statuspage.JSON(t.Context(), payload)
+	}
+	assert.Equal(t, `{"a":"ü`, cut(`{"a":"ü`))
+	assert.Equal(t, `{"a":"`, cut("{\"a\":\"\xc3"), "the cut split a character")
+	assert.Equal(t, `"\xff{\"a\""`, cut("\xff{\"a\""))
+
 	largest := strings.Replace(nested(32), "[]", "["+strings.Repeat("1,", 32<<10)+"1]", 1)
 	assert.Less(t, len(format(largest)), 3<<20)
 	assert.Less(t, len(format(strings.Repeat("[", 64<<10))), 1<<20)
@@ -413,7 +452,13 @@ func TestNewHandlerRefuses(t *testing.T) {
 	queue := open(t, nil)
 	for _, config := range []statuspage.Config{
 		{Prefix: "queue"}, {Prefix: "//evil.example"}, {Prefix: "/a/../b"}, {Prefix: "/a//"},
+		{Prefix: "//"},
 		{TrustedOrigins: []string{"ops.example.com"}},
+		{TrustedOrigins: []string{"https://Ops.example.com"}},
+		{TrustedOrigins: []string{"https://ops.example.com:443"}},
+		{TrustedOrigins: []string{"http://ops.example.com:80"}},
+		{TrustedOrigins: []string{"https://ops.example.com:"}},
+		{TrustedOrigins: []string{"https://öps.example.com"}},
 	} {
 		_, err := statuspage.NewHandler(queue, config)
 		assert.ErrorIs(t, err, durable.ErrInvalidInput, "%+v", config)
@@ -464,14 +509,15 @@ func TestChanges(t *testing.T) {
 	fail(t, queue, "again", true)
 	for _, form := range []url.Values{shown("dead 1"), nil} {
 		for _, action := range []string{"/retry", "/drop"} {
-			assert.Contains(t, page.change(recordPath(1)+action, form), "had changed since")
+			assert.Contains(t, page.change(recordPath(1)+action, form), "no longer as the page showed it")
 			assert.Equal(t, durable.StatusDead, stateOf(t, queue, 1), action)
 		}
 	}
 	page.change(recordPath(1)+"/retry", shown("dead 2"))
 	held := receive(t, queue)
 	assert.NotContains(t, page.get(recordPath(1), http.StatusOK), "Drop…")
-	assert.Contains(t, page.change(recordPath(1)+"/drop", shown("ready 2")), "had changed since")
+	body = page.change(recordPath(1)+"/drop", shown("ready 2"))
+	assert.Contains(t, body, "no longer as the page showed it")
 	_, err := queue.AckBatch(t.Context(), []durable.Token{held.Token})
 	require.NoError(t, err)
 
@@ -492,7 +538,7 @@ func TestChanges(t *testing.T) {
 	form["record"] = append(form["record"], selection("dead 1", 1, 3, 4)["record"]...)
 	body = page.change(retry, form)
 	assert.Contains(t, body, "2 records will run again.")
-	assert.Contains(t, body, "2 records had changed")
+	assert.Contains(t, body, "2 records are no longer as the page showed them")
 	assert.Contains(t, body, `value="a&amp;b"`, "the filter stays")
 	assert.Equal(t, durable.StatusDead, stateOf(t, queue, 5))
 
@@ -503,7 +549,8 @@ func TestChanges(t *testing.T) {
 	response, _ = page.do(post(t, retry, many))
 	assert.Equal(t, http.StatusRequestEntityTooLarge, response.StatusCode)
 	page.get(recordPath(5)+"/retry?shown=dead+1", http.StatusMethodNotAllowed)
-	assert.Contains(t, page.change(recordPath(5)+"/retry?shown=dead+1", nil), "had changed since")
+	body = page.change(recordPath(5)+"/retry?shown=dead+1", nil)
+	assert.Contains(t, body, "no longer as the page showed it")
 	assert.Equal(t, durable.StatusDead, stateOf(t, queue, 5))
 }
 
@@ -572,9 +619,23 @@ func TestBusyQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		queue := open(t, busyConfig(t))
 		kill(t, queue, 1, 3, durable.Entry{})
-		page := newClient(t, queue, statuspage.Config{AllowChanges: true})
+		var changes []statuspage.Change
+		page := newClient(t, queue, statuspage.Config{
+			AllowChanges: true,
+			OnChange: func(_ context.Context, change statuspage.Change) {
+				changes = append(changes, change)
+			},
+		})
 		started := time.Now()
-		response, _ := page.do(post(t, "/lists/dead/retry", selection("dead 1", 1, 2, 3)))
+		form := selection("dead 1", 1, 2, 3)
+		form["record"][0] = durable.ID{Sequence: 9}.String() + " dead 1"
+		response, _ := page.do(post(t, "/lists/dead/retry", form))
+		require.Len(t, changes, 2, "the last one was not tried")
+		assert.Equal(t, durable.NotApplied, changes[0].Decision)
+		assert.ErrorIs(t, changes[0].Err, durable.ErrNotFound)
+		assert.ErrorIs(t, changes[0].Err, durable.ErrConflict)
+		assert.Equal(t, durable.Unknown, changes[1].Decision)
+		assert.ErrorIs(t, changes[1].Err, context.DeadlineExceeded)
 		assert.Equal(t, limit, time.Since(started))
 
 		for _, target := range []string{recordPath(1), recordPath(1) + "/drop", "/lists/dead"} {
@@ -585,14 +646,14 @@ func TestBusyQueue(t *testing.T) {
 		}
 		body := page.get(response.Header.Get("Location"), http.StatusServiceUnavailable)
 		assert.Contains(t, body, "Unknown result.")
-		assert.Contains(t, body, `href="`+recordPath(1)+`"`)
-		assert.Contains(t, body, "2 records were not tried")
+		assert.Contains(t, body, `href="`+recordPath(2)+`"`)
+		assert.Contains(t, body, "1 record was not tried")
 		started = time.Now()
 		page.get("/", http.StatusOK)
 		assert.Zero(t, time.Since(started))
 
 		time.Sleep(time.Minute)
-		response, _ = page.do(post(t, recordPath(2)+"/retry", shown("dead 1")))
+		response, _ = page.do(post(t, recordPath(3)+"/retry", shown("dead 1")))
 		time.Sleep(time.Minute)
 		assert.Contains(t, page.get(response.Header.Get("Location"), http.StatusOK), "Unknown result.")
 		require.NoError(t, queue.Close(t.Context()))
@@ -638,6 +699,32 @@ func TestRetryOfAScheduledRecord(t *testing.T) {
 	assert.Equal(t, uint64(1), receive(t, queue).ID.Sequence)
 }
 
+var fieldPattern = regexp.MustCompile(`name="(listed|scope)" value="([^"]*)"`)
+
+func TestRetryAllOnThisPage(t *testing.T) {
+	t.Parallel()
+	queue := open(t, nil)
+	kill(t, queue, 1, 60, durable.Entry{Codec: "a"})
+	page := newClient(t, queue, statuspage.Config{AllowChanges: true})
+	formOf := func(target string) url.Values {
+		form := url.Values{}
+		for _, field := range fieldPattern.FindAllStringSubmatch(page.get(target, 200), -1) {
+			form.Add(field[1], html.UnescapeString(field[2]))
+		}
+		return form
+	}
+	form := formOf("/lists/dead")
+	form["record"] = form["listed"]
+	body := page.change("/lists/dead/retry", form)
+	assert.Contains(t, body, "50 records will run again.")
+	assert.Equal(t, durable.Count(10), queue.Snapshot().Store.Retries.Dead)
+	assert.Contains(t, page.change("/lists/dead/retry", form), "50 records are no longer as")
+
+	form = formOf("/lists/dead")
+	form.Del("scope")
+	assert.Contains(t, page.change("/lists/dead/retry", form), "No record was selected.")
+}
+
 func TestRetrySelectedKeepsAnyKind(t *testing.T) {
 	t.Parallel()
 	queue := open(t, nil)
@@ -679,7 +766,7 @@ func TestOutcomesShowOnlyWhereAChangeLeavesThem(t *testing.T) {
 	}
 	record := notice(recordPath(1), http.StatusOK)
 	assert.Contains(t, record, "will run again")
-	assert.Contains(t, record, "had changed")
+	assert.Contains(t, record, "no longer as")
 	for _, text := range []string{"dropped", "not tried", "selected", "Unknown"} {
 		assert.NotContains(t, record, text)
 	}
@@ -714,17 +801,17 @@ func smallPages(t *testing.T) func(*durable.Config) {
 func TestSmallPagesOfAList(t *testing.T) {
 	t.Parallel()
 	queue := open(t, smallPages(t))
-	for sequence := range uint64(18) {
+	for sequence := range uint64(66) {
 		submit(t, queue, sequence, 1, durable.Entry{Codec: fmt.Sprint(sequence % 2)})
 	}
 	page := newClient(t, queue, statuspage.Config{})
 	target := "/lists/ready?kind=1"
-	for _, want := range []int{8, 1} {
+	for _, want := range []int{32, 1} {
 		body := page.get(target, http.StatusOK)
 		assert.Equal(t, want, strings.Count(body, `class="id"`))
 		links := linksOf(body)
 		target = links[len(links)-1]
-		assert.Equal(t, want == 8, strings.Contains(body, "Not all records were searched yet."))
+		assert.Equal(t, want == 32, strings.Contains(body, "Not all records were searched yet."))
 	}
 }
 
@@ -867,7 +954,14 @@ func TestHangingUpDoesNotCutChangesShort(t *testing.T) {
 			config.Runtime.Group.MaxDelay = 500 * time.Millisecond
 		})
 		kill(t, queue, 1, 3, durable.Entry{})
-		page := newClient(t, queue, statuspage.Config{AllowChanges: true})
+		var changes []statuspage.Change
+		page := newClient(t, queue, statuspage.Config{
+			AllowChanges: true,
+			OnChange: func(ctx context.Context, change statuspage.Change) {
+				assert.NoError(t, ctx.Err())
+				changes = append(changes, change)
+			},
+		})
 		ctx, hangUp := context.WithCancel(t.Context())
 		location := make(chan string, 1)
 		go func() {
@@ -878,6 +972,14 @@ func TestHangingUpDoesNotCutChangesShort(t *testing.T) {
 		synctest.Wait()
 		hangUp()
 		assert.Equal(t, "/lists/dead?retried=3", <-location)
+		for index, change := range changes {
+			assert.Equal(t, statuspage.Change{
+				Action:   statuspage.ActionRetry,
+				ID:       durable.ID{Sequence: uint64(index + 1)},
+				Decision: durable.Applied,
+			}, change)
+		}
+		assert.Len(t, changes, 3)
 		assert.Zero(t, queue.Snapshot().Outcomes.UnknownResponses)
 		require.NoError(t, queue.Close(t.Context()))
 	})
@@ -897,7 +999,7 @@ func TestSlowClientsAndFormatsTakeNoTurn(t *testing.T) {
 		kill(t, queue, 1, 1, durable.Entry{})
 		page := newClient(t, queue, statuspage.Config{
 			AllowChanges: true,
-			FormatPayload: func(durable.Payload) string {
+			FormatPayload: func(context.Context, durable.Payload) string {
 				time.Sleep(time.Minute)
 				return "formatted"
 			},

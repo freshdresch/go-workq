@@ -14,8 +14,17 @@ import (
 
 const (
 	pageRecords = 50
-	pageCalls   = 8
+	// pageCalls search at most 32,768 rows for one page, and other commands run between two calls.
+	pageCalls = 32
 )
+
+// listNames are the names of the lists in the addresses of the page.
+type listNames struct{ Ready, Held, Scheduled, Retries, Blocked, Dead string }
+
+var names = listNames{
+	Ready: "ready", Held: "held", Scheduled: "scheduled",
+	Retries: "retries", Blocked: "blocked", Dead: "dead",
+}
 
 // list is one of the lists of the queue, with the time that matters for its state.
 type list struct {
@@ -27,43 +36,44 @@ type list struct {
 
 var lists = []list{
 	{
-		Name: "ready", Title: "Ready", Order: "The most urgent come first, then the oldest.",
+		Name: names.Ready, Title: "Ready", Order: "The most urgent come first, then the oldest.",
 		TimeName: "Ready since",
 		timeOf:   func(record durable.Record) time.Time { return record.ReadyAt },
-		query:    durable.RecordQuery{State: durable.RecordReady},
+		query:    durable.RecordQuery{List: durable.ListReady},
 	},
 	{
-		Name: "held", Title: "Held", Order: "A worker holds these. The longest held come first.",
+		Name: names.Held, Title: "Held", Order: "A worker holds these. The longest held come first.",
 		TimeName: "Held since",
 		timeOf:   func(record durable.Record) time.Time { return record.HeldSince },
-		query:    durable.RecordQuery{State: durable.RecordReady, Held: true},
+		query:    durable.RecordQuery{List: durable.ListHeld},
 	},
 	{
-		Name: "scheduled", Title: "Scheduled", Order: "These wait for a time. The next due come first.",
+		Name: names.Scheduled, Title: "Scheduled",
+		Order:    "These wait for a time. The next due come first.",
 		TimeName: "Due",
 		timeOf:   func(record durable.Record) time.Time { return record.DueAt },
-		query:    durable.RecordQuery{State: durable.RecordScheduled},
+		query:    durable.RecordQuery{List: durable.ListScheduled},
 	},
 	{
-		Name: "retries", Title: "Retries",
+		Name: names.Retries, Title: "Retries",
 		Order:    "These failed before and wait for a time. The order is that of the IDs.",
 		TimeName: "Due",
 		timeOf:   func(record durable.Record) time.Time { return record.DueAt },
-		query:    durable.RecordQuery{State: durable.RecordScheduled, Failed: true},
+		query:    durable.RecordQuery{List: durable.ListRetrying},
 	},
 	{
-		Name: "blocked", Title: "Blocked",
+		Name: names.Blocked, Title: "Blocked",
 		Order:    "These wait for an earlier record of the same serial key. Each key is together.",
 		TimeName: "Accepted",
 		timeOf:   func(record durable.Record) time.Time { return record.AcceptedAt },
-		query:    durable.RecordQuery{State: durable.RecordBlocked},
+		query:    durable.RecordQuery{List: durable.ListBlocked},
 	},
 	{
-		Name: "dead", Title: "Dead",
+		Name: names.Dead, Title: "Dead",
 		Order:    "These run only if you retry them. The longest dead come first, and expire first.",
 		TimeName: "Dead since",
 		timeOf:   func(record durable.Record) time.Time { return record.DeadAt },
-		query:    durable.RecordQuery{State: durable.RecordDead},
+		query:    durable.RecordQuery{List: durable.ListDead},
 	},
 }
 
@@ -81,11 +91,15 @@ type row struct {
 }
 
 func (p listPage) Short() bool    { return len(p.Rows) < pageRecords }
-func (p listPage) MayRetry() bool { return p.Name == "dead" && len(p.Rows) > 0 }
+func (p listPage) MayRetry() bool { return p.Name == names.Dead && len(p.Rows) > 0 }
 
 // PagePath is one value, because html/template escapes the = in a query that follows a path.
 func (v view) PagePath(name, kind string, after durable.Cursor) string {
 	return withQuery(v.site.listPath(name), listQuery(kind, after))
+}
+
+func (v view) RetryPath(kind string, after durable.Cursor) string {
+	return withQuery(v.site.retryPath(), listQuery(kind, after))
 }
 
 func listQuery(kind string, after durable.Cursor) url.Values {
@@ -99,27 +113,29 @@ func listQuery(kind string, after durable.Cursor) url.Values {
 	return query
 }
 
-func askList(queue *durable.Queue) question {
-	return func(r *http.Request, pages site) (http.Handler, askFunc) {
+func handleList(line gate) http.Handler {
+	return answering(func(r *http.Request) http.Handler {
+		pages := line.currentPages()
+		pages.outcome = listOutcome(r)
 		index := slices.IndexFunc(lists, func(each list) bool { return each.Name == r.PathValue("list") })
 		if index < 0 {
-			return pages.problem(noSuchPage), nil
+			return pages.problem(noSuchPage)
 		}
 		given := r.URL.Query()
 		page := listPage{
 			list: lists[index], Kind: given.Get("kind"), After: durable.Cursor(given.Get("after")),
 		}
-		longest := queue.Snapshot().Store.Policy.MaxCodec
+		longest := line.queue.Snapshot().Store.Policy.MaxCodec
 		if durable.Bytes(len(page.Kind)) > longest {
 			return pages.problem(problem{
 				http.StatusBadRequest, "No such kind",
 				fmt.Sprintf("This kind is too long. The queue allows at most %d bytes.", longest),
-			}), nil
+			})
 		}
-		return nil, func(ctx context.Context) http.Handler {
-			return readList(ctx, r.Context(), queue, pages, page)
-		}
-	}
+		return line.ask(r, pages, func(ctx context.Context) http.Handler {
+			return readList(ctx, r.Context(), line.queue, pages, page)
+		})
+	})
 }
 
 // readList stops between two calls to the queue if client has ended, because nobody then reads the

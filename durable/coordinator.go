@@ -138,13 +138,15 @@ func (q *Queue) coordinate() {
 		}
 		reject := q.aborting || (q.maintenance && slot.mutation())
 		cause := errors.Join(ErrStopped, q.terminal)
+		// Nobody gets the result of a read whose caller has given up.
+		unwanted := slot.kind == readCommand && slot.abandoned
 		q.mu.Unlock()
 		result := CommitResult{Decision: NotApplied}
 		var statuses []Status
 		var err error
 		if reject {
 			err = cause
-		} else {
+		} else if !unwanted {
 			if slot.observer != nil {
 				slot.observer.BeforeExecute()
 			}
@@ -266,6 +268,7 @@ func (q *Queue) maintainLocked(
 // from before the commit.
 func (q *Queue) commitMaintenance(
 	ctx context.Context,
+	durability Durability,
 	change func() (storeMetadata, error),
 	publishLocked func(previous storeMetadata),
 ) error {
@@ -274,7 +277,7 @@ func (q *Queue) commitMaintenance(
 	}
 	defer q.sampleOrFault(ctx)
 	storage := q.opened.storage
-	if err := storage.begin(ctx, q.config.Durability); err != nil {
+	if err := storage.begin(ctx, durability); err != nil {
 		return err
 	}
 	metadata, err := change()
@@ -353,7 +356,7 @@ func (q *Queue) finishLocked(
 	}
 	slot.tokens, slot.entries, slot.ids, slot.observer = nil, nil, nil, nil
 	slot.deliveries, slot.failure, slot.read, slot.order = nil, nil, nil, nil
-	slot.snooze, slot.keys, slot.skipped, slot.promoted = nil, nil, nil, promotions{}
+	slot.snooze, slot.keys, slot.found, slot.promoted = nil, nil, nil, promotions{}
 	slot.limits, slot.limitedLanes = nil, nil
 	slot.result, slot.statuses, slot.err = result, statuses, err
 	slot.finished = true

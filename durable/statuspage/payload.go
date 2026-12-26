@@ -2,9 +2,11 @@ package statuspage
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/freshdresch/go-workq/durable"
 )
@@ -26,9 +28,12 @@ type payloadText struct {
 	Read, Size durable.Bytes
 }
 
+type formatFunc func(context.Context, durable.Payload) string
+
 func newPayloadText(
+	ctx context.Context,
 	payload durable.Payload,
-	format func(durable.Payload) string,
+	format formatFunc,
 ) (result payloadText) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -37,15 +42,19 @@ func newPayloadText(
 		}
 	}()
 	result.Read, result.Size = durable.Bytes(len(payload.Data)), payload.Size
-	text := format(payload)
+	text := format(ctx, payload)
 	result.TextCut = len(text) > shownBytes
 	result.Text = text[:min(len(text), shownBytes)]
 	return result
 }
 
 // JSON is a Config.FormatPayload that indents JSON. It returns anything else as a quoted Go string,
-// and also JSON that is nested more than 32 deep or cut off, so it can show any payload.
-func JSON(payload durable.Payload) string {
+// and also JSON that is nested more than 32 deep, so it can show any payload. If the payload was
+// cut, it returns the part as it is, or quoted if that is not valid UTF-8.
+func JSON(_ context.Context, payload durable.Payload) string {
+	if durable.Bytes(len(payload.Data)) < payload.Size {
+		return cutText(payload.Data)
+	}
 	if depth(payload.Data) > maxDepth {
 		return strconv.Quote(string(payload.Data))
 	}
@@ -54,6 +63,16 @@ func JSON(payload durable.Payload) string {
 		return strconv.Quote(string(payload.Data))
 	}
 	return indented.String()
+}
+
+// cutText leaves out a character at the end that the cut has split.
+func cutText(data []byte) string {
+	for left := range min(utf8.UTFMax, len(data)+1) {
+		if whole := data[:len(data)-left]; utf8.Valid(whole) {
+			return string(whole)
+		}
+	}
+	return strconv.Quote(string(data))
 }
 
 // depth is right only for valid JSON. Indent refuses the rest.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"time"
 )
@@ -118,8 +119,11 @@ func (q *Queue) receiveObserved(
 	limit int,
 	observer receiveObserver,
 ) ([]Delivery, error) {
-	if ctx == nil || limit <= 0 {
-		return nil, ErrInvalidInput
+	if ctx == nil {
+		return nil, errNilContext
+	}
+	if limit <= 0 {
+		return nil, fmt.Errorf("Receive with a limit of %d: %w", limit, ErrInvalidInput)
 	}
 	limit = min(limit, int(q.config.Runtime.Delivery.ReceiveItems))
 	q.mu.Lock()
@@ -311,13 +315,13 @@ func (q *Queue) dispatch(ctx context.Context) error {
 
 // loadDeliveries loads records until the claims, the space, the records, or its turn runs out.
 func (q *Queue) loadDeliveries(ctx context.Context) error {
+	q.waitsForMemory = false
 	for range q.config.Runtime.Delivery.ScanRows {
 		q.mu.Lock()
 		if q.deliveryStopped {
 			q.mu.Unlock()
 			return nil
 		}
-		q.wakeMissedLanesLocked()
 		chosen, ok := q.chooseLaneLocked(time.Now())
 		if !ok {
 			q.pauseLoadingLocked()
@@ -447,6 +451,7 @@ func (q *Queue) loadDelivery(
 		// Without a claim, a Receive took the record to unload after the choice of the lane. The next
 		// dispatch then chooses again, and it pauses if no lane can load.
 		if index >= 0 {
+			q.waitsForMemory = true
 			q.pauseLoadingLocked()
 		}
 		q.mu.Unlock()

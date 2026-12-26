@@ -145,7 +145,7 @@ func productionConfig(policy durable.Durability, cache, mmap int) (durable.Confi
 		return durable.Config{}, err
 	}
 	// The published campaign did not wait for a group, and zero selects the default wait.
-	tuning.Group.MaxDelay = time.Nanosecond
+	tuning.Group.MaxDelay = -1
 	tuning.Delivery.ReceiveItems = 256
 	tuning.SQLite.Cache = durable.Bytes(cache) << 20
 	tuning.SQLite.Mmap = durable.Bytes(mmap) << 20
