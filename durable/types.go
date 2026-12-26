@@ -644,7 +644,7 @@ type RecordPage struct {
 
 // Cursor is a place in the list of one [RecordQuery]. It is opaque text that fits into a URL as it
 // is. It works only with the same List and Codec, but any Limit. It belongs to one
-// store, and for held records to one session, which the queue does not check.
+// store, and for ListHeld to one session. [Queue.ListRecords] refuses any other.
 type Cursor string
 
 // Payload is the beginning of the payload of a pending record.

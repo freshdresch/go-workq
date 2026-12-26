@@ -96,6 +96,8 @@ type recordList struct {
 	kind  RecordList
 	codec string
 	limit int
+	// scope is where a cursor of the list is valid.
+	scope []byte
 	// position is that of the last row read, or empty before the first one.
 	position []byte
 	rows     int
@@ -124,7 +126,7 @@ func (q *Queue) newRecordList(query RecordQuery) (*recordList, error) {
 	if err != nil {
 		return nil, err
 	}
-	list := &recordList{kind: query.List, codec: query.Codec, limit: limit}
+	list := &recordList{kind: query.List, codec: query.Codec, limit: limit, scope: q.cursorScope(query.List)}
 	if query.After != "" {
 		if err := list.start(query.After); err != nil {
 			return nil, err
@@ -162,9 +164,20 @@ func (q *Queue) pageRecords(kind RecordList, limit int) (int, error) {
 	return 1, nil
 }
 
-// cursorSum binds a position to its query, and it also finds damage.
+// cursorScope names the store and, for the claims in memory, the session.
+func (q *Queue) cursorScope(kind RecordList) []byte {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	uuid, epoch := q.snapshot.Store.UUID, [8]byte{}
+	if kind == ListHeld {
+		epoch = encodeUint64(q.snapshot.Store.Epoch)
+	}
+	return slices.Concat(uuid[:], epoch[:])
+}
+
+// cursorSum binds a position to its query and its scope, and it also finds damage.
 func (l *recordList) cursorSum(position []byte) []byte {
-	sum := sha256.Sum256(slices.Concat([]byte{byte(l.kind)}, position, []byte(l.codec)))
+	sum := sha256.Sum256(slices.Concat([]byte{byte(l.kind)}, l.scope, position, []byte(l.codec)))
 	return sum[:8]
 }
 
@@ -174,7 +187,10 @@ func (l *recordList) cursor() Cursor {
 }
 
 func (l *recordList) start(after Cursor) error {
-	refused := fmt.Errorf("RecordQuery.After is damaged or of another query: %w", ErrInvalidInput)
+	refused := fmt.Errorf(
+		"RecordQuery.After is damaged, or it belongs to another query, another store, or, for held "+
+			"records, another session: %w", ErrInvalidInput,
+	)
 	length := l.kind.positionLength()
 	if len(after) != base64.RawURLEncoding.EncodedLen(length+8) {
 		return refused
@@ -213,7 +229,7 @@ func (l *recordList) start(after Cursor) error {
 // Every other one appears exactly once.
 //
 // ListRecords returns [ErrInvalidInput] for a query without a List, for a Cursor that is
-// damaged or belongs to another query, and if RuntimeConfig.Ordinary.Retained cannot hold even one
+// damaged or belongs to another query, store, or session, and if RuntimeConfig.Ordinary.Retained cannot hold even one
 // record with the largest codec, and for held records also the room to order the claims. It
 // returns [ErrStopped] once the session ends, and [ErrUnsupported] on sqlite-wal-v1. A separate
 // tool that opens the store to call this should set Config.PauseRetention, so that no dead record
