@@ -22,9 +22,12 @@ go_test(
     name = "jobs_test",
     srcs = [
         "example_test.go",
+        "handle_test.go",
         "ids_test.go",
         "jobs_test.go",
+        "relay_test.go",
         "skip_test.go",
+        "submit_test.go",
     ],
     embed = [":jobs"],
     deps = [
