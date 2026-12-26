@@ -633,6 +633,7 @@ func TestBusyQueue(t *testing.T) {
 		require.Len(t, changes, 2, "the last one was not tried")
 		assert.Equal(t, durable.NotApplied, changes[0].Decision)
 		assert.ErrorIs(t, changes[0].Err, durable.ErrNotFound)
+		assert.ErrorIs(t, changes[0].Err, durable.ErrConflict)
 		assert.Equal(t, durable.Unknown, changes[1].Decision)
 		assert.ErrorIs(t, changes[1].Err, context.DeadlineExceeded)
 		assert.Equal(t, limit, time.Since(started))

@@ -37,10 +37,12 @@ type Config struct {
 	// Size. The page shows at most 256 KiB of the result. The function must support concurrent calls.
 	// If it is nil, the page shows no payloads, because they can hold personal data.
 	FormatPayload func(context.Context, durable.Payload) string
-	// OnChange, if set, gets each change that someone asked for, such as for a log of who did what. It
-	// runs after the change and before the answer, once for each record. The context has the values of
-	// the request, such as the user that the sign-in put there. It has no deadline, and it does not
-	// end if the client leaves, so OnChange must limit its own time. It must support concurrent calls.
+	// OnChange, if set, gets each change that the page tried, also one that the queue refused, such
+	// as for a log of who did what. It does not get a request that the page refused before that,
+	// such as one from another site. It runs after the change and before the answer, once for each
+	// record. The context has the values of the request, such as the user that the sign-in put
+	// there. It has no deadline, and it does not end if the client leaves, so OnChange must limit
+	// its own time. It must support concurrent calls.
 	OnChange func(context.Context, Change)
 }
 

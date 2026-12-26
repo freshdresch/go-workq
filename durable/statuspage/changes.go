@@ -107,14 +107,14 @@ func (a Action) String() string {
 	}
 }
 
-// Change is one change that someone asked for, and what came of it.
+// Change is one change that the page tried, and what came of it.
 type Change struct {
 	Action Action
 	ID     durable.ID
 	// Decision is Unknown if the queue did not confirm the change in time. It may still happen.
 	Decision durable.Decision
-	// Err says why Decision is not Applied. It is [durable.ErrConflict] if the record is no longer as
-	// the page showed it.
+	// Err says why Decision is not Applied. It wraps [durable.ErrConflict] if the record is no longer
+	// as the page showed it, also if it has ended.
 	Err error
 }
 
@@ -131,7 +131,7 @@ func changeShown(
 	change := Change{Action: action, ID: record.id, Decision: durable.NotApplied}
 	current, err := queue.LookupRecord(ctx, record.id)
 	if err != nil {
-		change.Err = err
+		change.Err = asConflict(err)
 		return change
 	}
 	if shownState(current) != record.shown {
@@ -144,8 +144,15 @@ func changeShown(
 		run = queue.Drop
 	}
 	result, err := run(ctx, record.id)
-	change.Decision, change.Err = result.Decision, err
+	change.Decision, change.Err = result.Decision, asConflict(err)
 	return change
+}
+
+func asConflict(err error) error {
+	if movedOn(err) && !errors.Is(err, durable.ErrConflict) {
+		return errors.Join(durable.ErrConflict, err)
+	}
+	return err
 }
 
 // reported calls report for each change and then answers. It runs after the turn, because report
