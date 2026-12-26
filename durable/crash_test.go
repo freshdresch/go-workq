@@ -157,7 +157,7 @@ func TestCrashChild(t *testing.T) {
 		observer.stop("applied")
 		require.NoError(t, queue.Close(t.Context()))
 	case "start", "release", "snooze", "fail", "due", "retry", "drop", "expire",
-		"recover":
+		"discard", "recover":
 		_, err := runAttempt(t, request.Directory, request.Operation, func() int {
 			observer.stop("before-commit")
 			return 0

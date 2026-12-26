@@ -9,7 +9,8 @@ var (
 	// ErrInvalidInput identifies an invalid finite argument or configuration.
 	ErrInvalidInput = errors.New("invalid input")
 	// ErrConflict identifies a conflicting retry, a retirement over pending work, or a
-	// RetryNow or Drop that the state of the record does not allow.
+	// RetryNow or Drop that the state of the record does not allow, such as a Drop while a
+	// caller holds the record.
 	ErrConflict = errors.New("conflict")
 	// ErrNotFound identifies an ID that RetryNow or Drop does not know, or that has no pending
 	// record for LookupAttempts.

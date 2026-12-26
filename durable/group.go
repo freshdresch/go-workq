@@ -334,8 +334,12 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 				q.addCounterLocked(&q.snapshot.Outcomes.Dead, 1)
 			}
 		case retryNowCommand:
-			if command.slot.readied != nil {
-				q.scan.addReady(command.slot.readied)
+			if command.slot.order != nil {
+				q.scan.addReady(command.slot.order)
+			}
+		case dropCommand:
+			if command.slot.order != nil {
+				q.scan.removeReady(command.slot.order)
 			}
 		}
 	}

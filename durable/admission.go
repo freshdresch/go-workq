@@ -54,8 +54,9 @@ type command struct {
 	read       *failureRead
 	// id is the record that RetryNow or Drop changes.
 	id ID
-	// readied is the acceptance order of the record that RetryNow made ready, or nil.
-	readied    []byte
+	// order is the acceptance order of a record that RetryNow made ready or that Drop ended while
+	// it was ready and not loaded, or nil.
+	order      []byte
 	retirement ID
 	entries    []Entry
 	// dueAt is the earliest due time of the records that a submission or Snooze scheduled, or zero.

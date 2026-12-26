@@ -340,7 +340,7 @@ func (q *Queue) finishLocked(
 		}
 	}
 	slot.tokens, slot.entries, slot.ids, slot.observer = nil, nil, nil, nil
-	slot.deliveries, slot.failure, slot.read, slot.readied = nil, nil, nil, nil
+	slot.deliveries, slot.failure, slot.read, slot.order = nil, nil, nil, nil
 	slot.snooze = nil
 	slot.result, slot.statuses, slot.err = result, statuses, err
 	slot.finished = true

@@ -379,7 +379,7 @@ const (
 	// Dead is failed work that is not delivered again unless RetryNow makes it ready. It stays
 	// pending until the caller acts or RetryConfig.DeadRetention ends.
 	Dead
-	// Dropped is dead or scheduled work that the caller gave up on. Its payload is gone.
+	// Dropped is work that the caller gave up on while nobody held it. Its payload is gone.
 	Dropped
 	// Expired is dead work that the queue gave up on after RetryConfig.DeadRetention. Its
 	// payload is gone.

@@ -111,11 +111,12 @@ func (q *Queue) RetryNow(ctx context.Context, id ID) (CommitResult, error) {
 	return q.changeRecord(ctx, retryNowCommand, id)
 }
 
-// Drop gives up on a scheduled or dead record. It deletes the payload and the error, and keeps
-// the receipt, so submitting the same entry again changes nothing. A dropped or expired record
-// is Applied without a change. A ready, claimed, or acknowledged record returns [ErrConflict], a
-// retired one [ErrRetired], and an absent one [ErrNotFound]. Cancellation after handoff can
-// return Unknown, and Drop is safe to repeat. It returns [ErrUnsupported] on sqlite-wal-v1.
+// Drop gives up on a pending record that no caller holds. It deletes the payload and the error,
+// and keeps the receipt, so submitting the same entry again changes nothing. After Applied, no
+// Receive returns the record. A dropped or expired record is Applied without a change. A record
+// that a caller holds or that was acknowledged returns [ErrConflict], a retired one [ErrRetired],
+// and an absent one [ErrNotFound]. Cancellation after handoff can return Unknown, and Drop is
+// safe to repeat. It returns [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) Drop(ctx context.Context, id ID) (CommitResult, error) {
 	return q.changeRecord(ctx, dropCommand, id)
 }
@@ -262,7 +263,7 @@ func (q *Queue) applyRetryNow(
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	slot.readied = order
+	slot.order = order
 	return metadata.withoutWaiting(state, attempts > 0), nil
 }
 
@@ -279,21 +280,44 @@ func (q *Queue) applyDrop(
 	switch state {
 	case receiptDropped, receiptExpired:
 		return metadata, nil
-	case receiptReady, receiptAcknowledged:
+	case receiptAcknowledged:
 		return storeMetadata{}, ErrConflict
 	}
 
 	id := encodeID(slot.id)
 	record := waitingRecord{id: id[:], state: state}
+	var order []byte
 	err = storage.conn.QueryRowContext(ctx,
-		"SELECT failed_attempts>zeroblob(4) FROM receipts WHERE id=?", id[:]).Scan(&record.failed)
+		"SELECT accept_order,failed_attempts>zeroblob(4) FROM receipts WHERE id=?", id[:]).
+		Scan(&order, &record.failed)
 	if err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
+	}
+	if state == receiptReady {
+		if err := q.withdrawReady(slot, order); err != nil {
+			return storeMetadata{}, err
+		}
 	}
 	return storage.endRecord(ctx, record, receiptDropped, metadata)
 }
 
-// waitingRecord is a scheduled or dead record.
+// withdrawReady keeps receivers from a ready record, or returns ErrConflict if one acquired it.
+// It does so before the commit, because a receiver could otherwise acquire the record meanwhile.
+func (q *Queue) withdrawReady(slot *command, order []byte) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	index := q.claimLocked(slot.id)
+	if index < 0 {
+		slot.order = order
+		return nil
+	}
+	if q.claims[index].acquired {
+		return ErrConflict
+	}
+	return q.withdrawClaimLocked(index)
+}
+
+// waitingRecord is a pending record that no caller holds.
 type waitingRecord struct {
 	id     []byte
 	state  int
@@ -331,9 +355,10 @@ func (s *store) endRecord(
 	return metadata.withoutWaiting(record.state, record.failed), nil
 }
 
-// withoutWaiting removes a scheduled or dead record from the counts of its kind.
+// withoutWaiting removes a record from the count of its kind. Ready records have none.
 func (m storeMetadata) withoutWaiting(state int, failed bool) storeMetadata {
 	switch {
+	case state == receiptReady:
 	case state == receiptDead:
 		m.retries.Dead--
 	case failed:
