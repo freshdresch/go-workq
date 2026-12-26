@@ -4,64 +4,40 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	_ "embed" // For the schema.
 	"errors"
-	"fmt"
 	"log/slog"
-	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
-	_ "github.com/mattn/go-sqlite3" // The driver of the shop's own database.
-
 	"github.com/freshdresch/go-workq/durable"
 	"github.com/freshdresch/go-workq/durable/jobs"
+	"github.com/freshdresch/go-workq/durable/outbox"
+	"github.com/freshdresch/go-workq/durable/worker"
 )
 
 const (
-	// The payment API allows 10 calls a second. The limit of the queue stays below that.
+	// The payment API allows allowedPerSecond calls. The limit of the queue stays below that.
 	paymentLimit    = "payment-api"
 	startsPerSecond = 5
+	startsAtOnce    = 2
 	maxRunning      = 3
 
-	reminderDelay = 10 * time.Second
-	statusPrefix  = "/queue"
+	// The payment API forgets an idempotency key after 24 hours, and a later call would charge the
+	// card again. The 12 attempts take about 11 hours, unless the shop is down in between.
+	keyLife        = 23 * time.Hour
+	chargeAttempts = 12
 )
 
-//go:embed schema.sql
-var schema string
+// An order that needs attention may be paid, so a person must look at the payment API.
+const flagOrder = "UPDATE orders SET status='needs attention' WHERE job=? AND status='open'"
 
-func openDatabase(ctx context.Context, directory string) (*sql.DB, error) {
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return nil, err
-	}
-	path := filepath.Join(directory, "shop.sqlite3")
-	// SQLite would create a file that other users can read.
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := file.Close(); err != nil {
-		return nil, err
-	}
-	// The URL escapes a character such as "?" in the path.
-	source := url.URL{Scheme: "file", Path: path, RawQuery: "_journal_mode=WAL&_synchronous=FULL"}
-	database, err := sql.Open("sqlite3", source.String())
-	if err != nil {
-		return nil, err
-	}
-	// One connection keeps writers from waiting for each other, and the pragma belongs to it.
-	database.SetMaxOpenConns(1)
-	if _, err := database.ExecContext(ctx, schema); err != nil {
-		return nil, errors.Join(err, database.Close())
-	}
-	return database, nil
-}
+var (
+	errOtherOrder = errors.New("the number belongs to another order")
+	errKeyExpired = errors.New("the payment API has forgotten the key, so look there for the charge")
+)
 
 // order is the job that charges a card. Card is a token and never the number of a card, because the
 // queue stores it and the status page shows it.
@@ -71,6 +47,19 @@ type order struct {
 	Card     string `json:"card"`
 	Cents    int64  `json:"cents"`
 }
+
+type receipt struct {
+	Order string `json:"order"`
+}
+
+// report is the job that adds up all sales. salesReport is its result.
+type report struct{}
+
+func (order) Kind() string   { return "charge_card" }
+func (receipt) Kind() string { return "send_receipt" }
+func (report) Kind() string  { return "rebuild_report" }
+
+type salesReport struct{ Orders, Cents int64 }
 
 var numberPattern = regexp.MustCompile(`^[A-Z2-7]{10}$`)
 
@@ -82,137 +71,161 @@ func (o order) valid() bool {
 		o.Card != "" && o.Cents > 0
 }
 
-func (o order) jobKey() string { return "order-" + o.Number }
-
-// JobPath leads to the job that charges the card.
-func (o order) JobPath() string {
-	return statusPrefix + "/records/" + jobs.KeyID(o.jobKey()).String()
-}
-
-type (
-	receipt struct {
-		Order string `json:"order"`
-	}
-	reminder struct {
-		Order string `json:"order"`
-	}
-)
-
-// report is the job that adds up all sales. salesReport is its result.
-type report struct{}
-
-func (order) Kind() string    { return "charge_card" }
-func (receipt) Kind() string  { return "send_receipt" }
-func (reminder) Kind() string { return "send_reminder" }
-func (report) Kind() string   { return "rebuild_report" }
-
-type salesReport struct{ Orders, Cents int64 }
-
 type teaShop struct {
 	queue    *jobs.Queue
 	database *sql.DB
 	logger   *slog.Logger
 	payments *paymentAPI
+	newJob   chan struct{}
 	report   atomic.Pointer[salesReport]
 }
 
 func (s *teaShop) handleJobs() {
-	// No payment can forget the limit, and a refused card does not stop later orders of the customer.
+	// No payment can forget the limit, and a dead one does not stop later orders of the customer.
 	jobs.HandleWith(s.queue, s.charge, jobs.KindOptions{
-		LimitName: paymentLimit, LeaveKeyWhenDead: true,
+		LimitName: paymentLimit, MaxAttempts: chargeAttempts, LeaveKeyWhenDead: true,
 	})
-	jobs.Handle(s.queue, func(ctx context.Context, job jobs.Job[receipt]) error {
-		return s.mark(ctx, "UPDATE orders SET receipt_sent=1 WHERE number=?", job.Args.Order)
-	})
-	jobs.Handle(s.queue, func(ctx context.Context, job jobs.Job[reminder]) error {
-		return s.mark(ctx, "UPDATE orders SET reminded=1 WHERE number=?", job.Args.Order)
-	})
+	jobs.HandleWith(s.queue, s.sendReceipt, jobs.KindOptions{Priority: durable.PriorityHigh})
 	// A report that fails for good must not stop the next one for long.
 	jobs.HandleWith(s.queue, s.rebuildReport, jobs.KindOptions{
 		Priority: durable.PriorityLow, MaxAttempts: 3, LeaveKeyWhenDead: true,
 	})
 }
 
-func (s *teaShop) mark(ctx context.Context, statement, number string) error {
-	result, err := s.database.ExecContext(ctx, statement, number)
+// place stores an order and its job in one transaction, so there is never one without the other. It
+// can be repeated with the same order, such as after an error.
+func (s *teaShop) place(ctx context.Context, placed order) error {
+	tx, err := s.database.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	changed, err := result.RowsAffected()
-	if err == nil && changed == 0 {
-		err = fmt.Errorf("order %s is not in the database yet", number)
+	defer func() { _ = tx.Rollback() }() // After a Commit, this does nothing.
+
+	stored := order{Number: placed.Number}
+	err = tx.QueryRowContext(
+		ctx, "SELECT customer,card,cents FROM orders WHERE number=?", placed.Number,
+	).Scan(&stored.Customer, &stored.Card, &stored.Cents)
+	switch {
+	case err == nil && stored == placed:
+		return nil
+	case err == nil:
+		return errOtherOrder
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
 	}
-	return err
-}
 
-// save stores the status of an order, but it never opens one again whose charge was faster.
-func (s *teaShop) save(ctx context.Context, saved order, status string) error {
-	_, err := s.database.ExecContext(ctx, `INSERT INTO orders(number,customer,card,cents,status)
- VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET status=excluded.status WHERE excluded.status<>'open'`,
-		saved.Number, saved.Customer, saved.Card, saved.Cents, status)
-	return err
-}
-
-// place can be repeated with the same order, because its number is in the key of each job. Once the
-// queue has the jobs, the order is placed. If the row is missing then, the first job adds it.
-func (s *teaShop) place(ctx context.Context, placed order) (durable.Decision, error) {
-	submissions, err := s.queue.SubmitBatch(ctx, []jobs.Request{
-		{Args: placed, Options: jobs.Options{
-			// The orders of a customer are charged in turn.
-			Key: placed.jobKey(), SerialKey: "customer-" + placed.Customer,
-		}},
-		{Args: reminder{Order: placed.Number}, Options: jobs.Options{
-			Key:   "reminder-" + placed.Number,
-			RunAt: time.Now().Add(reminderDelay),
-		}},
-	})
+	// The orders of a customer are charged in turn. In a real shop, use the account in place of the
+	// name, which anybody can type.
+	job, err := addJob(ctx, tx, placed, "customer-"+placed.Customer)
 	if err != nil {
-		return submissions[0].Decision, err
+		return err
 	}
-	// A visitor who has left still gets the row.
-	saving, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if err := s.save(saving, placed, "open"); err != nil {
-		s.logger.ErrorContext(ctx, "order not saved yet", "order", placed.Number, "err", err)
+	_, err = tx.ExecContext(
+		ctx, "INSERT INTO orders(number,customer,card,cents,job) VALUES(?,?,?,?,?)",
+		placed.Number, placed.Customer, placed.Card, placed.Cents, job.String(),
+	)
+	if err != nil {
+		return err
 	}
-	return durable.Applied, nil
+	return s.commit(tx)
 }
 
-// submitReport skips the job if an equal one waits, so many orders need only one new report. The
-// serial key keeps two reports from running at the same time.
-func (s *teaShop) submitReport(ctx context.Context) error {
-	options := jobs.Options{SerialKey: "report", SkipIfWaiting: true}
-	_, err := s.queue.SubmitWith(ctx, report{}, options)
-	return err
+// commit also wakes the relay of the outbox, so that the new job starts at once.
+func (s *teaShop) commit(tx *sql.Tx) error {
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	select {
+	case s.newJob <- struct{}{}:
+	default: // The relay is about to read the table anyway.
+	}
+	return nil
 }
 
-// charge can run again for the same order, so each step must be safe to repeat.
+// charge can run again for the same order, such as after a crash, so each step is safe to repeat.
 func (s *teaShop) charge(ctx context.Context, job jobs.Job[order]) error {
-	err := s.payments.charge(ctx, job.ID.String(), job.Args)
+	status, keyAge, err := s.startCharge(ctx, job.Args.Number)
+	if err != nil {
+		return err
+	}
+	if status == "paid" || status == "refused" {
+		return nil
+	}
+	if keyAge > keyLife {
+		return jobs.Final(errKeyExpired)
+	}
+
+	// The API charges only once for a key, and the ID is the same in every attempt.
+	err = s.payments.charge(ctx, job.ID.String(), job.Args)
 	switch {
 	case errors.Is(err, errTooManyRequests):
 		return jobs.Snooze(2 * time.Second)
 	case errors.Is(err, errCardRefused):
-		if err := s.save(ctx, job.Args, "refused"); err != nil {
-			return err
-		}
-		return jobs.Final(err)
+		// This is an answer and not a failure, so the job is done.
+		_, err := s.database.ExecContext(
+			ctx, "UPDATE orders SET status='refused' WHERE number=?", job.Args.Number,
+		)
+		return err
 	case err != nil:
 		return err
 	}
 
-	if err := s.save(ctx, job.Args, "paid"); err != nil {
+	if err := s.markPaid(ctx, job.Args.Number); err != nil {
 		return err
 	}
-	options := jobs.Options{Key: job.ID.String() + "/receipt", Priority: durable.PriorityHigh}
-	if _, err := s.queue.SubmitWith(ctx, receipt{Order: job.Args.Number}, options); err != nil {
+	s.submitReport(ctx)
+	return nil
+}
+
+// startCharge returns the status of an order and the time since its first attempt, which can have
+// reached the payment API.
+func (s *teaShop) startCharge(ctx context.Context, number string) (string, time.Duration, error) {
+	var status string
+	var seconds int64
+	err := s.database.QueryRowContext(ctx, `UPDATE orders
+ SET first_charge=coalesce(first_charge,unixepoch()) WHERE number=?
+ RETURNING status,unixepoch()-first_charge`, number).Scan(&status, &seconds)
+	return status, time.Duration(seconds) * time.Second, err
+}
+
+// markPaid also adds the job for the receipt, so that no paid order misses it.
+func (s *teaShop) markPaid(ctx context.Context, number string) error {
+	tx, err := s.database.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	return s.submitReport(ctx)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, "UPDATE orders SET status='paid' WHERE number=?", number)
+	if err != nil {
+		return err
+	}
+	if _, err := addJob(ctx, tx, receipt{Order: number}, ""); err != nil {
+		return err
+	}
+	return s.commit(tx)
+}
+
+// sendReceipt only stores that it ran. A real mail can go out twice, because the program can end
+// right after sending it, so give the mail service job.ID as its idempotency key.
+func (s *teaShop) sendReceipt(ctx context.Context, job jobs.Job[receipt]) error {
+	_, err := s.database.ExecContext(
+		ctx, "UPDATE orders SET receipt_sent=1 WHERE number=?", job.Args.Order,
+	)
+	return err
+}
+
+// submitReport skips the job if an equal one waits, so many orders need only one new report. The
+// serial key keeps two reports from running at the same time. An error, such as of a full queue,
+// must not fail a paid order, and the next order or start submits the report again.
+func (s *teaShop) submitReport(ctx context.Context) {
+	options := jobs.Options{SerialKey: "report", SkipIfWaiting: true}
+	if _, err := s.queue.SubmitWith(ctx, report{}, options); err != nil {
+		s.logger.ErrorContext(ctx, "report not submitted", "err", err)
+	}
 }
 
 func (s *teaShop) rebuildReport(ctx context.Context, _ jobs.Job[report]) error {
-	if err := pause(ctx, 500*time.Millisecond); err != nil {
+	if err := pause(ctx, reportTime); err != nil {
 		return err
 	}
 	var sales salesReport
@@ -224,16 +237,51 @@ func (s *teaShop) rebuildReport(ctx context.Context, _ jobs.Job[report]) error {
 	return nil
 }
 
+// handleFailure is called after each failed attempt.
+func (s *teaShop) handleFailure(ctx context.Context, failure worker.Failure) {
+	jobs.LogFailures(s.logger)(ctx, failure)
+	if !failure.Result.Dead {
+		return
+	}
+	_, err := s.database.ExecContext(ctx, flagOrder, failure.Delivery.ID.String())
+	if err != nil {
+		s.logger.ErrorContext(ctx, "order not flagged", "job", failure.Delivery.ID, "err", err)
+	}
+}
+
+// flagDeadJobs finds the dead jobs that handleFailure missed, such as because of a crash.
+func (s *teaShop) flagDeadJobs(ctx context.Context) error {
+	dead := s.queue.Durable().Records(ctx, durable.RecordQuery{State: durable.RecordDead})
+	for record, err := range dead {
+		if err != nil {
+			return err
+		}
+		s.logger.ErrorContext(
+			ctx, "job is dead", "kind", record.Codec, "job", record.ID, "err", record.LastError,
+		)
+		if _, err := s.database.ExecContext(ctx, flagOrder, record.ID.String()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *teaShop) logOutboxProblem(ctx context.Context, problem outbox.Problem) {
+	s.logger.ErrorContext(
+		ctx, "outbox", "problem", problem.Kind, "job", problem.ID, "err", problem.Err,
+	)
+}
+
 type orderRow struct {
 	order
-	Status                string
-	Charges               int
-	ReceiptSent, Reminded bool
+	Job, Status string
+	Charges     int
+	ReceiptSent bool
 }
 
 func (s *teaShop) latestOrders(ctx context.Context) ([]orderRow, error) {
-	rows, err := s.database.QueryContext(ctx, `SELECT number,customer,card,cents,status,
- (SELECT count(*) FROM charges WHERE order_number=number),receipt_sent,reminded FROM orders
+	rows, err := s.database.QueryContext(ctx, `SELECT number,customer,cents,job,status,
+ (SELECT count(*) FROM charges WHERE order_number=number),receipt_sent FROM orders
  ORDER BY rowid DESC LIMIT 25`)
 	if err != nil {
 		return nil, err
@@ -243,8 +291,8 @@ func (s *teaShop) latestOrders(ctx context.Context) ([]orderRow, error) {
 	for rows.Next() {
 		var row orderRow
 		err := rows.Scan(
-			&row.Number, &row.Customer, &row.Card, &row.Cents, &row.Status,
-			&row.Charges, &row.ReceiptSent, &row.Reminded,
+			&row.Number, &row.Customer, &row.Cents, &row.Job, &row.Status,
+			&row.Charges, &row.ReceiptSent,
 		)
 		if err != nil {
 			return nil, err
@@ -252,30 +300,4 @@ func (s *teaShop) latestOrders(ctx context.Context) ([]orderRow, error) {
 		orders = append(orders, row)
 	}
 	return orders, rows.Err()
-}
-
-// orderEvery stands for customers. The card of mallory is always refused.
-func (s *teaShop) orderEvery(ctx context.Context, interval time.Duration) {
-	names := []string{"ada", "alan", "barbara", "donald", "edsger", "frances", "grace", "mallory"}
-	for count := 0; pause(ctx, interval) == nil; count++ {
-		placed := order{
-			Number: newOrderNumber(), Customer: names[count%len(names)],
-			Card: "card_good", Cents: int64(450 * (1 + count%5)),
-		}
-		if placed.Customer == "mallory" {
-			placed.Card = refusedCard
-		}
-		if _, err := s.place(ctx, placed); err != nil && ctx.Err() == nil {
-			s.logger.ErrorContext(ctx, "order not placed", "order", placed.Number, "err", err)
-		}
-	}
-}
-
-func pause(ctx context.Context, delay time.Duration) error {
-	select {
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	case <-time.After(delay):
-		return nil
-	}
 }

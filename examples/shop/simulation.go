@@ -11,7 +11,10 @@ import (
 
 const (
 	allowedPerSecond = 10
+	goodCard         = "card_good"
 	refusedCard      = "card_stolen"
+
+	reportTime = 500 * time.Millisecond
 )
 
 var (
@@ -92,4 +95,30 @@ func (p *paymentAPI) countRecentLocked() {
 	p.recent = slices.DeleteFunc(p.recent, old)
 	p.stats.LastSecond = len(p.recent)
 	p.stats.MostInASecond = max(p.stats.MostInASecond, len(p.recent))
+}
+
+// orderEvery stands for customers. The card of mallory is always refused.
+func (s *teaShop) orderEvery(ctx context.Context, interval time.Duration) {
+	names := []string{"ada", "alan", "barbara", "donald", "edsger", "frances", "grace", "mallory"}
+	for count := 0; pause(ctx, interval) == nil; count++ {
+		placed := order{
+			Number: newOrderNumber(), Customer: names[count%len(names)],
+			Card: goodCard, Cents: int64(450 * (1 + count%5)),
+		}
+		if placed.Customer == "mallory" {
+			placed.Card = refusedCard
+		}
+		if err := s.place(ctx, placed); err != nil && ctx.Err() == nil {
+			s.logger.ErrorContext(ctx, "order not placed", "order", placed.Number, "err", err)
+		}
+	}
+}
+
+func pause(ctx context.Context, delay time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-time.After(delay):
+		return nil
+	}
 }
