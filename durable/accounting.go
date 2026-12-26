@@ -2,7 +2,11 @@ package durable
 
 import "math"
 
-const commandBase Bytes = 256
+const (
+	commandBase Bytes = 256
+	// fixedCharge covers a command that retains no caller storage of variable size.
+	fixedCharge Bytes = 384
+)
 
 // allocationCharge bounds allocator rounding on the supported Go builds. Recheck
 // this assumption when qualifying a toolchain. It is not an allocation length.
@@ -37,7 +41,7 @@ func checkedMultiply(left, right Bytes) (Bytes, error) {
 
 func submitCharge(count, payload, codecs, largestCodec Bytes) (Bytes, error) {
 	charge := commandBase
-	for _, element := range []Bytes{64, 1, 16} {
+	for _, element := range []Bytes{72, 1, 16} {
 		size, err := checkedMultiply(count, element)
 		if err != nil {
 			return 0, err

@@ -10,17 +10,18 @@ import (
 // ownership. It preserves identity, epoch, acceptance order, records, and durability.
 // Stop and join workers before calling it. Resize never creates a missing store.
 // It uses FULL synchronization even for a store with ProcessCrash durability.
-// Migration from v1 to v2 needs temporary space for both payload tables. If it runs out of
-// room under Next.DatabaseLimit, Resize returns NotApplied with ErrStorage, not ErrCapacity.
-// Retry with a larger DatabaseLimit.
+// Migration from v1 to v2 needs temporary space for a second copy of the payloads and then of
+// the receipts. If it runs out of room under Next.DatabaseLimit, Resize returns NotApplied with
+// ErrStorage, not ErrCapacity. Retry with a larger DatabaseLimit.
 // Downgrading v2 to v1 is unsupported.
 //
 // A matching UUID and an already stored Next return Applied after validation,
 // synchronization, and closure. Otherwise Expected must match the full policy.
 // Mismatches return NotApplied with ErrConfigMismatch. Limits that cannot contain
 // current usage or physical pages return NotApplied with ErrCapacity. Lower row
-// limits also require that no acknowledged receipts remain, because their original
-// lengths are unknown. Resize never deletes history or performs implicit maintenance.
+// limits also require that no receipts of acknowledged, dropped, or expired records remain,
+// because their original lengths are unknown. Resize never deletes history or performs implicit
+// maintenance.
 //
 // Cancellation before COMMIT rolls back without cancellation. Once COMMIT starts,
 // commit, synchronization, and closure finish before return. Uncertain commit or
@@ -128,7 +129,7 @@ func resizeObserved(
 		return result, errors.Join(cause, rollbackErr)
 	}
 	if request.Expected.Profile != request.Next.Profile {
-		if err = opened.migratePayloads(ctx, observer); err != nil {
+		if err = opened.migrate(ctx, observer); err != nil {
 			return rollback(err)
 		}
 	}
@@ -168,6 +169,8 @@ func resizeObserved(
 	}
 	expected := opened.metadata
 	expected.policy = request.Next
+	// The metadata table holds no retry counts, so a fresh read has none.
+	expected.retries = RetryCounts{}
 	if metadata != expected {
 		return result, ErrStorage
 	}

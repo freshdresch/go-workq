@@ -17,6 +17,8 @@ type validatedStore struct {
 	metadata   storeMetadata
 	validation ValidationStats
 	main       *os.File
+	// interrupted and dead count what recoverAttempts settled.
+	interrupted, dead uint64
 }
 
 // ValidationStats records completed startup validation work.
@@ -146,13 +148,17 @@ func startStoreObserved(
 	if err := opened.storage.configureExisting(ctx, path, config, opened.metadata); err != nil {
 		return nil, err
 	}
-	opened.validation.LogicalRecords, err = opened.storage.validateLogicalState(ctx, opened.metadata)
+	counts, records, err := opened.storage.validateLogicalState(ctx, opened.metadata)
 	if err != nil {
 		return nil, err
 	}
-	opened.validation.Duration = time.Since(started)
+	opened.metadata.retries = counts.retries
+	opened.validation = ValidationStats{LogicalRecords: records, Duration: time.Since(started)}
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, context.Cause(ctx))
+	}
+	if err := opened.recoverAttempts(ctx, config, counts.readyAttempts); err != nil {
+		return nil, err
 	}
 	if observer != nil {
 		observer.Observe(startupBeforeEpoch)
@@ -313,28 +319,6 @@ func (s *store) writeEpochObserved(
 	}
 	_, err = s.conn.ExecContext(ctx, "COMMIT")
 	return err
-}
-
-func (s *store) selectDurability(ctx context.Context, durability Durability) error {
-	value := "2"
-	if durability == ProcessCrash {
-		value = "1"
-	}
-	if _, err := s.conn.ExecContext(ctx, "PRAGMA synchronous="+value); err != nil {
-		return err
-	}
-	settings, err := s.readSettings(ctx)
-	if err != nil {
-		return err
-	}
-	expected := int64(2)
-	if durability == ProcessCrash {
-		expected = 1
-	}
-	if settings.Synchronous != expected {
-		return ErrUnsupported
-	}
-	return nil
 }
 
 func (s *validatedStore) synchronizeCreation(observer startupObserver) error {

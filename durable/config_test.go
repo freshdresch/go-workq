@@ -64,6 +64,9 @@ func TestConfigRelationsBeforeOpening(t *testing.T) {
 		{"trigger", func(cfg *Config) { cfg.Runtime.SQLite.CheckpointTrigger = 0 }},
 		{"interval", func(cfg *Config) { cfg.Runtime.SQLite.CheckpointInterval = 0 }},
 		{"busy timeout", func(cfg *Config) { cfg.Runtime.SQLite.BusyTimeout = -1 }},
+		{"v1 retry", func(cfg *Config) { cfg.Retry.MaxAttempts = 1 }},
+		{"v1 policy", func(cfg *Config) { cfg.Retry.Policy = DefaultRetryPolicy{} }},
+		{"v1 retention", func(cfg *Config) { cfg.Retry.DeadRetention = -1 }},
 		{"group delay", func(cfg *Config) { cfg.Runtime.Group.MaxDelay = -time.Millisecond }},
 	}
 	for _, tc := range cases {
@@ -89,6 +92,9 @@ func TestRuntimeDefaultsAndExplicitZeros(t *testing.T) {
 	cfg.Runtime.Group.MaxDelay = 0
 	assert.NoError(t, validateConfig(cfg))
 	assert.ErrorIs(t, validateConfig(Config{}), ErrUnsupported)
+	retrying := v2Config(t, Synchronized)
+	retrying.Retry.DeadRetention = time.Millisecond - 1
+	assert.ErrorIs(t, validateConfig(retrying), ErrInvalidInput)
 	runtime, err := DefaultRuntime(DurablePolicy{})
 	assert.ErrorIs(t, err, ErrUnsupported)
 	assert.Equal(t, RuntimeConfig{}, runtime)
@@ -105,12 +111,12 @@ func TestRetainedBudgetBoundaries(t *testing.T) {
 		lookup     Count
 		wantSubmit Bytes
 	}{
-		{"defaults", 16384, 64, 256, 2 << 20, 256, 4223872},
-		{"single8193", 8193, 0, 1, 8281, 1, 16832},
-		{"noCodec", 16384, 0, 256, 2 << 20, 256, 4192768},
-		{"tinyPayload", 1, 0, 256, 22784, 1, 42240},
-		{"encodedLimited", 1, 0, 256, 89, 1, 448},
-		{"lookupMaximum", 1, 0, 1, 89, 256, 448},
+		{"defaults", 16384, 64, 256, 2 << 20, 256, 4227968},
+		{"single8193", 8193, 0, 1, 8281, 1, 16848},
+		{"noCodec", 16384, 0, 256, 2 << 20, 256, 4195072},
+		{"tinyPayload", 1, 0, 256, 22784, 1, 46336},
+		{"encodedLimited", 1, 0, 256, 89, 1, 464},
+		{"lookupMaximum", 1, 0, 1, 89, 256, 464},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

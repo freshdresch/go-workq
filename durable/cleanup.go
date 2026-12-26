@@ -13,20 +13,10 @@ func (q *Queue) cleanupTurn(ctx context.Context) error {
 	if err := q.beforeWrite(ctx); err != nil {
 		return err
 	}
-	defer func() {
-		if err := q.sampleStorage(ctx); err != nil {
-			detail := describeCause(err)
-			if !detail.Storage {
-				return
-			}
-			q.mu.Lock()
-			q.faultLocked(err, detail)
-			q.mu.Unlock()
-		}
-	}()
+	defer q.sampleOrFault(ctx)
 	storage := q.opened.storage
-	if _, err := storage.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return errors.Join(ErrStorage, err)
+	if err := storage.begin(ctx, q.config.Durability); err != nil {
+		return err
 	}
 	metadata, err := q.deleteRetiredReceipts(ctx)
 	if err != nil {
@@ -72,7 +62,7 @@ func (q *Queue) deleteRetiredReceipts(ctx context.Context) (storeMetadata, error
 	copy(upper[:16], producer)
 	copy(upper[16:], floor)
 	limits := q.config.Runtime.Maintenance
-	// An acknowledged receipt occupies 121 encoded bytes, plus 26 for its marker.
+	// A finished receipt occupies at most 121 encoded bytes, plus 26 for its marker.
 	remaining := min(Bytes(limits.CleanupRows), (limits.CleanupEncoded-26)/121)
 	for remaining > 0 {
 		limit := int(min(remaining, 256))
@@ -90,9 +80,8 @@ func (q *Queue) deleteRetiredReceipts(ctx context.Context) (storeMetadata, error
 		}
 	}
 	var exists int
-	err = conn.QueryRowContext(ctx,
-		"SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state=1 LIMIT 1",
-		lower[:], upper[:]).Scan(&exists)
+	queries := receiptQueriesForProfile(metadata.policy.Profile)
+	err = conn.QueryRowContext(ctx, queries.hasCleanup, lower[:], upper[:]).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := conn.ExecContext(ctx,
 			"UPDATE producers SET cleanup_needed=0 WHERE producer=?", producer); err != nil {
@@ -116,7 +105,7 @@ func (q *Queue) deleteRetiredReceiptChunk(
 	var keys [256][24]byte
 	rows, err := q.opened.storage.conn.QueryContext(
 		ctx,
-		cleanupReceiptQuery,
+		receiptQueriesForProfile(q.opened.metadata.policy.Profile).findCleanup,
 		lower[:],
 		upper[:],
 		limit,
@@ -154,6 +143,3 @@ func (q *Queue) deleteRetiredReceiptChunk(
 
 const cleanupProducerQuery = `SELECT producer,retired_through FROM producers
  WHERE cleanup_needed=1 ORDER BY producer LIMIT 1`
-
-const cleanupReceiptQuery = `SELECT id FROM receipts
- WHERE id>=? AND id<=? AND state=1 ORDER BY id LIMIT ?`

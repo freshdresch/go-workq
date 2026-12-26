@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -202,4 +203,144 @@ func TestDeterministicReferenceHistoryAndReopen(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Each statement moves the only ready record of a v2 offlineFixture to another state.
+const (
+	// The far time keeps the dead record from expiring.
+	makeDead = "UPDATE receipts SET state=3,failed_attempts=x'00000001'," +
+		"failed_at=x'0000000000000001',state_at=x'00000fffffffffff'"
+	makeScheduled = "UPDATE receipts SET state=2,failed_attempts=x'00000001'," +
+		"failed_at=x'0000000000000001',state_at=x'0000000000000001'"
+	makeFinished = "DELETE FROM payloads; UPDATE receipts SET failed_attempts=NULL," +
+		"max_attempts=NULL,failed_at=NULL,state_at=NULL,started=NULL"
+	makeDropped = makeFinished + ",state=4"
+	makeExpired = makeFinished + ",state=5"
+)
+
+func failedRecordFixture(t *testing.T, statement string) (string, Config) {
+	t.Helper()
+	config := v2Config(t, Synchronized)
+	directory := offlineFixture(t, config)
+	editStore(t, directory, statement)
+	return directory, config
+}
+
+func editStore(t *testing.T, directory, statement string) {
+	t.Helper()
+	opened, err := openOffline(t.Context(), directory)
+	require.NoError(t, err)
+	_, err = opened.storage.conn.ExecContext(t.Context(), statement)
+	require.NoError(t, err)
+	require.NoError(t, opened.close())
+}
+
+func TestFailedRecordsSurviveResizeAndRefuseRetirement(t *testing.T) {
+	for _, test := range []struct {
+		name, statement string
+		kind            StatusKind
+		retries         RetryCounts
+	}{
+		{"scheduled", makeScheduled, Pending, RetryCounts{Scheduled: 1}},
+		{"dead", makeDead, Dead, RetryCounts{Dead: 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory, config := failedRecordFixture(t,
+				test.statement+"; INSERT INTO failures SELECT id,x'21' FROM receipts"+
+					"; UPDATE receipts SET state_at=x'00000fffffffffff' WHERE state=2")
+			before := resizeRecords(t, directory)
+			request := resizeRequest(t, directory)
+			request.Next.MaxPendingItems--
+			result, err := Resize(t.Context(), directory, request)
+			require.NoError(t, err)
+			assert.Equal(t, Applied, result.Decision)
+			assert.Equal(t, before, resizeRecords(t, directory))
+			inspection, err := Inspect(t.Context(), directory, []ID{{Sequence: 1}})
+			require.NoError(t, err)
+			assert.Equal(t, test.retries, inspection.Store.Retries)
+			assert.Equal(t, test.kind, inspection.Statuses[0].Kind)
+
+			config.Policy = request.Next
+			queue, err := Open(t.Context(), directory, config)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, queue.Close(context.Background())) }()
+			assert.Equal(t, test.retries, queue.Snapshot().Store.Retries)
+			_, err = queue.RetireThrough(t.Context(), [16]byte{}, 1)
+			assert.ErrorIs(t, err, ErrConflict)
+
+			_, err = queue.Drop(t.Context(), ID{Sequence: 1})
+			require.NoError(t, err)
+			_, err = queue.RetireThrough(t.Context(), [16]byte{}, 1)
+			require.NoError(t, err)
+			statuses, err := queue.Lookup(t.Context(), []ID{{Sequence: 1}})
+			require.NoError(t, err)
+			assert.Equal(t, Retired, statuses[0].Kind)
+			assert.Eventually(t, func() bool {
+				return queue.Snapshot().Store.Counts.Receipts == 0
+			}, 10*time.Second, time.Millisecond)
+		})
+	}
+}
+
+func TestDrainIgnoresDeadRecords(t *testing.T) {
+	directory, config := failedRecordFixture(t, makeDead)
+	queue, err := Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	_, err = queue.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: 2}}})
+	require.NoError(t, err)
+	_, err = queue.AckBatch(t.Context(), []Token{receiveOne(t, queue).Token})
+	require.NoError(t, err)
+	queue.StopAdmission()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err = queue.Receive(ctx, 1)
+	assert.ErrorIs(t, err, ErrDrained)
+	require.NoError(t, queue.Close(t.Context()))
+}
+
+func TestDroppedAndExpiredReceiptsAreCleanedUp(t *testing.T) {
+	for kind, statement := range map[StatusKind]string{Dropped: makeDropped, Expired: makeExpired} {
+		t.Run(kind.String(), func(t *testing.T) {
+			directory, config := failedRecordFixture(t, statement+
+				"; INSERT INTO receipts SELECT zeroblob(24),digest,state,x'0000000000000002',"+
+				"NULL,NULL,NULL,NULL,NULL,NULL FROM receipts"+
+				"; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)"+
+				"; UPDATE meta SET value=x'0000000000000002' WHERE key IN (9,12)")
+			config.Runtime.Maintenance.CleanupRows = 1
+			inspection, err := Inspect(t.Context(), directory, []ID{{Sequence: 1}})
+			require.NoError(t, err)
+			assert.Equal(t, kind, inspection.Statuses[0].Kind)
+
+			queue, err := Open(t.Context(), directory, config)
+			require.NoError(t, err)
+			_, err = queue.RetireThrough(t.Context(), [16]byte{}, 1)
+			require.NoError(t, err)
+			// Ordered Lookups give the coordinator the turns that cleanup needs.
+			for range 3 * config.Runtime.Maintenance.MaxCommandTurns {
+				_, err := queue.Lookup(t.Context(), nil)
+				require.NoError(t, err)
+			}
+			assert.Zero(t, queue.Snapshot().Store.Counts.Receipts)
+			require.NoError(t, queue.Close(t.Context()))
+			queue, err = Open(t.Context(), directory, config)
+			require.NoError(t, err)
+			require.NoError(t, queue.Close(t.Context()))
+		})
+	}
+}
+
+func TestAckClearsEarlierFailure(t *testing.T) {
+	directory, config := failedRecordFixture(t, "UPDATE receipts SET failed_attempts=x'00000001',"+
+		"failed_at=x'0000000000000001'; INSERT INTO failures SELECT id,x'21' FROM receipts")
+	queue, err := Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	deliveries, err := queue.Receive(t.Context(), 1)
+	require.NoError(t, err)
+	_, err = queue.AckBatch(t.Context(), []Token{deliveries[0].Token})
+	require.NoError(t, err)
+	require.NoError(t, queue.Close(t.Context()))
+	// Validation refuses an acknowledged receipt that keeps an attempt or an error row.
+	inspection, err := Inspect(t.Context(), directory, []ID{{Sequence: 1}})
+	require.NoError(t, err)
+	assert.Equal(t, Acknowledged, inspection.Statuses[0].Kind)
 }

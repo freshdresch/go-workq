@@ -160,7 +160,7 @@ func TestValidationMismatchBeforePhysicalCap(t *testing.T) {
 }
 
 func TestValidationRejectsOversizedMetadataAndBlobs(t *testing.T) {
-	for _, statement := range []string{
+	checkRejectedStatements(t, testConfig(t), []string{
 		"UPDATE meta SET value=zeroblob(65536) WHERE key=5",
 		"UPDATE meta SET value=x'ffffffffffffffff' WHERE key=10",
 		"UPDATE meta SET value=CAST(zeroblob(65536) AS TEXT) WHERE key=2",
@@ -170,9 +170,53 @@ func TestValidationRejectsOversizedMetadataAndBlobs(t *testing.T) {
 		"UPDATE receipts SET accept_order=zeroblob(65536)",
 		"UPDATE receipts SET digest=zeroblob(65536)",
 		"UPDATE receipts SET ack_token=zeroblob(65536)",
-	} {
+	})
+}
+
+func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
+	const retired = "; UPDATE producers SET has_retirement=1,retired_through=x'0000000000000001'"
+	const failure = "; INSERT INTO failures SELECT id,x'' FROM receipts"
+	// Correct counts leave only the broken relation for validation to refuse.
+	const noPending = "; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)"
+	const twoRetired = "; UPDATE meta SET value=x'0000000000000002' WHERE key=14"
+	const twoMarkers = "; UPDATE meta SET value=x'0000000000000002' WHERE key=15"
+	const noMarkers = "; UPDATE meta SET value=zeroblob(8) WHERE key=15"
+	checkRejectedStatements(t, v2Config(t, Synchronized), []string{
+		"UPDATE receipts SET state=5",
+		"UPDATE receipts SET state=6",
+		"UPDATE receipts SET failed_attempts=zeroblob(65536)",
+		"UPDATE receipts SET max_attempts=NULL",
+		"UPDATE receipts SET started=2",
+		"UPDATE receipts SET state=3,state_at=x'0000000000000001'",
+		"UPDATE receipts SET failed_attempts=x'00000001'",
+		"UPDATE receipts SET failed_at=x'0000000000000001'",
+		"UPDATE receipts SET state_at=x'0000000000000001'",
+		"UPDATE receipts SET started=1,failed_attempts=x'ffffffff',failed_at=x'0000000000000001'",
+		makeDead + ",started=1",
+		makeDead + ",ack_token=zeroblob(56)",
+		makeDead + ",failed_at=x'8000000000000000'",
+		makeScheduled + ",state_at=zeroblob(8)",
+		makeDead + ",state_at=zeroblob(8)",
+		makeScheduled + ",state_at=x'8000000000000000'",
+		makeScheduled + retired + ",cleanup_needed=1" + twoRetired + twoMarkers,
+		makeDropped + retired + ",cleanup_needed=0" + noPending + twoRetired + noMarkers,
+		makeDropped + ",max_attempts=zeroblob(4)" + noPending,
+		makeDropped + failure + noPending,
+		makeExpired + retired + ",cleanup_needed=0" + noPending + twoRetired + noMarkers,
+		makeExpired + ",max_attempts=zeroblob(4)" + noPending,
+		makeExpired + failure + noPending,
+		makeExpired + ",ack_token=zeroblob(56)" + noPending,
+		"INSERT INTO failures SELECT id,x'' FROM receipts",
+		makeDead + "; INSERT INTO failures SELECT id,zeroblob(901) FROM receipts",
+		"INSERT INTO failures VALUES(zeroblob(24),x'')",
+	})
+}
+
+func checkRejectedStatements(t *testing.T, config Config, statements []string) {
+	t.Helper()
+	for _, statement := range statements {
 		t.Run(statement, func(t *testing.T) {
-			directory := offlineFixture(t, testConfig(t))
+			directory := offlineFixture(t, config)
 			opened, err := openOffline(t.Context(), directory)
 			require.NoError(t, err)
 			_, err = opened.storage.conn.ExecContext(t.Context(), "PRAGMA ignore_check_constraints=ON")
@@ -181,12 +225,12 @@ func TestValidationRejectsOversizedMetadataAndBlobs(t *testing.T) {
 			require.NoError(t, err)
 			// Call logical/metadata readers directly to exercise bounded projections even
 			// when the integrity check would reject the malformed row first.
-			if strings.Contains(statement, "UPDATE meta") {
-				_, err = opened.storage.readMetadata(t.Context())
-			} else {
-				_, err = opened.storage.validateLogicalState(t.Context(), opened.metadata)
+			metadata, err := opened.storage.readMetadata(t.Context())
+			if err == nil {
+				_, _, err = opened.storage.validateLogicalState(t.Context(), metadata)
 			}
-			assert.ErrorIs(t, err, ErrStorage)
+			require.ErrorIs(t, err, ErrStorage)
+			assert.NotContains(t, err.Error(), "stored counts", "a more specific rule must refuse it")
 			require.NoError(t, opened.close())
 		})
 	}
@@ -218,25 +262,38 @@ func TestValidationQueryPlans(t *testing.T) {
 		require.NoError(t, rows.Err())
 		require.NoError(t, rows.Close())
 	}
-	for _, query := range []string{
-		validationProducersQuery,
-		validationReceiptsQuery,
+	openedV2, err := openOffline(t.Context(), offlineFixture(t, v2Config(t, Synchronized)))
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, openedV2.close()) }()
+	for _, test := range []struct {
+		opened      *validatedStore
+		query, want string
+	}{
+		{opened, validationProducersQuery, "SCAN producers"},
+		{opened, receiptQueriesV1.validate, "SCAN receipts"},
+		{openedV2, receiptQueriesV2.validate, "SEARCH failures USING PRIMARY KEY"},
 	} {
-		rows, err := opened.storage.conn.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query)
+		rows, err := test.opened.storage.conn.QueryContext(
+			t.Context(),
+			"EXPLAIN QUERY PLAN "+test.query,
+		)
 		require.NoError(t, err)
+		var plan strings.Builder
 		for rows.Next() {
 			var id, parent, unused int
 			var detail string
 			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-			t.Log(detail)
-			assert.NotContains(t, detail, "TEMP B-TREE")
+			plan.WriteString(detail + "\n")
 		}
 		require.NoError(t, rows.Err())
 		require.NoError(t, rows.Close())
+		t.Log(plan.String())
+		assert.Contains(t, plan.String(), test.want)
+		assert.NotContains(t, plan.String(), "TEMP B-TREE")
 	}
 }
 
-func TestValidationCancellationBetweenChunks(t *testing.T) {
+func TestValidationCancellationDuringChunk(t *testing.T) {
 	storage, _ := newTestStore(t)
 	_, err := storage.conn.ExecContext(
 		t.Context(),
@@ -258,9 +315,7 @@ func TestValidationCancellationBetweenChunks(t *testing.T) {
 		connection.RegisterAuthorizer(func(action int, name, _, _ string) int {
 			if action == sqlite3.SQLITE_READ && name == "chunk_source" {
 				reads++
-				if reads == 2 {
-					cancel()
-				}
+				cancel()
 			}
 			return sqlite3.SQLITE_OK
 		})
@@ -276,7 +331,7 @@ func TestValidationCancellationBetweenChunks(t *testing.T) {
 		nil,
 	)
 	assert.ErrorIs(t, err, context.Canceled)
-	assert.Equal(t, 2, reads)
-	expected := sha256.Sum256(make([]byte, validationChunkBytes))
+	assert.Equal(t, 1, reads)
+	expected := sha256.Sum256(nil)
 	assert.Equal(t, expected[:], digest.Sum(nil))
 }

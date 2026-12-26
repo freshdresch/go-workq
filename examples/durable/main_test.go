@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,11 +16,16 @@ import (
 	"github.com/freshdresch/go-workq/runner"
 )
 
+type retryAtOnce struct{}
+
+func (retryAtOnce) RetryDelay(durable.FailedAttempt) time.Duration { return 0 }
+
 func openQueue(t *testing.T) (*durable.Queue, string) {
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "queue")
 	config, err := exampleConfig()
 	require.NoError(t, err)
+	config.Retry.Policy = retryAtOnce{}
 	queue, err := durable.Open(t.Context(), directory, config)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })
@@ -77,6 +83,12 @@ func TestSupervisorAbortJoinsWorkerBeforeClose(t *testing.T) {
 	inspection, err := durable.Inspect(t.Context(), directory, nil)
 	require.NoError(t, err)
 	assert.Equal(t, durable.Count(3), inspection.Store.Counts.PendingItems)
+	config, err := exampleConfig()
+	require.NoError(t, err)
+	reopened, err := durable.Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	assert.Zero(t, reopened.Snapshot().Outcomes.Interrupted, "abandoned work was released")
+	require.NoError(t, reopened.Close(t.Context()))
 }
 
 func TestAckFailureSignalsSupervisor(t *testing.T) {
@@ -149,21 +161,49 @@ func TestTransferReleasesOnlyUnacceptedSuffix(t *testing.T) {
 	}
 }
 
-func TestHandlerFailureDoesNotAcknowledge(t *testing.T) {
+func TestFailedRecordRetriesOrDies(t *testing.T) {
 	t.Parallel()
-	queue, _ := openQueue(t)
-	entries := sourceEntries()[:1]
+	queue, directory := openQueue(t)
+	entries := sourceEntries()[:2]
 	_, err := queue.SubmitBatch(t.Context(), entries)
 	require.NoError(t, err)
 	queue.StopAdmission()
-	failure := errors.New("destination refused")
-	handler := func(context.Context, []durable.Delivery) []runner.Result {
-		return []runner.Result{{State: runner.ResultFailed, Err: failure}}
+	handler := func(_ context.Context, batch []durable.Delivery) []runner.Result {
+		results := make([]runner.Result, len(batch))
+		for index, delivery := range batch {
+			// The first record fails once, and the second fails every time.
+			if delivery.ID == entries[1].ID || delivery.Attempt == 1 {
+				results[index] = runner.Result{State: runner.ResultFailed, Err: errors.New("refused")}
+			}
+		}
+		return results
 	}
-	assert.ErrorIs(t, supervise(t.Context(), queue, handler), failure)
-	statuses, err := queue.Lookup(t.Context(), []durable.ID{entries[0].ID})
+	require.NoError(t, supervise(t.Context(), queue, handler))
+	statuses, err := queue.Lookup(t.Context(), []durable.ID{entries[0].ID, entries[1].ID})
 	require.NoError(t, err)
-	assert.Equal(t, durable.Pending, statuses[0].Kind)
+	assert.Equal(t, durable.Acknowledged, statuses[0].Kind)
+	assert.Equal(t, durable.Dead, statuses[1].Kind)
+	assert.Equal(t, uint64(4), queue.Snapshot().Outcomes.Failures)
+	require.NoError(t, queue.Close(t.Context()))
+
+	var output bytes.Buffer
+	getenv := func(string) string { return directory }
+	runAgain := func() error {
+		return run(t.Context(), []string{"durable"}, getenv, nil, &output, io.Discard)
+	}
+	assert.ErrorContains(t, runAgain(), "sequence 2 died")
+
+	config, err := exampleConfig()
+	require.NoError(t, err)
+	config.Retry.DeadRetention = time.Millisecond
+	queue, err = durable.Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	assert.Eventually(t, func() bool {
+		return queue.Snapshot().Outcomes.Expired == 1
+	}, 10*time.Second, time.Millisecond)
+	require.NoError(t, queue.Close(t.Context()))
+	assert.ErrorContains(t, runAgain(), "sequence 2 is expired")
+	assert.Equal(t, "3: three\n", output.String(), "no claim that every record was acknowledged")
 }
 
 func TestRunRequiresDirectory(t *testing.T) {

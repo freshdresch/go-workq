@@ -51,6 +51,45 @@ func TestFaultOutcomes(t *testing.T) {
 	}
 }
 
+func TestFaultAttemptOutcomes(t *testing.T) {
+	for operation, want := range attemptOperations {
+		for _, fault := range []struct {
+			name, event string
+			effect      sqlitefault.Effect
+		}{
+			{"full", "native-write", sqlitefault.FullError},
+			{"short", "native-write", sqlitefault.ShortWrite(8)},
+			{"sync", "native-sync", sqlitefault.SyncError},
+		} {
+			synced := operation != "start" && operation != "release"
+			if fault.name == "sync" && !synced {
+				continue
+			}
+			t.Run(operation+"/"+fault.name, func(t *testing.T) {
+				directory := filepath.Join(t.TempDir(), "queue")
+				seedAttempt(t, directory, operation, Synchronized)
+				controller := attachResizeFault(t, directory)
+				var armErr error
+				finish, err := runAttempt(t, directory, operation, func() int {
+					armErr = controller.Arm(fault.event, "wal", 1, "before", fault.effect)
+					return 0
+				})
+				finish()
+				require.NoError(t, armErr)
+				assert.ErrorIs(t, err, ErrStorage)
+				assert.False(t, controller.Armed())
+				require.NoError(t, controller.Err())
+				faultController.Store(nil)
+				rows := []string{want.before}
+				if fault.name == "sync" {
+					rows = append(rows, want.after)
+				}
+				assert.Contains(t, rows, attemptRow(t, directory))
+			})
+		}
+	}
+}
+
 type faultOutcomeObserver struct {
 	queue            *Queue
 	controller       *sqlitefault.Controller

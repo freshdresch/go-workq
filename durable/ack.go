@@ -61,12 +61,14 @@ func (q *Queue) ackBatchObserved(
 	return result, err
 }
 
-// Release invalidates a current acquired attempt in global handoff order. It has
-// no cancellation ambiguity. Stop processing before calling it. Duplicate Release
-// and Release after Ack are stale. A cutoff before handoff leaves the claim intact.
+// Release gives back a current attempt, so it does not count and the record is ready at once.
+// It runs in global handoff order and has no cancellation ambiguity. Stop processing before
+// calling it. Release after Release, Ack, or Fail is stale. A cutoff before handoff leaves the
+// claim intact. On sqlite-wal-v2 it writes to the store, and a failed write returns
+// [ErrStorage] and stops the session.
 func (q *Queue) Release(token Token) error {
 	ctx := context.Background()
-	slot, err := q.reserve(ctx, &q.progress, 384, false)
+	slot, err := q.reserve(ctx, &q.progress, fixedCharge, false)
 	if err != nil {
 		return err
 	}
@@ -103,80 +105,141 @@ func (q *Queue) currentClaimLocked(id ID, token Token) int {
 	return index
 }
 
-func (q *Queue) executeRelease(token Token) error {
+func (q *Queue) executeRelease(ctx context.Context, token Token) error {
 	id, err := q.tokenID(token)
 	if err != nil {
 		return err
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	index := q.currentClaimLocked(id, token)
+	q.mu.Unlock()
 	if index < 0 {
 		return ErrStaleToken
 	}
+
+	if q.config.Policy.Profile == profileSQLiteWALV2 {
+		if err := q.commitRelease(ctx, id); err != nil {
+			return err
+		}
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.releaseClaimLocked(index)
+	return nil
+}
+
+func (q *Queue) releaseClaimLocked(index int) {
 	q.clearClaimLocked(index)
 	q.scan.addReleased()
-	return nil
+}
+
+// currentAttempt finds the claim of a live token. SQL includes earlier commands in this
+// group, while claims stay unchanged until the outer commit.
+func (q *Queue) currentAttempt(
+	ctx context.Context,
+	token Token,
+) (attempt Delivery, acknowledged bool, err error) {
+	id, err := q.tokenID(token)
+	if err != nil {
+		return Delivery{}, false, err
+	}
+	var state, started int
+	var stored []byte
+	query := receiptQueriesForProfile(q.opened.metadata.policy.Profile).claimed
+	err = q.opened.storage.conn.QueryRowContext(ctx, query, token.bytes[24:48]).
+		Scan(&state, &stored, &started)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Delivery{}, false, ErrStaleToken
+	}
+	if err != nil {
+		return Delivery{}, false, errors.Join(ErrStorage, err)
+	}
+	if state == receiptAcknowledged && bytes.Equal(stored, token.bytes[:]) {
+		return Delivery{}, true, nil
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	index := q.currentClaimLocked(id, token)
+	if index < 0 || state != receiptReady || started != 1 {
+		return Delivery{}, false, ErrStaleToken
+	}
+	return q.claims[index].delivery, false, nil
 }
 
 func (q *Queue) validateAck(
 	ctx context.Context,
 	tokens []Token,
 	counts StoreCounts,
-) (StoreCounts, error) {
-	for _, token := range tokens {
-		id, err := q.tokenID(token)
+) (_ StoreCounts, live []bool, err error) {
+	live = make([]bool, len(tokens))
+	for index, token := range tokens {
+		_, acknowledged, err := q.currentAttempt(ctx, token)
 		if err != nil {
-			return StoreCounts{}, err
+			return StoreCounts{}, nil, err
 		}
-		// SQL includes earlier acknowledgments in this group, while claims stay
-		// unchanged until the outer commit establishes their completion.
-		var state int
-		var stored []byte
-		err = q.opened.storage.conn.QueryRowContext(ctx,
-			"SELECT state,ack_token FROM receipts WHERE id=?", token.bytes[24:48]).Scan(&state, &stored)
-		if errors.Is(err, sql.ErrNoRows) {
-			return StoreCounts{}, ErrStaleToken
-		}
-		if err != nil {
-			return StoreCounts{}, errors.Join(ErrStorage, err)
-		}
-		if state == 1 {
-			if !bytes.Equal(stored, token.bytes[:]) {
-				return StoreCounts{}, ErrStaleToken
-			}
+		if acknowledged {
 			continue
 		}
-		q.mu.Lock()
-		current := q.currentClaimLocked(id, token) >= 0
-		q.mu.Unlock()
-		if !current {
-			return StoreCounts{}, ErrStaleToken
-		}
-		var length int64
-		err = q.opened.storage.conn.QueryRowContext(ctx,
-			"SELECT payload_length FROM payloads WHERE id=?", token.bytes[24:48]).Scan(&length)
+		counts, err = q.opened.storage.countsWithout(ctx, token.bytes[24:48], counts)
 		if err != nil {
-			return StoreCounts{}, errors.Join(ErrStorage, err)
+			return StoreCounts{}, nil, err
 		}
-		if length < 0 || counts.PendingItems == 0 || Bytes(length) > counts.PendingPayload {
-			return StoreCounts{}, ErrStorage
-		}
-		counts.PendingItems--
-		counts.PendingPayload -= Bytes(length)
+		live[index] = true
 	}
+	return counts, live, nil
+}
+
+// countsWithout returns counts after a pending record ends.
+func (s *store) countsWithout(
+	ctx context.Context,
+	id []byte,
+	counts StoreCounts,
+) (StoreCounts, error) {
+	var length int64
+	err := s.conn.QueryRowContext(ctx,
+		"SELECT payload_length FROM payloads WHERE id=?", id).Scan(&length)
+	if err != nil {
+		return StoreCounts{}, errors.Join(ErrStorage, err)
+	}
+	if length < 0 || counts.PendingItems == 0 || Bytes(length) > counts.PendingPayload {
+		return StoreCounts{}, ErrStorage
+	}
+	counts.PendingItems--
+	counts.PendingPayload -= Bytes(length)
 	return counts, nil
 }
 
-func (q *Queue) applyAck(ctx context.Context, tokens []Token) error {
-	for _, token := range tokens {
-		if _, err := q.opened.storage.conn.ExecContext(ctx,
-			"UPDATE receipts SET state=1,ack_token=? WHERE id=? AND state=0",
-			token.bytes[:], token.bytes[24:48]); err != nil {
+// deleteWork deletes everything but the receipt.
+func (s *store) deleteWork(ctx context.Context, profile ProfileID, id []byte) error {
+	if _, err := s.conn.ExecContext(ctx, "DELETE FROM payloads WHERE id=?", id); err != nil {
+		return err
+	}
+	if profile != profileSQLiteWALV2 {
+		return nil
+	}
+	_, err := s.conn.ExecContext(ctx, "DELETE FROM failures WHERE id=?", id)
+	return err
+}
+
+// applyAck skips tokens that are not live, which validateAck found to be exact duplicates.
+func (q *Queue) applyAck(ctx context.Context, tokens []Token, live []bool) error {
+	profile := q.opened.metadata.policy.Profile
+	queries := receiptQueriesForProfile(profile)
+	for index, token := range tokens {
+		if !live[index] {
+			continue
+		}
+		err := q.opened.storage.changeOne(
+			ctx,
+			queries.acknowledge,
+			token.bytes[:],
+			token.bytes[24:48],
+		)
+		if err != nil {
 			return err
 		}
-		if _, err := q.opened.storage.conn.ExecContext(ctx,
-			"DELETE FROM payloads WHERE id=?", token.bytes[24:48]); err != nil {
+		if err := q.opened.storage.deleteWork(ctx, profile, token.bytes[24:48]); err != nil {
 			return err
 		}
 	}

@@ -8,8 +8,12 @@ import (
 var (
 	// ErrInvalidInput identifies an invalid finite argument or configuration.
 	ErrInvalidInput = errors.New("invalid input")
-	// ErrConflict identifies a conflicting retry or retirement over pending work.
+	// ErrConflict identifies a conflicting retry, a retirement over pending work, or a
+	// RetryNow or Drop that the state of the record does not allow.
 	ErrConflict = errors.New("conflict")
+	// ErrNotFound identifies an ID that RetryNow or Drop does not know, or that has no pending
+	// record for LookupAttempts.
+	ErrNotFound = errors.New("not found")
 	// ErrStaleToken identifies a token that no longer owns its attempt.
 	ErrStaleToken = errors.New("stale token")
 	// ErrRetired identifies work at or below a committed retirement floor.
@@ -19,7 +23,7 @@ var (
 	ErrCapacity = errors.New("capacity")
 	// ErrStopped identifies a session cutoff.
 	ErrStopped = errors.New("stopped")
-	// ErrDrained identifies a stopped admission stream with no pending work.
+	// ErrDrained identifies a stopped admission stream whose remaining records are all dead.
 	ErrDrained = errors.New("drained")
 	// ErrStorage identifies a storage failure and preserves the underlying cause.
 	ErrStorage = errors.New("storage")

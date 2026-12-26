@@ -145,6 +145,14 @@ func validateConfig(config Config) error {
 	if config.Durability > ProcessCrash {
 		return fmt.Errorf("durability %d: %w", config.Durability, ErrInvalidInput)
 	}
+	retry := config.Retry
+	retries := retry.MaxAttempts != 0 || retry.Policy != nil || retry.DeadRetention != 0
+	if retries && config.Policy.Profile != profileSQLiteWALV2 {
+		return fmt.Errorf("retries on %s: %w", config.Policy.Profile, ErrInvalidInput)
+	}
+	if retry.DeadRetention > 0 && retry.DeadRetention < time.Millisecond {
+		return fmt.Errorf("dead retention %v: %w", retry.DeadRetention, ErrInvalidInput)
+	}
 	runtime := config.Runtime
 	counts := []Count{
 		runtime.Ordinary.Commands, runtime.Progress.Commands,
@@ -202,7 +210,7 @@ func validateConfig(config Config) error {
 		runtime.Ordinary.Retained >= submitRetained &&
 		runtime.Ordinary.Retained >= lookupRetained &&
 		runtime.Progress.Retained >= 256+128*Bytes(runtime.Batches.AckItems) &&
-		runtime.Progress.Retained >= 384 &&
+		runtime.Progress.Retained >= fixedCharge &&
 		runtime.Group.Operations >= max(runtime.Batches.SubmitItems, runtime.Batches.AckItems) &&
 		runtime.Group.Encoded >= maximumSubmit &&
 		runtime.Group.Encoded >= 56*Bytes(runtime.Batches.AckItems) &&

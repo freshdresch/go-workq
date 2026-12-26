@@ -26,6 +26,16 @@ const (
 	metaRetiredProducers  = 14
 	metaCleanupMarkers    = 15
 
+	receiptReady        = 0
+	receiptAcknowledged = 1
+	receiptScheduled    = 2
+	receiptDead         = 3
+	receiptDropped      = 4
+	receiptExpired      = 5
+
+	// The failures table repeats this limit in its CHECK.
+	maxErrorBytes = 900
+
 	schemaVersion     uint64 = 1
 	profileVersion    uint64 = 1
 	accountingVersion uint64 = 1

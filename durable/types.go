@@ -55,11 +55,14 @@ type Entry struct {
 	ID      ID
 	Codec   string
 	Payload []byte
+	// MaxAttempts overrides RetryConfig.MaxAttempts for this record. Zero keeps the session's.
+	// A repeated submission keeps the first accepted value. It must be zero on sqlite-wal-v1.
+	MaxAttempts Count
 }
 
 // DurablePolicy contains persistent logical limits and the main database cap.
 // Profile selects storage format, not a resource preset or qualification claim.
-// Select sqlite-wal-v2 for expanded limits. Open requires an exact stored-policy match.
+// Select sqlite-wal-v2 for expanded limits and retries. Open requires an exact stored-policy match.
 // Changes require exclusive offline ownership through [Resize].
 //
 //nolint:revive // DurablePolicy is the agreed public API name.
@@ -93,6 +96,44 @@ type Config struct {
 	Policy     DurablePolicy
 	Durability Durability
 	Runtime    RuntimeConfig
+	Retry      RetryConfig
+}
+
+// RetryConfig controls retries on sqlite-wal-v2. It must be zero on sqlite-wal-v1.
+type RetryConfig struct {
+	// MaxAttempts includes the first attempt. Zero means 25.
+	MaxAttempts Count
+	// Policy chooses each delay. Nil means DefaultRetryPolicy.
+	Policy RetryPolicy
+	// DeadRetention is how long a dead record stays before it expires and the queue deletes its
+	// payload, which cannot be recovered. Zero means 7 days, and a negative value keeps dead
+	// records until the caller acts. A positive value must be at least 1 millisecond. It also
+	// applies to records that are already dead. The store does not keep this setting.
+	DeadRetention time.Duration
+}
+
+// RetryPolicy chooses how long a failed record waits. It must support concurrent calls.
+// Zero retries at once, and a negative delay selects the default. It is not asked about an
+// attempt that Open found unresolved, or about a failure that makes the record dead.
+type RetryPolicy interface {
+	RetryDelay(attempt FailedAttempt) time.Duration
+}
+
+// FailedAttempt describes the failure that a RetryPolicy chooses a delay for.
+type FailedAttempt struct {
+	ID ID
+	// Attempt starts at 1.
+	Attempt     Count
+	MaxAttempts Count
+	Err         error
+}
+
+// DefaultRetryPolicy waits n^4 seconds after n failed attempts, with 10% jitter either way.
+type DefaultRetryPolicy struct{}
+
+// RetryDelay returns the default delay.
+func (DefaultRetryPolicy) RetryDelay(attempt FailedAttempt) time.Duration {
+	return defaultRetryDelay(attempt.Attempt)
 }
 
 // RuntimeConfig bounds independently reserved work and SQLite tuning for one Open.
@@ -161,6 +202,8 @@ type SQLiteConfig struct {
 }
 
 // StoreCounts contains the six transactionally maintained logical counts.
+// PendingItems and PendingPayload include scheduled and dead records. Dropped and expired
+// records count only in Receipts.
 type StoreCounts struct {
 	PendingItems     Count
 	PendingPayload   Bytes
@@ -168,6 +211,12 @@ type StoreCounts struct {
 	Producers        Count
 	RetiredProducers Count
 	CleanupMarkers   Count
+}
+
+// RetryCounts counts failed records that remain pending. StoreCounts.PendingItems includes them.
+type RetryCounts struct {
+	Scheduled Count
+	Dead      Count
 }
 
 // Decision describes whether this invocation committed its complete mutation.
@@ -199,6 +248,81 @@ func (d Decision) String() string {
 // CommitResult accompanies mutation errors to distinguish noncommit from uncertainty.
 type CommitResult struct{ Decision Decision }
 
+// FailRequest reports the failure of one current attempt.
+type FailRequest struct {
+	Token Token
+	// Err must not be nil. The store keeps at most 900 bytes of its text.
+	Err error
+	// Final makes the record dead even if attempts remain.
+	Final bool
+}
+
+// FailResult describes a failure that the store recorded. With an error, only Decision is set.
+type FailResult struct {
+	Decision Decision
+	Attempt  Count
+	Dead     bool
+	// RetryAt is zero when Dead is set.
+	RetryAt time.Time
+}
+
+// RecordState describes a pending record.
+type RecordState uint8
+
+const (
+	// RecordUnknown is never returned with a nil error.
+	RecordUnknown RecordState = iota
+	// RecordReady can be delivered or is claimed, whether or not it ever failed.
+	RecordReady
+	// RecordScheduled failed and waits for its due time.
+	RecordScheduled
+	// RecordDead is not delivered again unless RetryNow makes it ready. It expires
+	// after RetryConfig.DeadRetention.
+	RecordDead
+)
+
+// String returns the state name or RecordState(n) for an undeclared value.
+func (s RecordState) String() string {
+	switch s {
+	case RecordUnknown:
+		return "unknown"
+	case RecordReady:
+		return "ready"
+	case RecordScheduled:
+		return "scheduled"
+	case RecordDead:
+		return "dead"
+	default:
+		return "RecordState(" + strconv.Itoa(int(s)) + ")"
+	}
+}
+
+// AttemptRecord describes the attempts of a pending record.
+type AttemptRecord struct {
+	ID             ID
+	State          RecordState
+	FailedAttempts Count
+	// MaxAttempts is the effective maximum in this session.
+	MaxAttempts Count
+	// FailedAt is zero if no attempt failed.
+	FailedAt time.Time
+	// RetryAt is zero unless the record is scheduled.
+	RetryAt time.Time
+	// DeadAt is zero unless the record is dead. RetryConfig.DeadRetention starts then.
+	DeadAt time.Time
+	// LastError is "attempt interrupted" if the session ended before the attempt did.
+	LastError string
+}
+
+// FailureQuery selects one page of failed records.
+type FailureQuery struct {
+	// State is RecordScheduled or RecordDead.
+	State RecordState
+	// After is the last ID of the previous page. Nil starts at the first ID.
+	After *ID
+	Limit int
+}
+
 // StatusKind describes the committed state of an ID.
 type StatusKind uint8
 
@@ -207,12 +331,21 @@ const (
 	StatusUnknown StatusKind = iota
 	// Absent has no receipt and is above any retirement floor.
 	Absent
-	// Pending is accepted work that remains an obligation.
+	// Pending is accepted work that remains an obligation, including a scheduled retry.
+	// LookupAttempts tells them apart.
 	Pending
 	// Acknowledged is retained completed work.
 	Acknowledged
 	// Retired is at or below the producer's retirement floor.
 	Retired
+	// Dead is failed work that is not delivered again unless RetryNow makes it ready. It stays
+	// pending until the caller acts or RetryConfig.DeadRetention ends.
+	Dead
+	// Dropped is dead or scheduled work that the caller gave up on. Its payload is gone.
+	Dropped
+	// Expired is dead work that the queue gave up on after RetryConfig.DeadRetention. Its
+	// payload is gone. The status lasts until the ID is retired.
+	Expired
 )
 
 // String returns the status name or StatusKind(n) for an undeclared value.
@@ -228,6 +361,12 @@ func (s StatusKind) String() string {
 		return "acknowledged"
 	case Retired:
 		return "retired"
+	case Dead:
+		return "dead"
+	case Dropped:
+		return "dropped"
+	case Expired:
+		return "expired"
 	default:
 		return "StatusKind(" + strconv.Itoa(int(s)) + ")"
 	}
@@ -242,11 +381,14 @@ type Status struct {
 }
 
 // Delivery owns detached application bytes and one attempt. Ack only established
-// success, or stop processing before Release. Application retention after transfer
-// is outside queue memory budgets.
+// success, or stop processing before Fail or Release. Application retention after
+// transfer is outside queue memory budgets.
 type Delivery struct {
 	ID      ID
 	Codec   string
 	Payload []byte
 	Token   Token
+	// Attempt starts at 1. It and MaxAttempts are zero on sqlite-wal-v1.
+	Attempt     Count
+	MaxAttempts Count
 }

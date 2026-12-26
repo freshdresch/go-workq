@@ -208,6 +208,7 @@ func retiredChunkFixture(t *testing.T, config Config) *Queue {
 	}
 	group := runGroup(t, queue, submitCommand(entries...))
 	require.NoError(t, group.commands[0].err)
+	startClaims(t, queue)
 	group = runGroup(
 		t,
 		queue,
@@ -282,18 +283,54 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 }
 
 func TestRuntimeIndexedQueryPlans(t *testing.T) {
-	queue := retiredChunkFixture(t, expandedRuntime(t))
+	for _, profile := range []ProfileID{profileSQLiteWALV1, profileSQLiteWALV2} {
+		t.Run(string(profile), func(t *testing.T) { checkRuntimeQueryPlans(t, profile) })
+	}
+}
+
+type queryPlanCase struct {
+	name, query, want string
+	args              []any
+}
+
+func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
+	t.Helper()
+	config := expandedRuntime(t)
+	config.Policy.Profile = profile
+	queue := retiredChunkFixture(t, config)
+	queries := receiptQueriesForProfile(profile)
 	runGroup(t, queue, submitCommand(Entry{ID: ID{Producer: [16]byte{1}}}))
 	lower, upper := encodeID(ID{}), encodeID(ID{Sequence: 512})
-	cases := []struct {
-		name, query, want string
-		args              []any
-	}{
+	cases := []queryPlanCase{
 		{"delivery", deliveryKeyQuery, "SEARCH receipts USING COVERING INDEX pending_order",
 			[]any{make([]byte, 8), lower[:]}},
 		{"producer", cleanupProducerQuery, "cleanup_producers", nil},
-		{"receipts", cleanupReceiptQuery, "SEARCH receipts USING PRIMARY KEY",
+		{"receipts", queries.findCleanup, "SEARCH receipts USING PRIMARY KEY",
 			[]any{lower[:], upper[:], 256}},
+		{"remaining", queries.hasCleanup, "SEARCH receipts USING PRIMARY KEY",
+			[]any{lower[:], upper[:]}},
+		{"retirement", queries.findPending, "INDEX pending_producer",
+			[]any{lower[:], upper[:]}},
+	}
+	if profile == profileSQLiteWALV2 {
+		key := []any{make([]byte, 8), lower[:], make([]byte, 4), recoveryBatch}
+		cases = append(cases, []queryPlanCase{
+			{"ready recovery", recoverReadyQuery, "SEARCH receipts USING INDEX pending_order", key},
+			{"scheduled recovery", recoverScheduledQuery,
+				"SEARCH receipts USING INDEX failure_order", key},
+			{"earliest", earliestStateAtQuery,
+				"SEARCH receipts USING COVERING INDEX state_order (state=?)", []any{receiptDead}},
+			{"move due", moveDueQuery,
+				"SEARCH receipts USING COVERING INDEX state_order (state=? AND state_at<?)",
+				[]any{make([]byte, 8), dueBatch}},
+			{"expired", findExpiredQuery,
+				"SEARCH receipts USING COVERING INDEX state_order (state=? AND state_at<?)",
+				[]any{make([]byte, 8), expiryBatch}},
+			{"attempts", lookupAttemptsQuery, "SEARCH r USING PRIMARY KEY (id=?)", []any{lower[:]}},
+			{"failures", listFailuresQuery,
+				"SEARCH r USING INDEX failure_order (state=? AND id>?)",
+				[]any{receiptDead, lower[:], 256}},
+		}...)
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

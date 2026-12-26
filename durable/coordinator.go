@@ -32,17 +32,26 @@ func (q *Queue) coordinate() {
 	ctx := context.Background()
 	ticker := time.NewTicker(q.config.Runtime.SQLite.CheckpointInterval)
 	defer ticker.Stop()
-	if err := q.sampleStorage(ctx); err != nil {
+	q.sampleOrFault(ctx)
+	if err := errors.Join(q.refreshNextDue(ctx), q.refreshOldestDead(ctx)); err != nil {
 		detail := describeCause(err)
 		q.mu.Lock()
-		if detail.Storage {
-			q.faultLocked(err, detail)
-		}
+		q.faultLocked(err, detail)
 		q.mu.Unlock()
 	}
 	q.mu.Lock()
 	var commandTurns Count
 	for {
+		// Moving one batch in each turn starves neither the commands nor the due records.
+		if q.awaitingDueLocked() && !time.Now().Before(q.nextDue) {
+			q.mu.Unlock()
+			err := q.moveDueRecords(ctx)
+			detail := describeCause(err)
+			q.mu.Lock()
+			if err != nil && !detail.Maintenance {
+				q.faultLocked(err, detail)
+			}
+		}
 		if q.deliveryDirty && !q.deliveryStopped {
 			q.mu.Unlock()
 			err := q.dispatch(ctx)
@@ -56,18 +65,15 @@ func (q *Queue) coordinate() {
 			q.closeDeliveryLocked()
 		}
 		pool, slot := q.nextLocked()
-		cleanupDue := q.opened.metadata.counts.CleanupMarkers > 0 &&
-			(slot == nil || commandTurns >= q.config.Runtime.Maintenance.MaxCommandTurns)
-		if cleanupDue && !q.aborting && !q.closing && !q.maintenance {
-			q.mu.Unlock()
-			err := q.cleanupTurn(ctx)
-			detail := describeCause(err)
-			q.mu.Lock()
-			commandTurns = 0
-			if err != nil && !detail.Maintenance {
-				q.faultLocked(err, detail)
+		if slot == nil || commandTurns >= q.config.Runtime.Maintenance.MaxCommandTurns {
+			// One batch of each in a turn starves neither, nor the commands.
+			expired := q.maintainLocked(ctx, q.expiryDue(time.Now()), q.expireDeadRecords)
+			cleanupDue := q.opened.metadata.counts.CleanupMarkers > 0
+			cleaned := q.maintainLocked(ctx, cleanupDue, q.cleanupTurn)
+			if expired || cleaned {
+				commandTurns = 0
+				continue
 			}
-			continue
 		}
 		if slot == nil {
 			if q.closing {
@@ -76,10 +82,11 @@ func (q *Queue) coordinate() {
 			if q.deliveryDirty && !q.deliveryStopped {
 				continue
 			}
-			changed := q.changed
+			changed, due := q.changed, q.dueTimerLocked()
 			q.mu.Unlock()
 			select {
 			case <-changed:
+			case <-due:
 			case <-ticker.C:
 				q.mu.Lock()
 				healthy := !q.aborting && !q.maintenance && !q.closing
@@ -115,10 +122,10 @@ func (q *Queue) coordinate() {
 				}
 				q.snapshot.LastGroup = q.snapshot.CurrentGroup
 				q.snapshot.CurrentGroup = GroupStats{}
-				q.pending = q.opened.metadata.counts.PendingItems
+				q.deliverable = q.opened.metadata.deliverableItems()
 				for index := range group.count {
 					command := &group.commands[index]
-					if command.err == nil {
+					if command.err == nil && command.slot.kind != startCommand {
 						q.deliveryDirty = true
 					}
 					q.finishLocked(command.pool, command.slot, command.result, nil, command.err)
@@ -141,9 +148,16 @@ func (q *Queue) coordinate() {
 			if slot.observer != nil {
 				slot.observer.BeforeExecute()
 			}
-			if slot.kind == releaseCommand {
-				err = q.executeRelease(slot.token)
-			} else {
+			switch slot.kind {
+			case releaseCommand:
+				err = q.executeRelease(ctx, slot.token)
+			case readFailuresCommand:
+				slot.read.records, err = q.opened.storage.readAttempts(
+					ctx,
+					slot.read,
+					q.config.Retry.maximum(),
+				)
+			default:
 				statuses, err = q.opened.storage.lookup(ctx, slot.ids)
 			}
 		}
@@ -193,6 +207,25 @@ func (q *Queue) coordinate() {
 	q.mu.Unlock()
 }
 
+// maintainLocked runs work without the mutex if it is due and the session is healthy.
+func (q *Queue) maintainLocked(
+	ctx context.Context,
+	due bool,
+	work func(context.Context) error,
+) (ran bool) {
+	if !due || q.aborting || q.closing || q.maintenance {
+		return false
+	}
+	q.mu.Unlock()
+	err := work(ctx)
+	detail := describeCause(err)
+	q.mu.Lock()
+	if err != nil && !detail.Maintenance {
+		q.faultLocked(err, detail)
+	}
+	return true
+}
+
 func (q *Queue) rollbackSubmit(ctx context.Context, cause error) (CommitResult, error) {
 	if err := q.opened.storage.rollbackBeforeCommit(ctx); err != nil {
 		return CommitResult{Decision: Unknown}, errors.Join(ErrStorage, cause, err)
@@ -230,7 +263,12 @@ func (q *Queue) finishLocked(
 	statuses []Status,
 	err error,
 ) {
-	if !slot.abandoned && slot.mutation() && result.Decision == Unknown {
+	if slot.kind == startCommand && err != nil {
+		q.releaseStartLocked(slot.deliveries)
+	}
+	// Receive never reports a decision, so a Start leaves no caller with an Unknown.
+	unknown := result.Decision == Unknown && slot.mutation() && slot.kind != startCommand
+	if unknown && !slot.abandoned {
 		q.addCounterLocked(&q.snapshot.Outcomes.UnknownResponses, 1)
 	}
 	if slot.kind == ackCommand && !slot.submit {
@@ -240,6 +278,7 @@ func (q *Queue) finishLocked(
 		}
 	}
 	slot.tokens, slot.entries, slot.ids, slot.observer = nil, nil, nil, nil
+	slot.deliveries, slot.failure, slot.read, slot.readied = nil, nil, nil, nil
 	slot.result, slot.statuses, slot.err = result, statuses, err
 	slot.finished = true
 	if slot.abandoned {

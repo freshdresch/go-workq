@@ -69,6 +69,9 @@ func run(
 	if err := supervise(ctx, queue, printRecords(stdout)); err != nil {
 		return err
 	}
+	if err := checkAcknowledged(ctx, queue, entries); err != nil {
+		return err
+	}
 	_, err = fmt.Fprintln(stdout, "all source records acknowledged")
 	return err
 }
@@ -85,7 +88,52 @@ func exampleConfig() (durable.Config, error) {
 	}
 	// This is an observed refusal threshold, not reserved disk or a hard WAL cap.
 	runtime.SQLite.WALRefusal = 64 << 20
-	return durable.Config{Policy: policy, Durability: durable.Synchronized, Runtime: runtime}, nil
+	return durable.Config{
+		Policy: policy, Durability: durable.Synchronized, Runtime: runtime,
+		// The default delays before the two retries are about 1 and 16 seconds.
+		Retry: durable.RetryConfig{MaxAttempts: 3},
+	}, nil
+}
+
+// checkAcknowledged returns an error that describes each entry that was not acknowledged.
+func checkAcknowledged(
+	ctx context.Context,
+	queue *durable.Queue,
+	entries []durable.Entry,
+) error {
+	ids := make([]durable.ID, len(entries))
+	for index, entry := range entries {
+		ids[index] = entry.ID
+	}
+	statuses, err := queue.Lookup(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("look up source records: %w", err)
+	}
+	var problems []error
+	for _, status := range statuses {
+		switch status.Kind {
+		case durable.Acknowledged:
+		case durable.Dead:
+			problems = append(problems, describeDead(ctx, queue, status.ID))
+		default:
+			problems = append(problems, fmt.Errorf(
+				"source sequence %d is %s, not acknowledged", status.ID.Sequence, status.Kind,
+			))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func describeDead(ctx context.Context, queue *durable.Queue, id durable.ID) error {
+	record, err := queue.LookupAttempts(ctx, id)
+	if err != nil {
+		return fmt.Errorf("look up attempts of source sequence %d: %w", id.Sequence, err)
+	}
+	return fmt.Errorf(
+		"source sequence %d died at %s after %d failed attempts (last error %q), "+
+			"fix the cause, then call RetryNow or Drop before the record expires",
+		id.Sequence, record.DeadAt.Format(time.RFC3339), record.FailedAttempts, record.LastError,
+	)
 }
 
 func sourceEntries() []durable.Entry {
@@ -126,6 +174,8 @@ func supervise(
 	workers, err := runner.New(runner.Config[durable.Delivery]{
 		Capacity: 4, Workers: 1, Handler: handler,
 		OnTerminal: terminalCallback(queue, failures),
+		// One failed record must not stop the others. The queue retries it.
+		FailureMode: runner.Continue,
 	})
 	if err != nil {
 		return err
@@ -155,8 +205,13 @@ func supervise(
 	if !feederJoined {
 		cause = errors.Join(cause, <-feederDone)
 	}
-	// Keep durable Ack service alive through every terminal callback, including abort cleanup.
-	return errors.Join(cause, workers.Shutdown(context.Background()))
+	// Keep the queue open through every terminal callback, including abort cleanup.
+	err = workers.Shutdown(context.Background())
+	if workers.AbortCause() == nil {
+		// Only handler failures remain, and the queue recorded each of them.
+		return cause
+	}
+	return errors.Join(cause, err)
 }
 
 func terminalCallback(
@@ -164,19 +219,15 @@ func terminalCallback(
 	failures chan<- error,
 ) func(durable.Delivery, runner.ItemOutcome) error {
 	return func(delivery durable.Delivery, outcome runner.ItemOutcome) error {
-		if outcome.State != runner.TerminalSucceeded {
-			// Keep failed/abandoned work pending for recovery after all old workers stop.
-			return nil
-		}
-		ackCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		result, err := queue.AckBatch(ackCtx, []durable.Token{delivery.Token})
+		err := resolve(ctx, queue, delivery.Token, outcome)
 		if err == nil {
 			return nil
 		}
 		failure := fmt.Errorf(
-			"ack source sequence %d (%s), reconcile before repeating effect: %w",
-			delivery.ID.Sequence, result.Decision, err,
+			"source sequence %d, reconcile before repeating effect: %w",
+			delivery.ID.Sequence, err,
 		)
 		// Never join this callback's own runner. The supervisor owns shutdown.
 		select {
@@ -185,6 +236,32 @@ func terminalCallback(
 		}
 		return failure
 	}
+}
+
+// resolve requires that the handler has returned, so nothing still uses the attempt.
+func resolve(
+	ctx context.Context,
+	queue *durable.Queue,
+	token durable.Token,
+	outcome runner.ItemOutcome,
+) error {
+	switch outcome.State {
+	case runner.TerminalSucceeded:
+		result, err := queue.AckBatch(ctx, []durable.Token{token})
+		if err != nil {
+			return fmt.Errorf("ack (%s): %w", result.Decision, err)
+		}
+	case runner.TerminalFailed:
+		result, err := queue.Fail(ctx, durable.FailRequest{Token: token, Err: outcome.Err})
+		if err != nil {
+			return fmt.Errorf("fail (%s): %w", result.Decision, err)
+		}
+	case runner.TerminalAbandoned:
+		if err := queue.Release(token); err != nil {
+			return fmt.Errorf("release: %w", err)
+		}
+	}
+	return nil
 }
 
 func feed(

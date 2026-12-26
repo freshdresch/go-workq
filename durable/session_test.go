@@ -70,6 +70,28 @@ func TestSubmitRetriesAtomicityAndReopen(t *testing.T) {
 	}
 }
 
+func TestSubmitMaxAttempts(t *testing.T) {
+	queue, _ := openTestQueue(t, testConfig(t))
+	result, err := queue.SubmitBatch(t.Context(), []Entry{{MaxAttempts: 1}})
+	assert.ErrorIs(t, err, ErrInvalidInput)
+	assert.Equal(t, NotApplied, result.Decision)
+
+	queue, directory := openTestQueue(t, v2Config(t, Synchronized))
+	for _, maximum := range []Count{7, 8} {
+		result, err := queue.SubmitBatch(t.Context(), []Entry{{MaxAttempts: maximum}})
+		require.NoError(t, err)
+		assert.Equal(t, Applied, result.Decision)
+	}
+	require.NoError(t, queue.Close(t.Context()))
+	opened, err := openOffline(t.Context(), directory)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, opened.close()) }()
+	var stored []byte
+	require.NoError(t, opened.storage.conn.QueryRowContext(t.Context(),
+		"SELECT max_attempts FROM receipts").Scan(&stored))
+	assert.Equal(t, []byte{0, 0, 0, 7}, stored, "the first accepted value stays")
+}
+
 func waitForHandoff(t *testing.T, queue *Queue, sequence uint64) {
 	t.Helper()
 	for {
@@ -459,7 +481,7 @@ func TestSubmitArenaReservation(t *testing.T) {
 	charge := queue.ordinary.retained
 	queue.mu.Unlock()
 	assert.GreaterOrEqual(t, charge, Bytes(9472), "payload allocation alone")
-	assert.Equal(t, Bytes(16832), charge, "complete rounded reservation")
+	assert.Equal(t, Bytes(16848), charge, "complete rounded reservation")
 	cancel()
 	assert.ErrorIs(t, <-response, context.Canceled)
 	queue.mu.Lock()
@@ -479,7 +501,7 @@ func TestTightRetainedBudgetWaitsForRelease(t *testing.T) {
 	config.Runtime.Batches.SubmitItems = 1
 	config.Runtime.Batches.SubmitEncoded = 88 + 8193
 	config.Runtime.Batches.LookupItems = 1
-	config.Runtime.Ordinary.Retained = 16832
+	config.Runtime.Ordinary.Retained = 16848
 	queue, _ := openTestQueue(t, config)
 	entered, release := make(chan struct{}), make(chan struct{})
 	first := make(chan error, 1)
@@ -499,7 +521,7 @@ func TestTightRetainedBudgetWaitsForRelease(t *testing.T) {
 		queue.mu.Lock()
 		waiting := queue.ordinary.waiters == 1
 		changed := queue.changed
-		assert.Equal(t, Bytes(16832), queue.ordinary.retained)
+		assert.Equal(t, Bytes(16848), queue.ordinary.retained)
 		queue.mu.Unlock()
 		if waiting {
 			break

@@ -9,6 +9,9 @@ import (
 
 // Open validates and owns directory until the returned Queue joins. Its context
 // controls startup only. A failed publication returns nil and releases all handles.
+// On sqlite-wal-v2, it counts each attempt that the last session left unresolved as failed
+// and makes records with no attempts left dead. If the database is too full for that, it
+// returns [ErrStorage]. Call [Resize] with a larger DatabaseLimit, then open the store again.
 // Directory input, absolute form, and resolved form must each fit 4095 bytes.
 // Longer paths return [ErrInvalidInput]. See the package path-resolution memory boundary.
 func Open(ctx context.Context, directory string, config Config) (*Queue, error) {
@@ -27,7 +30,7 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 	}
 	queue := &Queue{
 		deliveryQueue: deliveryQueue, claims: make([]claim, config.Runtime.Delivery.Items),
-		deliveryDirty: true, pending: opened.metadata.counts.PendingItems,
+		deliveryDirty: true, deliverable: opened.metadata.deliverableItems(),
 		opened: opened, config: config,
 		ordinary: admissionPool{slots: make([]command, config.Runtime.Ordinary.Commands),
 			budget: config.Runtime.Ordinary},
@@ -39,7 +42,9 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 		return nil, errors.Join(err, opened.close())
 	}
 	queue.snapshot.Store = StoreInfo{UUID: opened.metadata.uuid, Epoch: opened.metadata.epoch,
-		Policy: config.Policy, Durability: config.Durability, Counts: opened.metadata.counts}
+		Policy: config.Policy, Durability: config.Durability, Counts: opened.metadata.counts,
+		Retries: opened.metadata.retries}
+	queue.snapshot.Outcomes = OutcomeStats{Interrupted: opened.interrupted, Dead: opened.dead}
 	queue.snapshot.Validation = opened.validation
 	queue.snapshot.Disk.Cache = config.Runtime.SQLite.Cache / 1024 * 1024
 	queue.snapshot.Disk.Mmap = config.Runtime.SQLite.Mmap
@@ -78,6 +83,7 @@ func (q *Queue) Done() <-chan struct{} { return q.done }
 
 // Abort requests terminal shutdown without a new explicit checkpoint. Executing
 // storage finishes at a safe boundary. Wait joins and returns the terminal cause.
+// Attempts still held count as failed, as for [Queue.Close].
 func (q *Queue) Abort(cause error) {
 	if cause == nil {
 		cause = ErrStopped
@@ -112,6 +118,8 @@ func (q *Queue) Wait() error {
 
 // Close cuts off handoffs, settles earlier commands, explicitly synchronizes the
 // store, and joins. Context cancellation requests Abort and still waits for join.
+// On sqlite-wal-v2, the next Open counts each attempt still held as failed, so call
+// [Queue.Release] for unfinished work first.
 func (q *Queue) Close(ctx context.Context) error {
 	if ctx == nil {
 		return ErrInvalidInput

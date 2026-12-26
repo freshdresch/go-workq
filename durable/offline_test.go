@@ -257,7 +257,11 @@ func logicalOfflineSnapshot(t *testing.T, directory string) []string {
 	opened, err := openOffline(t.Context(), directory)
 	require.NoError(t, err)
 	var snapshot []string
-	for _, table := range []string{"meta", "producers", "receipts", "payloads"} {
+	tables := []string{"meta", "producers", "receipts", "payloads"}
+	if opened.metadata.policy.Profile == profileSQLiteWALV2 {
+		tables = append(tables, "failures")
+	}
+	for _, table := range tables {
 		rows, err := opened.storage.conn.QueryContext(t.Context(), "SELECT * FROM "+table+" ORDER BY 1")
 		require.NoError(t, err)
 		columns, err := rows.Columns()

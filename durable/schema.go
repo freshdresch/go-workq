@@ -14,7 +14,7 @@ CREATE TABLE meta (
 ) WITHOUT ROWID;
 `
 
-const schemaPrefix = metadataDDL + `CREATE TABLE producers (
+const producersDDL = `CREATE TABLE producers (
  producer BLOB NOT NULL PRIMARY KEY CHECK(typeof(producer)='blob' AND length(producer)=16),
  has_retirement INTEGER NOT NULL
   CHECK(typeof(has_retirement)='integer' AND has_retirement IN (0,1)),
@@ -23,7 +23,9 @@ const schemaPrefix = metadataDDL + `CREATE TABLE producers (
  cleanup_needed INTEGER NOT NULL
   CHECK(typeof(cleanup_needed)='integer' AND cleanup_needed IN (0,1))
 ) WITHOUT ROWID;
-CREATE TABLE receipts (
+`
+
+const receiptsDDLV1 = `CREATE TABLE receipts (
  id BLOB NOT NULL PRIMARY KEY CHECK(typeof(id)='blob' AND length(id)=24),
  digest BLOB NOT NULL CHECK(typeof(digest)='blob' AND length(digest)=32),
  state INTEGER NOT NULL CHECK(typeof(state)='integer' AND state IN (0,1)),
@@ -31,6 +33,37 @@ CREATE TABLE receipts (
  ack_token BLOB,
  CHECK((state=0 AND ack_token IS NULL) OR
   (state=1 AND typeof(ack_token)='blob' AND length(ack_token)=56))
+) WITHOUT ROWID;
+`
+
+const receiptsDDLV2 = `CREATE TABLE receipts (
+ id BLOB NOT NULL PRIMARY KEY CHECK(typeof(id)='blob' AND length(id)=24),
+ digest BLOB NOT NULL CHECK(typeof(digest)='blob' AND length(digest)=32),
+ state INTEGER NOT NULL CHECK(typeof(state)='integer' AND state IN (0,1,2,3,4,5)),
+ accept_order BLOB NOT NULL UNIQUE CHECK(typeof(accept_order)='blob' AND length(accept_order)=8),
+ ack_token BLOB,
+ failed_attempts BLOB,
+ max_attempts BLOB,
+ failed_at BLOB,
+ state_at BLOB,
+ started INTEGER,
+ CHECK((state<>1 AND ack_token IS NULL) OR
+  (state=1 AND typeof(ack_token)='blob' AND length(ack_token)=56)),
+ CHECK((state IN (1,4,5) AND failed_attempts IS NULL AND max_attempts IS NULL AND
+   failed_at IS NULL AND state_at IS NULL AND started IS NULL) OR
+  (state IN (0,2,3) AND
+   typeof(failed_attempts)='blob' AND length(failed_attempts)=4 AND
+   typeof(max_attempts)='blob' AND length(max_attempts)=4 AND
+   typeof(failed_at)='blob' AND length(failed_at)=8 AND
+   typeof(state_at)='blob' AND length(state_at)=8 AND
+   (state_at<>zeroblob(8))=(state IN (2,3)) AND
+   typeof(started)='integer' AND (started=0 OR (started=1 AND state=0))))
+) WITHOUT ROWID;
+`
+
+const failuresDDL = `CREATE TABLE failures (
+ id BLOB NOT NULL PRIMARY KEY CHECK(typeof(id)='blob' AND length(id)=24),
+ error BLOB NOT NULL CHECK(typeof(error)='blob' AND length(error)<=900)
 ) WITHOUT ROWID;
 `
 
@@ -43,9 +76,17 @@ const payloadDDLV1 = `CREATE TABLE payloads (
 ) WITHOUT ROWID;
 `
 
-const schemaSuffix = `CREATE INDEX pending_order ON receipts(accept_order,id) WHERE state=0;
+const receiptIndexDDLV1 = `CREATE INDEX pending_order ON receipts(accept_order,id) WHERE state=0;
 CREATE INDEX pending_producer ON receipts(id) WHERE state=0;
-CREATE INDEX cleanup_producers ON producers(producer) WHERE cleanup_needed=1;
+`
+
+const receiptIndexDDLV2 = `CREATE INDEX pending_order ON receipts(accept_order,id) WHERE state=0;
+CREATE INDEX state_order ON receipts(state,state_at,id) WHERE state IN (2,3);
+CREATE INDEX failure_order ON receipts(state,id) WHERE state IN (2,3);
+CREATE INDEX pending_producer ON receipts(id) WHERE state IN (0,2,3);
+`
+
+const cleanupDDL = `CREATE INDEX cleanup_producers ON producers(producer) WHERE cleanup_needed=1;
 `
 
 // Unlike the other tables, the v2 payload table keeps its rowid, so an ID search uses the
@@ -60,8 +101,53 @@ const payloadDDLV2 = `CREATE TABLE payloads (
 );
 `
 
-const schemaDDL = schemaPrefix + payloadDDLV1 + schemaSuffix
-const schemaDDLV2 = schemaPrefix + payloadDDLV2 + schemaSuffix
+const schemaDDL = metadataDDL + producersDDL + receiptsDDLV1 + payloadDDLV1 +
+	receiptIndexDDLV1 + cleanupDDL
+const schemaDDLV2 = metadataDDL + producersDDL + receiptsDDLV2 + payloadDDLV2 + failuresDDL +
+	receiptIndexDDLV2 + cleanupDDL
+
+// receiptQueries holds every runtime statement whose text differs between the formats.
+type receiptQueries struct {
+	validate, insert, deliver, claimed, acknowledge, findPending, findCleanup, hasCleanup string
+}
+
+var receiptQueriesV1 = receiptQueries{
+	validate: `SELECT` + validationReceiptColumns + ` FROM receipts ORDER BY id`,
+	insert:   "INSERT INTO receipts VALUES(?,?,0,?,NULL)",
+	deliver: `SELECT p.payload,p.codec,r.digest,NULL,NULL
+ FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
+	// v1 records no starts, so every ready record counts as started.
+	claimed:     "SELECT state,ack_token,1 FROM receipts WHERE id=?",
+	acknowledge: "UPDATE receipts SET state=1,ack_token=? WHERE id=? AND state=0",
+	findPending: "SELECT 1 FROM receipts WHERE state=0 AND id>=? AND id<=? LIMIT 1",
+	findCleanup: `SELECT id FROM receipts
+ WHERE id>=? AND id<=? AND state=1 ORDER BY id LIMIT ?`,
+	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state=1 LIMIT 1",
+}
+
+var receiptQueriesV2 = receiptQueries{
+	validate: `SELECT` + validationReceiptColumns + `,` + validationAttemptColumns +
+		` FROM receipts ORDER BY id`,
+	insert: `INSERT INTO receipts
+ VALUES(?,?,0,?,NULL,zeroblob(4),?,zeroblob(8),zeroblob(8),0)`,
+	deliver: `SELECT p.payload,p.codec,r.digest,r.failed_attempts,r.max_attempts
+ FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
+	claimed: "SELECT state,ack_token,coalesce(started,0) FROM receipts WHERE id=?",
+	acknowledge: `UPDATE receipts SET state=1,ack_token=?,failed_attempts=NULL,max_attempts=NULL,
+ failed_at=NULL,state_at=NULL,started=NULL WHERE id=? AND state=0`,
+	// SQLite uses pending_producer only when the query repeats the index's own condition.
+	findPending: "SELECT 1 FROM receipts WHERE state IN (0,2,3) AND id>=? AND id<=? LIMIT 1",
+	findCleanup: `SELECT id FROM receipts
+ WHERE id>=? AND id<=? AND state IN (1,4,5) ORDER BY id LIMIT ?`,
+	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state IN (1,4,5) LIMIT 1",
+}
+
+func receiptQueriesForProfile(profile ProfileID) *receiptQueries {
+	if profile == profileSQLiteWALV2 {
+		return &receiptQueriesV2
+	}
+	return &receiptQueriesV1
+}
 
 func schemaForProfile(profile ProfileID) (string, error) {
 	switch profile {

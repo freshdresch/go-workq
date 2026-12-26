@@ -180,7 +180,8 @@ func TestFormatV2StreamingAndOfflineOperations(t *testing.T) {
 					opened, err := openOffline(t.Context(), directory)
 					require.NoError(t, err)
 					observer := &chunkTestObserver{}
-					_, err = opened.storage.validateLogicalStateObserved(t.Context(), opened.metadata, observer)
+					_, _, err = opened.storage.validateLogicalStateObserved(
+						t.Context(), opened.metadata, observer)
 					require.NoError(t, err)
 					chunks := (length + validationChunkBytes - 1) / validationChunkBytes
 					assert.Len(t, observer.observations, backlog*2*chunks)
@@ -193,7 +194,7 @@ func TestFormatV2StreamingAndOfflineOperations(t *testing.T) {
 							observation.transferred,
 						)
 						assert.LessOrEqual(t, observation.transferred, validationChunkBytes)
-						assert.LessOrEqual(t, observation.scanDestinations, validationChunkBytes+72)
+						assert.LessOrEqual(t, observation.scanDestinations, validationChunkBytes+104)
 						maxScanDestinations = max(maxScanDestinations, observation.scanDestinations)
 						switch observation.query {
 						case codecChunkQuery:
@@ -205,7 +206,7 @@ func TestFormatV2StreamingAndOfflineOperations(t *testing.T) {
 					assert.Equal(t, validationChunkBytes, maxCodecTransfer)
 					assert.Equal(t, validationChunkBytes, maxPayloadTransfer)
 					// TestLayoutStartupValidationScratch accounts for driver copies and hash state.
-					assert.Equal(t, validationChunkBytes+72, maxScanDestinations)
+					assert.Equal(t, validationChunkBytes+104, maxScanDestinations)
 					t.Logf(
 						"length=%d backlog=%d max Scan-destination BLOB capacity=%d",
 						length, backlog, maxScanDestinations,

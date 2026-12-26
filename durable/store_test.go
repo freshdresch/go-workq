@@ -353,7 +353,7 @@ func TestSetupSQLCancellationCategory(t *testing.T) {
 			case "schema":
 				err = opened.storage.validateSchemaForProfile(ctx, profileSQLiteWALV1)
 			case "receipt-producer":
-				_, err = opened.storage.validateLogicalState(ctx, opened.metadata)
+				_, _, err = opened.storage.validateLogicalState(ctx, opened.metadata)
 			}
 			require.Positive(t, matched)
 			assert.ErrorIs(t, err, context.Canceled)

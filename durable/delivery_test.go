@@ -287,7 +287,7 @@ func TestStopAndCancellationBeforeAcquisition(t *testing.T) {
 }
 
 func TestDeliveryScratchAndDescriptors(t *testing.T) {
-	assert.Equal(t, uintptr(120), unsafe.Sizeof(Delivery{}))
+	assert.Equal(t, uintptr(128), unsafe.Sizeof(Delivery{}))
 	source, err := sourceBufferCharge(16384)
 	require.NoError(t, err)
 	assert.LessOrEqual(t, source, Bytes(16384))

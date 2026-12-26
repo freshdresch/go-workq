@@ -34,7 +34,11 @@ type commandGroup struct {
 }
 
 func (c *command) mutation() bool {
-	return c.submit || c.kind == ackCommand || c.kind == retireCommand
+	switch c.kind {
+	case ackCommand, retireCommand, startCommand, failCommand, retryNowCommand, dropCommand:
+		return true
+	}
+	return c.submit
 }
 
 func (c *command) work() (Count, Bytes) {
@@ -48,7 +52,22 @@ func (c *command) work() (Count, Bytes) {
 	if c.kind == ackCommand {
 		return Count(len(c.tokens)), 56 * Bytes(len(c.tokens))
 	}
+	if c.kind == startCommand {
+		return Count(len(c.deliveries)), 24 * Bytes(len(c.deliveries))
+	}
+	if c.kind == failCommand {
+		return 1, 56 + Bytes(len(c.failure.text))
+	}
 	return 1, 24
+}
+
+func (g *commandGroup) onlyStarts() bool {
+	for index := range g.count {
+		if g.commands[index].slot.kind != startCommand {
+			return false
+		}
+	}
+	return true
 }
 
 // collectGroupLocked holds references to admitted storage. It neither copies
@@ -64,10 +83,17 @@ func (q *Queue) collectGroupLocked(pool *admissionPool, first *command) commandG
 	operations, encoded := first.work()
 	group.commands[0] = groupedCommand{pool: pool, slot: first}
 	group.count, group.operations, group.encoded = 1, operations, encoded
+	if operations >= limits.Operations || encoded >= limits.Encoded {
+		return group
+	}
+	delay := limits.MaxDelay
+	if first.kind == startCommand {
+		delay = 0
+	}
 	var timer *time.Timer
 	var expired <-chan time.Time
-	if limits.MaxDelay > 0 {
-		timer = time.NewTimer(limits.MaxDelay)
+	if delay > 0 {
+		timer = time.NewTimer(delay)
 		defer timer.Stop()
 		expired = timer.C
 	}
@@ -97,7 +123,7 @@ func (q *Queue) collectGroupLocked(pool *admissionPool, first *command) commandG
 			last = next.sequence
 			continue
 		}
-		if limits.MaxDelay == 0 || q.closing {
+		if delay == 0 || q.closing {
 			break
 		}
 		changed := q.changed
@@ -135,7 +161,7 @@ func (q *Queue) applyCommand(
 				continue
 			}
 			order := next.lastOrder - uint64(countFreshAfter(fresh, index))
-			if err := storage.insertEntry(ctx, entry, order); err != nil {
+			if err := storage.insertEntry(ctx, metadata.policy.Profile, entry, order); err != nil {
 				return storeMetadata{}, errors.Join(ErrStorage, err)
 			}
 		}
@@ -144,11 +170,23 @@ func (q *Queue) applyCommand(
 	if slot.kind == retireCommand {
 		return q.applyRetirement(ctx, slot.retirement, metadata)
 	}
-	counts, err := q.validateAck(ctx, slot.tokens, metadata.counts)
+	if slot.kind == startCommand {
+		return metadata, q.applyStart(ctx, slot.deliveries)
+	}
+	if slot.kind == failCommand {
+		return q.applyFail(ctx, slot, metadata)
+	}
+	if slot.kind == retryNowCommand {
+		return q.applyRetryNow(ctx, slot, metadata)
+	}
+	if slot.kind == dropCommand {
+		return q.applyDrop(ctx, slot, metadata)
+	}
+	counts, live, err := q.validateAck(ctx, slot.tokens, metadata.counts)
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	if err := q.applyAck(ctx, slot.tokens); err != nil {
+	if err := q.applyAck(ctx, slot.tokens, live); err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	metadata.counts = counts
@@ -169,36 +207,45 @@ func (g *commandGroup) fail(attempted int, result CommitResult, err error) {
 	}
 }
 
+func (q *Queue) clearAttemptLocked(token Token) {
+	id, _ := decodeID(token.bytes[24:48])
+	if index := q.currentClaimLocked(id, token); index >= 0 {
+		q.clearClaimLocked(index)
+	}
+}
+
 func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 	if err := q.beforeWrite(ctx); err != nil {
 		group.fail(0, CommitResult{Decision: NotApplied}, err)
 		return err
 	}
+	q.mu.Lock()
+	closing := q.closing
+	q.mu.Unlock()
 	for index := range group.count {
 		if observer := group.commands[index].slot.observer; observer != nil {
 			observer.BeforeExecute()
 		}
 	}
-	defer func() {
-		// Observe even failed groups. A fault remains terminal regardless of this sample.
-		if err := q.sampleStorage(ctx); err != nil {
-			detail := describeCause(err)
-			q.mu.Lock()
-			if detail.Storage {
-				q.faultLocked(err, detail)
-			}
-			q.mu.Unlock()
-		}
-	}()
+	defer q.sampleOrFault(ctx)
 	storage := q.opened.storage
-	if _, err := storage.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		err = errors.Join(ErrStorage, err)
+	onlyStarts := group.onlyStarts()
+	durability := q.config.Durability
+	if onlyStarts {
+		durability = ProcessCrash
+	}
+	if err := storage.begin(ctx, durability); err != nil {
 		group.fail(0, CommitResult{Decision: NotApplied}, err)
 		return err
 	}
 	metadata := q.opened.metadata
 	for index := range group.count {
 		command := &group.commands[index]
+		// The caller of this Start could no longer resolve its attempts.
+		if closing && command.slot.kind == startCommand {
+			command.result, command.err = CommitResult{Decision: NotApplied}, ErrStopped
+			continue
+		}
 		next, err := q.applyCommand(ctx, command.slot, metadata)
 		if errors.Is(err, ErrStorage) {
 			result, failure := q.rollbackSubmit(ctx, err)
@@ -215,10 +262,12 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 		}
 		command.result = CommitResult{Decision: Applied}
 	}
-	if err := storage.writeSubmitMetadata(ctx, metadata); err != nil {
-		result, failure := q.rollbackSubmit(ctx, errors.Join(ErrStorage, err))
-		group.fail(group.count, result, failure)
-		return failure
+	if !onlyStarts {
+		if err := storage.writeSubmitMetadata(ctx, metadata); err != nil {
+			result, failure := q.rollbackSubmit(ctx, errors.Join(ErrStorage, err))
+			group.fail(group.count, result, failure)
+			return failure
+		}
 	}
 	commitStarted := time.Now()
 	if _, err := storage.conn.ExecContext(ctx, "COMMIT"); err != nil {
@@ -230,17 +279,31 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 	q.opened.metadata = metadata
 	q.mu.Lock()
 	q.snapshot.Store.Counts = metadata.counts
+	q.snapshot.Store.Retries = metadata.retries
 	q.addCounterLocked(&q.snapshot.Outcomes.Commits, 1)
 	q.addLatencyLocked(&q.snapshot.CommitLatency, time.Since(commitStarted))
 	for index := range group.count {
 		command := &group.commands[index]
-		if command.err != nil || command.slot.kind != ackCommand {
+		if command.err != nil {
 			continue
 		}
-		for _, token := range command.slot.tokens {
-			id, _ := decodeID(token.bytes[24:48])
-			if claim := q.currentClaimLocked(id, token); claim >= 0 {
-				q.clearClaimLocked(claim)
+		switch command.slot.kind {
+		case ackCommand:
+			for _, token := range command.slot.tokens {
+				q.clearAttemptLocked(token)
+			}
+		case failCommand:
+			q.clearAttemptLocked(command.slot.token)
+			result := command.slot.failure.result
+			q.expectDue(result.RetryAt)
+			q.expectDead(command.slot.failure.deadAt)
+			q.addCounterLocked(&q.snapshot.Outcomes.Failures, 1)
+			if result.Dead {
+				q.addCounterLocked(&q.snapshot.Outcomes.Dead, 1)
+			}
+		case retryNowCommand:
+			if command.slot.readied != nil {
+				q.scan.addReady(command.slot.readied)
 			}
 		}
 	}

@@ -82,9 +82,17 @@ func (s *store) lookupID(ctx context.Context, id ID) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	status.Kind = Pending
-	if state == 1 {
+	switch state {
+	case receiptAcknowledged:
 		status.Kind = Acknowledged
+	case receiptDead:
+		status.Kind = Dead
+	case receiptDropped:
+		status.Kind = Dropped
+	case receiptExpired:
+		status.Kind = Expired
+	default:
+		status.Kind = Pending
 	}
 	return status, nil
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 )
 
 type claim struct {
@@ -64,13 +65,16 @@ func (q *Queue) claimLocked(id ID) int {
 }
 
 // Receive acquires up to limit available attempts without waiting to fill the batch.
-// Pending records load in acceptance order, and released records get a share of the loads.
-// Every released record is retried eventually, even under a backlog that never empties,
-// but the wait grows with the number of released records waiting. While the next record
-// does not fit in the free part of DeliveryConfig.Retained, nothing else loads. Finish or
-// release held deliveries without waiting to receive more, or Receive can block forever.
-// Once acquisition wins, it returns deliveries and nil even if cancellation or
-// StopDelivery follows. An error always returns nil deliveries.
+// Ready records load in acceptance order, and those released or retried get a share of the
+// loads. Each of them loads eventually, even under a backlog that never empties, but the wait
+// grows with their number. While the next record does not fit in the free part of
+// DeliveryConfig.Retained, nothing else loads. Acknowledge, fail, or release held deliveries
+// without waiting to receive more, or Receive can block forever.
+//
+// Once acquisition wins, cancellation and StopDelivery no longer stop it. On sqlite-wal-v2,
+// Receive then waits until the start of each attempt commits, and returns [ErrStopped] if the
+// session ends first. An attempt still held when the session ends counts as failed.
+// An error always returns nil deliveries.
 func (q *Queue) Receive(ctx context.Context, limit int) ([]Delivery, error) {
 	return q.receiveObserved(ctx, limit, nil)
 }
@@ -98,35 +102,20 @@ func (q *Queue) receiveObserved(
 			q.mu.Unlock()
 			return nil, err
 		}
-		available := 0
-		for _, slot := range q.claims {
-			if slot.used && !slot.acquired {
-				available++
-			}
+		deliveries, start, err := q.acquireLocked(limit)
+		if err != nil {
+			q.mu.Unlock()
+			return nil, err
 		}
-		if available > 0 {
-			// Each existing claim reserves 256 bytes, covering its 120-byte Delivery
-			// descriptor with allocator rounding before acquisition or ownership transfer.
-			deliveries := make([]Delivery, 0, min(limit, available))
-			for len(deliveries) < cap(deliveries) {
-				count, _ := q.deliveryQueue.TryReceive(q.receiveSlot[:])
-				if count == 0 {
-					break
-				}
-				slot := &q.claims[q.receiveSlot[0]]
-				slot.acquired = true
-				deliveries = append(deliveries, slot.delivery)
-				slot.delivery.Payload = nil
-				slot.delivery.Codec = ""
+		if len(deliveries) > 0 {
+			q.mu.Unlock()
+			if observer != nil {
+				observer.Acquired()
 			}
-			if len(deliveries) > 0 {
-				q.cacheStateLocked()
-				q.mu.Unlock()
-				if observer != nil {
-					observer.Acquired()
-				}
+			if start == nil {
 				return deliveries, nil
 			}
+			return q.awaitStart(start, deliveries)
 		}
 		if q.drainedLocked() {
 			q.mu.Unlock()
@@ -142,13 +131,67 @@ func (q *Queue) receiveObserved(
 	}
 }
 
+// acquireLocked takes up to limit loaded claims. On v2 it also hands off their Start, so no
+// cutoff can come between the two, and it takes nothing while Progress has no room for one.
+func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command, err error) {
+	available := 0
+	for _, slot := range q.claims {
+		if slot.used && !slot.acquired {
+			available++
+		}
+	}
+	if available == 0 {
+		return nil, nil, nil
+	}
+	if q.config.Policy.Profile == profileSQLiteWALV2 {
+		if q.lastSequence == math.MaxUint64 {
+			return nil, nil, ErrExhausted
+		}
+		start = q.progress.freeSlot(fixedCharge)
+		if start == nil {
+			return nil, nil, nil
+		}
+	}
+
+	// Each existing claim reserves 256 bytes, covering its 128-byte Delivery
+	// descriptor with allocator rounding before acquisition or ownership transfer.
+	deliveries = make([]Delivery, 0, min(limit, available))
+	for len(deliveries) < cap(deliveries) {
+		count, _ := q.deliveryQueue.TryReceive(q.receiveSlot[:])
+		if count == 0 {
+			break
+		}
+		slot := &q.claims[q.receiveSlot[0]]
+		slot.acquired = true
+		deliveries = append(deliveries, slot.delivery)
+		slot.delivery.Payload = nil
+		slot.delivery.Codec = ""
+	}
+	if len(deliveries) == 0 {
+		return nil, nil, nil
+	}
+	q.cacheStateLocked()
+	if start != nil {
+		*start = command{
+			used: true, charge: fixedCharge, kind: startCommand, deliveries: deliveries,
+		}
+		q.progress.retained += fixedCharge
+		q.handoffLocked(start)
+	}
+	return deliveries, start, nil
+}
+
 func (q *Queue) drainedLocked() bool {
-	if !q.admissionStopped || q.pending != 0 {
+	if !q.admissionStopped || q.deliverable != 0 {
 		return false
 	}
 	for index := range q.ordinary.slots {
 		slot := &q.ordinary.slots[index]
-		if slot.used && slot.handed && slot.submit && !slot.finished {
+		// Before the handoff, the caller still writes its slot without the mutex.
+		if !slot.used || !slot.handed || slot.finished {
+			continue
+		}
+		if slot.submit || slot.kind == retryNowCommand {
 			return false
 		}
 	}
@@ -230,7 +273,7 @@ type scanPosition struct {
 
 // deliveryScan chooses which pending record loads next. Only the coordinator uses it.
 type deliveryScan struct {
-	// Every pending record at or behind main is claimed or released.
+	// Every ready record at or behind main is claimed or released.
 	main scanPosition
 	// retry searches for released records in passes, each from the start to retryEnd.
 	retry scanPosition
@@ -247,6 +290,13 @@ func (s *deliveryScan) addReleased() {
 	s.released++
 	// The search may already have passed this record while it was claimed.
 	s.retryWrapped = false
+}
+
+// addReady counts a record that became ready again as released if main cannot reach it.
+func (s *deliveryScan) addReady(order []byte) {
+	if bytes.Compare(order, s.main.order[:]) <= 0 {
+		s.addReleased()
+	}
 }
 
 func (s *deliveryScan) chooseSide() {
@@ -352,7 +402,7 @@ func (q *Queue) dispatch(ctx context.Context) error {
 		}
 		if needsSpace {
 			// Skipping to smaller records would starve a large one under steady load.
-			// Only an Ack or Release frees space, and both set deliveryDirty again.
+			// Only an Ack, Fail, or Release frees space, and each sets deliveryDirty again.
 			q.mu.Lock()
 			q.deliveryDirty = false
 			q.mu.Unlock()
@@ -473,17 +523,17 @@ func (q *Queue) readDelivery(
 	payloadLength, codecLength int64,
 ) (Delivery, error) {
 	encoded := encodeID(id)
-	rows, err := q.opened.storage.conn.QueryContext(ctx, `SELECT p.payload,p.codec,r.digest
- FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`, encoded[:])
+	query := receiptQueriesForProfile(q.config.Policy.Profile).deliver
+	rows, err := q.opened.storage.conn.QueryContext(ctx, query, encoded[:])
 	if err != nil {
 		return Delivery{}, errors.Join(ErrStorage, err)
 	}
-	var payload, codec, digest sql.RawBytes
+	var payload, codec, digest, failed, maximum sql.RawBytes
 	var delivery Delivery
 	if !rows.Next() {
 		err = ErrStorage
 	} else {
-		err = rows.Scan(&payload, &codec, &digest)
+		err = rows.Scan(&payload, &codec, &digest, &failed, &maximum)
 		if err == nil {
 			if int64(len(payload)) != payloadLength || int64(len(codec)) != codecLength {
 				err = ErrStorage
@@ -496,6 +546,7 @@ func (q *Queue) readDelivery(
 					copied := make([]byte, len(payload))
 					copy(copied, payload)
 					delivery = Delivery{ID: id, Token: token, Codec: codecCopy, Payload: copied}
+					err = q.setAttempt(&delivery, failed, maximum)
 				}
 			}
 		}

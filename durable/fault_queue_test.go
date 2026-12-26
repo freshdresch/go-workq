@@ -40,6 +40,10 @@ func TestFaultQueueImages(t *testing.T) {
 		"normal/submit", "normal/ack", "normal/retire",
 		"full/submit", "full/ack", "full/retire", "normal/reopen",
 		"normal/inspect", "normal/upgrade", "full/downgrade",
+		"normal/start", "normal/release", "normal/fail", "normal/due", "normal/recover",
+		"full/start", "full/release", "full/fail", "full/due", "full/recover",
+		"normal/retry", "normal/drop", "full/retry", "full/drop",
+		"normal/expire", "full/expire",
 	} {
 		t.Run(mode, func(t *testing.T) { runQueueImage(t, mode) })
 	}
@@ -78,9 +82,14 @@ func runQueueImage(t *testing.T, mode string) {
 	}
 	operation := strings.Split(mode, "/")[1]
 	var expected queueImageBoundary
-	if operation != "submit" {
+	_, attempt := attemptOperations[operation]
+	if attempt {
+		seedAttempt(t, root, operation, durability)
+	} else if operation != "submit" {
 		expected.OldTokens = seedCrashStore(t, crashRequest{Directory: root, Operation: operation,
 			Durability: durability, Seed: 41})
+	}
+	if operation != "submit" {
 		baseline, err := Inspect(t.Context(), root, nil)
 		require.NoError(t, err)
 		expected.PriorEpoch = baseline.Store.Epoch
@@ -195,6 +204,15 @@ func checkQueueImage(t *testing.T, mode string, boundary queueImageBoundary) {
 		durability = Synchronized
 	}
 	operation := strings.Split(mode, "/")[1]
+	if attempt, found := attemptOperations[operation]; found {
+		// Starts and releases never sync. Only recovery syncs on a ProcessCrash store.
+		want := "state=0 failed=0 started=0 errors=0"
+		if operation == "recover" || (durability == Synchronized && operation != "start") {
+			want = attempt.after
+		}
+		assert.Equal(t, want, attemptRow(t, root))
+		return
+	}
 	ids := make([]ID, 4)
 	for i, entry := range crashEntries(41) {
 		ids[i] = entry.ID
@@ -346,12 +364,21 @@ func queueImageChild(t *testing.T, mode string) {
 			require.Equal(t, Applied, result.Decision)
 		}
 	default:
+		_, attempt := attemptOperations[operation]
+		if attempt {
+			config = attemptConfig(t, operation, config.Durability)
+		}
 		queue, err := Open(t.Context(), root, config)
 		require.NoError(t, err)
 		epoch = queue.Snapshot().Store.Epoch
 		require.Equal(t, boundary.PriorEpoch+1, epoch)
 		uuid = queue.Snapshot().Store.UUID
-		if operation == "reopen" {
+		if attempt {
+			if operation != "recover" {
+				require.NoError(t, applyAttempt(t, queue, operation, func() int { return 0 }))
+			}
+			parkQueueImage(t, queue)
+		} else if operation == "reopen" {
 			tokens := receiveCrashTokens(t, queue, 4)
 			for _, token := range tokens {
 				checkQueueImageFencing(t, queue, token, boundary.OldTokens)

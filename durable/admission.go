@@ -28,6 +28,11 @@ const (
 	ackCommand
 	releaseCommand
 	retireCommand
+	startCommand
+	failCommand
+	retryNowCommand
+	dropCommand
+	readFailuresCommand
 )
 
 type command struct {
@@ -42,6 +47,13 @@ type command struct {
 	kind       commandKind
 	tokens     []Token
 	token      Token
+	deliveries []Delivery
+	failure    *failure
+	read       *failureRead
+	// id is the record that RetryNow or Drop changes.
+	id ID
+	// readied is the acceptance order of the record that RetryNow made ready, or nil.
+	readied    []byte
 	retirement ID
 	entries    []Entry
 	ids        []ID
@@ -81,7 +93,13 @@ type Queue struct {
 	deliveryRetained Bytes
 	lastAttempt      uint64
 	scan             deliveryScan
-	pending          Count
+	// nextDue is when the first scheduled record is due, or zero without one. Only the
+	// coordinator uses it.
+	nextDue time.Time
+	// oldestDead is when the longest-dead record died, or earlier if that record is no longer
+	// dead. It is zero only without a dead record. Only the coordinator uses it.
+	oldestDead       time.Time
+	deliverable      Count
 	receiveSlot      [1]int
 	deliveryObserver deliveryReadObserver
 }
@@ -137,17 +155,11 @@ func (q *Queue) reserve(
 		if charge > pool.budget.Retained {
 			return nil, ErrInvalidInput
 		}
-		if pool.retained <= pool.budget.Retained-charge {
-			for index := range pool.slots {
-				slot := &pool.slots[index]
-				if slot.used {
-					continue
-				}
-				*slot = command{used: true, charge: charge, submit: submit}
-				pool.retained += charge
-				q.cacheStateLocked()
-				return slot, nil
-			}
+		if slot := pool.freeSlot(charge); slot != nil {
+			*slot = command{used: true, charge: charge, submit: submit}
+			pool.retained += charge
+			q.cacheStateLocked()
+			return slot, nil
 		}
 		if !waiting {
 			waiting = true
@@ -162,6 +174,19 @@ func (q *Queue) reserve(
 		}
 		q.mu.Lock()
 	}
+}
+
+// freeSlot returns nil while the pool has no unused slot or no room for charge.
+func (p *admissionPool) freeSlot(charge Bytes) *command {
+	if p.retained > p.budget.Retained-charge {
+		return nil
+	}
+	for index := range p.slots {
+		if !p.slots[index].used {
+			return &p.slots[index]
+		}
+	}
+	return nil
 }
 
 func (q *Queue) clearLocked(pool *admissionPool, slot *command) {
@@ -182,12 +207,16 @@ func (q *Queue) handoff(ctx context.Context, slot *command) error {
 	if q.lastSequence == math.MaxUint64 {
 		return ErrExhausted
 	}
+	q.handoffLocked(slot)
+	return nil
+}
+
+func (q *Queue) handoffLocked(slot *command) {
 	q.lastSequence++
 	slot.sequence = q.lastSequence
 	slot.handed = true
 	slot.handedAt = time.Now()
 	q.signalLocked()
-	return nil
 }
 
 func (q *Queue) await(
