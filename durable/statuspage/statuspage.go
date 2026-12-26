@@ -73,7 +73,8 @@ func parsePrefix(prefix string) (string, error) {
 	if trimmed == "" {
 		return "", nil
 	}
-	if trimmed[0] != '/' || path.Clean(trimmed) != trimmed {
+	clean := trimmed[0] == '/' && trimmed != "/" && path.Clean(trimmed) == trimmed
+	if !clean {
 		return "", fmt.Errorf(
 			"prefix %q is not a clean path such as /queue: %w", prefix, durable.ErrInvalidInput,
 		)

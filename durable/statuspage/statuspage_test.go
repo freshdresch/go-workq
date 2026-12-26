@@ -412,7 +412,7 @@ func TestNewHandlerRefuses(t *testing.T) {
 	t.Parallel()
 	queue := open(t, nil)
 	for _, config := range []statuspage.Config{
-		{Prefix: "queue"}, {Prefix: "//evil.example"}, {Prefix: "/a/../b"}, {Prefix: "/a//"},
+		{Prefix: "queue"}, {Prefix: "//evil.example"}, {Prefix: "/a/../b"}, {Prefix: "/a//"}, {Prefix: "//"},
 		{TrustedOrigins: []string{"ops.example.com"}},
 	} {
 		_, err := statuspage.NewHandler(queue, config)
