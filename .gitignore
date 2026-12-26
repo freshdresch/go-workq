@@ -30,3 +30,6 @@ bazel-*
 /benchmark/results/
 /benchmark/baselines/
 /benchmark/.local/
+
+# Compiled Python files
+__pycache__/

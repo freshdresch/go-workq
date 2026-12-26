@@ -287,6 +287,8 @@ func TestOwnerCancellationCutsOffLateHandler(t *testing.T) {
 			defer close(admittedJoined)
 			close(admittedEntered)
 			<-admittedRelease
+			// The owner closes admission before it cancels requests, so release alone could commit.
+			<-r.Context().Done()
 		}
 		handler.ServeHTTP(w, r)
 	})

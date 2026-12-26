@@ -28,9 +28,9 @@ const (
 // consumers start before the first item and goroutine startup does not show up as latency.
 const pacedLead = time.Millisecond
 
-// sleepPaceMin is the smallest pace at which the paced producer sleeps between items. Sleeping
+// minSleepPace is the smallest pace at which the paced producer sleeps between items. Sleeping
 // is accurate enough only at millisecond paces.
-const sleepPaceMin = time.Millisecond
+const minSleepPace = time.Millisecond
 
 // burstItems is how many items one burst pushes. One op of the burst load is one burst.
 const burstItems = 10_000
@@ -370,7 +370,7 @@ func pushWaitProducer(slots []paddedDuration) producerFunc {
 // carries its push time since base, so latency runs from the push and the producer's lateness
 // does not enter it.
 //
-// Below sleepPaceMin the producer yields in a loop until the due time, which keeps the
+// Below minSleepPace the producer yields in a loop until the due time, which keeps the
 // scheduler warm. A 20µs time.Sleep takes about 1.08ms when the other goroutines are parked and
 // about 34µs when one is yielding, so a sleeping producer would send bursts in some rows and
 // paced items in others. A producer that spins without yielding keeps its P, and a send that
@@ -383,7 +383,7 @@ func pushWaitProducer(slots []paddedDuration) producerFunc {
 // Each runtime.Gosched wakes an idle P, so the yield loop costs about 1.3 CPUs, including the
 // runtime threads it wakes. A parked workq consumer measured p50 latency of about 1.3µs with
 // this producer and about 1.85µs with a sleeping one, so latency at those paces is a lower
-// bound on the cost of a park. At sleepPaceMin and above the producer sleeps, so the scheduler
+// bound on the cost of a park. At minSleepPace and above the producer sleeps, so the scheduler
 // is cold when an item arrives, and pace=2ms measures that case.
 func pacedProducer(pace time.Duration, lateness []time.Duration, base *time.Time) producerFunc {
 	return func(
@@ -406,10 +406,10 @@ func pacedProducer(pace time.Duration, lateness []time.Duration, base *time.Time
 	}
 }
 
-// waitUntil returns at due or later. It sleeps when pace is at least sleepPaceMin, and yields
+// waitUntil returns at due or later. It sleeps when pace is at least minSleepPace, and yields
 // in a loop otherwise, for the reasons pacedProducer gives.
 func waitUntil(due time.Time, pace time.Duration) {
-	if pace >= sleepPaceMin {
+	if pace >= minSleepPace {
 		time.Sleep(time.Until(due))
 		return
 	}

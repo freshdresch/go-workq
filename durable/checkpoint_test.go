@@ -22,6 +22,8 @@ import (
 func TestReviewCheckpointTriggerBeforeNextGroup(t *testing.T) {
 	config := testConfig(t)
 	config.Runtime.SQLite.CheckpointTrigger = 4 << 20
+	// An idle checkpoint during slow batches would empty the WAL.
+	config.Runtime.SQLite.CheckpointInterval = time.Hour
 	queue, directory := openTestQueue(t, config)
 	queue.StopDelivery()
 	for batch := range 3 {
@@ -275,6 +277,8 @@ func TestSnapshotDuringStorageAndAbortJoin(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() { closed <- queue.Close(ctx) }()
 	<-queue.Stopping()
+	// Close stops the queue before it aborts, and storage must not finish in between.
+	waitDeliveryState(t, queue, func(q *Queue) bool { return q.aborting })
 	select {
 	case err := <-closed:
 		t.Fatalf("Close returned before storage joined: %v", err)
