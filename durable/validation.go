@@ -24,6 +24,10 @@ type storeMetadata struct {
 	delayed Count
 }
 
+func (m storeMetadata) matches(config Config) bool {
+	return m.policy == config.Policy && m.durability == config.Durability
+}
+
 // deliverableItems is what a drain waits for, besides delayed records that are due.
 func (m storeMetadata) deliverableItems() Count {
 	return m.counts.PendingItems - m.retries.Dead - m.delayed
@@ -137,8 +141,7 @@ func (s *store) validateSchemaForProfile(ctx context.Context, profile ProfileID)
 	return nil
 }
 
-// Validate the common table before querying metadata, including interrupted creations.
-// This bounds schema transfers without confusing an absent format with an I/O failure.
+// Validate the common table before querying metadata. This bounds schema transfers.
 func (s *store) validateMetadataSchema(ctx context.Context) error {
 	var isTable bool
 	var statement sql.NullString
@@ -150,7 +153,7 @@ func (s *store) validateMetadataSchema(ctx context.Context) error {
 		len(metadataDDL),
 	).Scan(&isTable, &statement)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrUnsupported
+		return corrupt("the tables of the store are missing")
 	}
 	if err != nil {
 		return classifySQLError(err)

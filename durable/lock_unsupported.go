@@ -7,6 +7,8 @@ import "os"
 type directoryOwner struct {
 	path        string
 	directory   *os.File
+	root        *os.Root
+	lock        *os.File
 	parent      *os.File
 	lockCreated bool
 }

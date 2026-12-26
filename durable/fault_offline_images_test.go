@@ -375,11 +375,7 @@ func checkOfflineImage(t *testing.T, mode string, boundary recoveryImageBoundary
 		}
 		if !synchronizedMain || mode == "directory" {
 			inspection, err := Inspect(t.Context(), boundary.Manifest.Root, nil)
-			expected := ErrUnsupported
-			if mode == "directory" {
-				expected = ErrStorage
-			}
-			require.ErrorIs(t, err, expected)
+			require.ErrorIs(t, err, ErrStorage)
 			require.Equal(t, Inspection{}, inspection)
 			return
 		}

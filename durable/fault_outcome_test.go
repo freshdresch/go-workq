@@ -185,6 +185,7 @@ func runFaultOutcome(t *testing.T, mode string) {
 	config.Runtime.Group.MaxDelay = 0
 	queue, err := Open(t.Context(), root, config)
 	require.NoError(t, err)
+	database := queue.opened.main
 	t.Cleanup(func() { queue.Abort(ErrStopped); _ = queue.Wait() })
 	entries := []Entry{{ID: ID{Sequence: 1}, Payload: []byte("first")},
 		{ID: ID{Sequence: 2}, Payload: []byte("second")}}
@@ -248,7 +249,7 @@ func runFaultOutcome(t *testing.T, mode string) {
 	wantFault := mode != "abort" && mode != "close-hidden"
 	assert.Equal(t, wantFault, queue.faulted)
 	assert.Equal(t, wantFault, queue.Snapshot().Cause.Storage)
-	for _, file := range []*os.File{queue.opened.main, queue.opened.owner.parent,
+	for _, file := range []*os.File{database, queue.opened.owner.parent,
 		queue.opened.owner.directory, queue.opened.owner.lock} {
 		_, err := file.Stat()
 		assert.ErrorIs(t, err, os.ErrClosed, "owned descriptor survived join")

@@ -63,7 +63,8 @@
 // Retirement also retires holes and must be coordinated with source retries. Producers
 // with a floor consume lifetime capacity. [Maintain] reclaims available physical pages offline,
 // without removing logical obligations or promising future Ack capacity. Preserve the database and
-// surviving WAL together. Never delete WAL to recover from an error.
+// surviving WAL together. Never delete WAL to recover from an error. Restore both from the same
+// moment, while no process uses the queue, and remove all old files first, including LOCK.
 //
 // The queue keeps part of DatabaseLimit in reserve to finish the work it has. New records and
 // producers that do not fit in the rest return [ErrCapacity], and the session continues.

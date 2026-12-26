@@ -13,7 +13,7 @@ import (
 const maxDirectoryBytes = 4095
 
 // SQLite refuses a database path above 504 bytes, its MAX_PATHNAME less 8 for "-journal".
-const maxCanonicalBytes = 504 - len("/queue.sqlite3")
+const maxCanonicalBytes = 504 - len("/"+databaseName)
 
 func longDirectoryError(path string) error {
 	return fmt.Errorf(
@@ -25,6 +25,7 @@ func longDirectoryError(path string) error {
 type directoryOwner struct {
 	path        string
 	directory   *os.File
+	root        *os.Root
 	lock        *os.File
 	parent      *os.File
 	lockCreated bool
@@ -50,6 +51,11 @@ func acquireDirectoryMode(
 	observer startupObserver,
 	create bool,
 ) (_ *directoryOwner, err error) {
+	defer func() {
+		if errors.Is(err, syscall.ENAMETOOLONG) {
+			err = errors.Join(ErrInvalidInput, err)
+		}
+	}()
 	// Bound caller-controlled cleaning before filepath.Abs can allocate from its length.
 	if len(path) > maxDirectoryBytes {
 		return nil, ErrInvalidInput
@@ -62,9 +68,6 @@ func acquireDirectoryMode(
 		return nil, ErrInvalidInput
 	}
 	parentPath, err := filepath.EvalSymlinks(filepath.Dir(absolute))
-	if errors.Is(err, syscall.ENAMETOOLONG) {
-		return nil, errors.Join(ErrInvalidInput, err)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -100,6 +103,13 @@ func acquireDirectoryMode(
 	if err != nil {
 		return nil, err
 	}
+	owner.root, err = os.OpenRoot(canonical)
+	if err != nil {
+		return nil, err
+	}
+	if err = owner.verifyRoot(); err != nil {
+		return nil, err
+	}
 	owner.parent, err = openOwnedFile(filepath.Dir(canonical), syscall.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, err
@@ -114,20 +124,38 @@ func acquireDirectoryMode(
 	}
 	if create && errors.Is(err, syscall.EEXIST) {
 		owner.lock, err = openOwnedFile(filepath.Join(canonical, "LOCK"), syscall.O_RDWR, 0)
+		if errors.Is(err, syscall.ENOENT) {
+			return nil, ErrInUse // An Open that was refused has just removed this LOCK.
+		}
+	}
+	if !create && errors.Is(err, syscall.ENOENT) {
+		return nil, errors.Join(corrupt("the file LOCK is missing"), err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(owner.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, ErrInUse
-		}
-		return nil, err
-	}
-	if err = owner.verify(); err != nil {
+	if err = owner.lockExclusive(); err != nil {
 		return nil, err
 	}
 	return owner, nil
+}
+
+// lockExclusive returns [ErrInUse] if another owner holds LOCK, or removed it after it was opened.
+func (o *directoryOwner) lockExclusive() error {
+	err := syscall.Flock(int(o.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return ErrInUse
+	}
+	if err != nil {
+		return &os.PathError{Op: "lock", Path: o.lock.Name(), Err: err}
+	}
+	if err := verifyOwnedDescriptor(o.directory, o.path); err != nil {
+		return err
+	}
+	if verifyOwnedDescriptor(o.lock, filepath.Join(o.path, "LOCK")) != nil {
+		return ErrInUse
+	}
+	return nil
 }
 
 func ensureDirectory(path string) error {
@@ -147,7 +175,7 @@ func ensureDirectory(path string) error {
 func openOwnedFile(path string, flags int, mode uint32) (*os.File, error) {
 	descriptor, err := syscall.Open(path, flags|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, mode)
 	if err != nil {
-		return nil, err
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	return os.NewFile(uintptr(descriptor), path), nil
 }
@@ -179,6 +207,22 @@ func syncOwnedDescriptor(file *os.File, path string) error {
 	return after(err)
 }
 
+// verifyRoot makes sure that root is the locked directory, not another one that took its path.
+func (o *directoryOwner) verifyRoot() error {
+	expected, err := o.directory.Stat()
+	if err != nil {
+		return err
+	}
+	actual, err := o.root.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(actual, expected) {
+		return fmt.Errorf("identity changed: %w", ErrStorage)
+	}
+	return nil
+}
+
 func (o *directoryOwner) verify() error {
 	if err := verifyOwnedDescriptor(o.directory, o.path); err != nil {
 		return err
@@ -192,6 +236,9 @@ func (o *directoryOwner) close() error {
 		if file != nil {
 			err = errors.Join(err, file.Close())
 		}
+	}
+	if o.root != nil {
+		err = errors.Join(err, o.root.Close())
 	}
 	if o.lock != nil {
 		// A forked child can retain this open description until exec despite CLOEXEC.

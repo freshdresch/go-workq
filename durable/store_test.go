@@ -26,7 +26,11 @@ func connectStore(ctx context.Context, path string, config Config, create bool) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	storage, err := openStoreConnection(ctx, path, create)
+	mode := openReadWrite
+	if create {
+		mode = openCreate
+	}
+	storage, err := openStoreConnection(ctx, path, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -37,10 +41,7 @@ func connectStore(ctx context.Context, path string, config Config, create bool) 
 }
 
 func (s *store) configure(ctx context.Context, path string, config Config, create bool) error {
-	if err := s.bootstrap(ctx, create, config.Runtime.SQLite.Cache); err != nil {
-		return err
-	}
-	if err := s.configureTuning(ctx, config.Runtime.SQLite); err != nil {
+	if err := s.bootstrap(ctx, create, config.Runtime.SQLite); err != nil {
 		return err
 	}
 	return s.configurePolicy(ctx, path, config.Policy)
@@ -343,11 +344,10 @@ func TestSetupSQLCancellationCategory(t *testing.T) {
 			}))
 			switch operation {
 			case "configure":
-				err = opened.storage.configureExisting(
+				err = opened.storage.configurePolicy(
 					ctx,
 					filepath.Join(directory, "queue.sqlite3"),
-					config,
-					opened.metadata,
+					config.Policy,
 				)
 			case "read-settings":
 				_, err = opened.storage.readSettings(ctx)

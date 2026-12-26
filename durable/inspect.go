@@ -122,46 +122,19 @@ func openOffline(ctx context.Context, directory string) (result *validatedStore,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	create, err := owner.checkContents()
+	hasDatabase, err := owner.checkContents()
 	if err != nil {
 		return nil, err
 	}
-	if create {
-		return nil, ErrStorage
+	if !hasDatabase {
+		return nil, corrupt("the creation of queue.sqlite3 is not finished, call Open to finish it")
 	}
-	path := filepath.Join(owner.path, "queue.sqlite3")
-	opened.main, err = os.OpenFile(path, os.O_RDWR, 0)
+	path := filepath.Join(owner.path, databaseName)
+	tuning := SQLiteConfig{Cache: offlineCacheBytes, BusyTimeout: 5 * time.Second}
+	_, err = opened.openExisting(ctx, path, tuning, nil)
 	if err != nil {
 		return nil, err
 	}
-	opened.storage, err = openStoreConnection(ctx, path, false)
-	if err != nil {
-		return nil, err
-	}
-	if err := opened.storage.bootstrap(ctx, false, offlineCacheBytes); err != nil {
-		return nil, err
-	}
-	if err := verifyOwnedDescriptor(opened.main, path); err != nil {
-		return nil, err
-	}
-	started := time.Now()
-	metadata, err := opened.storage.readMetadata(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := opened.storage.validateSchemaForProfile(ctx, metadata.policy.Profile); err != nil {
-		return nil, err
-	}
-	if err := opened.storage.configurePolicy(ctx, path, metadata.policy); err != nil {
-		return nil, err
-	}
-	counts, records, err := opened.storage.validateLogicalState(ctx, metadata)
-	if err != nil {
-		return nil, err
-	}
-	metadata.retries, metadata.delayed = counts.retries, counts.delayed
-	opened.metadata = metadata
-	opened.validation = ValidationStats{LogicalRecords: records, Duration: time.Since(started)}
 	if err := owner.verify(); err != nil {
 		return nil, err
 	}
@@ -215,7 +188,7 @@ func (s *validatedStore) offlineCheckpoint(ctx context.Context) error {
 }
 
 func (s *validatedStore) offlineWALBytes() (Bytes, error) {
-	info, err := os.Stat(filepath.Join(s.owner.path, "queue.sqlite3-wal"))
+	info, err := os.Stat(filepath.Join(s.owner.path, walName))
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
@@ -230,7 +203,7 @@ func (s *validatedStore) offlineInfo(ctx context.Context) (StoreInfo, error) {
 	info := StoreInfo{UUID: metadata.uuid, Epoch: metadata.epoch, Policy: metadata.policy,
 		Durability: metadata.durability, Counts: metadata.counts, Retries: metadata.retries,
 		Delayed: metadata.delayed}
-	if err := verifyOwnedDescriptor(s.main, filepath.Join(s.owner.path, "queue.sqlite3")); err != nil {
+	if err := verifyOwnedDescriptor(s.main, filepath.Join(s.owner.path, databaseName)); err != nil {
 		return StoreInfo{}, err
 	}
 	file, err := s.main.Stat()

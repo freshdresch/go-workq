@@ -127,8 +127,10 @@ func (m *imageModel) register(id Identity) error {
 
 var artifactRoles = map[string]string{
 	"queue.sqlite3": "main", "queue.sqlite3-wal": "wal", "LOCK": "lock",
-	"queue.sqlite3-shm": "shm", "queue.sqlite3-journal": "journal",
+	"queue.sqlite3-shm": "shm", "queue.sqlite3-journal": "journal", "new.sqlite3": "main",
 }
+
+func hasImage(role string) bool { return role == "main" || role == "wal" || role == "lock" }
 
 func (m *imageModel) scan() error {
 	visible := make(map[string]Identity)
@@ -155,7 +157,7 @@ func (m *imageModel) scan() error {
 				return err
 			}
 		}
-		if role != "main" && role != "wal" {
+		if !hasImage(role) {
 			continue
 		}
 		if err := m.capture(file.Fd(), id, role, false); err != nil {
@@ -302,7 +304,7 @@ func (m *imageModel) observe(event Event) error {
 	if event.Operation == "native-close" || event.Operation == "native-delete" {
 		return m.scan()
 	}
-	if event.Role == "main" || event.Role == "wal" {
+	if hasImage(event.Role) {
 		promote := event.Performed && event.ActualResult == 0 && durableSync(event)
 		if err := m.capture(event.Descriptor, event.Actual, event.Role, promote); err != nil {
 			return err
@@ -416,30 +418,24 @@ func Restore(manifest Manifest) (map[Identity]Identity, error) {
 	mapping[manifest.Directory] = directory
 	for name, id := range manifest.Synchronized {
 		destination := filepath.Join(manifest.Root, name)
-		if name == "LOCK" {
-			if err := os.WriteFile(destination, nil, 0600); err != nil {
+		found := false
+		for _, image := range manifest.Images {
+			if image.Identity != id {
+				continue
+			}
+			found = true
+			source, err := os.Open(image.Synchronized)
+			if err != nil {
 				return nil, err
 			}
-		} else {
-			found := false
-			for _, image := range manifest.Images {
-				if image.Identity != id {
-					continue
-				}
-				found = true
-				source, err := os.Open(image.Synchronized)
-				if err != nil {
-					return nil, err
-				}
-				err = copyDescriptor(source.Fd(), destination, image.SynchronizedLength)
-				if err := errors.Join(err, source.Close()); err != nil {
-					return nil, err
-				}
-				break
+			err = copyDescriptor(source.Fd(), destination, image.SynchronizedLength)
+			if err := errors.Join(err, source.Close()); err != nil {
+				return nil, err
 			}
-			if !found {
-				return nil, ErrObservation
-			}
+			break
+		}
+		if !found {
+			return nil, ErrObservation
 		}
 		actual, err := pathIdentity(destination)
 		if err != nil {

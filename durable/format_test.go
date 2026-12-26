@@ -349,6 +349,10 @@ func TestFormatMetadataSchemaDiscovery(t *testing.T) {
 				require.NoError(t, err)
 			}
 			_, err = storage.readMetadata(t.Context())
+			if statement == "" {
+				assert.ErrorIs(t, err, ErrStorage)
+				return
+			}
 			assert.ErrorIs(t, err, ErrUnsupported)
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,7 +40,9 @@ func TestFaultStartupNamespace(t *testing.T) {
 		startupImageChild(t, mode)
 		return
 	}
-	for _, mode := range []string{"before-directory", "before-parent", "after-parent"} {
+	for _, mode := range []string{
+		"before-link", "before-directory", "before-parent", "after-parent", "before-mark", "after-mark",
+	} {
 		t.Run(mode, func(t *testing.T) { runStartupImage(t, mode) })
 	}
 }
@@ -116,7 +119,7 @@ func startupImageChild(t *testing.T, mode string) {
 	_, controller, err := sqlitefault.Attach(root, sqlitefault.Limits{Events: 8192, Scratch: scratch})
 	require.NoError(t, err)
 	faultController.Store(controller)
-	if mode == "before-directory" {
+	if mode == "before-link" || mode == "before-directory" {
 		parent, err := os.Open(filepath.Dir(root))
 		require.NoError(t, err)
 		require.NoError(t, syncOwnedDescriptor(parent, filepath.Dir(root)))
@@ -136,22 +139,26 @@ func startupImageChild(t *testing.T, mode string) {
 			require.Empty(t, snapshot.receipts)
 			require.Empty(t, snapshot.payloads)
 			require.Empty(t, snapshot.producers)
-			if mode != "after-parent" {
-				role := "directory"
-				if mode == "before-parent" {
-					role = "parent"
-				}
-				require.NoError(t, controller.Arm("owned-sync", role, 1, "before", sqlitefault.SyncError))
-			}
 		}
-		if stage == startupAfterParentSync {
-			require.Equal(t, "after-parent", mode)
+		// The creation syncs LOCK and the directory once before it creates the database.
+		roles := map[string]string{
+			"before-link": "main", "before-directory": "directory", "before-parent": "parent",
+			"before-mark": "lock",
+		}
+		if role := roles[mode]; role != "" && stage == startupBeforeInitialize {
+			require.NoError(t, controller.Arm("owned-sync", role, 1, "before", sqlitefault.SyncError))
+		}
+		if stage == startupAfterParentSync && mode == "after-parent" {
 			freezeStartupImage(t, controller, boundary)
 		}
 	})
 	started, err := startStoreObserved(t.Context(), root, testConfig(t), observer)
-	require.ErrorIs(t, err, ErrStorage)
-	require.Nil(t, started)
+	if mode == "after-mark" {
+		require.NoError(t, err)
+	} else {
+		require.ErrorIs(t, err, ErrStorage)
+		require.Nil(t, started)
+	}
 	require.False(t, controller.Armed())
 	require.NoError(t, controller.Err())
 	freezeStartupImage(t, controller, boundary)
@@ -195,29 +202,44 @@ func checkStartupManifest(t *testing.T, mode string, manifest sqlitefault.Manife
 		require.Zero(t, event.Result)
 		successful[event.Role]++
 	}
-	require.Equal(t, 1, successful["main"])
+	require.Positive(t, successful["lock"])
+	require.Positive(t, successful["directory"])
+	successful["lock"]--
+	successful["directory"]--
+	maps.DeleteFunc(successful, func(_ string, count int) bool { return count == 0 })
+	// A creation syncs the main file before and after the link, and startup syncs it once more.
 	switch mode {
+	case "before-link":
+		require.Equal(t, map[string]int{"main": 1}, failed)
+		require.Equal(t, map[string]int{"parent": 1}, successful)
+		require.Contains(t, manifest.Visible, temporaryName)
+		require.NotContains(t, manifest.Visible, databaseName)
 	case "before-directory":
 		require.Equal(t, map[string]int{"directory": 1}, failed)
-		require.Zero(t, successful["directory"])
-		require.Equal(t, 1, successful["parent"])
-		require.True(t, manifest.DirectoryDurable)
-		require.NotContains(t, manifest.Synchronized, "queue.sqlite3")
-		require.NotContains(t, manifest.Synchronized, "queue.sqlite3-wal")
+		require.Equal(t, map[string]int{"main": 2, "parent": 1}, successful)
+		require.Contains(t, manifest.Visible, databaseName)
 	case "before-parent":
 		require.Equal(t, map[string]int{"parent": 1}, failed)
-		require.Equal(t, 1, successful["directory"])
-		require.Zero(t, successful["parent"])
-		require.False(t, manifest.DirectoryDurable)
+		require.Equal(t, map[string]int{"main": 2, "directory": 1}, successful)
+	case "before-mark":
+		require.Equal(t, map[string]int{"lock": 1}, failed)
+		require.Equal(t, map[string]int{"main": 3, "directory": 2, "parent": 2}, successful)
 	case "after-parent":
 		require.Empty(t, failed)
-		require.Equal(t, 1, successful["directory"])
-		require.Equal(t, 1, successful["parent"])
-		require.True(t, manifest.DirectoryDurable)
+		require.Equal(t, map[string]int{"main": 3, "directory": 2, "parent": 2}, successful)
+	case "after-mark":
+		require.Empty(t, failed)
+		require.Equal(t, map[string]int{"main": 3, "directory": 2, "parent": 2, "lock": 1}, successful)
 	}
-	if mode != "before-directory" {
-		require.Contains(t, manifest.Synchronized, "queue.sqlite3")
-		require.Contains(t, manifest.Synchronized, "queue.sqlite3-wal")
+	require.Equal(t, mode != "before-parent", manifest.DirectoryDurable)
+	require.NotContains(t, manifest.Synchronized, temporaryName)
+	if mode == "before-link" || mode == "before-directory" {
+		require.NotContains(t, manifest.Synchronized, databaseName)
+		return
+	}
+	require.Contains(t, manifest.Synchronized, databaseName)
+	if mode != "before-parent" {
+		require.Contains(t, manifest.Synchronized, walName)
 	}
 }
 
@@ -230,14 +252,20 @@ func checkStartupImage(t *testing.T, mode string, boundary startupImageBoundary)
 	} else {
 		require.NoError(t, statErr)
 	}
-	if mode == "before-directory" {
-		for _, name := range []string{"queue.sqlite3", "queue.sqlite3-wal"} {
-			_, err := os.Stat(filepath.Join(root, name))
-			require.ErrorIs(t, err, os.ErrNotExist)
-		}
+	want := creatingMark
+	switch mode {
+	case "before-parent":
+		want = ""
+	case "after-mark":
+		want = createdMark
 	}
+	mark, _ := os.ReadFile(filepath.Join(root, "LOCK")) // One image does not contain the file.
+	require.Equal(t, want, string(mark))
 	inspection, err := Inspect(t.Context(), root, nil)
-	if mode != "after-parent" {
+	opened, openErr := startStore(t.Context(), root, testConfig(t))
+	require.NoError(t, openErr, "the next Open must accept every image")
+	require.NoError(t, opened.close())
+	if mode == "before-link" || mode == "before-directory" || mode == "before-parent" {
 		require.Error(t, err)
 		assert.Equal(t, Inspection{}, inspection)
 		return

@@ -17,7 +17,7 @@ func (q *Queue) observeWAL() (Bytes, error) {
 	if q.walObserver != nil {
 		return q.walObserver.WALBytes()
 	}
-	info, err := os.Stat(filepath.Join(q.opened.owner.path, "queue.sqlite3-wal"))
+	info, err := os.Stat(filepath.Join(q.opened.owner.path, walName))
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}

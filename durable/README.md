@@ -14,6 +14,22 @@ On macOS, a plain `fsync` leaves data in the drive's cache, so the queue uses `F
 
 The queue directory must contain only the queue's own files, except that the queue ignores a regular file named `.DS_Store`, which the macOS Finder writes into folders that a person opens.
 
+If a crash, a canceled context, or a second process interrupts the first `Open` of a directory, the next `Open` finishes the job. `Open` first writes `creating` into `LOCK`. It then builds a new database under the name `new.sqlite3`, and gives it the name `queue.sqlite3` with a hard link when it is complete. Before the link, the next `Open` starts again, also with another policy. After it, the store exists and keeps its policy. Files with the temporary name never hold a record, and they are the only queue files that `Open` deletes. On a file system without hard links, `Open` cannot create a queue and returns an error.
+
+Before `Open` returns, it writes `created` into `LOCK`. If `queue.sqlite3` is missing after that, `Open` returns ErrStorage, because a new database would hide the loss. To start over with an empty queue, delete the whole directory. An earlier build left `LOCK` empty. If `queue.sqlite3` of such a store disappears after a clean close, `Open` creates a new store. To protect it, open the store once with this build, which writes the mark.
+
+Do not remove, replace, or hard-link the files of a running queue, because records can then disappear without an error.
+
+To restore a backup, first stop every process that opens the queue. Use an empty directory, or remove all old files from it, including `LOCK`. Then copy `queue.sqlite3` and, if the backup has one, `queue.sqlite3-wal`. Both files must come from the same moment, because the newest records can be only in the WAL. If a WAL from another moment or another store lies beside the database, SQLite applies it and can replace the records in the database, and `Open` cannot notice this. The backup does not need `LOCK`. After a restore without it, call `Open` first, because the offline operations refuse a directory without `LOCK`.
+
+`Open` can notice a lost WAL only until the first checkpoint, and only if `LOCK` does not hold `creating`. It then returns ErrStorage, also if the first commit in the WAL is damaged. After a checkpoint, `queue.sqlite3` is a valid older store without its WAL. If the WAL is damaged after its first commit, SQLite drops the damaged part and everything after it, so later records disappear without an error.
+
+If an existing store is not valid, or if its policy does not match, `Open` and the offline operations return an error and keep every file as it was. They can add an empty `queue.sqlite3-wal` and a `queue.sqlite3-shm` where those files were missing.
+
+If `Open` refuses a directory because of `queue.sqlite3-journal`, do not delete that file, because it can hold what is needed to undo an unfinished change to the database. Stop every process that uses the directory, and run `sqlite3 queue.sqlite3 'PRAGMA journal_mode=WAL'` in it, which undoes the change and removes the file.
+
+`Inspect`, `Resize`, `Maintain`, and `ChangeDurability` never create a store or finish a creation. They return ErrStorage and name the missing file for a directory without `queue.sqlite3` or without `LOCK`.
+
 From the repository root, choose a new private directory on local ext4 or APFS:
 
 ```sh

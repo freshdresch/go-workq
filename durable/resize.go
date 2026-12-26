@@ -104,7 +104,7 @@ func resizeObserved(
 	if err = opened.checkResizeSize(ctx, request.Next.DatabaseLimit); err != nil {
 		return result, err
 	}
-	path := filepath.Join(opened.owner.path, "queue.sqlite3")
+	path := filepath.Join(opened.owner.path, databaseName)
 	// max_page_count is connection-local and survives ROLLBACK. Every exit closes
 	// this connection, and every reopen reinstalls the authoritative stored policy.
 	if err = opened.storage.configurePolicy(ctx, path, request.Next); err != nil {

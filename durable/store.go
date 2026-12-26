@@ -47,14 +47,19 @@ type sqliteSettings struct {
 // hides a failed commit.
 const statementCacheSize = "128"
 
-func openStoreConnection(ctx context.Context, path string, create bool) (*store, error) {
-	mode := "rw"
-	if create {
-		mode = "rwc"
-	}
+// openMode is the mode parameter of an SQLite URI.
+type openMode string
+
+const (
+	openReadOnly  openMode = "ro"
+	openReadWrite openMode = "rw"
+	openCreate    openMode = "rwc"
+)
+
+func openStoreConnection(ctx context.Context, path string, mode openMode) (*store, error) {
 	location := url.URL{Scheme: "file", Path: path}
 	query := url.Values{
-		"mode": {mode}, "_busy_timeout": {"0"}, "_stmt_cache_size": {statementCacheSize},
+		"mode": {string(mode)}, "_busy_timeout": {"0"}, "_stmt_cache_size": {statementCacheSize},
 	}
 	if name := selectedFaultVFS(path); name != "" {
 		query.Set("vfs", name)
@@ -80,22 +85,7 @@ func (s *store) close() error {
 	return errors.Join(s.conn.Close(), s.db.Close())
 }
 
-func (s *store) configureExisting(
-	ctx context.Context,
-	path string,
-	config Config,
-	metadata storeMetadata,
-) error {
-	if metadata.policy != config.Policy || metadata.durability != config.Durability {
-		return ErrConfigMismatch
-	}
-	if err := s.configureTuning(ctx, config.Runtime.SQLite); err != nil {
-		return err
-	}
-	return s.configurePolicy(ctx, path, metadata.policy)
-}
-
-func (s *store) bootstrap(ctx context.Context, create bool, cache Bytes) error {
+func (s *store) bootstrap(ctx context.Context, create bool, tuning SQLiteConfig) error {
 	if create {
 		for _, statement := range []string{
 			"PRAGMA page_size=4096", "PRAGMA auto_vacuum=INCREMENTAL",
@@ -105,6 +95,10 @@ func (s *store) bootstrap(ctx context.Context, create bool, cache Bytes) error {
 			}
 		}
 	}
+	// The settings come first, because the switch to WAL syncs the first page.
+	if err := s.configureTuning(ctx, tuning); err != nil {
+		return err
+	}
 	var journal string
 	if err := s.conn.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&journal); err != nil {
 		return fmt.Errorf("enable WAL: %w", classifySQLError(err))
@@ -112,7 +106,7 @@ func (s *store) bootstrap(ctx context.Context, create bool, cache Bytes) error {
 	if journal != "wal" {
 		return fmt.Errorf("journal mode %q: %w", journal, ErrUnsupported)
 	}
-	return s.configureTuning(ctx, SQLiteConfig{Cache: cache, BusyTimeout: 5 * time.Second})
+	return nil
 }
 
 func (s *store) configureTuning(ctx context.Context, tuning SQLiteConfig) error {
