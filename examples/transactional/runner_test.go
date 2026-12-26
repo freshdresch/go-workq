@@ -20,8 +20,8 @@ import (
 
 var errFixtureUnknown = errors.New("destination observation lost, resolve original key")
 
-// This adapter is a test fixture, not another dispatcher. The production supervision reference
-// is ../durable/main.go. Losing one successful Apply observation models destination uncertainty.
+// This adapter is a test fixture, not another dispatcher. durable/README.md describes how to
+// supervise a runner. Losing one successful Apply observation models destination uncertainty.
 func effectRunnerHandler(
 	store *inventory.Store,
 	loseObservation durable.ID,

@@ -7,10 +7,11 @@ Go queues and worker supervision for bounded in-memory work and persistent SQLit
 | [`workq`](workq/README.md) | A bounded in-memory queue with blocking waits and diagnostics |
 | [`runner`](runner/README.md) | Owned workers, retries, processing summaries, and shutdown |
 | [`durable`](durable/README.md) | Persistent delivery, acknowledgments, retries, recovery, and queue maintenance |
+| [`durable/worker`](durable/README.md#process-records) | A ready-made worker loop for a durable queue, with retries, time limits, and shutdown |
 | [`workq/wait`](workq/wait) | Public wait strategy values for queue and runner configuration |
 | [`workq/diagnostics`](workq/diagnostics) | Public diagnostic settings and snapshot types |
 
-Imports use `github.com/freshdresch/go-workq/workq`, `github.com/freshdresch/go-workq/runner`, or `github.com/freshdresch/go-workq/durable`. The repository root contains documentation and build configuration and has no Go package. Runner callers can configure defaults with only the runner import. Explicit queue settings can use workq's aliases or its public wait and diagnostics packages.
+Imports use `github.com/freshdresch/go-workq/workq`, `github.com/freshdresch/go-workq/runner`, `github.com/freshdresch/go-workq/durable`, or `github.com/freshdresch/go-workq/durable/worker`. The repository root contains documentation and build configuration and has no Go package. Runner callers can configure defaults with only the runner import. Explicit queue settings can use workq's aliases or its public wait and diagnostics packages.
 
 The ring engines remain in `github.com/freshdresch/go-data-structures`. The module pins `v0.0.0-20261103091550-0af75a87ce83` and preserves shared error identities. Existing applications must update their old workq imports. The new package paths have different Go type identities, so old and new queue types are not interchangeable.
 
@@ -27,7 +28,7 @@ CGO_ENABLED=1 go build ./durable/... ./examples/...
 
 ## Examples and guides
 
-The [queue guide](workq/README.md) covers admission and waiting. The [runner guide](runner/README.md) covers processing ownership and shutdown. For persistent work, start with the [durable guide](durable/README.md) and its [runnable example](examples/durable/main.go).
+The [queue guide](workq/README.md) covers admission and waiting. The [runner guide](runner/README.md) covers processing ownership and shutdown. For persistent work, start with the [durable guide](durable/README.md) and its [runnable example](examples/durable/main.go). The [batch example](examples/batches/main.go) processes a durable queue in batches.
 
 ```sh
 go run ./examples/durable -directory /path/on/local/disk/demo-queue

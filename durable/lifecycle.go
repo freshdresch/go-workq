@@ -39,7 +39,8 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 			budget: config.Runtime.Ordinary},
 		progress: admissionPool{slots: make([]command, config.Runtime.Progress.Commands),
 			budget: config.Runtime.Progress},
-		changed: make(chan struct{}), stopping: make(chan struct{}), done: make(chan struct{}),
+		changed: make(chan struct{}), noDelivery: make(chan struct{}),
+		stopping: make(chan struct{}), done: make(chan struct{}),
 	}
 	err = errors.Join(queue.refreshNextDue(ctx), queue.refreshOldestDead(ctx), cancellation(ctx))
 	if err != nil {
@@ -81,6 +82,11 @@ func (q *Queue) cutoffLocked() {
 
 // Stopping closes after a terminal cutoff. Resource ownership lasts until Done.
 func (q *Queue) Stopping() <-chan struct{} { return q.stopping }
+
+// DeliveryStopped closes once Receive takes no more records, because of StopDelivery, Close, Abort,
+// a fault, or maintenance. A Receive that already took records can still return them. Except
+// after StopDelivery, Stopping closes too.
+func (q *Queue) DeliveryStopped() <-chan struct{} { return q.noDelivery }
 
 // Done closes after the coordinator releases the connection and directory lock.
 func (q *Queue) Done() <-chan struct{} { return q.done }

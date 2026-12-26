@@ -90,6 +90,8 @@ type Queue struct {
 	aborting         bool
 	terminal         error
 	deliveryStopped  bool
+	// noDelivery closes when deliveryStopped becomes true.
+	noDelivery       chan struct{}
 	deliveryDirty    bool
 	deliveryClosed   bool
 	claims           []claim

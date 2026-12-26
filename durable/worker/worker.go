@@ -1,0 +1,128 @@
+// Package worker runs concurrent handlers on a durable queue and reports each result to it.
+// Delivery is at least once. A crash, a fault of the queue, or a handler that fails after its
+// effect can repeat work, so handlers need idempotent effects. For handlers that work on batches,
+// start from examples/batches in the repository.
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/freshdresch/go-workq/durable"
+)
+
+// Handler processes one attempt. Returning nil acknowledges the record, even if ctx has ended.
+// Any other error fails the attempt, unless it wraps [Snooze] or a stop had already canceled ctx.
+// A panic also fails it, and the process continues, so data that handlers share can be damaged.
+//
+// The context carries the values of Run's context, but not its cancellation or deadline. It ends
+// when the handler returns. If it ends earlier, its cause is [context.DeadlineExceeded] after
+// Config.Timeout, [ErrStopping] after Config.StopTimeout, or the error of a queue that stopped.
+// A handler that ignores its canceled context blocks Run. Run settles the record, so the delivery
+// that the handler gets has no Token.
+type Handler func(ctx context.Context, delivery durable.Delivery) error
+
+// Config configures [Run].
+type Config struct {
+	// Workers is the number of concurrent handler calls. It must be positive. The queue's
+	// Delivery.Items and Delivery.Retained can keep fewer busy, so raise them for many workers or
+	// large payloads.
+	Workers int
+	Handler Handler
+	// Timeout cancels the handler's context after this long. Zero means no limit.
+	Timeout time.Duration
+	// StopTimeout is how long a stop waits before it cancels running handlers. Zero waits for as
+	// long as they run. It should exceed the normal time of a handler, because an attempt that a
+	// stop cancels does not count, and one that is canceled at every restart never finishes. A
+	// retry policy that blocks also blocks a stop.
+	StopTimeout time.Duration
+	// OnFailure, if set, is called after a handler failed and the queue stored the result. Calls
+	// can overlap. Its context carries the values of Run's context and never ends, and Run waits
+	// for the call. It misses the attempts that the end of a session interrupted. A panic in it is
+	// not caught.
+	OnFailure func(ctx context.Context, failure Failure)
+}
+
+// Failure describes an attempt that did not succeed. A snoozed attempt is not a failure.
+type Failure struct {
+	Delivery durable.Delivery
+	// Err is the handler's error. It is a *PanicError if the handler, a method of its error, or
+	// the retry policy panicked.
+	Err error
+	// Released reports that a stop interrupted the attempt, so it does not count.
+	Released bool
+	// Result says whether the record is dead or when it is retried. It is zero if Released.
+	Result durable.FailResult
+}
+
+// Run processes records until a stop, and returns once all its handlers have returned. It
+// returns nil after ctx is canceled, after StopDelivery, and when the queue is drained after
+// StopAdmission. After a nil, the queue is drained only if ctx.Err is nil and the channel from
+// DeliveryStopped is open. If the queue stops, Run cancels the handlers and returns the queue's
+// error. The error also holds a [*ResultError] for each result that the queue did not confirm. Its
+// text names all of them, and errors.As finds only the first.
+//
+// A canceled ctx only stops new work. Running handlers continue until Config.StopTimeout. A
+// drain waits for scheduled retries, which can take days.
+//
+// Run does not close the queue. Close it only after Run returns, because Close, Abort, or a fault
+// makes the next Open count every attempt that has not been reported. Several calls can share a
+// queue, and each gets any of its records. Run returns [durable.ErrInvalidInput] for an invalid
+// argument and [durable.ErrUnsupported] on sqlite-wal-v1, which cannot record a failure.
+func Run(ctx context.Context, queue *durable.Queue, config Config) error {
+	if err := validate(ctx, queue, config); err != nil {
+		return err
+	}
+
+	receiving, stopReceiving := context.WithCancel(ctx)
+	handling, cancelHandlers := context.WithCancelCause(context.WithoutCancel(ctx))
+	p := &pool{
+		queue:          queue,
+		config:         config,
+		deliveries:     make(chan durable.Delivery),
+		idle:           make(chan struct{}, config.Workers),
+		stopReceiving:  stopReceiving,
+		cancelHandlers: cancelHandlers,
+	}
+	var workers, watcher sync.WaitGroup
+	for range config.Workers {
+		workers.Go(func() { p.work(handling) })
+	}
+	watcher.Go(func() { p.watch(receiving, handling) })
+
+	receiveErr := p.receive(receiving)
+	stopReceiving()
+	close(p.deliveries)
+	workers.Wait()
+	cancelHandlers(nil)
+	watcher.Wait()
+	return errors.Join(p.queueError(), receiveErr, errors.Join(p.errs...))
+}
+
+func validate(ctx context.Context, queue *durable.Queue, config Config) error {
+	if ctx == nil {
+		return fmt.Errorf("nil context: %w", durable.ErrInvalidInput)
+	}
+	if queue == nil {
+		return fmt.Errorf("nil queue: %w", durable.ErrInvalidInput)
+	}
+	if config.Handler == nil {
+		return fmt.Errorf("nil handler: %w", durable.ErrInvalidInput)
+	}
+	if config.Workers <= 0 {
+		return fmt.Errorf("%d workers: %w", config.Workers, durable.ErrInvalidInput)
+	}
+	if config.Timeout < 0 {
+		return fmt.Errorf("timeout %v: %w", config.Timeout, durable.ErrInvalidInput)
+	}
+	if config.StopTimeout < 0 {
+		return fmt.Errorf("stop timeout %v: %w", config.StopTimeout, durable.ErrInvalidInput)
+	}
+	if profile := queue.Snapshot().Store.Policy.Profile; profile == "sqlite-wal-v1" {
+		return fmt.Errorf("worker on %s: %w", profile, durable.ErrUnsupported)
+	}
+	return nil
+}

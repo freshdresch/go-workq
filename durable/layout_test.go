@@ -49,7 +49,7 @@ func TestLayoutFixedStorage(t *testing.T) {
 	}{
 		{"file wrappers", 4, int(unsafe.Sizeof(os.File{}))},
 		{"file internals", 4, int(file.Size())},
-		{"current lifecycle channels", 4, 112},
+		{"current lifecycle channels", 5, 112},
 		{"coordinator-held old notification", 1, 112},
 		{"timer objects and channels", 4, 112},
 		{"timer values", 2, 24},

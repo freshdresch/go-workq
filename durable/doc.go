@@ -2,6 +2,7 @@
 // Applications own encoding, workers, and external effects. The queue supplies stable
 // occurrence IDs, atomic submission and acknowledgement batches, fenced attempts, and, on
 // sqlite-wal-v2, delayed work and retries. It does not provide exactly-once external effects.
+// The package durable/worker runs concurrent handlers on a queue and reports their results.
 // See the repository guide durable/external-effects.md for atomic destination
 // receipts, durable HTTP idempotency, source outboxes, and runnable examples.
 //

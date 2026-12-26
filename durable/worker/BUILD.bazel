@@ -1,0 +1,24 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "worker",
+    srcs = [
+        "errors.go",
+        "pool.go",
+        "worker.go",
+    ],
+    importpath = "github.com/freshdresch/go-workq/durable/worker",
+    visibility = ["//visibility:public"],
+    deps = ["//durable"],
+)
+
+go_test(
+    name = "worker_test",
+    srcs = ["worker_test.go"],
+    deps = [
+        ":worker",
+        "//durable",
+        "@com_github_stretchr_testify//assert:assert",
+        "@com_github_stretchr_testify//require:require",
+    ],
+)
