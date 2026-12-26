@@ -122,8 +122,8 @@ func validate(ctx context.Context, queue *durable.Queue, config Config) error {
 	if config.StopTimeout < 0 {
 		return fmt.Errorf("stop timeout %v: %w", config.StopTimeout, durable.ErrInvalidInput)
 	}
-	if profile := queue.Snapshot().Store.Policy.Profile; profile == "sqlite-wal-v1" {
-		return fmt.Errorf("worker on %s: %w", profile, durable.ErrUnsupported)
+	if format := queue.Snapshot().Store.Policy.Format; format == durable.FormatV1 {
+		return fmt.Errorf("worker on %s: %w", format, durable.ErrUnsupported)
 	}
 	return nil
 }

@@ -31,10 +31,10 @@ func offlineFixture(t *testing.T, config Config) string {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })
 	entries := []Entry{{ID: ID{Sequence: 1}, Codec: "raw", Payload: []byte("pending")}}
-	result, err := queue.SubmitBatch(t.Context(), entries)
+	submitted, err := queue.SubmitBatch(t.Context(), entries)
 	require.NoError(t, err)
-	require.Equal(t, Applied, result.Decision)
-	result, err = queue.RetireThrough(t.Context(), [16]byte{1}, 0)
+	require.Equal(t, Applied, submitted.Decision)
+	result, err := queue.RetireThrough(t.Context(), [16]byte{1}, 0)
 	require.NoError(t, err)
 	require.Equal(t, Applied, result.Decision)
 	require.NoError(t, queue.Close(t.Context()))
@@ -60,9 +60,9 @@ func TestInspectBoundsPolicyAndEpoch(t *testing.T) {
 		assert.Positive(t, inspection.Validation.LogicalRecords)
 		assert.Zero(t, inspection.Store.WALBytes)
 		for i, id := range ids {
-			expected := Absent
+			expected := StatusAbsent
 			if id.Sequence == 1 {
-				expected = Pending
+				expected = StatusPending
 			}
 			assert.Equal(t, Status{ID: id, Kind: expected}, inspection.Statuses[i])
 		}
@@ -246,7 +246,7 @@ func logicalOfflineSnapshot(t *testing.T, directory string) []string {
 	require.NoError(t, err)
 	var snapshot []string
 	tables := []string{"meta", "producers", "receipts", "payloads"}
-	if opened.metadata.policy.Profile == profileSQLiteWALV2 {
+	if opened.metadata.policy.Format == FormatV2 {
 		tables = append(tables, "failures", "retention")
 	}
 	for _, table := range tables {
@@ -381,7 +381,7 @@ func TestInspectSurvivingWAL(t *testing.T) {
 	require.Positive(t, wal.Size())
 	inspection, err := Inspect(t.Context(), directory, []ID{{Sequence: 7}})
 	require.NoError(t, err)
-	assert.Equal(t, Pending, inspection.Statuses[0].Kind)
+	assert.Equal(t, StatusPending, inspection.Statuses[0].Kind)
 	assert.Equal(t, ProcessCrash, inspection.Store.Durability)
 	assert.Equal(t, uint64(1), inspection.Store.Epoch)
 	assert.Zero(t, inspection.Store.WALBytes)

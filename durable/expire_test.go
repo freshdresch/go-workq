@@ -61,7 +61,7 @@ func TestDeadRecordExpiresAfterItsPeriod(t *testing.T) {
 	assert.Equal(t, want, queue.Snapshot().Store.Counts)
 	assert.Equal(t, RetryCounts{}, queue.Snapshot().Store.Retries)
 	checkOutcomes(t, OutcomeStats{Failures: 1, Dead: 1, Expired: 1}, queue.Snapshot().Outcomes)
-	_, err = queue.LookupAttempts(t.Context(), ID{})
+	_, err = queue.LookupRecord(t.Context(), ID{})
 	assert.ErrorIs(t, err, ErrNotFound)
 	_, err = queue.RetryNow(t.Context(), ID{})
 	assert.ErrorIs(t, err, ErrConflict)
@@ -78,7 +78,7 @@ func TestDeadRecordExpiresAfterItsPeriod(t *testing.T) {
 	assert.Equal(t, want, queue.Snapshot().Store.Counts, "a repeated submission changes nothing")
 	statuses, err := queue.Lookup(t.Context(), []ID{{}})
 	require.NoError(t, err)
-	assert.Equal(t, Expired, statuses[0].Kind)
+	assert.Equal(t, StatusExpired, statuses[0].Kind)
 	require.NoError(t, queue.Close(t.Context()))
 }
 
@@ -108,7 +108,7 @@ func TestDeadRetentionAppliesOnReopen(t *testing.T) {
 		assert.Equal(t, test.expired, queue.Snapshot().Outcomes.Expired, "%+v", test)
 		statuses, err := queue.Lookup(t.Context(), []ID{younger})
 		require.NoError(t, err)
-		assert.Equal(t, Dead, statuses[0].Kind)
+		assert.Equal(t, StatusDead, statuses[0].Kind)
 		require.NoError(t, queue.Close(t.Context()))
 	}
 }
@@ -276,7 +276,7 @@ func TestMaintenanceKeepsExpiredRecords(t *testing.T) {
 	queue, err := Open(t.Context(), directory, config)
 	require.NoError(t, err)
 	passMaintenanceTurn(t, queue)
-	assert.Equal(t, MaintenanceRequired, queue.Snapshot().State)
+	assert.Equal(t, StateMaintenanceRequired, queue.Snapshot().State)
 	assert.Equal(t, RetryCounts{Dead: 1}, queue.Snapshot().Store.Retries)
 	require.ErrorIs(t, queue.Close(t.Context()), ErrMaintenanceRequired)
 }

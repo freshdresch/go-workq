@@ -240,20 +240,20 @@ func checkQueueImage(t *testing.T, mode string, boundary queueImageBoundary) {
 	}
 	assert.Equal(t, expectedPolicy, inspection.Store.Durability)
 	for i, status := range inspection.Statuses {
-		want := Pending
+		want := StatusPending
 		switch operation {
 		case "submit":
 			if durability == ProcessCrash {
-				want = Absent
+				want = StatusAbsent
 			}
 		case "ack":
 			if durability == Synchronized {
-				want = Acknowledged
+				want = StatusAcknowledged
 			}
 		case "retire":
-			want = Acknowledged
+			want = StatusAcknowledged
 			if durability == Synchronized && i < 2 {
-				want = Retired
+				want = StatusRetired
 			}
 		}
 		assert.Equal(t, ids[i], status.ID)
@@ -464,7 +464,7 @@ func queueImageGroup(t *testing.T, queue *Queue, operation string) [][56]byte {
 			var err error
 			switch operation {
 			case "submit":
-				result, err = queue.SubmitBatch(t.Context(), entries[index*2:index*2+2])
+				result, err = queue.submitBatchObserved(t.Context(), entries[index*2:index*2+2], nil)
 			case "ack":
 				result, err = queue.AckBatch(t.Context(), tokens[index*2:index*2+2])
 			case "retire":
@@ -515,7 +515,7 @@ func checkQueueImageFencing(t *testing.T, queue *Queue, current Token, old [][56
 			binary.BigEndian.Uint64(current.bytes[16:24]),
 		)
 		token := Token{bytes: wire}
-		require.ErrorIs(t, queue.Release(token), ErrStaleToken)
+		require.ErrorIs(t, errorOf(queue.Release(t.Context(), token)), ErrStaleToken)
 		result, err := queue.AckBatch(t.Context(), []Token{token})
 		require.ErrorIs(t, err, ErrStaleToken)
 		require.Equal(t, NotApplied, result.Decision)

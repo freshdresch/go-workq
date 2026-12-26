@@ -56,10 +56,7 @@ func run(
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
-	config, err := exampleConfig()
-	if err != nil {
-		return err
-	}
+	config := exampleConfig()
 	if _, statErr := os.Stat(queuePath); statErr == nil {
 		if _, err := durable.Inspect(ctx, queuePath, sourceIDs()); err != nil {
 			return fmt.Errorf("inspect existing queue before restart: %w", err)

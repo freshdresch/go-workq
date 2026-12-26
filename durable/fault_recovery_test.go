@@ -286,9 +286,9 @@ func inspectRecoveryImage(t *testing.T, expected recoveryImageBoundary) {
 	}, inspection.Store.Counts)
 	require.Len(t, inspection.Statuses, len(ids))
 	for index, id := range ids {
-		kind := Pending
+		kind := StatusPending
 		if index >= 2 {
-			kind = Absent
+			kind = StatusAbsent
 		}
 		require.Equal(t, Status{ID: id, Kind: kind}, inspection.Statuses[index])
 	}
@@ -320,7 +320,7 @@ func submitRecoveryLoss(t *testing.T, queue *Queue) {
 	target := queue.lastSequence
 	queue.mu.Unlock()
 	type outcome struct {
-		result CommitResult
+		result SubmitResult
 		err    error
 	}
 	done := make(chan outcome, 1)

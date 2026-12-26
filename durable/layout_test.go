@@ -60,7 +60,7 @@ func TestLayoutFixedStorage(t *testing.T) {
 		{"retained escaped DSN capacity", 1, 32768},
 		{"one temporary file path", 1, 4096},
 		{"identity comparison file stats", 2, 200},
-		{"decoded profile", 1, 13},
+		{"decoded format", 1, 13},
 		{"cached cause detail", 1, 256},
 		{"directory result capacity", 1, 8 * 16},
 		{"directory entries", 4, 56},
@@ -124,7 +124,7 @@ func TestLayoutMaximumSubmitCopy(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Bytes(4240256), maximum)
 	assert.LessOrEqual(t, allocation.charge, maximum)
-	t.Logf("maximum encoded input copy=%d bytes reservation=%d profile maximum=%d payload=%d",
+	t.Logf("maximum encoded input copy=%d bytes reservation=%d format maximum=%d payload=%d",
 		actual, allocation.charge, maximum, allocation.payload)
 	runtime.KeepAlive(outputs)
 }
@@ -212,9 +212,9 @@ func TestLayoutMaximumDeliveryWindow(t *testing.T) {
 	for index := range entries {
 		entries[index].ID.Sequence = uint64(index)
 	}
-	result, err := queue.SubmitBatch(t.Context(), entries)
+	submitted, err := queue.SubmitBatch(t.Context(), entries)
 	require.NoError(t, err)
-	require.Equal(t, Applied, result.Decision)
+	require.Equal(t, Applied, submitted.Decision)
 	var deliveries []Delivery
 	for len(deliveries) < 256 {
 		acquired, err := queue.Receive(t.Context(), 256-len(deliveries))
@@ -238,7 +238,7 @@ func TestLayoutMaximumDeliveryWindow(t *testing.T) {
 	for index, delivery := range deliveries {
 		tokens[index] = delivery.Token
 	}
-	result, err = queue.AckBatch(t.Context(), tokens)
+	result, err := queue.AckBatch(t.Context(), tokens)
 	require.NoError(t, err)
 	assert.Equal(t, Applied, result.Decision)
 	require.NoError(t, queue.Close(t.Context()))
@@ -277,7 +277,7 @@ func TestLayoutMaximumSubmitPublicOwnership(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	type answer struct {
-		result CommitResult
+		result SubmitResult
 		err    error
 	}
 	response := make(chan answer, 1)
@@ -389,7 +389,7 @@ func TestLayoutStartupValidationScratch(t *testing.T) {
 	for index := range 15 {
 		size := 8
 		switch index + 1 {
-		case metaProfile:
+		case metaFormat:
 			size = 13
 		case metaUUID:
 			size = 16

@@ -17,7 +17,7 @@ func (c RetryConfig) maximum() Count {
 }
 
 func (q *Queue) setAttempt(delivery *Delivery, failed, maximum []byte) error {
-	if q.config.Policy.Profile != profileSQLiteWALV2 {
+	if q.config.Policy.Format != FormatV2 {
 		return nil
 	}
 	if len(failed) != 4 || len(maximum) != 4 {
@@ -66,10 +66,10 @@ func (q *Queue) releaseStartLocked(deliveries []Delivery) {
 }
 
 // commitRelease runs no pre-write check, so that Release works in maintenance.
-func (q *Queue) commitRelease(ctx context.Context, id ID) error {
+func (q *Queue) commitRelease(ctx context.Context, id ID) (CommitResult, error) {
 	storage := q.opened.storage
 	if err := storage.begin(ctx, ProcessCrash); err != nil {
-		return err
+		return CommitResult{Decision: NotApplied}, err
 	}
 	encoded := encodeID(id)
 	err := storage.changeOne(
@@ -78,19 +78,18 @@ func (q *Queue) commitRelease(ctx context.Context, id ID) error {
 		encoded[:],
 	)
 	if err != nil {
-		_, failure := q.rollbackSubmit(ctx, err)
-		return failure
+		return q.rollbackSubmit(ctx, err)
 	}
 
 	commitStarted := time.Now()
 	if _, err := storage.conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return errors.Join(ErrStorage, err)
+		return CommitResult{Decision: Unknown}, errors.Join(ErrStorage, err)
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.addCounterLocked(&q.snapshot.Outcomes.Commits, 1)
 	q.addLatencyLocked(&q.snapshot.CommitLatency, time.Since(commitStarted))
-	return nil
+	return CommitResult{Decision: Applied}, nil
 }
 
 // defaultRetryDelay is failed^4 seconds with 10% jitter either way.

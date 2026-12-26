@@ -5,14 +5,20 @@
 //
 // # Getting started
 //
-// Choose a [DurablePolicy], get the runtime settings from [DefaultRuntime], and call [Open]. Use
-// the format sqlite-wal-v2 for a new store. The policy and the [Durability] are stored, and each
-// later Open must pass the same values. Submit records with [Queue.SubmitBatch], and process them
-// with the package durable/worker, or in a loop of your own with [Queue.Receive].
+// Choose a [Policy], and call [Open]. Use [FormatV2] for a new store. The policy and the
+// [Durability] are stored, and each later Open must pass the same values. The runtime settings have
+// defaults. To change some, start from [DefaultRuntime]. Submit records with [Queue.SubmitBatch],
+// and process them with the package durable/worker, or in a loop of your own with [Queue.Receive].
 //
 // Keep the same [ID], codec, and payload when you submit a record again. After a result of
-// [Unknown], the change may still happen or may be stored. Find out with [Queue.Lookup], or close
-// the queue and use [Inspect]. An error never means that a record is absent.
+// [Unknown], the change may still happen or may be stored. While the session runs, find out with
+// [Queue.Lookup] after a submission or an Ack, and with [Queue.LookupRecord] after [Queue.Fail] or
+// [Queue.RetryNow]. Repeat a Release, Snooze, Drop, or RetireThrough with a context that has not
+// ended. If the session has stopped, close the queue, and use [Inspect] or open it again. An error
+// never means that a record is absent.
+//
+// Later releases can add fields to the exported structs, so name the fields in literals and do not
+// compare results with ==.
 //
 // # Delivery and retries
 //
@@ -35,7 +41,8 @@
 // To drain the queue, stop the sources, call [Queue.StopAdmission], and process records until
 // Receive returns [ErrDrained]. A drain waits for scheduled retries, but not for dead records or
 // for scheduled records that never failed and are not due yet. To stop at once, call
-// [Queue.StopDelivery], cancel and join the workers, and release their unfinished attempts.
+// [Queue.StopDelivery], cancel and join the workers, and release their unfinished attempts. Give
+// Release a context that the stop does not cancel, because it releases nothing with an ended one.
 //
 // Call [Queue.Close] only after all workers have returned. Close does not complete pending work.
 //

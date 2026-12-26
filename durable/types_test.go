@@ -1,10 +1,16 @@
 package durable
 
 import (
+	"encoding/hex"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
+
+func TestProducerIDNeverChanges(t *testing.T) {
+	producer := ProducerID("orders")
+	assert.Equal(t, "1c168adb00d208e42f93314529f1fa9c", hex.EncodeToString(producer[:]))
+}
 
 func TestDurabilityString(t *testing.T) {
 	t.Parallel()

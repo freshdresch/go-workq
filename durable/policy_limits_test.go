@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func v2Policy() DurablePolicy {
-	return DurablePolicy{Profile: profileSQLiteWALV2, MaxPayload: 128 << 10, MaxCodec: 128 << 10,
+func v2Policy() Policy {
+	return Policy{Format: FormatV2, MaxPayload: 128 << 10, MaxCodec: 128 << 10,
 		MaxPendingItems: 10000, MaxPendingPayload: 64 << 20, MaxReceipts: 20000,
 		MaxProducers: 512, DatabaseLimit: 2 << 30}
 }
@@ -18,37 +18,37 @@ func v2Policy() DurablePolicy {
 func TestPolicyV2Boundaries(t *testing.T) {
 	for _, test := range []struct {
 		name    string
-		change  func(*DurablePolicy)
+		change  func(*Policy)
 		invalid bool
 	}{
-		{"expanded", func(*DurablePolicy) {}, false},
-		{"counts", func(policy *DurablePolicy) {
+		{"expanded", func(*Policy) {}, false},
+		{"counts", func(policy *Policy) {
 			policy.MaxPendingItems = math.MaxUint32
 			policy.MaxReceipts = math.MaxUint32
 			policy.MaxProducers = math.MaxUint32
 			policy.MaxPendingPayload = math.MaxUint64
 		}, false},
-		{"last page", func(policy *DurablePolicy) {
+		{"last page", func(policy *Policy) {
 			policy.DatabaseLimit = sqliteMaxPages * pageSize
 		}, false},
-		{"extra page", func(policy *DurablePolicy) {
+		{"extra page", func(policy *Policy) {
 			policy.DatabaseLimit = (sqliteMaxPages + 1) * pageSize
 		}, true},
-		{"unaligned", func(policy *DurablePolicy) { policy.DatabaseLimit++ }, true},
-		{"zero payload", func(policy *DurablePolicy) { policy.MaxPayload = 0 }, true},
-		{"empty codec", func(policy *DurablePolicy) { policy.MaxCodec = 0 }, false},
-		{"zero count", func(policy *DurablePolicy) { policy.MaxProducers = 0 }, true},
-		{"receipt relation", func(policy *DurablePolicy) { policy.MaxReceipts = 1 }, true},
-		{"payload relation", func(policy *DurablePolicy) { policy.MaxPendingPayload = 1 }, true},
-		{"row boundary", func(policy *DurablePolicy) {
+		{"unaligned", func(policy *Policy) { policy.DatabaseLimit++ }, true},
+		{"zero payload", func(policy *Policy) { policy.MaxPayload = 0 }, true},
+		{"empty codec", func(policy *Policy) { policy.MaxCodec = 0 }, false},
+		{"zero count", func(policy *Policy) { policy.MaxProducers = 0 }, true},
+		{"receipt relation", func(policy *Policy) { policy.MaxReceipts = 1 }, true},
+		{"payload relation", func(policy *Policy) { policy.MaxPendingPayload = 1 }, true},
+		{"row boundary", func(policy *Policy) {
 			policy.MaxPayload = sqliteMaxLength - payloadRowOverhead - policy.MaxCodec
 			policy.MaxPendingPayload = policy.MaxPayload
 		}, false},
-		{"row over", func(policy *DurablePolicy) {
+		{"row over", func(policy *Policy) {
 			policy.MaxPayload = sqliteMaxLength - payloadRowOverhead - policy.MaxCodec + 1
 			policy.MaxPendingPayload = policy.MaxPayload
 		}, true},
-		{"row overflow", func(policy *DurablePolicy) {
+		{"row overflow", func(policy *Policy) {
 			policy.MaxPayload = math.MaxUint64
 			policy.MaxPendingPayload = math.MaxUint64
 		}, true},
@@ -66,7 +66,7 @@ func TestPolicyV2Boundaries(t *testing.T) {
 			}
 			require.NoError(t, err)
 			encoded := encodePolicy(policy)
-			decoded, err := decodePolicy(policy.Profile, encoded[:])
+			decoded, err := decodePolicy(policy.Format, encoded[:])
 			require.NoError(t, err)
 			assert.Equal(t, policy, decoded)
 			runtime, err := DefaultRuntime(policy)
@@ -77,19 +77,19 @@ func TestPolicyV2Boundaries(t *testing.T) {
 }
 
 func TestPolicyV1KeepsDurableCeilings(t *testing.T) {
-	for _, change := range []func(*DurablePolicy){
-		func(policy *DurablePolicy) { policy.MaxPayload++ },
-		func(policy *DurablePolicy) { policy.MaxCodec++ },
-		func(policy *DurablePolicy) { policy.MaxPendingItems++ },
-		func(policy *DurablePolicy) { policy.MaxPendingPayload++ },
-		func(policy *DurablePolicy) { policy.MaxReceipts++ },
-		func(policy *DurablePolicy) { policy.MaxProducers++ },
-		func(policy *DurablePolicy) { policy.DatabaseLimit += pageSize },
+	for _, change := range []func(*Policy){
+		func(policy *Policy) { policy.MaxPayload++ },
+		func(policy *Policy) { policy.MaxCodec++ },
+		func(policy *Policy) { policy.MaxPendingItems++ },
+		func(policy *Policy) { policy.MaxPendingPayload++ },
+		func(policy *Policy) { policy.MaxReceipts++ },
+		func(policy *Policy) { policy.MaxProducers++ },
+		func(policy *Policy) { policy.DatabaseLimit += pageSize },
 	} {
 		policy := testPolicy()
 		change(&policy)
 		assert.ErrorIs(t, validatePolicy(policy), ErrInvalidInput)
-		policy.Profile = profileSQLiteWALV2
+		policy.Format = FormatV2
 		assert.NoError(t, validatePolicy(policy))
 	}
 }
@@ -115,7 +115,7 @@ func TestPolicyDefaultRuntimePreservesCountsAndTuning(t *testing.T) {
 	original, err := DefaultRuntime(testPolicy())
 	require.NoError(t, err)
 	small := testPolicy()
-	small.Profile = profileSQLiteWALV2
+	small.Format = FormatV2
 	same, err := DefaultRuntime(small)
 	require.NoError(t, err)
 	assert.Equal(t, original, same)

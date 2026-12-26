@@ -12,8 +12,8 @@ import (
 // These values are storage format identifiers. Renumbering requires a schema migration.
 const (
 	metaSchema            = 1
-	metaProfile           = 2
-	metaProfileVersion    = 3
+	metaFormat            = 2
+	metaFormatVersion     = 3
 	metaAccountingVersion = 4
 	metaUUID              = 5
 	metaPolicy            = 6
@@ -38,7 +38,7 @@ const (
 	maxErrorBytes = 900
 
 	schemaVersion     uint64 = 1
-	profileVersion    uint64 = 1
+	formatVersion     uint64 = 1
 	accountingVersion uint64 = 1
 	// Both formats use this value, because migration keeps stored digests. Changing it
 	// would make every existing record fail validation.
@@ -93,8 +93,8 @@ func encodeToken(uuid UUID, epoch uint64, id ID, attempt uint64) Token {
 }
 
 // storedToken returns what a receipt keeps of token. v2 leaves out what the store already knows.
-func storedToken(profile ProfileID, token Token) []byte {
-	if profile != profileSQLiteWALV2 {
+func storedToken(format Format, token Token) []byte {
+	if format != FormatV2 {
 		return token.bytes[:]
 	}
 	return slices.Concat(token.bytes[16:24], token.bytes[48:])
@@ -134,7 +134,7 @@ func writeDigestLength(digest hash.Hash, length uint64) {
 	_, _ = digest.Write(encoded[:])
 }
 
-func encodePolicy(policy DurablePolicy) [56]byte {
+func encodePolicy(policy Policy) [56]byte {
 	values := [...]uint64{
 		uint64(policy.MaxPayload), uint64(policy.MaxCodec), uint64(policy.MaxPendingItems),
 		uint64(policy.MaxPendingPayload), uint64(policy.MaxReceipts),
@@ -147,12 +147,12 @@ func encodePolicy(policy DurablePolicy) [56]byte {
 	return encoded
 }
 
-func decodePolicy(profile ProfileID, encoded []byte) (DurablePolicy, error) {
-	if err := validateProfile(profile); err != nil {
-		return DurablePolicy{}, err
+func decodePolicy(format Format, encoded []byte) (Policy, error) {
+	if err := validateFormat(format); err != nil {
+		return Policy{}, err
 	}
 	if len(encoded) != 56 {
-		return DurablePolicy{}, fmt.Errorf("policy length %d: %w", len(encoded), ErrStorage)
+		return Policy{}, fmt.Errorf("policy length %d: %w", len(encoded), ErrStorage)
 	}
 	var values [7]uint64
 	for i := range values {
@@ -160,28 +160,28 @@ func decodePolicy(profile ProfileID, encoded []byte) (DurablePolicy, error) {
 	}
 	for _, i := range []int{2, 4, 5} {
 		if values[i] > math.MaxUint32 {
-			return DurablePolicy{}, fmt.Errorf("policy count overflow: %w", ErrStorage)
+			return Policy{}, fmt.Errorf("policy count overflow: %w", ErrStorage)
 		}
 	}
-	policy := DurablePolicy{
-		Profile: profile, MaxPayload: Bytes(values[0]), MaxCodec: Bytes(values[1]),
+	policy := Policy{
+		Format: format, MaxPayload: Bytes(values[0]), MaxCodec: Bytes(values[1]),
 		MaxPendingItems: Count(values[2]), MaxPendingPayload: Bytes(values[3]),
 		MaxReceipts: Count(values[4]), MaxProducers: Count(values[5]),
 		DatabaseLimit: Bytes(values[6]),
 	}
 	if err := validatePolicy(policy); err != nil {
-		return DurablePolicy{}, fmt.Errorf("stored policy: %w: %v", ErrStorage, err)
+		return Policy{}, fmt.Errorf("stored policy: %w: %v", ErrStorage, err)
 	}
 	return policy, nil
 }
 
-func schemaVersionForProfile(profile ProfileID) (uint64, error) {
-	switch profile {
-	case profileSQLiteWALV1:
+func schemaVersionForFormat(format Format) (uint64, error) {
+	switch format {
+	case FormatV1:
 		return schemaVersion, nil
-	case profileSQLiteWALV2:
+	case FormatV2:
 		return 2, nil
 	default:
-		return 0, fmt.Errorf("profile %q: %w", profile, ErrUnsupported)
+		return 0, fmt.Errorf("format %q: %w", format, ErrUnsupported)
 	}
 }

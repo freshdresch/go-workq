@@ -22,7 +22,7 @@ func runExample(t *testing.T, args []string, output io.Writer) error {
 	t.Helper()
 	err := run(t.Context(), args, nil, nil, output, io.Discard)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage profile unsupported: %v", err)
+		t.Skipf("queue storage format unsupported: %v", err)
 	}
 	return err
 }
@@ -65,7 +65,7 @@ func TestStopAfterCommitAndRestart(t *testing.T) {
 	assertDestination(t, destination, 13, 1)
 	inspection, err := durable.Inspect(t.Context(), directory, sourceIDs())
 	require.NoError(t, err)
-	assert.Equal(t, durable.Pending, inspection.Statuses[0].Kind)
+	assert.Equal(t, durable.StatusPending, inspection.Statuses[0].Kind)
 	assert.Equal(t, durable.Count(3), inspection.Store.Counts.PendingItems)
 	output.Reset()
 	require.NoError(t, runExample(t, args, &output))
@@ -126,7 +126,7 @@ func assertCompleted(t *testing.T, directory string) {
 	require.NoError(t, err)
 	assert.Zero(t, inspection.Store.Counts.PendingItems)
 	for _, status := range inspection.Statuses {
-		assert.Equal(t, durable.Acknowledged, status.Kind)
+		assert.Equal(t, durable.StatusAcknowledged, status.Kind)
 	}
 }
 
@@ -169,11 +169,10 @@ func TestAlreadyCanceledOwnerLeavesSourcePending(t *testing.T) {
 	root := t.TempDir()
 	directory := filepath.Join(root, "queue")
 	destination := filepath.Join(root, "inventory.sqlite")
-	config, err := exampleConfig()
-	require.NoError(t, err)
+	config := exampleConfig()
 	queue, err := durable.Open(t.Context(), directory, config)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage profile unsupported: %v", err)
+		t.Skipf("queue storage format unsupported: %v", err)
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -203,7 +202,7 @@ func TestAlreadyCanceledOwnerLeavesSourcePending(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, durable.Count(3), inspection.Store.Counts.PendingItems)
 	for _, status := range inspection.Statuses {
-		assert.Equal(t, durable.Pending, status.Kind)
+		assert.Equal(t, durable.StatusPending, status.Kind)
 	}
 	assert.False(t, admission.admit())
 }

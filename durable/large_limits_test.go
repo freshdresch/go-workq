@@ -12,8 +12,8 @@ import (
 )
 
 func TestLargeLimitsRealAPI(t *testing.T) {
-	policy := DurablePolicy{
-		Profile: "sqlite-wal-v2", MaxPayload: 64 << 10, MaxCodec: 256,
+	policy := Policy{
+		Format: "sqlite-wal-v2", MaxPayload: 64 << 10, MaxCodec: 256,
 		MaxPendingItems: 10000, MaxPendingPayload: 64 << 20,
 		MaxReceipts: 20000, MaxProducers: 512, DatabaseLimit: 2 << 30,
 	}
@@ -42,7 +42,7 @@ func TestLargeLimitsRealAPI(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, policy, inspection.Store.Policy)
 	assert.Equal(t, counts, inspection.Store.Counts)
-	assert.Equal(t, Pending, inspection.Statuses[0].Kind)
+	assert.Equal(t, StatusPending, inspection.Statuses[0].Kind)
 	queue, err = Open(t.Context(), directory, config)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })
@@ -63,7 +63,7 @@ func TestLargeLimitsRealAPI(t *testing.T) {
 		require.NoError(t, err)
 		for index, status := range statuses {
 			assert.Equal(t, ids[index], status.ID)
-			assert.Equal(t, Acknowledged, status.Kind)
+			assert.Equal(t, StatusAcknowledged, status.Kind)
 		}
 	}
 	for producer := range 300 {
@@ -90,7 +90,7 @@ func TestLargeLimitsRealAPI(t *testing.T) {
 	inspection, err = Inspect(t.Context(), directory, []ID{largeLimitsEntry(17999).ID})
 	require.NoError(t, err)
 	assert.Equal(t, counts, inspection.Store.Counts)
-	assert.Equal(t, Retired, inspection.Statuses[0].Kind)
+	assert.Equal(t, StatusRetired, inspection.Statuses[0].Kind)
 	assert.Equal(t, uint64(59), inspection.Statuses[0].RetiredThrough)
 	t.Logf("pending=9000 payload=%d producers=300 retained receipts=18000 cleaned=18000", firstPayload)
 }

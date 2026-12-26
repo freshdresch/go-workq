@@ -53,7 +53,7 @@ func newTestStore(t *testing.T) (*store, string) {
 	storage, err := connectStore(t.Context(), path, testConfig(t), true)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, storage.close()) })
-	require.NoError(t, storage.createSchemaForProfile(t.Context(), profileSQLiteWALV1))
+	require.NoError(t, storage.createSchemaForFormat(t.Context(), FormatV1))
 	return storage, path
 }
 
@@ -108,7 +108,7 @@ func TestSchemaUnsignedOrderingAndReopen(t *testing.T) {
 			assert.NoError(t, storage.close())
 		}
 	}()
-	require.NoError(t, storage.createSchemaForProfile(t.Context(), profileSQLiteWALV1))
+	require.NoError(t, storage.createSchemaForFormat(t.Context(), FormatV1))
 	sequences := []uint64{0, math.MaxInt64, math.MaxInt64 + 1, math.MaxUint64}
 	for _, sequence := range sequences {
 		id := ID{Producer: [16]byte{0xff}, Sequence: sequence}
@@ -252,7 +252,7 @@ func TestSchemaValidationBoundsGoAllocation(t *testing.T) {
 	require.Greater(t, length, 1<<20)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	err = storage.validateSchemaForProfile(t.Context(), profileSQLiteWALV1)
+	err = storage.validateSchemaForFormat(t.Context(), FormatV1)
 	runtime.ReadMemStats(&after)
 	assert.ErrorIs(t, err, ErrUnsupported)
 	allocated := after.TotalAlloc - before.TotalAlloc
@@ -269,14 +269,14 @@ func TestStoreLookupCancellationAndStorageCategories(t *testing.T) {
 	expired, cancelDeadline := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancelDeadline()
 	for _, ctx := range []context.Context{canceled, expired} {
-		statuses, err := storage.lookup(ctx, profileSQLiteWALV1, []ID{{Sequence: 1}})
+		statuses, err := storage.lookup(ctx, FormatV1, []ID{{Sequence: 1}})
 		assert.Nil(t, statuses)
 		assert.ErrorIs(t, err, ctx.Err())
 		assert.NotErrorIs(t, err, ErrStorage)
 	}
 	_, err := storage.conn.ExecContext(t.Context(), "DROP TABLE producers")
 	require.NoError(t, err)
-	statuses, err := storage.lookup(t.Context(), profileSQLiteWALV1, []ID{{Sequence: 1}})
+	statuses, err := storage.lookup(t.Context(), FormatV1, []ID{{Sequence: 1}})
 	assert.Nil(t, statuses)
 	assert.ErrorIs(t, err, ErrStorage)
 	var sqliteErr sqlite3.Error
@@ -286,14 +286,14 @@ func TestStoreLookupCancellationAndStorageCategories(t *testing.T) {
 func TestIntegrityDiagnosticTransferBound(t *testing.T) {
 	// Keep process allocation sampling isolated from this package's parallel tests.
 	storage, _ := newTestStore(t)
-	require.NoError(t, storage.validateSchemaForProfile(t.Context(), profileSQLiteWALV1))
+	require.NoError(t, storage.validateSchemaForFormat(t.Context(), FormatV1))
 	name := "extra_" + strings.Repeat("x", 1<<20)
 	_, err := storage.conn.ExecContext(
 		t.Context(),
 		`CREATE TABLE "`+name+`" (x INTEGER CHECK(x>0))`,
 	)
 	require.NoError(t, err)
-	err = storage.validateSchemaForProfile(t.Context(), profileSQLiteWALV1)
+	err = storage.validateSchemaForFormat(t.Context(), FormatV1)
 	require.ErrorIs(t, err, ErrUnsupported)
 	_, err = storage.conn.ExecContext(t.Context(), "PRAGMA ignore_check_constraints=ON")
 	require.NoError(t, err)
@@ -303,7 +303,7 @@ func TestIntegrityDiagnosticTransferBound(t *testing.T) {
 	require.NoError(t, err)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	err = storage.validateSchemaForProfile(t.Context(), profileSQLiteWALV1)
+	err = storage.validateSchemaForFormat(t.Context(), FormatV1)
 	runtime.ReadMemStats(&after)
 	assert.ErrorIs(t, err, ErrStorage)
 	allocated := after.TotalAlloc - before.TotalAlloc
@@ -352,7 +352,7 @@ func TestSetupSQLCancellationCategory(t *testing.T) {
 			case "read-settings":
 				_, err = opened.storage.readSettings(ctx)
 			case "schema":
-				err = opened.storage.validateSchemaForProfile(ctx, profileSQLiteWALV1)
+				err = opened.storage.validateSchemaForFormat(ctx, FormatV1)
 			case "receipt-producer":
 				_, _, err = opened.storage.validateLogicalState(ctx, opened.metadata)
 			}

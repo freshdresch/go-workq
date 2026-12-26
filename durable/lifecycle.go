@@ -21,7 +21,10 @@ import (
 // Directory input and its absolute form must each fit 4095 bytes, and its resolved form 490.
 // Longer paths return [ErrInvalidInput]. Relative paths and symlinks work.
 func Open(ctx context.Context, directory string, config Config) (*Queue, error) {
-	config = normalizeConfig(config)
+	config, err := normalizeConfig(config)
+	if err != nil {
+		return nil, err
+	}
 	opened, err := startStore(ctx, directory, config)
 	if err != nil {
 		return nil, err

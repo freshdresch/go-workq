@@ -60,12 +60,12 @@ func TestSmallCapacityBookkeeping(t *testing.T) {
 	assert.Equal(t, durable.Count(2), snapshot.Store.Counts.RetiredProducers)
 	assert.Zero(t, snapshot.Store.Counts.CleanupMarkers)
 	require.NoError(t, harness.close(t.Context()))
-	inspection, err := harness.inspect(t.Context(), harness.frontierStatuses(durable.Retired))
+	inspection, err := harness.inspect(t.Context(), harness.frontierStatuses(durable.StatusRetired))
 	require.NoError(t, err)
 	assert.Zero(t, inspection.Store.Counts.Receipts)
 	require.Len(t, inspection.Statuses, 2)
 	for _, status := range inspection.Statuses {
-		assert.Equal(t, durable.Retired, status.Kind)
+		assert.Equal(t, durable.StatusRetired, status.Kind)
 	}
 }
 
@@ -194,9 +194,9 @@ func TestMappingUnavailable(t *testing.T) {
 
 func TestValidateStatuses(t *testing.T) {
 	expected := []durable.Status{
-		{ID: durable.ID{Producer: producer(0), Sequence: 3}, Kind: durable.Retired,
+		{ID: durable.ID{Producer: producer(0), Sequence: 3}, Kind: durable.StatusRetired,
 			HasRetirement: true, RetiredThrough: 3},
-		{ID: durable.ID{Producer: producer(1), Sequence: 7}, Kind: durable.Retired,
+		{ID: durable.ID{Producer: producer(1), Sequence: 7}, Kind: durable.StatusRetired,
 			HasRetirement: true, RetiredThrough: 7},
 	}
 	require.NoError(t, validateStatuses(expected, expected))
@@ -217,7 +217,7 @@ func TestValidateStatuses(t *testing.T) {
 			case "id":
 				actual[0].ID.Sequence++
 			case "kind":
-				actual[0].Kind = durable.Absent
+				actual[0].Kind = durable.StatusAbsent
 			case "retirement":
 				actual[0].HasRetirement = false
 			case "floor":
@@ -226,7 +226,7 @@ func TestValidateStatuses(t *testing.T) {
 			assert.Error(t, validateStatuses(actual, expected))
 		})
 	}
-	absent := []durable.Status{{ID: expected[0].ID, Kind: durable.Absent}}
+	absent := []durable.Status{{ID: expected[0].ID, Kind: durable.StatusAbsent}}
 	require.NoError(t, validateStatuses(absent, absent))
 	actual := slices.Clone(absent)
 	actual[0].RetiredThrough = 1
@@ -239,16 +239,16 @@ func TestFrontierStatuses(t *testing.T) {
 		retiredThrough: map[[16]byte]uint64{producer(0): 3, producer(1): 7},
 	}
 	assert.Equal(t, []durable.Status{
-		{ID: durable.ID{Producer: producer(0), Sequence: 3}, Kind: durable.Retired,
+		{ID: durable.ID{Producer: producer(0), Sequence: 3}, Kind: durable.StatusRetired,
 			HasRetirement: true, RetiredThrough: 3},
-		{ID: durable.ID{Producer: producer(1), Sequence: 7}, Kind: durable.Retired,
+		{ID: durable.ID{Producer: producer(1), Sequence: 7}, Kind: durable.StatusRetired,
 			HasRetirement: true, RetiredThrough: 7},
-	}, harness.frontierStatuses(durable.Retired))
+	}, harness.frontierStatuses(durable.StatusRetired))
 	harness.retiredThrough = nil
 	assert.Equal(t, []durable.Status{
-		{ID: durable.ID{Producer: producer(0), Sequence: 3}, Kind: durable.Absent},
-		{ID: durable.ID{Producer: producer(1), Sequence: 7}, Kind: durable.Absent},
-	}, harness.frontierStatuses(durable.Absent))
+		{ID: durable.ID{Producer: producer(0), Sequence: 3}, Kind: durable.StatusAbsent},
+		{ID: durable.ID{Producer: producer(1), Sequence: 7}, Kind: durable.StatusAbsent},
+	}, harness.frontierStatuses(durable.StatusAbsent))
 }
 
 func TestOfflineOracles(t *testing.T) {
@@ -312,7 +312,7 @@ func TestCommittedRetirementAcrossCycles(t *testing.T) {
 		// A pending record refuses retirement, so generation cannot advance the ledger.
 		require.ErrorIs(t, harness.retire(t.Context()), durable.ErrConflict)
 		assert.Equal(t, previous, harness.retiredThrough)
-		require.NoError(t, harness.check(t.Context(), expected, durable.Pending))
+		require.NoError(t, harness.check(t.Context(), expected, durable.StatusPending))
 		require.NoError(t, harness.drain(t.Context(), expected))
 		assert.Equal(t, previous, harness.retiredThrough)
 		require.NoError(t, harness.retire(t.Context()))
@@ -327,7 +327,9 @@ func TestExpectedStatusRetirementMetadata(t *testing.T) {
 	harness := harness{retiredThrough: map[[16]byte]uint64{
 		producer(0): 0, producer(1): 7,
 	}}
-	for _, kind := range []durable.StatusKind{durable.Pending, durable.Acknowledged, durable.Absent} {
+	for _, kind := range []durable.StatusKind{
+		durable.StatusPending, durable.StatusAcknowledged, durable.StatusAbsent,
+	} {
 		for _, tc := range []struct {
 			name    string
 			index   int

@@ -20,12 +20,11 @@ import (
 // reopening these fixtures does not inject transaction loss or qualify physical power loss.
 func openNormalRecoveryQueue(t *testing.T, directory string) *durable.Queue {
 	t.Helper()
-	config, err := exampleConfig()
-	require.NoError(t, err)
+	config := exampleConfig()
 	config.Durability = durable.ProcessCrash
 	queue, err := durable.Open(t.Context(), directory, config)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage profile unsupported: %v", err)
+		t.Skipf("queue storage format unsupported: %v", err)
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })
@@ -47,7 +46,7 @@ func TestNormalHistorySurvivingPendingAbsorbsLostAck(t *testing.T) {
 	require.NoError(t, err)
 	// The modeled recovered history contains the submission and destination commit,
 	// but no Ack. We do not claim that a graceful close rolls back a successful Ack.
-	assertQueueStatus(t, queue, entry.ID, durable.Pending)
+	assertQueueStatus(t, queue, entry.ID, durable.StatusPending)
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 	require.NoError(t, queue.Close(t.Context()))
 	require.NoError(t, store.Close())
@@ -66,7 +65,7 @@ func TestNormalHistorySurvivingPendingAbsorbsLostAck(t *testing.T) {
 	require.NoError(t, acknowledge(t.Context(), queue, replay))
 	_, err = queue.Receive(t.Context(), 1)
 	assert.ErrorIs(t, err, durable.ErrDrained)
-	assertQueueStatus(t, queue, entry.ID, durable.Acknowledged)
+	assertQueueStatus(t, queue, entry.ID, durable.StatusAcknowledged)
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 }
 
@@ -80,7 +79,7 @@ func TestNormalHistoryAbsentSoleIntentCannotRecover(t *testing.T) {
 	// An empty queue models a lost sole submission before destination execution.
 	// The ID is only an oracle. No retained request is supplied to the worker.
 	id := sourceIDs()[0]
-	assertQueueStatus(t, queue, id, durable.Absent)
+	assertQueueStatus(t, queue, id, durable.StatusAbsent)
 	assertRecoveryDestination(t, destination, 10)
 	require.NoError(t, queue.Close(t.Context()))
 	queue = openNormalRecoveryQueue(t, directory)
@@ -89,7 +88,7 @@ func TestNormalHistoryAbsentSoleIntentCannotRecover(t *testing.T) {
 	require.NoError(t, err)
 	_, err = queue.Receive(t.Context(), 1)
 	assert.ErrorIs(t, err, durable.ErrDrained)
-	assertQueueStatus(t, queue, id, durable.Absent)
+	assertQueueStatus(t, queue, id, durable.StatusAbsent)
 	assertRecoveryDestination(t, destination, 10)
 	// Destination deduplication cannot reconstruct an intent absent from every source.
 }
@@ -105,7 +104,7 @@ func TestNormalHistoryRetainedSourceRebuildsAbsentWork(t *testing.T) {
 	request := effectRequest(durable.Delivery{
 		ID: entry.ID, Codec: entry.Codec, Payload: entry.Payload,
 	})
-	assertQueueStatus(t, queue, entry.ID, durable.Absent)
+	assertQueueStatus(t, queue, entry.ID, durable.StatusAbsent)
 	assertRecoveryDestination(t, destination, 10)
 	submitRecoveryEntry(t, queue, entry)
 	queue.StopAdmission()
@@ -119,7 +118,7 @@ func TestNormalHistoryRetainedSourceRebuildsAbsentWork(t *testing.T) {
 	require.NoError(t, acknowledge(t.Context(), queue, delivery))
 	_, err = queue.Receive(t.Context(), 1)
 	assert.ErrorIs(t, err, durable.ErrDrained)
-	assertQueueStatus(t, queue, entry.ID, durable.Acknowledged)
+	assertQueueStatus(t, queue, entry.ID, durable.StatusAcknowledged)
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 }
 
@@ -139,7 +138,7 @@ func TestNormalHistoryLostFloorStillNeedsDestinationReceipt(t *testing.T) {
 	retired, err := queue.RetireThrough(t.Context(), entry.ID.Producer, entry.ID.Sequence)
 	require.NoError(t, err)
 	require.Equal(t, durable.Applied, retired.Decision)
-	assertQueueStatus(t, queue, entry.ID, durable.Retired)
+	assertQueueStatus(t, queue, entry.ID, durable.StatusRetired)
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 	require.NoError(t, queue.Close(t.Context()))
 	require.NoError(t, store.Close())
@@ -148,7 +147,7 @@ func TestNormalHistoryLostFloorStillNeedsDestinationReceipt(t *testing.T) {
 	// Its ability to admit the old key is why retirement grants no receipt TTL.
 	recreated := openNormalRecoveryQueue(t, filepath.Join(root, "without-floor"))
 	store = openRecoveryStore(t, destination)
-	assertQueueStatus(t, recreated, entry.ID, durable.Absent)
+	assertQueueStatus(t, recreated, entry.ID, durable.StatusAbsent)
 	submitRecoveryEntry(t, recreated, entry)
 	recreated.StopAdmission()
 	replay := receiveRecoveryEntry(t, recreated)
@@ -162,6 +161,6 @@ func TestNormalHistoryLostFloorStillNeedsDestinationReceipt(t *testing.T) {
 	require.NoError(t, acknowledge(t.Context(), recreated, replay))
 	_, err = recreated.Receive(t.Context(), 1)
 	assert.ErrorIs(t, err, durable.ErrDrained)
-	assertQueueStatus(t, recreated, entry.ID, durable.Acknowledged)
+	assertQueueStatus(t, recreated, entry.ID, durable.StatusAcknowledged)
 	assertRecoveryDestination(t, destination, 13, expectedReceipt{request, 13})
 }

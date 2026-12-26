@@ -104,17 +104,17 @@ func seedCrashStore(t *testing.T, request crashRequest) [][56]byte {
 		_ = queue.Wait()
 	})
 	entries := crashEntries(request.Seed)
-	result, err := queue.SubmitBatch(t.Context(), entries)
+	submitted, err := queue.SubmitBatch(t.Context(), entries)
 	require.NoError(t, err)
-	require.Equal(t, Applied, result.Decision)
+	require.Equal(t, Applied, submitted.Decision)
 	tokens := receiveCrashTokens(t, queue, len(entries))
 	if request.Operation == "retire" {
-		result, err = queue.AckBatch(t.Context(), tokens)
+		result, err := queue.AckBatch(t.Context(), tokens)
 		require.NoError(t, err)
 		require.Equal(t, Applied, result.Decision)
 	}
 	if request.Operation == "maintain" {
-		result, err = queue.AckBatch(t.Context(), tokens[:1])
+		result, err := queue.AckBatch(t.Context(), tokens[:1])
 		require.NoError(t, err)
 		require.Equal(t, Applied, result.Decision)
 		result, err = queue.RetireThrough(t.Context(), [16]byte{9}, request.Seed)
@@ -418,19 +418,19 @@ func checkCrashGroup(t *testing.T, request crashRequest, ready crashMessage) {
 	require.Len(t, inspection.Statuses, len(ids))
 	for i, status := range inspection.Statuses {
 		assert.Equal(t, ids[i], status.ID)
-		want := Pending
+		want := StatusPending
 		if i >= 4 {
-			want = Absent
+			want = StatusAbsent
 		}
 		if request.Operation == "submit" && committed {
-			want = Pending
+			want = StatusPending
 		}
 		if i < 4 && (request.Operation == "retire" || (request.Operation == "ack" && committed)) {
-			want = Acknowledged
+			want = StatusAcknowledged
 		}
 		retired := request.Operation == "retire" && committed && i%4 < 2
 		if retired {
-			want = Retired
+			want = StatusRetired
 		}
 		assert.Equal(t, want, status.Kind, "id=%+v", status.ID)
 		assert.Equal(t, retired, status.HasRetirement)

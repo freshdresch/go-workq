@@ -80,7 +80,7 @@ func (q *Queue) applyRetirement(
 	lower := encodeID(ID{Producer: retirement.Producer})
 	upper := encodeID(retirement)
 	var pending int
-	queries := receiptQueriesForProfile(metadata.policy.Profile)
+	queries := receiptQueriesForFormat(metadata.policy.Format)
 	err = conn.QueryRowContext(ctx, queries.findPending, lower[:], upper[:]).Scan(&pending)
 	if err == nil {
 		return storeMetadata{}, fmt.Errorf(

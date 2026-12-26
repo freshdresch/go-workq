@@ -37,8 +37,7 @@ func newOwnerFixture(t *testing.T) ownerFixture {
 	directory := t.TempDir()
 	queuePath := filepath.Join(directory, "queue")
 	storePath := filepath.Join(directory, "inventory.db")
-	config, err := exampleConfig()
-	require.NoError(t, err)
+	config := exampleConfig()
 	queue, err := durable.Open(t.Context(), queuePath, config)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })
@@ -258,7 +257,7 @@ func TestOwnerCommitFailureJoinsAndRestarts(t *testing.T) {
 	inspection, err := durable.Inspect(t.Context(), fixture.queuePath, sourceIDs())
 	require.NoError(t, err)
 	for _, status := range inspection.Statuses {
-		assert.Equal(t, durable.Acknowledged, status.Kind)
+		assert.Equal(t, durable.StatusAcknowledged, status.Kind)
 	}
 }
 

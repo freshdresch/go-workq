@@ -22,8 +22,7 @@ func (retryAtOnce) RetryDelay(durable.FailedAttempt) time.Duration { return 0 }
 func openQueue(t *testing.T) (*durable.Queue, string) {
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "queue")
-	config, err := exampleConfig()
-	require.NoError(t, err)
+	config := exampleConfig()
 	config.Retry.Policy = retryAtOnce{}
 	queue, err := durable.Open(t.Context(), directory, config)
 	require.NoError(t, err)
@@ -44,7 +43,7 @@ func TestRunGracefulAndIdenticalSourceRetry(t *testing.T) {
 	assert.Equal(t, "all source records acknowledged\n", output.String())
 	inspection, err := durable.Inspect(t.Context(), directory, []durable.ID{sourceEntries()[0].ID})
 	require.NoError(t, err)
-	assert.Equal(t, durable.Acknowledged, inspection.Statuses[0].Kind)
+	assert.Equal(t, durable.StatusAcknowledged, inspection.Statuses[0].Kind)
 	assert.Zero(t, inspection.Store.Counts.PendingItems)
 }
 
@@ -92,10 +91,9 @@ func TestFailedRecordRetriesOrDies(t *testing.T) {
 	}
 	assert.ErrorContains(t, runAgain(), "sequence 2 died")
 
-	config, err := exampleConfig()
-	require.NoError(t, err)
+	config := exampleConfig()
 	config.Retry.DeadRetention = time.Millisecond
-	queue, err = durable.Open(t.Context(), directory, config)
+	queue, err := durable.Open(t.Context(), directory, config)
 	require.NoError(t, err)
 	assert.Eventually(t, func() bool {
 		return queue.Snapshot().Outcomes.Expired == 1

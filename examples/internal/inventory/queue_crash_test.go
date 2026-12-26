@@ -47,7 +47,7 @@ func TestQueuePrecommitCrashRecovery(t *testing.T) {
 			inspection, err := durable.Inspect(t.Context(), directory, []durable.ID{entry.ID})
 			require.NoError(t, err)
 			require.Len(t, inspection.Statuses, 1)
-			assert.Equal(t, durable.Pending, inspection.Statuses[0].Kind)
+			assert.Equal(t, durable.StatusPending, inspection.Statuses[0].Kind)
 			assert.Equal(t, durable.Count(1), inspection.Store.Counts.PendingItems)
 			queue = openInventoryQueue(t, directory)
 			stale, err := queue.AckBatch(t.Context(), []durable.Token{old.Token})
@@ -71,7 +71,7 @@ func TestQueuePrecommitCrashRecovery(t *testing.T) {
 			statuses, err := queue.Lookup(t.Context(), []durable.ID{entry.ID})
 			require.NoError(t, err)
 			require.Len(t, statuses, 1)
-			assert.Equal(t, durable.Acknowledged, statuses[0].Kind)
+			assert.Equal(t, durable.StatusAcknowledged, statuses[0].Kind)
 			assertDatabase(t, path, Inventory{Quantity: 13, Adjustments: 1}, request)
 		})
 	}
@@ -79,19 +79,15 @@ func TestQueuePrecommitCrashRecovery(t *testing.T) {
 
 func openInventoryQueue(t *testing.T, directory string) *durable.Queue {
 	t.Helper()
-	policy := durable.DurablePolicy{
-		Profile: "sqlite-wal-v1", MaxPayload: 1024, MaxCodec: 64,
+	policy := durable.Policy{
+		Format: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
 		MaxPendingItems: 16, MaxPendingPayload: 16384,
 		MaxReceipts: 64, MaxProducers: 4, DatabaseLimit: 64 << 20,
 	}
-	runtime, err := durable.DefaultRuntime(policy)
-	require.NoError(t, err)
-	config := durable.Config{
-		Policy: policy, Durability: durable.Synchronized, Runtime: runtime,
-	}
+	config := durable.Config{Policy: policy, Durability: durable.Synchronized}
 	queue, err := durable.Open(t.Context(), directory, config)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage profile unsupported: %v", err)
+		t.Skipf("queue storage format unsupported: %v", err)
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() {

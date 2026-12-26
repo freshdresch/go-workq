@@ -28,7 +28,7 @@ func (q *Queue) Fail(ctx context.Context, request FailRequest) (FailResult, erro
 	if ctx == nil || request.Err == nil {
 		return refused, ErrInvalidInput
 	}
-	if q.config.Policy.Profile != profileSQLiteWALV2 {
+	if q.config.Policy.Format != FormatV2 {
 		return refused, ErrUnsupported
 	}
 	if err := cancellation(ctx); err != nil {

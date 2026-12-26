@@ -35,7 +35,7 @@ type outboxIntent struct {
 }
 
 type outboxQueue interface {
-	SubmitBatch(context.Context, []durable.Entry) (durable.CommitResult, error)
+	SubmitBatch(context.Context, []durable.Entry) (durable.SubmitResult, error)
 	Lookup(context.Context, []durable.ID) ([]durable.Status, error)
 }
 
@@ -179,10 +179,10 @@ func establishOutboxAcceptance(
 			return err
 		}
 		switch statuses[0].Kind {
-		case durable.Pending, durable.Acknowledged:
+		case durable.StatusPending, durable.StatusAcknowledged:
 			return nil
-		case durable.Absent:
-		case durable.Retired:
+		case durable.StatusAbsent:
+		case durable.StatusRetired:
 			// Real applications need durable completion frontier history to accept this status.
 			return errOutboxRetired
 		default:
@@ -300,7 +300,7 @@ func finishOutbox(
 		require.NoError(t, acknowledge(t.Context(), queue, delivery))
 		quantity += 3
 		receipts = append(receipts, expectedReceipt{request: request, quantity: quantity})
-		assertQueueStatus(t, queue, delivery.ID, durable.Acknowledged)
+		assertQueueStatus(t, queue, delivery.ID, durable.StatusAcknowledged)
 	}
 	assertRecoveryDestination(t, destination, quantity, receipts...)
 }
@@ -321,9 +321,9 @@ func TestOutboxBoundedScanFindsLowerLateSequence(t *testing.T) {
 	}
 	require.NoError(t, dispatchOutbox(t.Context(), database, queue))
 	for _, intent := range higher[:outboxBatchLimit] {
-		assertQueueStatus(t, queue, intent.entry.ID, durable.Pending)
+		assertQueueStatus(t, queue, intent.entry.ID, durable.StatusPending)
 	}
-	assertQueueStatus(t, queue, higher[4].entry.ID, durable.Absent)
+	assertQueueStatus(t, queue, higher[4].entry.ID, durable.StatusAbsent)
 	require.NoError(t, commitOutboxIntent(t.Context(), database, lower, nil))
 	require.NoError(t, dispatchOutbox(t.Context(), database, queue))
 	all := append(higher, lower)
@@ -343,7 +343,7 @@ type lostOutboxReply struct {
 func (q *lostOutboxReply) SubmitBatch(
 	ctx context.Context,
 	entries []durable.Entry,
-) (durable.CommitResult, error) {
+) (durable.SubmitResult, error) {
 	if q.lost {
 		return q.queue.SubmitBatch(ctx, entries)
 	}
@@ -354,7 +354,7 @@ func (q *lostOutboxReply) SubmitBatch(
 			return result, err
 		}
 	}
-	return durable.CommitResult{Decision: durable.Unknown}, io.ErrUnexpectedEOF
+	return durable.SubmitResult{Decision: durable.Unknown}, io.ErrUnexpectedEOF
 }
 
 func (q *lostOutboxReply) Lookup(
@@ -369,7 +369,7 @@ func (q *lostOutboxReply) Lookup(
 
 func TestOutboxUnknownHandoff(t *testing.T) {
 	for _, history := range []durable.StatusKind{
-		durable.Absent, durable.Pending, durable.Acknowledged, durable.Retired,
+		durable.StatusAbsent, durable.StatusPending, durable.StatusAcknowledged, durable.StatusRetired,
 	} {
 		t.Run(history.String(), func(t *testing.T) {
 			t.Parallel()
@@ -380,19 +380,19 @@ func TestOutboxUnknownHandoff(t *testing.T) {
 			intent := newOutboxIntent(t, 1)
 			require.NoError(t, commitOutboxIntent(t.Context(), database, intent, nil))
 			destination := filepath.Join(root, "inventory.sqlite")
-			if history == durable.Acknowledged {
+			if history == durable.StatusAcknowledged {
 				submitRecoveryEntry(t, queue, intent.entry)
 				finishOutbox(t, queue, destination, intent)
 			}
-			if history == durable.Retired {
+			if history == durable.StatusRetired {
 				result, err := queue.RetireThrough(t.Context(), intent.entry.ID.Producer, 1)
 				require.NoError(t, err)
 				require.Equal(t, durable.Applied, result.Decision)
 			}
 			lost := &lostOutboxReply{queue: queue,
-				skip: history == durable.Absent || history == durable.Retired}
+				skip: history == durable.StatusAbsent || history == durable.StatusRetired}
 			err := dispatchOutbox(t.Context(), database, lost)
-			if history == durable.Retired {
+			if history == durable.StatusRetired {
 				require.ErrorIs(t, err, errOutboxRetired)
 				assertOutboxRows(t, path, 0, intent)
 				store := openRecoveryStore(t, destination)
@@ -406,11 +406,11 @@ func TestOutboxUnknownHandoff(t *testing.T) {
 				require.NoError(t, err)
 			}
 			assertOutboxRows(t, path, 1, intent)
-			if history != durable.Acknowledged {
-				assertQueueStatus(t, queue, intent.entry.ID, durable.Pending)
+			if history != durable.StatusAcknowledged {
+				assertQueueStatus(t, queue, intent.entry.ID, durable.StatusPending)
 				finishOutbox(t, queue, destination, intent)
 			}
-			assertQueueStatus(t, queue, intent.entry.ID, durable.Acknowledged)
+			assertQueueStatus(t, queue, intent.entry.ID, durable.StatusAcknowledged)
 		})
 	}
 }
@@ -445,9 +445,9 @@ func TestOutboxErrorsDoNotMarkHandoff(t *testing.T) {
 			require.NoError(t, store.Close())
 			if failure == "submit" {
 				queue = openRecoveryQueue(t, directory)
-				assertQueueStatus(t, queue, intent.entry.ID, durable.Absent)
+				assertQueueStatus(t, queue, intent.entry.ID, durable.StatusAbsent)
 			} else {
-				assertQueueStatus(t, queue, intent.entry.ID, durable.Pending)
+				assertQueueStatus(t, queue, intent.entry.ID, durable.StatusPending)
 			}
 			if failure == "marker" {
 				_, err := database.Exec("DROP TRIGGER refuse_marker")
@@ -469,16 +469,16 @@ type gatedOutboxQueue struct {
 func (q *gatedOutboxQueue) SubmitBatch(
 	ctx context.Context,
 	entries []durable.Entry,
-) (durable.CommitResult, error) {
+) (durable.SubmitResult, error) {
 	select {
 	case q.entered <- entries[0]:
 	case <-ctx.Done():
-		return durable.CommitResult{Decision: durable.NotApplied}, ctx.Err()
+		return durable.SubmitResult{Decision: durable.NotApplied}, ctx.Err()
 	}
 	select {
 	case <-q.release:
 	case <-ctx.Done():
-		return durable.CommitResult{Decision: durable.NotApplied}, ctx.Err()
+		return durable.SubmitResult{Decision: durable.NotApplied}, ctx.Err()
 	}
 	return q.queue.SubmitBatch(ctx, entries)
 }
@@ -543,7 +543,7 @@ func TestOutboxConcurrentDispatchersPreserveMapping(t *testing.T) {
 		}
 	}
 	assertOutboxRows(t, path, 1, intent)
-	assertQueueStatus(t, queue, intent.entry.ID, durable.Pending)
+	assertQueueStatus(t, queue, intent.entry.ID, durable.StatusPending)
 	finishOutbox(t, queue, filepath.Join(root, "inventory.sqlite"), intent)
 }
 
@@ -571,9 +571,9 @@ func TestOutboxCrashRecovery(t *testing.T) {
 			assertRecoveryDestination(t, destination, 10)
 			if stage == "before-source-commit" {
 				assertOutboxRows(t, path, 0)
-				assertQueueStatus(t, queue, intent.entry.ID, durable.Absent)
+				assertQueueStatus(t, queue, intent.entry.ID, durable.StatusAbsent)
 				require.NoError(t, dispatchOutbox(t.Context(), database, queue))
-				assertQueueStatus(t, queue, intent.entry.ID, durable.Absent)
+				assertQueueStatus(t, queue, intent.entry.ID, durable.StatusAbsent)
 				return
 			}
 			marked := 0
@@ -581,9 +581,9 @@ func TestOutboxCrashRecovery(t *testing.T) {
 				marked = 1
 			}
 			assertOutboxRows(t, path, marked, intent)
-			status := durable.Pending
+			status := durable.StatusPending
 			if stage == "after-source-commit" {
-				status = durable.Absent
+				status = durable.StatusAbsent
 			}
 			assertQueueStatus(t, queue, intent.entry.ID, status)
 			require.NoError(t, dispatchOutbox(t.Context(), database, queue))

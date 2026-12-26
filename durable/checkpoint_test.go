@@ -79,18 +79,18 @@ func TestPinnedReaderStopsWritesAndPreservesReconciliation(t *testing.T) {
 		_, err = queue.SubmitBatch(t.Context(), entries)
 		require.NoError(t, err)
 	}
-	result, err := queue.SubmitBatch(t.Context(), nil)
+	submitted, err := queue.SubmitBatch(t.Context(), nil)
 	require.ErrorIs(t, err, ErrMaintenanceRequired)
 	require.ErrorIs(t, err, ErrStopped, "the refusal that ends the session is a cutoff too")
-	assert.Equal(t, NotApplied, result.Decision)
+	assert.Equal(t, NotApplied, submitted.Decision)
 	<-queue.Stopping()
-	assert.Equal(t, MaintenanceRequired, queue.Snapshot().State)
+	assert.Equal(t, StateMaintenanceRequired, queue.Snapshot().State)
 	assert.True(t, queue.Snapshot().Cause.Maintenance)
 	stoppedCommits := queue.Snapshot().Outcomes.Commits
 	stoppedWAL := queue.Snapshot().Store.WALBytes
 	_, err = queue.Receive(t.Context(), 1)
 	assert.ErrorIs(t, err, ErrMaintenanceRequired)
-	result, err = queue.AckBatch(t.Context(), nil)
+	result, err := queue.AckBatch(t.Context(), nil)
 	assert.ErrorIs(t, err, ErrMaintenanceRequired)
 	assert.Equal(t, NotApplied, result.Decision)
 	result, err = queue.RetireThrough(t.Context(), [16]byte{1}, 0)
@@ -98,15 +98,15 @@ func TestPinnedReaderStopsWritesAndPreservesReconciliation(t *testing.T) {
 	assert.Equal(t, NotApplied, result.Decision)
 	statuses, err := queue.Lookup(t.Context(), []ID{{Sequence: 9000}})
 	require.NoError(t, err)
-	assert.Equal(t, Pending, statuses[0].Kind)
-	require.NoError(t, queue.Release(deliveries[0].Token))
+	assert.Equal(t, StatusPending, statuses[0].Kind)
+	releaseHeld(t, queue, deliveries[0].Token)
 	assert.Equal(t, stoppedCommits, queue.Snapshot().Outcomes.Commits)
 	assert.Equal(t, stoppedWAL, queue.Snapshot().Store.WALBytes)
 	require.NoError(t, tx.Rollback())
 	// Removing pressure never reactivates a session.
-	result, err = queue.SubmitBatch(t.Context(), nil)
+	submitted, err = queue.SubmitBatch(t.Context(), nil)
 	assert.ErrorIs(t, err, ErrMaintenanceRequired)
-	assert.Equal(t, NotApplied, result.Decision)
+	assert.Equal(t, NotApplied, submitted.Decision)
 	require.ErrorIs(t, queue.Close(t.Context()), ErrMaintenanceRequired)
 	assert.False(t, queue.Snapshot().Cause.Storage)
 }
@@ -166,29 +166,29 @@ func TestPostCommitPressurePreservesApplied(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Applied, result.Decision)
 	<-queue.Stopping()
-	assert.Equal(t, MaintenanceRequired, queue.Snapshot().State)
+	assert.Equal(t, StateMaintenanceRequired, queue.Snapshot().State)
 	assert.Equal(t, WALEnvelopeExceeded, queue.Snapshot().Maintenance.Reason)
 	commits := queue.Snapshot().Outcomes.Commits
 	_, err = queue.Receive(t.Context(), 1)
 	assert.ErrorIs(t, err, ErrMaintenanceRequired)
-	result, err = queue.SubmitBatch(t.Context(), nil)
+	submitted, err := queue.SubmitBatch(t.Context(), nil)
 	assert.ErrorIs(t, err, ErrMaintenanceRequired)
-	assert.Equal(t, NotApplied, result.Decision)
+	assert.Equal(t, NotApplied, submitted.Decision)
 	result, err = queue.AckBatch(t.Context(), nil)
 	assert.ErrorIs(t, err, ErrMaintenanceRequired)
 	assert.Equal(t, NotApplied, result.Decision)
-	result, err = queue.SubmitBatch(t.Context(), []Entry{entry})
+	submitted, err = queue.SubmitBatch(t.Context(), []Entry{entry})
 	assert.ErrorIs(t, err, ErrMaintenanceRequired)
-	assert.Equal(t, NotApplied, result.Decision)
+	assert.Equal(t, NotApplied, submitted.Decision)
 	result, err = queue.RetireThrough(t.Context(), [16]byte{1}, 0)
 	assert.ErrorIs(t, err, ErrMaintenanceRequired)
 	assert.Equal(t, NotApplied, result.Decision)
 	statuses, err := queue.Lookup(t.Context(), []ID{first.ID, entry.ID})
 	require.NoError(t, err)
 	require.Len(t, statuses, 2)
-	assert.Equal(t, Pending, statuses[0].Kind)
-	assert.Equal(t, Pending, statuses[1].Kind)
-	require.NoError(t, queue.Release(deliveries[0].Token))
+	assert.Equal(t, StatusPending, statuses[0].Kind)
+	assert.Equal(t, StatusPending, statuses[1].Kind)
+	releaseHeld(t, queue, deliveries[0].Token)
 	assert.Equal(t, commits, queue.Snapshot().Outcomes.Commits)
 	require.ErrorIs(t, queue.Close(t.Context()), ErrMaintenanceRequired)
 	assert.Zero(t, queue.Snapshot().Store.WALBytes)
@@ -209,7 +209,7 @@ func TestPreWriteEnvelopeRefusesUnstartedGroup(t *testing.T) {
 	queue.walObserver = fixedWAL{}
 	require.NoError(t, queue.sampleStorage(t.Context()))
 	require.ErrorIs(t, queue.beforeWrite(t.Context()), ErrMaintenanceRequired)
-	assert.Equal(t, MaintenanceRequired, queue.Snapshot().State)
+	assert.Equal(t, StateMaintenanceRequired, queue.Snapshot().State)
 }
 
 func TestFinalSnapshotDoesNotWaitForResponseConsumption(t *testing.T) {
@@ -229,7 +229,7 @@ func TestFinalSnapshotDoesNotWaitForResponseConsumption(t *testing.T) {
 	}
 	require.NoError(t, queue.Close(t.Context()))
 	before := queue.Snapshot()
-	assert.Equal(t, Closed, before.State)
+	assert.Equal(t, StateClosed, before.State)
 	assert.Equal(t, Count(1), before.Ordinary.Commands)
 	queue.mu.Lock()
 	assert.Nil(t, slot.ids)
@@ -271,7 +271,7 @@ func TestSnapshotDuringStorageAndAbortJoin(t *testing.T) {
 		result <- err
 	}()
 	<-entered
-	assert.Equal(t, Active, queue.Snapshot().State)
+	assert.Equal(t, StateActive, queue.Snapshot().State)
 	ctx, cancel := context.WithCancelCause(t.Context())
 	cause := errors.New(strings.Repeat("x", 300))
 	cancel(cause)
@@ -321,7 +321,7 @@ func TestAttemptExhaustionPreservesAcquiredResult(t *testing.T) {
 	token := queue.claims[0].delivery.Token
 	assert.Equal(t, uint64(math.MaxUint64), queue.lastAttempt)
 	queue.mu.Unlock()
-	require.NoError(t, queue.Release(token))
+	releaseHeld(t, queue, token)
 	<-queue.Stopping()
 	assert.True(t, queue.Snapshot().Cause.Exhausted)
 	close(gate.resume)
@@ -399,7 +399,8 @@ func TestCloseCutoffEveryCommandClass(t *testing.T) {
 					_, err := queue.Lookup(t.Context(), nil)
 					return err
 				default:
-					return queue.Release(deliveries[0].Token)
+					_, err := queue.Release(t.Context(), deliveries[0].Token)
+					return err
 				}
 			}
 			entered, resume := make(chan struct{}), make(chan struct{})
@@ -440,7 +441,7 @@ func TestSnapshotDoesNotCallApplicationError(t *testing.T) {
 	aborted := make(chan struct{})
 	go func() { queue.Abort(cause); close(aborted) }()
 	<-cause.entered
-	assert.Equal(t, Active, queue.Snapshot().State)
+	assert.Equal(t, StateActive, queue.Snapshot().State)
 	close(cause.resume)
 	<-aborted
 	require.Error(t, queue.Wait())
@@ -526,11 +527,11 @@ func TestSnapshotDuringApplicationErrorClassification(t *testing.T) {
 			aborted := make(chan struct{})
 			go func() { queue.Abort(cause); close(aborted) }()
 			<-entered
-			assert.Equal(t, Active, queue.Snapshot().State)
+			assert.Equal(t, StateActive, queue.Snapshot().State)
 			close(resume)
 			<-aborted
 			require.Error(t, queue.Wait())
-			assert.Equal(t, Closed, queue.Snapshot().State)
+			assert.Equal(t, StateClosed, queue.Snapshot().State)
 		})
 	}
 }
@@ -572,7 +573,7 @@ func TestPinnedReaderClosePreservesMaintenanceCategoryAndJoins(t *testing.T) {
 	err = queue.Close(t.Context())
 	require.ErrorIs(t, err, ErrMaintenanceRequired)
 	assert.NotErrorIs(t, err, ErrStorage)
-	assert.Equal(t, Closed, queue.Snapshot().State)
+	assert.Equal(t, StateClosed, queue.Snapshot().State)
 	assert.False(t, queue.Snapshot().Cause.Storage)
 	require.NoError(t, tx.Rollback())
 	reopened, err := Open(t.Context(), directory, config)

@@ -90,7 +90,8 @@ func (p *pool) receive(ctx context.Context) error {
 
 		deliveries, err := p.queue.Receive(ctx, free)
 		if ctx.Err() != nil || isClosed(p.queue.DeliveryStopped()) {
-			return p.release(deliveries)
+			// ctx may have ended, and a canceled release would leave the records held.
+			return p.release(context.WithoutCancel(ctx), deliveries)
 		}
 		if errors.Is(err, durable.ErrDrained) {
 			return nil
@@ -107,9 +108,9 @@ func (p *pool) receive(ctx context.Context) error {
 }
 
 // release gives back records that no handler has seen.
-func (p *pool) release(deliveries []durable.Delivery) error {
+func (p *pool) release(ctx context.Context, deliveries []durable.Delivery) error {
 	for _, delivery := range deliveries {
-		if err := p.queue.Release(delivery.Token); err != nil {
+		if _, err := p.queue.Release(ctx, delivery.Token); err != nil {
 			return err
 		}
 	}
@@ -191,10 +192,10 @@ type answer struct {
 func (p *pool) settle(ctx context.Context, delivery durable.Delivery, handled outcome) {
 	result := p.report(ctx, delivery.Token, handled)
 	if result.err != nil {
-		if result.decision == durable.NotApplied {
+		if result.decision == durable.NotApplied && !result.released {
 			// In maintenance, the queue still accepts a release, which keeps the attempt from
 			// counting. If it refuses one, it has stopped, and Run returns that error.
-			_ = p.queue.Release(delivery.Token)
+			_, _ = p.queue.Release(ctx, delivery.Token)
 		}
 		p.stopWith(&ResultError{
 			ID:         delivery.ID,
@@ -243,8 +244,10 @@ func (p *pool) send(ctx context.Context, token durable.Token, handled outcome) a
 		return answer{reported: handled.err, decision: snoozed.Decision, err: err}
 	}
 	if handled.stopped {
-		// Release reports no decision, so a refused one stays Unknown.
-		return answer{reported: handled.err, released: true, err: p.queue.Release(token)}
+		released, err := p.queue.Release(ctx, token)
+		return answer{
+			reported: handled.err, decision: released.Decision, released: true, err: err,
+		}
 	}
 	return p.fail(ctx, token, handled.err, false)
 }

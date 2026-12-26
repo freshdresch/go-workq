@@ -28,7 +28,7 @@ func TestDropTakesReadyRecordFromDelivery(t *testing.T) {
 	queue, _ := openTestQueue(t, config)
 	submitSequences(t, queue, 8)
 	for range 2 {
-		require.NoError(t, queue.Release(receiveOne(t, queue).Token))
+		releaseHeld(t, queue, receiveOne(t, queue).Token)
 	}
 	held := receiveOne(t, queue)
 	_, err := queue.Drop(t.Context(), held.ID)
@@ -104,7 +104,7 @@ func TestConcurrentDropAndReceiveHaveOneWinner(t *testing.T) {
 			received, err := queue.Receive(t.Context(), 1)
 			for ; err == nil; received, err = queue.Receive(t.Context(), 1) {
 				if rand.IntN(3) == 0 {
-					assert.NoError(t, queue.Release(received[0].Token))
+					assert.NoError(t, errorOf(queue.Release(t.Context(), received[0].Token)))
 					continue
 				}
 				_, err := queue.AckBatch(t.Context(), []Token{received[0].Token})

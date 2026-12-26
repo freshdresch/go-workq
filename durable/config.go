@@ -8,23 +8,22 @@ import (
 )
 
 const (
-	profileSQLiteWALV1   ProfileID = "sqlite-wal-v1"
-	profileSQLiteWALV2   ProfileID = "sqlite-wal-v2"
-	sqliteMaxLength      Bytes     = 1_000_000_000
-	sqliteMaxPages       Bytes     = 4_294_967_294
-	payloadRowOverhead   Bytes     = 128
-	pageSize             Bytes     = 4096
-	maxPayload           Bytes     = 16 << 10
-	maxCodec             Bytes     = 64
-	walEnvelopeBytes     Bytes     = 64 << 20
-	maxCheckpointTrigger Bytes     = 16 << 20
+	sqliteMaxLength      Bytes = 1_000_000_000
+	sqliteMaxPages       Bytes = 4_294_967_294
+	payloadRowOverhead   Bytes = 128
+	pageSize             Bytes = 4096
+	maxPayload           Bytes = 16 << 10
+	maxCodec             Bytes = 64
+	walEnvelopeBytes     Bytes = 64 << 20
+	maxCheckpointTrigger Bytes = 16 << 20
 )
 
-// DefaultRuntime returns valid runtime budgets without allocating policy-sized storage.
+// DefaultRuntime returns valid runtime budgets without allocating policy-sized storage. You need it
+// only to change some of them, because Open uses the same ones if Config.Runtime is zero.
 // It preserves default counts and raises byte budgets only as required by record limits.
 // Large records can cross the default WAL refusal threshold after commitment.
 // It only computes sizes and does not check that the machine has the memory or the disk.
-func DefaultRuntime(policy DurablePolicy) (RuntimeConfig, error) {
+func DefaultRuntime(policy Policy) (RuntimeConfig, error) {
 	if err := validatePolicy(policy); err != nil {
 		return RuntimeConfig{}, err
 	}
@@ -78,18 +77,18 @@ func DefaultRuntime(policy DurablePolicy) (RuntimeConfig, error) {
 	return runtime, nil
 }
 
-func validateProfile(profile ProfileID) error {
-	if profile != profileSQLiteWALV1 && profile != profileSQLiteWALV2 {
-		return fmt.Errorf("profile %q: %w", profile, ErrUnsupported)
+func validateFormat(format Format) error {
+	if format != FormatV1 && format != FormatV2 {
+		return fmt.Errorf("format %q: %w", format, ErrUnsupported)
 	}
 	return nil
 }
 
-func validatePolicy(policy DurablePolicy) error {
-	if err := validateProfile(policy.Profile); err != nil {
+func validatePolicy(policy Policy) error {
+	if err := validateFormat(policy.Format); err != nil {
 		return err
 	}
-	if policy.Profile == profileSQLiteWALV2 {
+	if policy.Format == FormatV2 {
 		return validatePolicyV2(policy)
 	}
 	valid := policy.MaxPayload > 0 && policy.MaxPayload <= maxPayload &&
@@ -106,7 +105,7 @@ func validatePolicy(policy DurablePolicy) error {
 	return nil
 }
 
-func validatePolicyV2(policy DurablePolicy) error {
+func validatePolicyV2(policy Policy) error {
 	valid := policy.MaxPayload > 0 && policy.MaxPendingItems > 0 &&
 		policy.MaxPendingPayload >= policy.MaxPayload &&
 		policy.MaxReceipts >= policy.MaxPendingItems && policy.MaxProducers > 0 &&
@@ -126,7 +125,7 @@ func validatePolicyV2(policy DurablePolicy) error {
 	return err
 }
 
-func payloadRowLimit(policy DurablePolicy) (Bytes, error) {
+func payloadRowLimit(policy Policy) (Bytes, error) {
 	record, err := checkedAdd(policy.MaxPayload, policy.MaxCodec)
 	if err != nil {
 		return 0, err
@@ -146,18 +145,18 @@ func validateConfig(config Config) error {
 	}
 	retry := config.Retry
 	retries := retry.MaxAttempts != 0 || retry.Policy != nil || retry.DeadRetention != 0
-	if retries && config.Policy.Profile != profileSQLiteWALV2 {
-		return fmt.Errorf("retries on %s: %w", config.Policy.Profile, ErrInvalidInput)
+	if retries && config.Policy.Format != FormatV2 {
+		return fmt.Errorf("retries on %s: %w", config.Policy.Format, ErrInvalidInput)
 	}
 	if retry.DeadRetention > 0 && retry.DeadRetention < minimumRetention {
 		return fmt.Errorf("dead retention %v: %w", retry.DeadRetention, ErrInvalidInput)
 	}
 	retention := config.ReceiptRetention
-	if retention != 0 && config.Policy.Profile != profileSQLiteWALV2 {
-		return fmt.Errorf("receipt retention on %s: %w", config.Policy.Profile, ErrInvalidInput)
+	if retention != 0 && config.Policy.Format != FormatV2 {
+		return fmt.Errorf("receipt retention on %s: %w", config.Policy.Format, ErrInvalidInput)
 	}
-	if config.PauseRetention && config.Policy.Profile != profileSQLiteWALV2 {
-		return fmt.Errorf("retention pause on %s: %w", config.Policy.Profile, ErrInvalidInput)
+	if config.PauseRetention && config.Policy.Format != FormatV2 {
+		return fmt.Errorf("retention pause on %s: %w", config.Policy.Format, ErrInvalidInput)
 	}
 	if retention > 0 && retention < minimumRetention {
 		return fmt.Errorf("receipt retention %v: %w", retention, ErrInvalidInput)
@@ -172,7 +171,9 @@ func validateConfig(config Config) error {
 	}
 	for _, count := range counts {
 		if count == 0 {
-			return fmt.Errorf("runtime count: %w", ErrInvalidInput)
+			return fmt.Errorf(
+				"a count in Config.Runtime is zero, start from DefaultRuntime: %w", ErrInvalidInput,
+			)
 		}
 		if _, err := allocationLength(Bytes(count)); err != nil {
 			return err
@@ -185,7 +186,10 @@ func validateConfig(config Config) error {
 	}
 	for _, limit := range byteLimits {
 		if limit == 0 {
-			return fmt.Errorf("runtime bytes: %w", ErrInvalidInput)
+			return fmt.Errorf(
+				"a byte limit in Config.Runtime is zero, start from DefaultRuntime: %w",
+				ErrInvalidInput,
+			)
 		}
 	}
 	if _, err := runtimeWorkingCharge(runtime); err != nil {
@@ -241,12 +245,19 @@ func validateConfig(config Config) error {
 	return nil
 }
 
-// normalizeConfig resolves the one compatibility default before storing runtime settings.
-func normalizeConfig(config Config) Config {
+// normalizeConfig fills in the runtime settings whose zero value means a default.
+func normalizeConfig(config Config) (Config, error) {
+	if config.Runtime == (RuntimeConfig{}) {
+		runtime, err := DefaultRuntime(config.Policy)
+		if err != nil {
+			return Config{}, err
+		}
+		config.Runtime = runtime
+	}
 	if config.Runtime.SQLite.WALRefusal == 0 {
 		config.Runtime.SQLite.WALRefusal = walEnvelopeBytes
 	}
-	return config
+	return config, nil
 }
 
 func deliveryRingCapacity(items Count) (int, error) {

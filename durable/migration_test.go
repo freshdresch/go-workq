@@ -75,7 +75,7 @@ func migrationRecords(t *testing.T, directory string) []string {
 	var records []string
 	for _, row := range logicalOfflineSnapshot(t, directory) {
 		changed := strings.HasPrefix(row, "retention")
-		for _, key := range []int{metaSchema, metaProfile, metaPolicy} {
+		for _, key := range []int{metaSchema, metaFormat, metaPolicy} {
 			if strings.HasPrefix(row, fmt.Sprintf("meta[%d ", key)) {
 				changed = true
 			}
@@ -119,7 +119,7 @@ func TestMigrationPreservesHistoryAndRetries(t *testing.T) {
 			directory := migrationFixture(t, config, 513, 17)
 			before := migrationRecords(t, directory)
 			request := resizeRequest(t, directory)
-			request.Next.Profile = profileSQLiteWALV2
+			request.Next.Format = FormatV2
 			batches := 0
 			observer := offlineTestObserver{observe: func(stage string, opened *validatedStore) error {
 				if stage == "migration-batch" {
@@ -153,7 +153,7 @@ func TestMigrationPreservesHistoryAndRetries(t *testing.T) {
 			config.Policy = request.Next
 			queue, err = Open(t.Context(), directory, config)
 			require.NoError(t, err)
-			record, err := queue.LookupAttempts(t.Context(), ID{Sequence: 512})
+			record, err := queue.LookupRecord(t.Context(), ID{Sequence: 512})
 			require.NoError(t, err)
 			assert.WithinRange(t, record.ReadyAt, started, migrated.Add(time.Millisecond))
 			assert.Zero(t, record.AcceptedAt)
@@ -165,7 +165,7 @@ func TestMigrationPreservesHistoryAndRetries(t *testing.T) {
 			finished := ID{Producer: [16]byte{1}, Sequence: 7}
 			statuses, err := queue.Lookup(t.Context(), []ID{finished, fresh})
 			require.NoError(t, err)
-			assert.Equal(t, Status{ID: finished, Kind: Acknowledged}, statuses[0])
+			assert.Equal(t, Status{ID: finished, Kind: StatusAcknowledged}, statuses[0])
 			assert.WithinRange(t, statuses[1].AcceptedAt, submitted, time.Now())
 			require.NoError(t, queue.Close(t.Context()))
 		})
@@ -201,7 +201,7 @@ func TestMigrationKeepsEveryTokenByte(t *testing.T) {
 	require.NoError(t, opened.close())
 
 	request := resizeRequest(t, directory)
-	request.Next.Profile = profileSQLiteWALV2
+	request.Next.Format = FormatV2
 	_, err = Resize(t.Context(), directory, request)
 	require.NoError(t, err)
 	opened, err = openOffline(t.Context(), directory)
@@ -219,7 +219,7 @@ func TestMigrationCancellationRollsBack(t *testing.T) {
 	before := logicalOfflineSnapshot(t, directory)
 	schema := migrationSchema(t, directory)
 	request := resizeRequest(t, directory)
-	request.Next.Profile = profileSQLiteWALV2
+	request.Next.Format = FormatV2
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 	cause := errors.New("cancel between migration batches")
@@ -259,7 +259,7 @@ func TestMigrationFullRollsBack(t *testing.T) {
 	inspection, err := Inspect(t.Context(), directory, nil)
 	require.NoError(t, err)
 	request := resizeRequest(t, directory)
-	request.Next.Profile = profileSQLiteWALV2
+	request.Next.Format = FormatV2
 	request.Next.DatabaseLimit = Bytes(inspection.Store.PageCount+3) * pageSize
 	created := false
 	observer := offlineTestObserver{observe: func(stage string, _ *validatedStore) error {
@@ -289,7 +289,7 @@ func TestMigrationGrowthMaintainAndShrink(t *testing.T) {
 	directory := migrationFixture(t, config, 64, 16384)
 	before := migrationRecords(t, directory)
 	request := resizeRequest(t, directory)
-	request.Next.Profile = profileSQLiteWALV2
+	request.Next.Format = FormatV2
 	request.Next.DatabaseLimit = 8 << 20
 	result, err := Resize(t.Context(), directory, request)
 	require.NoError(t, err)
@@ -314,7 +314,7 @@ func TestMigrationQueryPlans(t *testing.T) {
 	t.Parallel()
 	directory := migrationFixture(t, testConfig(t), 257, 1)
 	request := resizeRequest(t, directory)
-	request.Next.Profile = profileSQLiteWALV2
+	request.Next.Format = FormatV2
 	observer := offlineTestObserver{observe: func(stage string, opened *validatedStore) error {
 		if stage != "migration-created" {
 			return nil

@@ -95,7 +95,7 @@ func TestProductionSmoke(t *testing.T) {
 				assert.True(t, report.Valid)
 				assert.Positive(t, report.Measured.Accepted)
 				assert.Equal(t, report.Measured.Accepted, report.Measured.Acknowledged)
-				assert.Equal(t, durable.Closed, report.Final.State)
+				assert.Equal(t, durable.StateClosed, report.Final.State)
 				assert.Zero(t, report.Final.Store.Counts.Receipts)
 				assert.Equal(t, report.Before.Store.Epoch+1, report.Inspection.Store.Epoch)
 			}
@@ -123,7 +123,7 @@ func TestInspectionOracle(t *testing.T) {
 	for producer := range producerCount {
 		ids[producer] = durable.ID{Producer: producerID(producer), Sequence: uint64(producer + 9)}
 		statuses[producer] = durable.Status{
-			ID: ids[producer], Kind: durable.Retired, HasRetirement: true,
+			ID: ids[producer], Kind: durable.StatusRetired, HasRetirement: true,
 			RetiredThrough: ids[producer].Sequence,
 		}
 	}
@@ -145,7 +145,7 @@ func TestInspectionOracle(t *testing.T) {
 		}},
 		{name: "floor", change: func(value *durable.Inspection) { value.Statuses[0].RetiredThrough++ }},
 		{name: "state", change: func(value *durable.Inspection) {
-			value.Statuses[0].Kind = durable.Acknowledged
+			value.Statuses[0].Kind = durable.StatusAcknowledged
 		}},
 	}
 	for _, test := range tests {

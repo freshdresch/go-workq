@@ -53,7 +53,7 @@ func holdAttempt(t *testing.T, directory string) *Queue {
 	require.NoError(t, err)
 	submitSequences(t, queue, 3)
 	assert.Equal(t, uint64(0), receiveOne(t, queue).ID.Sequence)
-	require.NoError(t, queue.Release(receiveOne(t, queue).Token))
+	releaseHeld(t, queue, receiveOne(t, queue).Token)
 	return queue
 }
 
@@ -120,7 +120,7 @@ func TestPoisonRecordDies(t *testing.T) {
 		reopen()
 		later := receiveOne(t, queue)
 		assert.Equal(t, uint64(1), later.ID.Sequence)
-		require.NoError(t, queue.Release(later.Token))
+		releaseHeld(t, queue, later.Token)
 		if attempt+1 == config.Retry.MaxAttempts {
 			break
 		}
@@ -152,7 +152,7 @@ func TestRetriedRecordRunsAgainUnderALowerMaximum(t *testing.T) {
 
 	queue, err = Open(t.Context(), directory, service)
 	require.NoError(t, err)
-	record, err := queue.LookupAttempts(t.Context(), ID{})
+	record, err := queue.LookupRecord(t.Context(), ID{})
 	require.NoError(t, err)
 	require.Equal(t, RecordReady, record.State)
 	retried := receiveOne(t, queue)
@@ -168,14 +168,14 @@ func TestToolWithALowerMaximumKeepsRecordsOfAService(t *testing.T) {
 	queue, directory := openTestQueue(t, service)
 	submitSequences(t, queue, 1)
 	failOne(t, queue, FailRequest{})
-	want, err := queue.LookupAttempts(t.Context(), ID{})
+	want, err := queue.LookupRecord(t.Context(), ID{})
 	require.NoError(t, err)
 	require.NoError(t, queue.Close(t.Context()))
 
 	queue, err = Open(t.Context(), directory, retryConfig(t, 1, 0))
 	require.NoError(t, err)
 	want.MaxAttempts = 1
-	checkAttempts(t, queue, want)
+	checkRecord(t, queue, want)
 	_, err = queue.RetryNow(t.Context(), ID{})
 	require.NoError(t, err)
 	require.NoError(t, queue.Close(t.Context()))
@@ -309,19 +309,24 @@ func TestFailedStartAndRelease(t *testing.T) {
 			return commits - 1
 		})
 	}
+	setStarted := func(started int) func(*validatedStore) error {
+		return func(opened *validatedStore) error {
+			_, err := opened.storage.conn.ExecContext(context.Background(),
+				"UPDATE receipts SET started=?", started)
+			return err
+		}
+	}
 	for _, test := range []struct {
 		name      string
 		release   bool
 		setup     func(*validatedStore) error
+		decision  Decision
 		scheduled Count
 	}{
-		{"start commit", false, failNextCommit, 1},
-		{"release commit", true, failNextCommit, 1},
-		{"start changes no row", false, func(opened *validatedStore) error {
-			_, err := opened.storage.conn.ExecContext(context.Background(),
-				"UPDATE receipts SET started=1")
-			return err
-		}, 2},
+		{"start commit", false, failNextCommit, Unknown, 1},
+		{"release commit", true, failNextCommit, Unknown, 1},
+		{"start changes no row", false, setStarted(1), Unknown, 2},
+		{"release changes no row", true, setStarted(0), NotApplied, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config := v2Config(t, Synchronized)
@@ -336,8 +341,14 @@ func TestFailedStartAndRelease(t *testing.T) {
 			}))
 			require.NoError(t, errors.Join(err, setupErr))
 
+			unknown := uint64(0)
 			if test.release {
-				err = queue.Release(held.Token)
+				var released ReleaseResult
+				released, err = queue.Release(t.Context(), held.Token)
+				assert.Equal(t, test.decision, released.Decision)
+				if test.decision == Unknown {
+					unknown = 1
+				}
 			} else {
 				var deliveries []Delivery
 				deliveries, err = queue.Receive(t.Context(), 1)
@@ -346,7 +357,7 @@ func TestFailedStartAndRelease(t *testing.T) {
 			}
 			require.ErrorIs(t, err, ErrStorage)
 			assert.ErrorIs(t, queue.Wait(), ErrStorage)
-			assert.Zero(t, queue.Snapshot().Outcomes.UnknownResponses)
+			assert.Equal(t, unknown, queue.Snapshot().Outcomes.UnknownResponses)
 
 			queue, err = Open(t.Context(), directory, config)
 			require.NoError(t, err)
@@ -394,7 +405,7 @@ func TestCutoffWhileStartWaits(t *testing.T) {
 			queue.mu.Unlock()
 			// The Release waits behind the gate too, and every cutoff here allows it.
 			released := make(chan error, 1)
-			go func() { released <- queue.Release(held.Token) }()
+			go func() { released <- errorOf(queue.Release(t.Context(), held.Token)) }()
 			acquired := &acquisitionGate{acquired: make(chan struct{}), resume: make(chan struct{})}
 			close(acquired.resume)
 			var deliveries []Delivery
@@ -420,7 +431,7 @@ func TestCutoffWhileStartWaits(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				require.Len(t, deliveries, 1)
-				require.NoError(t, queue.Release(deliveries[0].Token))
+				releaseHeld(t, queue, deliveries[0].Token)
 			}
 
 			// A maintenance stop is also the terminal error that Close returns.

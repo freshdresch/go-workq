@@ -50,7 +50,7 @@ func TestReceiptLeavesAfterItsPeriod(t *testing.T) {
 	assert.ErrorIs(t, err, ErrStaleToken)
 	statuses, err := queue.Lookup(t.Context(), []ID{{}})
 	require.NoError(t, err)
-	assert.Equal(t, Absent, statuses[0].Kind)
+	assert.Equal(t, StatusAbsent, statuses[0].Kind)
 	submitSequences(t, queue, 1)
 	assert.Zero(t, receiveOne(t, queue).ID, "the ID is new work")
 }
@@ -92,7 +92,7 @@ func TestSweepKeepsPendingYoungAndRetired(t *testing.T) {
 		assert.Equal(t, test.want, queue.Snapshot().Store.Counts, "%v", test.retention)
 		statuses, err := queue.Lookup(t.Context(), []ID{{Producer: floor}})
 		require.NoError(t, err)
-		assert.Equal(t, Retired, statuses[0].Kind)
+		assert.Equal(t, StatusRetired, statuses[0].Kind)
 		require.NoError(t, queue.Close(t.Context()))
 		inspection, err := Inspect(t.Context(), directory, nil)
 		require.NoError(t, err)
@@ -102,7 +102,7 @@ func TestSweepKeepsPendingYoungAndRetired(t *testing.T) {
 
 func TestSweepBeforeCleanupKeepsTheMarker(t *testing.T) {
 	config := expandedRuntime(t)
-	config.Policy.Profile = profileSQLiteWALV2
+	config.Policy.Format = FormatV2
 	config.ReceiptRetention = time.Hour
 	queue := retiredChunkFixture(t, config)
 	require.NoError(t, queue.sweepReceipts(t.Context()))
@@ -170,7 +170,7 @@ func TestBacklogSinceIsTheNextRecordToLoad(t *testing.T) {
 		held := receiveOne(t, queue)
 		var want time.Time
 		if sequence < 2 {
-			next, err := queue.LookupAttempts(t.Context(), ID{Sequence: sequence + 1})
+			next, err := queue.LookupRecord(t.Context(), ID{Sequence: sequence + 1})
 			require.NoError(t, err)
 			want = next.ReadyAt
 		}
@@ -260,18 +260,18 @@ func TestSweepTurnRemovesWhatWasAccepted(t *testing.T) {
 func TestOnlyRefusalThatReceiptsCauseHurriesTheSweep(t *testing.T) {
 	for _, test := range []struct {
 		name   string
-		change func(*DurablePolicy)
+		change func(*Policy)
 		hurry  bool
 	}{
-		{"pending items", func(policy *DurablePolicy) { policy.MaxPendingItems = 1 }, false},
-		{"pending payload", func(policy *DurablePolicy) {
+		{"pending items", func(policy *Policy) { policy.MaxPendingItems = 1 }, false},
+		{"pending payload", func(policy *Policy) {
 			policy.MaxPayload, policy.MaxPendingPayload = 1, 1
 		}, false},
-		{"receipts", func(policy *DurablePolicy) {
+		{"receipts", func(policy *Policy) {
 			policy.MaxPendingItems, policy.MaxReceipts = 1, 1
 		}, true},
-		{"producers", func(policy *DurablePolicy) { policy.MaxProducers = 1 }, true},
-		{"pages", func(policy *DurablePolicy) { policy.DatabaseLimit = 40 * pageSize }, true},
+		{"producers", func(policy *Policy) { policy.MaxProducers = 1 }, true},
+		{"pages", func(policy *Policy) { policy.DatabaseLimit = 40 * pageSize }, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config := v2Config(t, Synchronized)

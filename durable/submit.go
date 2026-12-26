@@ -19,8 +19,9 @@ import (
 // again once work has finished. A batch too large for an empty store fails every time. While
 // MaxReceipts is reached, finishing work is not enough, because receipts must be removed. A
 // payload, codec, or batch above its own limit returns [ErrInvalidInput].
-func (q *Queue) SubmitBatch(ctx context.Context, entries []Entry) (CommitResult, error) {
-	return q.submitBatchObserved(ctx, entries, nil)
+func (q *Queue) SubmitBatch(ctx context.Context, entries []Entry) (SubmitResult, error) {
+	result, err := q.submitBatchObserved(ctx, entries, nil)
+	return SubmitResult(result), err
 }
 
 func (q *Queue) submitBatchObserved(
@@ -92,10 +93,10 @@ func (q *Queue) validateSubmit(
 			)
 		}
 		needsV2 := entry.MaxAttempts != 0 || !entry.RunAt.IsZero()
-		if needsV2 && q.config.Policy.Profile != profileSQLiteWALV2 {
+		if needsV2 && q.config.Policy.Format != FormatV2 {
 			return submitAllocation{}, fmt.Errorf(
 				"entry %d: MaxAttempts or RunAt on %s: %w",
-				index, q.config.Policy.Profile, ErrInvalidInput,
+				index, q.config.Policy.Format, ErrInvalidInput,
 			)
 		}
 		if !storable(entry.RunAt) {
@@ -325,7 +326,7 @@ func (s *store) insertFresh(
 			continue
 		}
 		order := metadata.lastOrder - uint64(countFreshAfter(fresh, index))
-		if err := s.insertEntry(ctx, metadata.policy.Profile, entry, now, order); err != nil {
+		if err := s.insertEntry(ctx, metadata.policy.Format, entry, now, order); err != nil {
 			return errors.Join(ErrStorage, err)
 		}
 	}
@@ -334,7 +335,7 @@ func (s *store) insertFresh(
 
 func (s *store) insertEntry(
 	ctx context.Context,
-	profile ProfileID,
+	format Format,
 	entry Entry,
 	now time.Time,
 	order uint64,
@@ -343,7 +344,7 @@ func (s *store) insertEntry(
 	digest := entryDigest(entry.Codec, entry.Payload)
 	encodedOrder := encodeUint64(order)
 	receipt := []any{encoded[:], digest[:], encodedOrder[:]}
-	if profile == profileSQLiteWALV2 {
+	if format == FormatV2 {
 		acceptedAt := storedMillis(now)
 		state, stateAt := receiptReady, acceptedAt
 		if due := entry.firstDue(now); !due.IsZero() {
@@ -352,7 +353,7 @@ func (s *store) insertEntry(
 		maximum := binary.BigEndian.AppendUint32(nil, uint32(entry.MaxAttempts))
 		receipt = append(receipt, maximum, state, stateAt[:], acceptedAt[:])
 	}
-	insert := receiptQueriesForProfile(profile).insert
+	insert := receiptQueriesForFormat(format).insert
 	if _, err := s.conn.ExecContext(ctx, insert, receipt...); err != nil {
 		return err
 	}

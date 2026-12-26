@@ -59,10 +59,7 @@ func run(
 	defer stop()
 	// After the first signal, a second one ends the program at once.
 	context.AfterFunc(ctx, stop)
-	config, err := exampleConfig()
-	if err != nil {
-		return err
-	}
+	config := exampleConfig()
 	queue, err := durable.Open(ctx, *directory, config)
 	if err != nil {
 		return err
@@ -101,23 +98,17 @@ func processSource(ctx context.Context, queue *durable.Queue, output io.Writer) 
 	return err
 }
 
-func exampleConfig() (durable.Config, error) {
-	policy := durable.DurablePolicy{
-		Profile: "sqlite-wal-v2", MaxPayload: 64 << 10, MaxCodec: 256,
+func exampleConfig() durable.Config {
+	policy := durable.Policy{
+		Format: durable.FormatV2, MaxPayload: 64 << 10, MaxCodec: 256,
 		MaxPendingItems: 10000, MaxPendingPayload: 64 << 20,
 		MaxReceipts: 20000, MaxProducers: 512, DatabaseLimit: 2 << 30,
 	}
-	runtime, err := durable.DefaultRuntime(policy)
-	if err != nil {
-		return durable.Config{}, err
-	}
-	// This is an observed refusal threshold, not reserved disk or a hard WAL cap.
-	runtime.SQLite.WALRefusal = 64 << 20
 	return durable.Config{
-		Policy: policy, Durability: durable.Synchronized, Runtime: runtime,
+		Policy: policy, Durability: durable.Synchronized,
 		// The default delays before the two retries are about 1 and 16 seconds.
 		Retry: durable.RetryConfig{MaxAttempts: 3},
-	}, nil
+	}
 }
 
 // checkAcknowledged returns an error that describes each entry that was not acknowledged.
@@ -137,8 +128,8 @@ func checkAcknowledged(
 	var problems []error
 	for _, status := range statuses {
 		switch status.Kind {
-		case durable.Acknowledged:
-		case durable.Dead:
+		case durable.StatusAcknowledged:
+		case durable.StatusDead:
 			problems = append(problems, describeDead(ctx, queue, status.ID))
 		default:
 			problems = append(problems, fmt.Errorf(
@@ -150,7 +141,7 @@ func checkAcknowledged(
 }
 
 func describeDead(ctx context.Context, queue *durable.Queue, id durable.ID) error {
-	record, err := queue.LookupAttempts(ctx, id)
+	record, err := queue.LookupRecord(ctx, id)
 	if err != nil {
 		return fmt.Errorf("look up attempts of source sequence %d: %w", id.Sequence, err)
 	}

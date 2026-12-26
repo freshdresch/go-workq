@@ -40,7 +40,7 @@ func (p retentionPeriods) updated(config Config) retentionPeriods {
 }
 
 func (m storeMetadata) effectiveRetention() retentionPeriods {
-	if m.policy.Profile != profileSQLiteWALV2 {
+	if m.policy.Format != FormatV2 {
 		return retentionPeriods{receipts: keepForever, dead: keepForever}
 	}
 	return retentionPeriods{
@@ -52,9 +52,9 @@ func (m storeMetadata) effectiveRetention() retentionPeriods {
 // readRetention requires a validated schema. It returns no periods for v1.
 func (s *store) readRetention(
 	ctx context.Context,
-	profile ProfileID,
+	format Format,
 ) (_ retentionPeriods, err error) {
-	if profile != profileSQLiteWALV2 {
+	if format != FormatV2 {
 		return retentionPeriods{}, nil
 	}
 	rows, err := s.conn.QueryContext(ctx, readRetentionQuery)

@@ -22,7 +22,7 @@ func (q *Queue) Snooze(ctx context.Context, request SnoozeRequest) (SnoozeResult
 	if ctx == nil || request.Delay < 0 {
 		return refused, ErrInvalidInput
 	}
-	if q.config.Policy.Profile != profileSQLiteWALV2 {
+	if q.config.Policy.Format != FormatV2 {
 		return refused, ErrUnsupported
 	}
 

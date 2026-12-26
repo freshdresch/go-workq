@@ -43,13 +43,14 @@ func TestBatchAcknowledgesOnlyEstablishedSuccess(t *testing.T) {
 	_, err = store.Apply(t.Context(), effectRequest(rejected))
 	require.ErrorIs(t, err, inventory.ErrRejected)
 	require.NoError(t, acknowledge(t.Context(), queue, first))
-	assertQueueStatus(t, queue, first.ID, durable.Acknowledged)
-	assertQueueStatus(t, queue, unresolved.ID, durable.Pending)
-	assertQueueStatus(t, queue, rejected.ID, durable.Pending)
+	assertQueueStatus(t, queue, first.ID, durable.StatusAcknowledged)
+	assertQueueStatus(t, queue, unresolved.ID, durable.StatusPending)
+	assertQueueStatus(t, queue, rejected.ID, durable.StatusPending)
 	assertRecoveryDestination(t, destination, 12,
 		expectedReceipt{firstRequest, 13}, expectedReceipt{unresolvedRequest, 12})
 
-	require.NoError(t, queue.Release(unresolved.Token))
+	_, err = queue.Release(t.Context(), unresolved.Token)
+	require.NoError(t, err)
 	replay := receiveRecoveryEntry(t, queue)
 	assert.Equal(t, unresolved.ID, replay.ID)
 	assert.NotEqual(t, unresolved.Token, replay.Token)
@@ -59,8 +60,8 @@ func TestBatchAcknowledgesOnlyEstablishedSuccess(t *testing.T) {
 	assert.True(t, result.Duplicate)
 	assert.Equal(t, int64(12), result.Quantity)
 	require.NoError(t, acknowledge(t.Context(), queue, replay))
-	assertQueueStatus(t, queue, unresolved.ID, durable.Acknowledged)
-	assertQueueStatus(t, queue, rejected.ID, durable.Pending)
+	assertQueueStatus(t, queue, unresolved.ID, durable.StatusAcknowledged)
+	assertQueueStatus(t, queue, rejected.ID, durable.StatusPending)
 	assertRecoveryDestination(t, destination, 12,
 		expectedReceipt{firstRequest, 13}, expectedReceipt{unresolvedRequest, 12})
 }
@@ -90,12 +91,13 @@ func TestRefusedAckBatchPreservesBothDestinationResults(t *testing.T) {
 		expected = append(expected, expectedReceipt{request, quantities[index]})
 		tokens = append(tokens, delivery.Token)
 	}
-	require.NoError(t, queue.Release(tokens[1]))
+	_, err = queue.Release(t.Context(), tokens[1])
+	require.NoError(t, err)
 	refused, err := queue.AckBatch(t.Context(), tokens)
 	assert.ErrorIs(t, err, durable.ErrStaleToken)
 	assert.Equal(t, durable.NotApplied, refused.Decision)
 	for _, entry := range entries {
-		assertQueueStatus(t, queue, entry.ID, durable.Pending)
+		assertQueueStatus(t, queue, entry.ID, durable.StatusPending)
 	}
 	assertRecoveryDestination(t, destination, 12, expected...)
 	require.NoError(t, queue.Close(t.Context()))
@@ -113,7 +115,7 @@ func TestRefusedAckBatchPreservesBothDestinationResults(t *testing.T) {
 		assert.True(t, result.Duplicate)
 		assert.Equal(t, expected[index].quantity, result.Quantity)
 		require.NoError(t, acknowledge(t.Context(), queue, current))
-		assertQueueStatus(t, queue, current.ID, durable.Acknowledged)
+		assertQueueStatus(t, queue, current.ID, durable.StatusAcknowledged)
 	}
 	_, err = queue.Receive(t.Context(), 1)
 	assert.ErrorIs(t, err, durable.ErrDrained)
