@@ -3,7 +3,9 @@
 // it, the page also retries and drops records. It uses no scripts and no external files.
 //
 // The page has no sign-in. Put the handler of [NewHandler] behind the authentication of the
-// application, also on localhost. The example of NewHandler shows how. Everyone who can open the
+// application, also on localhost. The example of NewHandler shows how. Without a sign-in, any website
+// that an operator visits can read the page and change records, because it can point its own host name
+// at the address of the page (DNS rebinding). The page does not check the host name. Everyone who can open the
 // page sees the texts of errors, which hold whatever the handlers of the application put into them.
 //
 // The page shows a queue that this process has open, and it needs sqlite-wal-v2. The overview
