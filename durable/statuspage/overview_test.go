@@ -119,6 +119,7 @@ func TestOverviewShowsLimits(t *testing.T) {
 			Configured: true, Held: 4,
 		},
 		{Limit: durable.Limit{Name: "open", Unlimited: true}, Configured: true},
+		{Limit: durable.Limit{Name: "places", MaxRunning: 2}, Configured: true, Held: 2},
 		{Limit: durable.Limit{Name: "gone"}, Ready: 6, BacklogSince: at(4)},
 		{Limit: durable.Limit{Name: "old"}},
 	}
@@ -128,7 +129,8 @@ func TestOverviewShowsLimits(t *testing.T) {
 	assert.Regexp(t, regexp.MustCompile("(?m)"+pattern), strings.Join(rows, "\n"))
 	assert.Contains(t, rows, "Ready 0 wait for a worker or a limit")
 	assert.Contains(t, rows, "daily 1 per 24h, burst 1 0 4 now none held no backlog")
-	assert.Contains(t, rows, "open unlimited 0 0 now none held no backlog")
+	assert.Contains(t, rows, "open unlimited 0 0 no rate none held no backlog")
+	assert.Contains(t, rows, "places at most 2 held 0 2 of 2 no rate none held no backlog")
 	missing := "(?m)^gone not configured, so its records do not start 6 0 not in this session " +
 		"none held 2026-12-24 04:00:00 UTC "
 	assert.Regexp(t, regexp.MustCompile(missing), strings.Join(rows, "\n"))
