@@ -145,7 +145,7 @@ func serve(
 }
 ```
 
-Here `ctx` is the one from `signal.NotifyContext`. Where you create it, also call `context.AfterFunc(ctx, stop)`, as the [quick start](#quick-start) does, so that a second signal ends the program at once. If `Run` or the server fails, `serve` stops the other one too. `Shutdown` waits at most 10 seconds for the requests, and `Close` then waits for the jobs as described above, so give the process enough time to stop. If you use [`RelayOutbox`](#relay-typed-jobs), start it like `Run`. `Close` stops both, so close your own database after the queue. The [tested example](jobs/example_test.go) sends a request that submits a job after the signal, and the [shop](../examples/shop/main.go) stops in the same order.
+Here `ctx` is the one from `signal.NotifyContext`. Where you create it, also call `context.AfterFunc(ctx, stop)`, as the [quick start](#quick-start) does, so that a second signal ends the program at once. If `Run` or the server fails, `serve` stops the other one too. `Shutdown` waits at most 10 seconds for the requests, and `Close` then waits for the jobs as described above, so give the process enough time to stop. If you use [`RelayOutbox`](#relay-typed-jobs), start it like `Run`. `Close` stops both, so close your own database after the queue. **A function that ignores its canceled context blocks `Close`**, and so does a source or an `OnProblem` of a relay that ignores it. The [tested example](jobs/example_test.go) sends a request that submits a job after the signal, and the [shop](../examples/shop/main.go) stops in the same order.
 
 ## Submit typed jobs
 
@@ -211,7 +211,7 @@ Without the check for `ErrConflict`, this function would fail in every attempt i
 
 Jobs are stored as JSON and can wait for days, so a new release of your program must still read the old ones:
 
-- Add exported fields, because JSON leaves out the others. Do not rename a field, change its type, or use an old name for something else.
+- Add exported fields, because JSON leaves out the others. `Handle` panics for a type that would lose all its data this way. Do not rename a field, change its type, or use an old name for something else.
 - Keep the function of an old kind registered until its jobs and its unsettled [outbox rows](#relay-typed-jobs) are gone. A job of an unknown kind fails its attempts with `jobs.ErrUnknownKind` until it is dead, and a row of one stops its table.
 - An older release drops the fields that it does not know, so be careful when you go back to one.
 - **Give each new field the option `omitzero`, or `omitempty` for a string, a slice, or a map.** A job that leaves the field at zero then has the same bytes as before. Leave it at zero for work that an older release can have submitted, and let the function treat zero as the old behavior.
@@ -578,6 +578,7 @@ With `RetireThrough(producer, n)`, you promise that the source will not submit a
 - It covers expired records, and `Lookup` then reports `StatusRetired` in place of `StatusExpired`. If the source must know about them, retry or drop its dead records and look for `StatusExpired` before you retire, because a dead record can expire in between.
 - It does not refuse IDs whose entries were [skipped](#skip-work-that-already-waits), although their work can still wait under another ID.
 - A producer with a retirement floor counts toward `MaxProducers` for the life of the store.
+- **Never call it for the producer of a typed job, such as with `Submission.ID`.** All jobs share two producers, the floor is permanent, and `jobs.Open` then refuses the store for good with `ErrRetired`. If it happened, let the old jobs finish with `durable.Open` and `worker.Run`, and use a new directory for `jobs.Open`. The receipts of typed jobs go by their age.
 
 ### Remove receipts automatically
 

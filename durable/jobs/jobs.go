@@ -35,8 +35,8 @@ type Config struct {
 	// durable.Config.Deliveries. With a Store.Runtime, its Delivery must have the room, or fewer
 	// functions run.
 	Workers int
-	// Timeout cancels the context of each attempt after this long. Zero means 1 minute, and a
-	// negative value means no limit. A longer one needs a longer StopTimeout.
+	// Timeout cancels the context of each attempt after this long. Zero means 1 minute, while the zero of
+	// worker.Config means no limit, as a negative value does here. A longer one needs a longer StopTimeout.
 	Timeout time.Duration
 	// StopTimeout is how long a stop waits before it cancels running functions. Zero means 20
 	// seconds, and a negative value means no limit. It should exceed the normal time of a job,
@@ -73,9 +73,10 @@ type activeCall struct {
 // Open opens the store in directory, or creates it. Use an absolute path, because a relative one
 // creates an empty store if the program starts elsewhere. Register each kind with [Handle] or
 // [HandleWith], and call [Queue.Close] at the end. ctx controls only the opening. The errors are
-// those of durable.Open. A store on sqlite-wal-v1 returns [durable.ErrConfigMismatch], and one that
-// keeps receipts forever returns [durable.ErrInvalidInput]. If RetireThrough gave the producer of
-// the generated IDs or of the keys a floor, Open returns [durable.ErrRetired].
+// those of durable.Open. A Config with sqlite-wal-v1 returns [durable.ErrUnsupported], and a store
+// on it [durable.ErrConfigMismatch]. A store that keeps receipts forever or has a MaxProducers of 1
+// returns [durable.ErrInvalidInput]. If RetireThrough gave the producer of the generated IDs or of
+// the keys a floor, Open returns [durable.ErrRetired].
 func Open(ctx context.Context, directory string, config Config) (*Queue, error) {
 	if err := validate(config); err != nil {
 		return nil, err
@@ -115,7 +116,7 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 
 func validate(config Config) error {
 	if config.OnFailure == nil {
-		return fmt.Errorf("nil OnFailure, such as LogFailures: %w", durable.ErrInvalidInput)
+		return fmt.Errorf("Config.OnFailure is required, for example LogFailures(logger): %w", durable.ErrInvalidInput)
 	}
 	if config.Workers < 0 || uint64(config.Workers) > math.MaxUint32 {
 		return fmt.Errorf("%d workers: %w", config.Workers, durable.ErrInvalidInput)
@@ -123,11 +124,23 @@ func validate(config Config) error {
 	if format := config.Store.Policy.Format; format == durable.FormatV1 {
 		return fmt.Errorf("jobs on %s: %w", format, durable.ErrUnsupported)
 	}
-	if config.Store.Policy.MaxProducers == 1 {
-		return fmt.Errorf("MaxProducers of 1, but jobs need 2: %w", durable.ErrInvalidInput)
+	if config.Store.Policy.MaxProducers != 0 {
+		if err := checkProducers(config.Store.Policy); err != nil {
+			return err
+		}
 	}
 	if config.Store.ReceiptRetention < 0 {
 		return errKeepsReceipts
+	}
+	return nil
+}
+
+// checkProducers makes sure that the store has room for both producers of the jobs.
+func checkProducers(policy durable.Policy) error {
+	if policy.MaxProducers < 2 {
+		return fmt.Errorf(
+			"MaxProducers of %d, but jobs need 2: %w", policy.MaxProducers, durable.ErrInvalidInput,
+		)
 	}
 	return nil
 }
@@ -138,8 +151,12 @@ var errKeepsReceipts = fmt.Errorf(
 
 // checkStore refuses a store on which submissions would fail sooner or later.
 func checkStore(ctx context.Context, store *durable.Queue) error {
-	if store.Snapshot().Store.ReceiptRetention < 0 {
+	info := store.Snapshot().Store
+	if info.ReceiptRetention < 0 {
 		return errKeepsReceipts
+	}
+	if err := checkProducers(info.Policy); err != nil {
+		return err
 	}
 	producers := []durable.ID{{Producer: generatedProducer}, {Producer: keyProducer}}
 	statuses, err := store.Lookup(ctx, producers)
@@ -149,7 +166,8 @@ func checkStore(ctx context.Context, store *durable.Queue) error {
 	for _, status := range statuses {
 		if status.HasRetirement {
 			return fmt.Errorf(
-				"producer %x of the jobs has a retirement floor: %w",
+				"RetireThrough was called for the producer %x of the jobs, which is permanent, so use "+
+					"a new directory, and finish the old jobs with durable.Open and worker.Run: %w",
 				status.ID.Producer, durable.ErrRetired,
 			)
 		}
@@ -165,12 +183,17 @@ func orDefault(limit, fallback time.Duration) time.Duration {
 	return max(limit, 0)
 }
 
-// Durable returns the queue below, such as for its Snapshot, or to retry and drop dead jobs.
+// Durable returns the queue below, such as for its Snapshot, or to retry and drop dead jobs. Never
+// call its RetireThrough with the producer of a Submission or of [KeyID], because that is permanent
+// and [Open] then refuses the store for good. Receipts of jobs go by their age.
 func (q *Queue) Durable() *durable.Queue { return q.durable }
+
+// ErrRunning identifies a call of [Queue.Run] while another one is active.
+var ErrRunning = errors.New("another call of Run is active")
 
 // Run runs jobs until ctx is canceled or [Queue.Close] is called, and then returns nil once all
 // functions have returned. Otherwise, its results are those of worker.Run. While one call runs,
-// another one returns an error.
+// another one returns [ErrRunning].
 func (q *Queue) Run(ctx context.Context) error {
 	ctx, end, err := q.begin(ctx, "Run")
 	if err != nil {
@@ -178,7 +201,7 @@ func (q *Queue) Run(ctx context.Context) error {
 	}
 	defer end()
 	if !q.running.CompareAndSwap(false, true) {
-		return errors.New("another call of Run is active")
+		return ErrRunning
 	}
 	defer q.running.Store(false)
 	return worker.Run(ctx, q.durable, q.worker)
@@ -213,7 +236,8 @@ func (q *Queue) end(call *activeCall) {
 // the store. Running functions get Config.StopTimeout to finish, and a relay needs up to about 20
 // seconds if its source and its OnProblem are slow. Do not call Close from a function of a job,
 // from either OnFailure or OnProblem, or from the source of a relay, because it would wait for
-// itself. Later calls return the same result.
+// itself. A function that ignores its canceled context blocks Close for as long as it runs, and so
+// does a source or an OnProblem that does. Later calls return the same result.
 func (q *Queue) Close() error {
 	q.mu.Lock()
 	q.closed, q.sealed = true, cmp.Or(q.sealed, "Close")

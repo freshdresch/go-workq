@@ -171,7 +171,11 @@ func cancellation(ctx context.Context) error {
 	if ctx.Err() == nil {
 		return nil
 	}
-	return errors.Join(ctx.Err(), context.Cause(ctx))
+	cause := context.Cause(ctx)
+	if errors.Is(cause, ctx.Err()) {
+		return cause // A joined error would say the same twice.
+	}
+	return errors.Join(ctx.Err(), cause)
 }
 
 func (q *Queue) gateLocked(submit bool) error {
