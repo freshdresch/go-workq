@@ -125,7 +125,7 @@ type Explanation struct {
 	AdmissionStopped bool
 
 	at time.Time
-	// startWaits means that a Receive call waits for room in RuntimeConfig.Progress to store its start.
+	// startWaits means that a Receive call waits for room in Progress to store its start.
 	startWaits bool
 	// maintenance means that the session needs maintenance, which stops delivery.
 	maintenance bool

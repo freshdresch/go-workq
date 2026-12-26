@@ -126,7 +126,9 @@ func (q *Queue) newRecordList(query RecordQuery) (*recordList, error) {
 	if err != nil {
 		return nil, err
 	}
-	list := &recordList{kind: query.List, codec: query.Codec, limit: limit, scope: q.cursorScope(query.List)}
+	list := &recordList{
+		kind: query.List, codec: query.Codec, limit: limit, scope: q.cursorScope(query.List),
+	}
 	if query.After != "" {
 		if err := list.start(query.After); err != nil {
 			return nil, err
@@ -228,10 +230,10 @@ func (l *recordList) start(after Cursor) error {
 // A list is not a snapshot. A record that changes between two pages can appear twice or not at all.
 // Every other one appears exactly once.
 //
-// ListRecords returns [ErrInvalidInput] for a query without a List, for a Cursor that is
-// damaged or belongs to another query, store, or session, and if RuntimeConfig.Ordinary.Retained cannot hold even one
-// record with the largest codec, and for held records also the room to order the claims. It
-// returns [ErrStopped] once the session ends, and [ErrUnsupported] on sqlite-wal-v1. A separate
+// ListRecords returns [ErrInvalidInput] for a query without a List, for a Cursor that is damaged or
+// belongs to another query, store, or session, and if RuntimeConfig.Ordinary.Retained cannot hold
+// even one record with the largest codec, and for held records also the room to order the claims.
+// It returns [ErrStopped] once the session ends, and [ErrUnsupported] on sqlite-wal-v1. A separate
 // tool that opens the store to call this should set Config.PauseRetention, so that no dead record
 // expires.
 func (q *Queue) ListRecords(ctx context.Context, query RecordQuery) (RecordPage, error) {

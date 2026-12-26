@@ -48,7 +48,8 @@ var lists = []list{
 		query:    durable.RecordQuery{List: durable.ListHeld},
 	},
 	{
-		Name: names.Scheduled, Title: "Scheduled", Order: "These wait for a time. The next due come first.",
+		Name: names.Scheduled, Title: "Scheduled",
+		Order:    "These wait for a time. The next due come first.",
 		TimeName: "Due",
 		timeOf:   func(record durable.Record) time.Time { return record.DueAt },
 		query:    durable.RecordQuery{List: durable.ListScheduled},

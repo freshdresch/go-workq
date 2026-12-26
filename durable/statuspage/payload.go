@@ -49,8 +49,8 @@ func newPayloadText(
 }
 
 // JSON is a Config.FormatPayload that indents JSON. It returns anything else as a quoted Go string,
-// and also JSON that is nested more than 32 deep, so it can show any payload. If the payload was cut,
-// it returns the part as it is, or quoted if that is not valid UTF-8.
+// and also JSON that is nested more than 32 deep, so it can show any payload. If the payload was
+// cut, it returns the part as it is, or quoted if that is not valid UTF-8.
 func JSON(_ context.Context, payload durable.Payload) string {
 	if durable.Bytes(len(payload.Data)) < payload.Size {
 		return cutText(payload.Data)

@@ -451,7 +451,8 @@ func TestNewHandlerRefuses(t *testing.T) {
 	t.Parallel()
 	queue := open(t, nil)
 	for _, config := range []statuspage.Config{
-		{Prefix: "queue"}, {Prefix: "//evil.example"}, {Prefix: "/a/../b"}, {Prefix: "/a//"}, {Prefix: "//"},
+		{Prefix: "queue"}, {Prefix: "//evil.example"}, {Prefix: "/a/../b"}, {Prefix: "/a//"},
+		{Prefix: "//"},
 		{TrustedOrigins: []string{"ops.example.com"}},
 		{TrustedOrigins: []string{"https://Ops.example.com"}},
 		{TrustedOrigins: []string{"https://ops.example.com:443"}},
@@ -515,7 +516,8 @@ func TestChanges(t *testing.T) {
 	page.change(recordPath(1)+"/retry", shown("dead 2"))
 	held := receive(t, queue)
 	assert.NotContains(t, page.get(recordPath(1), http.StatusOK), "Drop…")
-	assert.Contains(t, page.change(recordPath(1)+"/drop", shown("ready 2")), "no longer as the page showed it")
+	body = page.change(recordPath(1)+"/drop", shown("ready 2"))
+	assert.Contains(t, body, "no longer as the page showed it")
 	_, err := queue.AckBatch(t.Context(), []durable.Token{held.Token})
 	require.NoError(t, err)
 
@@ -547,7 +549,8 @@ func TestChanges(t *testing.T) {
 	response, _ = page.do(post(t, retry, many))
 	assert.Equal(t, http.StatusRequestEntityTooLarge, response.StatusCode)
 	page.get(recordPath(5)+"/retry?shown=dead+1", http.StatusMethodNotAllowed)
-	assert.Contains(t, page.change(recordPath(5)+"/retry?shown=dead+1", nil), "no longer as the page showed it")
+	body = page.change(recordPath(5)+"/retry?shown=dead+1", nil)
+	assert.Contains(t, body, "no longer as the page showed it")
 	assert.Equal(t, durable.StatusDead, stateOf(t, queue, 5))
 }
 

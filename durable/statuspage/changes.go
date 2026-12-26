@@ -12,8 +12,8 @@ import (
 	"github.com/freshdresch/go-workq/durable"
 )
 
-// maxFormBytes holds a full page of records, all of them selected. Each one is there twice, and each
-// time takes less than 100 bytes.
+// maxFormBytes holds a full page of records, all of them selected. Each one is there twice, with
+// less than 100 bytes each time.
 const maxFormBytes = 16 << 10
 
 // outcome is what changes did. It travels in the query of the redirect after them.

@@ -39,8 +39,8 @@ type Config struct {
 	FormatPayload func(context.Context, durable.Payload) string
 	// OnChange, if set, gets each change that someone asked for, such as for a log of who did what. It
 	// runs after the change and before the answer, once for each record. The context has the values of
-	// the request, such as the user that the sign-in put there. It has no deadline, and it does not end
-	// if the client leaves, so OnChange must limit its own time. It must support concurrent calls.
+	// the request, such as the user that the sign-in put there. It has no deadline, and it does not
+	// end if the client leaves, so OnChange must limit its own time. It must support concurrent calls.
 	OnChange func(context.Context, Change)
 }
 
@@ -213,8 +213,8 @@ func withPrefix(prefix, escaped string, next http.Handler) http.Handler {
 	})
 }
 
-// refuseEmbedding refuses reads that a page of another site makes with the sign-in of its visitor. A
-// link to this page is a navigation, and old browsers and other clients do not send the headers.
+// refuseEmbedding refuses reads that a page of another site makes with the sign-in of its visitor.
+// A link to this page is a navigation, and old browsers and other clients do not send the headers.
 func refuseEmbedding(pages site, next http.Handler) http.Handler {
 	return answering(func(r *http.Request) http.Handler {
 		origin, mode := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Sec-Fetch-Mode")
