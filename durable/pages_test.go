@@ -27,6 +27,7 @@ func fillDatabase(t *testing.T, queue *Queue, payload int, keys uint64) Entry {
 			entry.SerialKey = fmt.Sprint(entry.ID.Sequence % keys)
 			// Unlike the others, this priority takes a byte in each record.
 			entry.Priority = PriorityLow
+			entry.LeaveKeyWhenDead = true
 		}
 		result, err := queue.SubmitBatch(t.Context(), []Entry{entry})
 		if err != nil {

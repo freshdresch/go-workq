@@ -168,7 +168,7 @@ Do not use the largest observed sequence as a scan cursor. Sequence 12 can commi
 
 `outbox.Run` refuses a queue with `ProcessCrash` (NORMAL), because a power loss could remove a job whose row is already settled. If you relay to such a queue on your own, a mark cannot end the recovery obligations of the source. Retain the original intent until destination completion is reconciled, and also scan the marked rows whose completion is unproved. For each one, query the original destination key. A matching successful receipt establishes the effect. Otherwise, preserve uncertainty or retry through destination idempotency.
 
-Rows with the same `Entry.SerialKey` take effect in order if the source returns them in order. Without a key, effects can commit in any order. If operations then depend on order, enforce the sequence at the destination.
+Rows with the same `Entry.SerialKey` take effect in order if the source returns them in order. The exception is a row with `Entry.LeaveKeyWhenDead` whose record became dead: the later rows of its key do not wait for it. After a retry, it takes effect after the rows of its key that the queue accepted before the retry. Without a key, effects can commit in any order. If operations then depend on order, enforce the sequence at the destination.
 
 ## Retain receipts through replay and restore
 

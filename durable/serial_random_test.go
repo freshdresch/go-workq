@@ -30,6 +30,8 @@ type modelRecord struct {
 	known    knowledge
 	attempts int
 	dead     bool
+	// moved means that a retry may have put the record at the end of its line.
+	moved bool
 }
 
 // keyModel holds every record in acceptance order, which it knows because one goroutine submits.
@@ -43,6 +45,8 @@ type keyModel struct {
 }
 
 const modelKeys = 5
+
+func leavesKey(sequence uint64) bool { return sequence/modelKeys%2 == 0 }
 
 func (m *keyModel) change(sequence uint64, change func(*modelRecord)) {
 	m.mu.Lock()
@@ -63,7 +67,7 @@ func (m *keyModel) start(sequence uint64) (attempt int) {
 	}
 	record := &m.records[sequence]
 	assert.NotEqual(m, ended, record.known, "record %d had ended", sequence)
-	*record = modelRecord{known: pending, attempts: record.attempts + 1}
+	*record = modelRecord{known: pending, attempts: record.attempts + 1, moved: record.moved}
 	return record.attempts
 }
 
@@ -92,6 +96,7 @@ func (m *keyModel) submit() bool {
 	for index := range entries {
 		sequence := first + uint64(index)
 		entries[index] = keyed(sequence, fmt.Sprint(sequence%modelKeys))
+		entries[index].LeaveKeyWhenDead = leavesKey(sequence)
 		entries[index].Priority = lane(rand.IntN(int(laneCount))).priority()
 		if rand.IntN(6) == 0 {
 			entries[index].RunAt = time.Now().Add(rand.N(4 * time.Millisecond))
@@ -131,6 +136,15 @@ func (m *keyModel) drop(sequence uint64) bool {
 	}
 	m.change(sequence, func(record *modelRecord) { record.known = ended })
 	return true
+}
+
+// retry puts a dead record that has left its key back into the line.
+func (m *keyModel) retry(sequence uint64) {
+	m.change(sequence, func(record *modelRecord) { record.dead, record.moved = false, true })
+	err := errorOf(m.queue.RetryNow(context.Background(), ID{Sequence: sequence}))
+	if !errors.Is(err, ErrConflict) {
+		m.applied(err)
+	}
 }
 
 func (m *keyModel) work(ctx context.Context) bool {
@@ -176,7 +190,11 @@ func (m *keyModel) resolve(delivery Delivery, attempt int) {
 				record.known = pending
 			}
 		})
-		if result.Dead && rand.IntN(2) == 0 {
+		switch {
+		case !result.Dead || rand.IntN(3) == 0:
+		case leavesKey(sequence) && rand.IntN(2) == 0:
+			m.retry(sequence)
+		default:
 			m.drop(sequence)
 		}
 	}
@@ -242,6 +260,10 @@ func (m *keyModel) compare() {
 			// An interrupted attempt would otherwise wait for a second or more.
 			_, err := m.queue.RetryNow(m.Context(), id)
 			require.True(m, err == nil || errors.Is(err, ErrConflict), "%v", err)
+			if record.moved {
+				// Its place in the line is no longer that of its number.
+				record.known = uncertain
+			}
 		}
 	}
 }
@@ -273,5 +295,6 @@ func TestKeysKeepTheirOrderAcrossAborts(t *testing.T) {
 	require.NoError(t, err)
 	model.compare()
 	assert.Zero(t, model.queue.Snapshot().Store.Blocked)
+	assert.Zero(t, model.queue.Snapshot().Store.StoppedKeys)
 	require.NoError(t, model.queue.Close(t.Context()))
 }

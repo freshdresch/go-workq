@@ -36,8 +36,8 @@
 {{- if or .Retried .Dropped .Changed .Left .HasUnknown .Nothing}}
 <div class="notice" role="status">
 {{- if .Nothing}}<p>No record was selected.</p>{{end}}
-{{- if eq .Retried 1}}<p>1 record was made ready.</p>
-{{- else if .Retried}}<p>{{.Retried}} records were made ready.</p>{{end}}
+{{- if eq .Retried 1}}<p>1 record will run again.</p>
+{{- else if .Retried}}<p>{{.Retried}} records will run again.</p>{{end}}
 {{- if and .Dropped $.Problem}}<p>The queue confirmed the drop, but this page cannot show the record.</p>
 {{- else if .Dropped}}<p>The record was dropped.</p>{{end}}
 {{- if eq .Changed 1}}<p>1 record had changed since the page was shown, so nothing was done to it.</p>
@@ -86,7 +86,7 @@
 <li><a href="{{$.ListPath "held"}}"><span>Held</span><strong>{{count .Delivery.Held}}</strong></a><small>workers have them</small></li>
 <li><a href="{{$.ListPath "scheduled"}}"><span>Scheduled</span><strong>{{count .Scheduled}}</strong></a><small><a href="{{$.ListPath "retries"}}">Retries: {{count .Store.Retries.Scheduled}}</a></small></li>
 <li><a href="{{$.ListPath "blocked"}}"><span>Blocked</span><strong>{{count .Store.Blocked}}</strong></a><small>wait for their serial key</small></li>
-<li{{if .Store.Retries.Dead}} class="alert"{{end}}><a href="{{$.ListPath "dead"}}"><span>Dead</span><strong>{{count .Store.Retries.Dead}}</strong></a><small>{{if not .Store.Retries.Dead}}nothing to do{{else if $.Changes}}retry or drop them{{else}}run only if they are retried{{end}}</small></li>
+<li{{if .Store.Retries.Dead}} class="alert"{{end}}><a href="{{$.ListPath "dead"}}"><span>Dead</span><strong>{{count .Store.Retries.Dead}}</strong></a><small>{{if not .Store.Retries.Dead}}nothing to do{{else if $.Changes}}retry or drop them{{else}}run only if they are retried{{end}}{{if .Store.StoppedKeys}}. Stopped keys: {{count .Store.StoppedKeys}}{{end}}</small></li>
 </ul>
 {{end}}
 {{template "find" $}}
@@ -165,7 +165,7 @@
 {{if and .MayRetry $.Maintenance}}{{template "maintenance"}}{{end}}
 {{if $select}}
 <form action="{{$.PagePath "dead/retry" .Kind .After}}" method="post">
-<p class="actions"><button>Retry selected</button> <span class="quiet">They become ready at once.</span></p>
+<p class="actions"><button>Retry selected</button> <span class="quiet">They run again when their turn comes.</span></p>
 {{end}}
 {{if .Rows}}
 <table class="records" role="table">
@@ -177,7 +177,7 @@
 {{- range .Rows}}
 <tr role="row">
 {{- if $select}}<td role="cell" data-label="Select"><label class="check"><input type="checkbox" name="record" value="{{.ID}} {{shown .Record}}" aria-label="Select record {{.ID}}"></label></td>{{end -}}
-<td role="cell" data-label="ID">{{template "id" ($.Link .ID)}}</td><td role="cell" data-label="Kind">{{template "kind" .Codec}}</td><td role="cell" data-label="Priority">{{.Priority}}</td><td role="cell" data-label="Failed attempts" class="number">{{.FailedAttempts}} of {{.MaxAttempts}}</td><td role="cell" data-label="{{$timeName}}">{{template "when" (when $.Now .Time)}}</td></tr>
+<td role="cell" data-label="ID">{{template "id" ($.Link .ID)}}</td><td role="cell" data-label="Kind"><span>{{template "kind" .Codec}}{{if .StopsKey}} <strong>stops its serial key</strong>{{end}}</span></td><td role="cell" data-label="Priority">{{.Priority}}</td><td role="cell" data-label="Failed attempts" class="number">{{.FailedAttempts}} of {{.MaxAttempts}}</td><td role="cell" data-label="{{$timeName}}">{{template "when" (when $.Now .Time)}}</td></tr>
 {{- end}}
 </tbody>
 </table>
@@ -201,7 +201,9 @@
 <section class="state{{if eq .Record.State.String "dead"}} alert{{end}}">
 <p class="big">{{.Sentence}}</p>
 {{- if .Blocked}}<p>The record that holds the serial key: {{template "id" ($.Link .Head.ID)}}</p>{{end}}
-{{- if .Record.Blocking}}<p>Other records with the same serial key wait for this one.</p>{{end}}
+{{- if .LeftKey}}<p>It has left its serial key, so the other records with the key can run. A retry puts it at the end of their line.</p>
+{{- else if .Record.StopsKey}}<p>It stops its serial key. No other record with the key runs until this one is retried and acknowledged, is dropped, or expires.</p>
+{{- else if .Record.Blocking}}<p>Other records with the same serial key wait for this one.</p>{{end}}
 </section>
 {{if $.Maintenance}}{{template "maintenance"}}{{end}}
 {{if and $.Changes (not .Record.Held)}}

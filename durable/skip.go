@@ -18,9 +18,10 @@ const (
  AND limit_number=?3
  HAVING count(*)>0`
 	equalLastOfKeyQuery = soonestWaiting + ` FROM (
- SELECT * FROM receipts WHERE serial_key=?4 ORDER BY accept_order DESC LIMIT 1)
+ SELECT * FROM receipts WHERE serial_key=?4 AND ` + inLineOfKey + `
+ ORDER BY accept_order DESC LIMIT 1)
  WHERE digest=?1 AND absorbs_equal=1 AND started=0 AND priority>=?2
- AND limit_number=?3
+ AND limit_number=?3 AND leaves_key=?5
  HAVING count(*)>0`
 )
 
@@ -37,6 +38,7 @@ func countFlagged(entries []Entry) int {
 // absorbs reports whether a later entry of the same batch and key is redundant once e is stored.
 func (e Entry) absorbs(later Entry) bool {
 	return e.SkipIfWaiting && e.Priority >= later.Priority &&
+		e.LeaveKeyWhenDead == later.LeaveKeyWhenDead &&
 		e.Codec == later.Codec && bytes.Equal(e.Payload, later.Payload)
 }
 
@@ -91,7 +93,7 @@ func (q *Queue) findWaiting(
 
 	query, arguments := equalWorkQuery, []any{work.digest[:], entry.Priority, work.limit}
 	if hasKey {
-		query, arguments = equalLastOfKeyQuery, append(arguments, key[:])
+		query, arguments = equalLastOfKeyQuery, append(arguments, key[:], entry.LeaveKeyWhenDead)
 	}
 	var id, dueAt []byte
 	err = q.opened.storage.conn.QueryRowContext(ctx, query, arguments...).Scan(&id, &dueAt)

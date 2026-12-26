@@ -63,7 +63,7 @@ const (
 
 	listBlockedQuery = `SELECT CASE WHEN r.state<>6 THEN 0` + listCodecMatch +
 		`r.serial_key,r.accept_order
- FROM receipts r WHERE r.serial_key IS NOT NULL AND (r.serial_key,r.accept_order)>(?3,?4)
+ FROM receipts r WHERE ` + inLineOfKey + ` AND (r.serial_key,r.accept_order)>(?3,?4)
  ORDER BY r.serial_key,r.accept_order LIMIT ?2`
 
 	codecQuery = `SELECT EXISTS(SELECT 1 FROM payloads WHERE id=?1

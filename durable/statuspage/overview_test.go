@@ -43,7 +43,7 @@ func TestOverviewShowsEachValueInItsRow(t *testing.T) {
 				PendingItems: 850, PendingPayload: 512 << 10, Receipts: 1200, Producers: 30,
 			},
 			Retries: durable.RetryCounts{Scheduled: 21, Dead: 22},
-			Delayed: 23, Blocked: 24, PageCount: 110, FreePages: 10, WALBytes: 7 << 20,
+			Delayed: 23, Blocked: 24, StoppedKeys: 25, PageCount: 110, FreePages: 10, WALBytes: 7 << 20,
 		},
 		Delivery: durable.DeliveryStats{
 			Receivers: 31, Held: 32, Loaded: 33, ItemsLimit: 34, Retained: 35, RetainedLimit: 36,
@@ -63,7 +63,8 @@ func TestOverviewShowsEachValueInItsRow(t *testing.T) {
 	rows := rowsOf(snapshot)
 	for _, want := range []string{
 		"Ready 728 wait for a worker", "Held 32 workers have them", "Scheduled 44 Retries: 21",
-		"Blocked 24 wait for their serial key", "Dead 22 retry or drop them",
+		"Blocked 24 wait for their serial key",
+		"Dead 22 retry or drop them. Stopped keys: 25",
 		"Calls that wait for a record 31", "Records held 32", "Records loaded for the next call 33",
 		"Limit for held and loaded 34", "Their memory 35 bytes of 36 bytes",
 		"Acknowledged 41", "Failed attempts 42", "Interrupted in an earlier session 43",
@@ -85,11 +86,12 @@ func TestOverviewShowsEachValueInItsRow(t *testing.T) {
 		assert.True(t, found, "%s in %q", want, rows)
 	}
 
-	snapshot.Disk.Valid = false
+	snapshot.Disk.Valid, snapshot.Store.StoppedKeys = false, 0
 	snapshot.Store.Counts.Receipts, snapshot.Store.Counts.Producers = 2000, 100
 	snapshot.BacklogByPriority = durable.PriorityBacklog{}
 	rows = rowsOf(snapshot)
 	for _, want := range []string{
+		"Dead 22 retry or drop them",
 		"Database unknown", "Write-ahead log unknown", "high no backlog",
 		"Receipts 2,000 of 2,000 100% full", "Producers 100 of 100 100% full",
 	} {

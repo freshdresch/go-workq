@@ -155,7 +155,8 @@ func (q *Queue) Explain(ctx context.Context, id ID) (Explanation, error) {
 }
 
 const keyHeadQuery = `SELECT id FROM receipts
- WHERE serial_key=(SELECT serial_key FROM receipts WHERE id=?) ORDER BY accept_order LIMIT 1`
+ WHERE serial_key=(SELECT serial_key FROM receipts WHERE id=?)
+ AND ` + inLineOfKey + ` ORDER BY accept_order LIMIT 1`
 
 // keyHead requires a record with a serial key.
 func (s *store) keyHead(ctx context.Context, id ID) (ID, error) {

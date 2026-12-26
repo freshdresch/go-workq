@@ -21,8 +21,9 @@ const recordColumns = `SELECT r.id,r.state,r.failed_attempts,r.max_attempts,r.fa
  r.state_at,r.accepted_at,r.priority,f.error,
  (SELECT CAST(name AS TEXT) FROM limits l WHERE l.number=r.limit_number),
  (SELECT codec FROM payloads p WHERE p.id=r.id),
- r.state<>6 AND EXISTS(SELECT 1 FROM receipts b
- WHERE b.serial_key=r.serial_key AND b.accept_order>r.accept_order)
+ r.state<>6 AND (r.state<>3 OR r.leaves_key=0) AND EXISTS(SELECT 1 FROM receipts b
+ WHERE b.serial_key=r.serial_key AND b.accept_order>r.accept_order AND ` + inLineOfKey + `),
+ r.leaves_key,r.state=3 AND r.leaves_key=0 AND r.serial_key IS NOT NULL
  FROM receipts r LEFT JOIN failures f ON f.id=r.id`
 
 const lookupRecordQuery = recordColumns + ` WHERE r.id=? AND r.state IN (0,2,3,6) LIMIT 1`
@@ -154,26 +155,31 @@ func (s *store) readPayload(ctx context.Context, id ID, limit Bytes) (_ Payload,
 	return Payload{Codec: string(codec), Data: bytes.Clone(data), Size: Bytes(size)}, nil
 }
 
-// RetryNow makes a scheduled or dead record ready and keeps its failed attempts and last error.
-// A record with no attempts left runs once more and keeps its maximum. At the largest count of
-// failed attempts, RetryNow returns [ErrCapacity]. A ready or held record is Applied without a
-// change. A blocked, acknowledged, dropped, or expired record returns [ErrConflict], a retired one
-// [ErrRetired], and an absent one [ErrNotFound]. RetryNow works after StopAdmission. Cancellation
-// after handoff can return Unknown. Check that with [Queue.LookupRecord], because repeating
-// RetryNow can grant another attempt. It returns [ErrUnsupported] on sqlite-wal-v1.
+// RetryNow makes a scheduled or dead record ready and keeps its failed attempts and last error. A
+// record with no attempts left runs once more and keeps its maximum. At the largest count of
+// failed attempts, RetryNow returns [ErrCapacity]. A dead record with Entry.LeaveKeyWhenDead gets
+// a new place in the order of acceptance, so it goes to the end of the line of its key and behind
+// all waiting records of its priority. It is blocked while other records of the key wait or run,
+// and it then does not expire. This can return [ErrExhausted]. A ready or held record, and a
+// blocked one that was retried like this, is Applied without a change. Any other blocked record
+// returns [ErrConflict], and so does an acknowledged, dropped, or expired one. A retired one
+// returns [ErrRetired], and an absent one [ErrNotFound]. RetryNow works after StopAdmission.
+// Cancellation after handoff can return Unknown. Check that with [Queue.LookupRecord], because
+// repeating RetryNow can grant another attempt. It returns [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) RetryNow(ctx context.Context, id ID) (CommitResult, error) {
 	return q.changeRecord(ctx, retryNowCommand, id)
 }
 
-// Drop gives up on a pending record that no caller holds. It deletes the payload and the error, and
-// keeps the receipt, so submitting the same entry again changes nothing. After Applied, no Receive
-// returns the record. If the record blocked another one, that one takes its place. If submissions
-// were skipped because of the record, Drop withdraws them too. A dropped or expired record is
-// Applied without a change. A record that a caller holds or that was acknowledged returns
-// [ErrConflict], a retired one [ErrRetired], and an absent one [ErrNotFound]. Cancellation after
-// handoff can return Unknown, and Drop is safe to repeat. If RetryNow follows a Fail or Snooze of
-// the same record before that has returned, Drop can return ErrConflict although nobody holds the
-// record. Repeat it then. Drop returns [ErrUnsupported] on sqlite-wal-v1.
+// Drop gives up on a pending record that no caller holds. It deletes the payload and the error,
+// and keeps the receipt, so submitting the same entry again changes nothing. After Applied, no
+// Receive returns the record. If the record blocked another one, that one takes its place. A dead
+// record that has left its key blocks none. If submissions were skipped because of the record,
+// Drop withdraws them too. A dropped or expired record is Applied without a change. A record that
+// a caller holds or that was acknowledged returns [ErrConflict], a retired one [ErrRetired], and
+// an absent one [ErrNotFound]. Cancellation after handoff can return Unknown, and Drop is safe to
+// repeat. If RetryNow follows a Fail or Snooze of the same record before that has returned, Drop
+// can return ErrConflict although nobody holds the record. Repeat it then. Drop returns
+// [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) Drop(ctx context.Context, id ID) (CommitResult, error) {
 	return q.changeRecord(ctx, dropCommand, id)
 }
@@ -251,7 +257,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 	var id, failed, maximum, failedAt, stateAt, acceptedAt []byte
 	var codec sql.RawBytes
 	var state int
-	var blocking bool
+	var blocking, leaves, stops bool
 	var priority Priority
 	var text, limit sql.NullString
 	err := rows.Scan(
@@ -267,20 +273,24 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 		&limit,
 		&codec,
 		&blocking,
+		&leaves,
+		&stops,
 	)
 	if err != nil {
 		return Record{}, err
 	}
 	// Validation already checked the state and these lengths.
 	record := Record{
-		State:          RecordReady,
-		Codec:          string(codec),
-		Priority:       priority,
-		LimitName:      limit.String,
-		Blocking:       blocking,
-		FailedAttempts: Count(binary.BigEndian.Uint32(failed)),
-		MaxAttempts:    cmp.Or(Count(binary.BigEndian.Uint32(maximum)), sessionMaximum),
-		LastError:      text.String,
+		State:            RecordReady,
+		Codec:            string(codec),
+		Priority:         priority,
+		LimitName:        limit.String,
+		Blocking:         blocking,
+		LeaveKeyWhenDead: leaves,
+		StopsKey:         stops,
+		FailedAttempts:   Count(binary.BigEndian.Uint32(failed)),
+		MaxAttempts:      cmp.Or(Count(binary.BigEndian.Uint32(maximum)), sessionMaximum),
+		LastError:        text.String,
 	}
 	since, err := decodeTime(stateAt)
 	if err != nil {
@@ -360,39 +370,62 @@ func (q *Queue) applyRetryNow(
 		return storeMetadata{}, stateConflict(slot.id, "dropped")
 	case receiptExpired:
 		return storeMetadata{}, stateConflict(slot.id, "expired")
-	case receiptBlocked:
+	}
+	record, err := storage.readWaiting(ctx, slot.id, state)
+	if err != nil {
+		return storeMetadata{}, err
+	}
+	if state == receiptBlocked {
+		if record.failed {
+			// Only an earlier RetryNow can have made it blocked, so its retry is already granted.
+			return metadata, nil
+		}
 		return storeMetadata{}, stateConflict(slot.id, "blocked by an earlier one with its serial key")
 	}
-
-	id := encodeID(slot.id)
-	var order, failed []byte
-	var priority Priority
-	var limit limitNumber
-	err = storage.conn.QueryRowContext(ctx,
-		"SELECT accept_order,failed_attempts,priority,limit_number FROM receipts WHERE id=?", id[:]).
-		Scan(&order, &failed, &priority, &limit)
-	if err != nil {
-		return storeMetadata{}, errors.Join(ErrStorage, err)
-	}
-	attempts := binary.BigEndian.Uint32(failed)
-	if attempts == math.MaxUint32 {
+	if record.attempts == math.MaxUint32 {
 		return storeMetadata{}, fmt.Errorf(
-			"record %s has %d failed attempts: %w", slot.id.text(), attempts, ErrCapacity,
+			"record %s has %d failed attempts: %w", slot.id.text(), record.attempts, ErrCapacity,
 		)
+	}
+
+	retried := receiptReady
+	if state == receiptDead && record.leaves {
+		// Later records may have run, or one may run now, so its old place is gone.
+		metadata.lastOrder, err = nextIdentity(metadata.lastOrder)
+		if err != nil {
+			return storeMetadata{}, err
+		}
+		order := encodeUint64(metadata.lastOrder)
+		record.order = order[:]
+		used, err := storage.keyInUse(ctx, record.key)
+		if err != nil {
+			return storeMetadata{}, errors.Join(ErrStorage, err)
+		}
+		if used {
+			retried = receiptBlocked
+		}
 	}
 	readyAt := storedMillis(time.Now())
 	err = storage.changeOne(
 		ctx,
-		"UPDATE receipts SET state=0,state_at=? WHERE id=? AND state=?",
+		`UPDATE receipts SET state=?1,state_at=CASE ?1 WHEN 6 THEN accepted_at ELSE ?2 END,
+ accept_order=?3 WHERE id=?4 AND state=?5`,
+		retried,
 		readyAt[:],
-		id[:],
+		record.order,
+		record.id,
 		state,
 	)
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	slot.order, slot.priority, slot.limit = order, priority, limit
-	return metadata.withoutWaiting(state, attempts > 0, limit).withReady(limit), nil
+	metadata = metadata.without(record)
+	if retried == receiptBlocked {
+		metadata.blocked++
+		return metadata, nil
+	}
+	slot.order, slot.priority, slot.limit = record.order, record.priority, record.limit
+	return metadata.withReady(record.limit), nil
 }
 
 func (q *Queue) applyDrop(
@@ -412,25 +445,13 @@ func (q *Queue) applyDrop(
 		return storeMetadata{}, stateConflict(slot.id, "acknowledged")
 	}
 
-	id := encodeID(slot.id)
-	record := waitingRecord{id: id[:], state: state}
-	var order, encodedKey []byte
-	err = storage.conn.QueryRowContext(
-		ctx,
-		`SELECT accept_order,failed_attempts>zeroblob(4),serial_key,priority,limit_number
- FROM receipts WHERE id=?`,
-		id[:],
-	).Scan(&order, &record.failed, &encodedKey, &slot.priority, &record.limit)
-	if err != nil {
-		return storeMetadata{}, errors.Join(ErrStorage, err)
-	}
-	slot.limit = record.limit
-	record.key, err = decodeSerialKey(encodedKey)
+	record, err := storage.readWaiting(ctx, slot.id, state)
 	if err != nil {
 		return storeMetadata{}, err
 	}
+	slot.priority, slot.limit = record.priority, record.limit
 	if state == receiptReady {
-		if err := q.withdrawReady(slot, order); err != nil {
+		if err := q.withdrawReady(slot, record.order); err != nil {
 			return storeMetadata{}, err
 		}
 	}
@@ -457,11 +478,35 @@ func (q *Queue) withdrawReady(slot *command, order []byte) error {
 
 // waitingRecord is a pending record that no caller holds.
 type waitingRecord struct {
+	keyChoice
 	id     []byte
 	state  int
 	failed bool
-	key    serialKey
 	limit  limitNumber
+	// Only readWaiting sets the rest.
+	order    []byte
+	attempts uint32
+	priority Priority
+}
+
+// readWaiting requires a pending record in state.
+func (s *store) readWaiting(ctx context.Context, id ID, state int) (waitingRecord, error) {
+	encoded := encodeID(id)
+	record := waitingRecord{id: encoded[:], state: state}
+	var failed, key []byte
+	err := s.conn.QueryRowContext(
+		ctx,
+		`SELECT accept_order,failed_attempts,serial_key,leaves_key,priority,limit_number
+ FROM receipts WHERE id=?`,
+		record.id,
+	).Scan(&record.order, &failed, &key, &record.leaves, &record.priority, &record.limit)
+	if err != nil {
+		return waitingRecord{}, errors.Join(ErrStorage, err)
+	}
+	record.attempts = binary.BigEndian.Uint32(failed)
+	record.failed = record.attempts > 0
+	record.key, err = decodeSerialKey(key)
+	return record, err
 }
 
 // endRecord drops or expires a record and keeps its receipt. If the record blocked others, it
@@ -481,7 +526,7 @@ func (s *store) endRecord(
 	err = s.changeOne(
 		ctx,
 		`UPDATE receipts SET state=?,failed_attempts=NULL,max_attempts=NULL,failed_at=NULL,
- state_at=?,started=NULL,serial_key=NULL,priority=0,absorbs_equal=0,limit_number=0
+ state_at=?,started=NULL,`+withoutChoices+`
  WHERE id=? AND state=?`,
 		end,
 		finishedAt[:],
@@ -495,7 +540,7 @@ func (s *store) endRecord(
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	metadata.counts = counts
-	metadata = metadata.withoutWaiting(record.state, record.failed, record.limit)
+	metadata = metadata.without(record)
 	return promoted.promoteNext(ctx, s, record.key, metadata)
 }
 
@@ -519,6 +564,21 @@ func (m storeMetadata) withRetry(limit limitNumber) storeMetadata {
 		m.limited[limit].retrying++
 	}
 	return m
+}
+
+// withDead counts a record that became dead.
+func (m storeMetadata) withDead(choice keyChoice) storeMetadata {
+	m.retries.Dead++
+	m.stoppedKeys += choice.stopped()
+	return m
+}
+
+// without removes a waiting record from the counts of its state.
+func (m storeMetadata) without(record waitingRecord) storeMetadata {
+	if record.state == receiptDead {
+		m.stoppedKeys -= record.stopped()
+	}
+	return m.withoutWaiting(record.state, record.failed, record.limit)
 }
 
 // withoutWaiting removes a record from the counts of its kind.

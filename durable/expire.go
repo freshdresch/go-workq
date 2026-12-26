@@ -9,7 +9,7 @@ import (
 
 const expiryBatch = 256
 
-const findExpiredQuery = `SELECT id,serial_key,limit_number FROM receipts
+const findExpiredQuery = `SELECT id,serial_key,leaves_key,limit_number FROM receipts
  WHERE state=3 AND state IN (2,3) AND state_at<=? ORDER BY state_at,id LIMIT ?`
 
 func (q *Queue) refreshOldestDead(ctx context.Context) error {
@@ -123,7 +123,7 @@ func (s *store) findExpired(
 	for rows.Next() {
 		record := waitingRecord{state: receiptDead, failed: true}
 		var encodedKey []byte
-		if err := rows.Scan(&record.id, &encodedKey, &record.limit); err != nil {
+		if err := rows.Scan(&record.id, &encodedKey, &record.leaves, &record.limit); err != nil {
 			return nil, err
 		}
 		record.key, err = decodeSerialKey(encodedKey)
