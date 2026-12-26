@@ -86,7 +86,8 @@ func (o KindOptions) fill(entry durable.Entry) durable.Entry {
 // Handle panics if the kind is empty, too long for the store, or already registered, if function is
 // nil, and after Run, RelayOutbox, or Close. It also panics if T is a pointer, an interface, a
 // struct of which JSON leaves out all fields, or one that embeds a pointer to an unexported struct,
-// which encoding/json cannot decode. A type that encodes itself is not checked for the last two.
+// because encoding/json cannot decode the fields of that struct. A type that encodes itself is not
+// checked for the last two.
 func Handle[T Args](queue *Queue, function func(context.Context, Job[T]) error) {
 	HandleWith(queue, function, KindOptions{})
 }
@@ -111,7 +112,8 @@ func HandleWith[T Args](
 	if argsType.Kind() == reflect.Struct && !encodesItself(new(T)) {
 		if embedsHiddenPointer(argsType) {
 			panic(fmt.Sprintf(
-				"jobs: %v embeds a pointer to an unexported struct, which encoding/json cannot decode",
+				"jobs: %v embeds a pointer to an unexported struct, whose fields JSON cannot decode, "+
+					"so embed the struct itself",
 				argsType,
 			))
 		}

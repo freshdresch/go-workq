@@ -37,8 +37,8 @@ func (g *generatedIDs) next() durable.ID {
 }
 
 // KeyID returns the ID that a job of the kind with key as Options.Key has, such as for Lookup or
-// Explain of [Queue.Durable]. It does not say whether the queue has such a job. An empty key has no
-// ID, because a job without a Key gets a generated one.
+// Explain of [Queue.Durable]. It does not say whether the queue has such a job. For an empty
+// key, no job has the result, because a job without a Key gets a generated ID.
 //
 // The ID is the same in every store. If the queues of several services give their IDs to one
 // destination as idempotency keys, put the name of the service into the key.
