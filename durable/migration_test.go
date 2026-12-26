@@ -64,9 +64,10 @@ func migrationFixture(t *testing.T, config Config, count, payloadSize int) strin
 // fullToken matches a printed 56-byte token and captures the epoch and the attempt number.
 var fullToken = regexp.MustCompile(`\[(?:\d+ ){16}((?:\d+ ){8})(?:\d+ ){24}((?:\d+ ){7}\d+)\]`)
 
-// migratedColumns matches the printed columns that only v2 has. Their time is the migration's.
+// migratedColumns matches the printed columns that only v2 has. state_at is the migration's time.
 var migratedColumns = regexp.MustCompile(
-	` (\[0 0 0 0\] \[0 0 0 0\] \[(0 ){7}0\]|<nil> <nil> <nil>) \[(\d+ ){7}\d+\] (0|<nil>)\]$`,
+	` (\[0 0 0 0\] \[0 0 0 0\] \[(0 ){7}0\]|<nil> <nil> <nil>) \[(\d+ ){7}\d+\] (0|<nil>)` +
+		` \[(0 ){7}0\]\]$`,
 )
 
 func migrationRecords(t *testing.T, directory string) []string {
@@ -155,6 +156,17 @@ func TestMigrationPreservesHistoryAndRetries(t *testing.T) {
 			record, err := queue.LookupAttempts(t.Context(), ID{Sequence: 512})
 			require.NoError(t, err)
 			assert.WithinRange(t, record.ReadyAt, started, migrated.Add(time.Millisecond))
+			assert.Zero(t, record.AcceptedAt)
+
+			fresh := ID{Sequence: 513}
+			submitted := time.Now().Truncate(time.Millisecond)
+			_, err = queue.SubmitBatch(t.Context(), []Entry{{ID: fresh}})
+			require.NoError(t, err)
+			finished := ID{Producer: [16]byte{1}, Sequence: 7}
+			statuses, err := queue.Lookup(t.Context(), []ID{finished, fresh})
+			require.NoError(t, err)
+			assert.Equal(t, Status{ID: finished, Kind: Acknowledged}, statuses[0])
+			assert.WithinRange(t, statuses[1].AcceptedAt, submitted, time.Now())
 			require.NoError(t, queue.Close(t.Context()))
 		})
 	}

@@ -182,7 +182,8 @@ func TestSubmissionThatDoesNotFitLeavesItsGroup(t *testing.T) {
 	assert.ErrorIs(t, group.commands[1].err, ErrCapacity)
 	assert.Equal(t, NotApplied, group.commands[1].result.Decision)
 	assert.NoError(t, group.commands[2].err)
-	statuses, err := queue.opened.storage.lookup(t.Context(), []ID{old[0].ID, old[1].ID, large[0].ID})
+	ids := []ID{old[0].ID, old[1].ID, large[0].ID}
+	statuses, err := queue.opened.storage.lookup(t.Context(), config.Policy.Profile, ids)
 	require.NoError(t, err)
 	assert.Equal(t, Acknowledged, statuses[0].Kind)
 	assert.Equal(t, Acknowledged, statuses[1].Kind)
@@ -252,7 +253,7 @@ func TestFullDatabaseRetiresManyProducers(t *testing.T) {
 	const producers = 4500
 	config := v2Config(t, ProcessCrash)
 	config.Policy.MaxProducers = 2 * producers
-	config.Policy.DatabaseLimit = 2 << 20
+	config.Policy.DatabaseLimit = 9 << 18
 	queue := groupFixture(t, config)
 	entries := make([]Entry, producers)
 	retirements := make([]*command, producers)
@@ -264,7 +265,7 @@ func TestFullDatabaseRetiresManyProducers(t *testing.T) {
 		retirements[index] = &command{kind: retireCommand, retirement: entries[index].ID}
 	}
 	for batch := range slices.Chunk(entries, len(queue.claims)) {
-		runGroup(t, queue, submitCommand(batch...))
+		require.NoError(t, runGroup(t, queue, submitCommand(batch...)).commands[0].err)
 		ack := &command{kind: ackCommand}
 		for index, entry := range batch {
 			token := encodeToken(queue.opened.metadata.uuid, queue.opened.metadata.epoch, entry.ID, 1)

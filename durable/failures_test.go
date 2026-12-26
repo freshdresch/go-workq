@@ -23,6 +23,7 @@ func checkAttempts(t *testing.T, queue *Queue, want AttemptRecord) {
 		assert.WithinRange(t, record.ReadyAt, time.Now().Add(-time.Minute), time.Now())
 		want.ReadyAt = record.ReadyAt
 	}
+	want.AcceptedAt = record.AcceptedAt
 	assert.Equal(t, want, record)
 }
 
@@ -155,7 +156,8 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	require.NoError(t, err)
 	assert.WithinRange(t, record.FailedAt, before, time.Now())
 	want := AttemptRecord{State: RecordScheduled, FailedAttempts: 1, MaxAttempts: 2,
-		FailedAt: record.FailedAt, DueAt: first.RetryAt, LastError: errWork.Error()}
+		FailedAt: record.FailedAt, DueAt: first.RetryAt, LastError: errWork.Error(),
+		AcceptedAt: record.AcceptedAt}
 	assert.Equal(t, want, record)
 	_, err = queue.RetryNow(t.Context(), ID{})
 	require.NoError(t, err)
@@ -166,7 +168,8 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	require.NoError(t, err)
 	assert.WithinRange(t, record.DeadAt, record.FailedAt, record.FailedAt.Add(time.Millisecond))
 	want = AttemptRecord{State: RecordDead, FailedAttempts: 2, MaxAttempts: 2,
-		FailedAt: record.FailedAt, DeadAt: record.DeadAt, LastError: errWork.Error()}
+		FailedAt: record.FailedAt, DeadAt: record.DeadAt, LastError: errWork.Error(),
+		AcceptedAt: want.AcceptedAt}
 	assert.Equal(t, want, record)
 	checkOutcomes(t, OutcomeStats{Failures: 2, Dead: 1}, queue.Snapshot().Outcomes)
 
@@ -186,7 +189,8 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	require.NoError(t, err)
 	assert.WithinRange(t, record.FailedAt, before, time.Now())
 	want = AttemptRecord{State: RecordDead, FailedAttempts: 3, MaxAttempts: 2,
-		FailedAt: record.FailedAt, DeadAt: record.DeadAt, LastError: "attempt interrupted"}
+		FailedAt: record.FailedAt, DeadAt: record.DeadAt, LastError: "attempt interrupted",
+		AcceptedAt: want.AcceptedAt}
 	assert.Equal(t, want, record)
 	_, err = queue.RetryNow(t.Context(), ID{})
 	require.NoError(t, err)

@@ -36,10 +36,13 @@ const receiptsDDLV1 = `CREATE TABLE receipts (
 ) WITHOUT ROWID;
 `
 
+// A state above receiptExpired is for a later release, and validation refuses it until then.
+// Every extension, even a new state, must raise the schema version in the same transaction, before
+// it writes anything new. Otherwise an older release reports ErrStorage, not ErrUnsupported.
 const receiptsDDLV2 = `CREATE TABLE receipts (
  id BLOB NOT NULL PRIMARY KEY CHECK(typeof(id)='blob' AND length(id)=24),
  digest BLOB NOT NULL CHECK(typeof(digest)='blob' AND length(digest)=32),
- state INTEGER NOT NULL CHECK(typeof(state)='integer' AND state IN (0,1,2,3,4,5)),
+ state INTEGER NOT NULL CHECK(typeof(state)='integer' AND state BETWEEN 0 AND 15),
  accept_order BLOB NOT NULL UNIQUE CHECK(typeof(accept_order)='blob' AND length(accept_order)=8),
  ack_token BLOB,
  failed_attempts BLOB,
@@ -48,15 +51,15 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
  state_at BLOB NOT NULL
   CHECK(typeof(state_at)='blob' AND length(state_at)=8 AND state_at<>zeroblob(8)),
  started INTEGER,
+ accepted_at BLOB NOT NULL CHECK(typeof(accepted_at)='blob' AND length(accepted_at)=8),
  CHECK((state<>1 AND ack_token IS NULL) OR
   (state=1 AND typeof(ack_token)='blob' AND length(ack_token)=16)),
- CHECK((state IN (1,4,5) AND failed_attempts IS NULL AND max_attempts IS NULL AND
+ CHECK((failed_attempts IS NULL AND max_attempts IS NULL AND
    failed_at IS NULL AND started IS NULL) OR
-  (state IN (0,2,3) AND
-   typeof(failed_attempts)='blob' AND length(failed_attempts)=4 AND
+  (typeof(failed_attempts)='blob' AND length(failed_attempts)=4 AND
    typeof(max_attempts)='blob' AND length(max_attempts)=4 AND
    typeof(failed_at)='blob' AND length(failed_at)=8 AND
-   typeof(started)='integer' AND (started=0 OR (started=1 AND state=0))))
+   typeof(started)='integer' AND started IN (0,1)))
 ) WITHOUT ROWID;
 `
 
@@ -116,6 +119,8 @@ const schemaDDLV2 = metadataDDL + producersDDL + receiptsDDLV2 + payloadDDLV2 + 
 // receiptQueries holds every runtime statement whose text differs between the formats.
 type receiptQueries struct {
 	validate, insert, deliver, claimed, acknowledge, findPending, findCleanup, hasCleanup string
+	// status returns the state, accepted_at, and state_at, whose meaning depends on the state.
+	status string
 }
 
 var receiptQueriesV1 = receiptQueries{
@@ -130,13 +135,15 @@ var receiptQueriesV1 = receiptQueries{
 	findCleanup: `SELECT id FROM receipts
  WHERE id>=? AND id<=? AND state=1 ORDER BY id LIMIT ?`,
 	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state=1 LIMIT 1",
+	// v1 stores no times, and zero means unknown.
+	status: "SELECT state,zeroblob(8),zeroblob(8) FROM receipts WHERE id=?",
 }
 
 var receiptQueriesV2 = receiptQueries{
 	validate: `SELECT` + validationReceiptColumns + `,` + validationAttemptColumns +
 		` FROM receipts ORDER BY id`,
 	insert: `INSERT INTO receipts
- VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0)`,
+ VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0,?7)`,
 	deliver: `SELECT p.payload,p.codec,r.digest,r.failed_attempts,r.max_attempts
  FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
 	claimed: "SELECT state,ack_token,coalesce(started,0) FROM receipts WHERE id=?",
@@ -147,6 +154,7 @@ var receiptQueriesV2 = receiptQueries{
 	findCleanup: `SELECT id FROM receipts
  WHERE id>=? AND id<=? AND state IN (1,4,5) ORDER BY id LIMIT ?`,
 	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state IN (1,4,5) LIMIT 1",
+	status:     "SELECT state,accepted_at,state_at FROM receipts WHERE id=?",
 }
 
 func receiptQueriesForProfile(profile ProfileID) *receiptQueries {

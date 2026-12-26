@@ -70,7 +70,7 @@ func submitCharge(count, payload, codecs, largestCodec Bytes) (Bytes, error) {
 
 func lookupCharge(count Bytes) (Bytes, error) {
 	charge := commandBase
-	for _, element := range []Bytes{24, 40} {
+	for _, element := range []Bytes{24, 88} {
 		size, err := checkedMultiply(count, element)
 		if err != nil {
 			return 0, err

@@ -28,7 +28,8 @@ func TestRetirementFloorsCapacityAndCleanup(t *testing.T) {
 	retired := &command{kind: retireCommand, retirement: ID{Producer: producer, Sequence: 0}}
 	group := runGroup(t, queue, retired)
 	require.NoError(t, group.commands[0].err)
-	status, err := queue.opened.storage.lookupID(t.Context(), ID{Producer: producer})
+	profile := config.Policy.Profile
+	status, err := queue.opened.storage.lookupID(t.Context(), profile, ID{Producer: producer})
 	require.NoError(t, err)
 	assert.Equal(t, Retired, status.Kind)
 	assert.True(t, status.HasRetirement)
@@ -43,7 +44,7 @@ func TestRetirementFloorsCapacityAndCleanup(t *testing.T) {
 	group = runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token, nextToken}},
 		&command{kind: retireCommand, retirement: ID{Producer: producer, Sequence: math.MaxUint64}})
 	require.NoError(t, group.commands[1].err)
-	status, err = queue.opened.storage.lookupID(t.Context(), id)
+	status, err = queue.opened.storage.lookupID(t.Context(), profile, id)
 	require.NoError(t, err)
 	assert.Equal(t, Retired, status.Kind, "floor overrides retained receipt")
 	assert.Equal(t, Count(2), queue.opened.metadata.counts.Receipts)
@@ -303,7 +304,7 @@ func TestDroppedAndExpiredReceiptsAreCleanedUp(t *testing.T) {
 		t.Run(kind.String(), func(t *testing.T) {
 			directory, config := failedRecordFixture(t, statement+
 				"; INSERT INTO receipts SELECT zeroblob(24),digest,state,x'0000000000000002',"+
-				"NULL,NULL,NULL,NULL,state_at,NULL FROM receipts"+
+				"NULL,NULL,NULL,NULL,state_at,NULL,accepted_at FROM receipts"+
 				"; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)"+
 				"; UPDATE meta SET value=x'0000000000000002' WHERE key IN (9,12)")
 			config.Runtime.Maintenance.CleanupRows = 1

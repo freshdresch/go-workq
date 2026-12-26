@@ -19,7 +19,7 @@ const migrationReceiptsQuery = `INSERT INTO receipts
  CAST(substr(ack_token,17,8)||substr(ack_token,49,8) AS BLOB),
  CASE state WHEN 0 THEN zeroblob(4) END,CASE state WHEN 0 THEN zeroblob(4) END,
  CASE state WHEN 0 THEN zeroblob(8) END,?,
- CASE state WHEN 0 THEN 0 END
+ CASE state WHEN 0 THEN 0 END,zeroblob(8)
  FROM migration_receipts ORDER BY id`
 
 func (s *validatedStore) migrate(ctx context.Context, observer offlineObserver) error {

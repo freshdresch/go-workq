@@ -17,7 +17,7 @@ const attemptRecordCharge Bytes = 2048
 const interruptedText = "attempt interrupted"
 
 const attemptRecordColumns = `SELECT r.id,r.state,r.failed_attempts,r.max_attempts,r.failed_at,
- r.state_at,f.error FROM receipts r LEFT JOIN failures f ON f.id=r.id`
+ r.state_at,r.accepted_at,f.error FROM receipts r LEFT JOIN failures f ON f.id=r.id`
 
 const lookupAttemptsQuery = attemptRecordColumns + ` WHERE r.id=? AND r.state IN (0,2,3) LIMIT 1`
 
@@ -159,10 +159,10 @@ func (s *store) readAttempts(
 }
 
 func scanAttempts(rows *sql.Rows, sessionMaximum Count) (AttemptRecord, error) {
-	var id, failed, maximum, failedAt, stateAt []byte
+	var id, failed, maximum, failedAt, stateAt, acceptedAt []byte
 	var state int
 	var text sql.NullString
-	err := rows.Scan(&id, &state, &failed, &maximum, &failedAt, &stateAt, &text)
+	err := rows.Scan(&id, &state, &failed, &maximum, &failedAt, &stateAt, &acceptedAt, &text)
 	if err != nil {
 		return AttemptRecord{}, err
 	}
@@ -192,6 +192,10 @@ func scanAttempts(rows *sql.Rows, sessionMaximum Count) (AttemptRecord, error) {
 	if err != nil {
 		return AttemptRecord{}, err
 	}
+	record.AcceptedAt, err = decodeTime(acceptedAt)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
 	record.FailedAt, err = decodeTime(failedAt)
 	if err != nil {
 		return AttemptRecord{}, err
@@ -201,7 +205,7 @@ func scanAttempts(rows *sql.Rows, sessionMaximum Count) (AttemptRecord, error) {
 
 // receiptState returns the stored state of an ID that is neither absent nor retired.
 func (s *store) receiptState(ctx context.Context, id ID) (int, error) {
-	status, err := s.lookupID(ctx, id)
+	status, err := s.lookupID(ctx, profileSQLiteWALV2, id)
 	if err != nil {
 		return 0, errors.Join(ErrStorage, err)
 	}

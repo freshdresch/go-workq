@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -175,7 +176,13 @@ func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
 		"UPDATE receipts SET state=5",
 		"UPDATE receipts SET state=6",
 		"UPDATE receipts SET failed_attempts=zeroblob(65536)",
+		"UPDATE receipts SET failed_attempts=NULL",
 		"UPDATE receipts SET max_attempts=NULL",
+		"UPDATE receipts SET failed_at=NULL",
+		"UPDATE receipts SET started=NULL",
+		"UPDATE receipts SET accepted_at='12345678'",
+		"UPDATE receipts SET accepted_at=zeroblob(65536)",
+		"UPDATE receipts SET accepted_at=x'8000000000000000'",
 		"UPDATE receipts SET started=2",
 		"UPDATE receipts SET state=3,state_at=x'0000000000000001'",
 		"UPDATE receipts SET failed_attempts=x'00000001'",
@@ -192,7 +199,10 @@ func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
 		makeScheduled + ",state_at=x'8000000000000000'",
 		makeScheduled + retired + ",cleanup_needed=1" + twoRetired + twoMarkers,
 		makeDropped + retired + ",cleanup_needed=0" + noPending + twoRetired + noMarkers,
+		makeDropped + ",failed_attempts=zeroblob(4)" + noPending,
 		makeDropped + ",max_attempts=zeroblob(4)" + noPending,
+		makeDropped + ",failed_at=zeroblob(8)" + noPending,
+		makeDropped + ",started=0" + noPending,
 		makeDropped + failure + noPending,
 		makeDropped + ",state_at=zeroblob(8)" + noPending,
 		makeExpired + retired + ",cleanup_needed=0" + noPending + twoRetired + noMarkers,
@@ -207,6 +217,64 @@ func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
 		makeDead + "; INSERT INTO failures SELECT id,zeroblob(901) FROM receipts",
 		"INSERT INTO failures VALUES(zeroblob(24),x'')",
 	})
+}
+
+func TestStoresOfOtherReleasesAreRefusedUnchanged(t *testing.T) {
+	statements := map[string]error{
+		"ALTER TABLE receipts DROP COLUMN accepted_at": ErrUnsupported,
+		"ALTER TABLE receipts ADD COLUMN later BLOB":   ErrUnsupported,
+		"CREATE TABLE later(value BLOB)":               ErrUnsupported,
+		"CREATE INDEX later ON receipts(accepted_at)":  ErrUnsupported,
+		makeScheduled + ",started=1":                   ErrStorage,
+		"UPDATE receipts SET state=4":                  ErrStorage,
+	}
+	// The schema accepts these states, and the counts match, so only the state is wrong.
+	const noPending = "; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)"
+	for state := receiptExpired + 1; state <= 15; state++ {
+		statements[fmt.Sprintf("UPDATE receipts SET state=%d", state)] = ErrStorage
+		statements[fmt.Sprintf("%s,state=%d%s", makeFinished, state, noPending)] = ErrStorage
+	}
+	for statement, want := range statements {
+		t.Run(statement, func(t *testing.T) {
+			directory, config := failedRecordFixture(t, statement)
+			before := readFiles(t, directory)
+			_, err := Open(t.Context(), directory, config)
+			assert.ErrorIs(t, err, want)
+			after := readFiles(t, directory)
+			assert.Equal(t, before[databaseName], after[databaseName])
+			assert.Empty(t, after[databaseName+"-wal"])
+		})
+	}
+}
+
+func TestLaterSchemaVersionInWALIsRefusedUnchanged(t *testing.T) {
+	config := v2Config(t, Synchronized)
+	directory := offlineFixture(t, config)
+	request := resizeRequest(t, directory)
+	request.Next.MaxReceipts++
+	opened, err := openOffline(t.Context(), directory)
+	require.NoError(t, err)
+	_, err = opened.storage.conn.ExecContext(t.Context(),
+		"UPDATE meta SET value=x'0000000000000003' WHERE key=?", metaSchema)
+	require.NoError(t, err)
+	files := readFiles(t, directory)
+	require.NoError(t, opened.close())
+	require.NotEmpty(t, files[databaseName+"-wal"])
+	delete(files, databaseName+"-shm")
+	directory = t.TempDir()
+	writeFiles(t, directory, files)
+
+	_, openErr := Open(t.Context(), directory, config)
+	_, inspectErr := Inspect(t.Context(), directory, nil)
+	_, maintainErr := Maintain(t.Context(), directory)
+	_, resizeErr := Resize(t.Context(), directory, request)
+	_, changeErr := ChangeDurability(t.Context(), directory, Synchronized, ProcessCrash)
+	for _, err := range []error{openErr, inspectErr, maintainErr, resizeErr, changeErr} {
+		assert.ErrorIs(t, err, ErrUnsupported)
+	}
+	after := readFiles(t, directory)
+	delete(after, databaseName+"-shm")
+	assert.Equal(t, files, after)
 }
 
 func checkRejectedStatements(t *testing.T, config Config, statements []string) {
