@@ -91,7 +91,7 @@ go run ./examples/jobs -directory /path/on/local/disk/welcome-queue 42 43
 bazelisk run //examples/jobs -- -directory /path/on/local/disk/welcome-queue 42 43
 ```
 
-The [shop](../examples/shop/main.go) shows how the features work together. It is a small web server that charges cards through a payment API with a [limit](#limit-how-often-records-start), sends receipts and reminders, and has the [status page](#show-a-status-page). A refused card makes its job dead, and the later orders of the customer [still run](#let-later-records-run). With `-every`, it places orders by itself, so there is something to see at once. It prints its address and the password of the status page:
+The [shop](../examples/shop/main.go) shows how the features work together. It is a small web server that stores each order together with its job in an [outbox table](#submit-jobs-with-a-database-transaction), charges cards through a payment API with a [limit](#limit-how-often-records-start), sends receipts, and has the [status page](#show-a-status-page). A refused card is a normal result, so its job is done. If a charge fails for good, its job is dead, the order needs attention, and the later orders of the customer [still run](#let-later-records-run). With `-every`, it places orders by itself, so there is something to see at once. It prints its address and the password of the status page, which is random unless you set `SHOP_PASSWORD`:
 
 ```sh
 go run ./examples/shop -directory /path/on/local/disk/shop -every 400ms
@@ -679,7 +679,7 @@ entry := durable.Entry{
 }
 ```
 
-**It fits if the key only keeps two records from running at once, or if a failed record means nothing for the later ones.** In a shop, one refused card then does not hold back the later orders of the customer. **Do not set it if a later record builds on the result of an earlier one**, such as the steps of one process or the changes of a balance.
+**It fits if the key only keeps two records from running at once, or if a failed record means nothing for the later ones.** In a shop, one charge that failed for good then does not hold back the later orders of the customer. **Do not set it if a later record builds on the result of an earlier one**, such as the steps of one process or the changes of a balance.
 
 - The next record becomes ready, or scheduled if its `RunAt` is still ahead, in the transaction that makes the first one dead. This also holds after `worker.Final` and after a crash during the last attempt, which `OnFailure` does not see.
 - The dead record stays until you retry or drop it, or until it [expires](#handle-dead-records). Still alert on `Store.Retries.Dead`, because `Store.StoppedKeys` does not count it.
@@ -1271,7 +1271,7 @@ mux.Handle("/admin/queue/", requireOperator(password, page))
 
 With typed jobs, pass `queue.Durable()`. The handler expects the full path of each request, so you do not need `http.StripPrefix`.
 
-Your application can link to a record. Its address is `Prefix + "/records/" + ID.String()`, and [`jobs.KeyID`](#repeat-a-submission) returns the ID of a job with a key. The [shop](../examples/shop/shop.go) links each order to its job this way. After the record has finished, its page says so while the queue has the [receipt](#receipts-and-capacity). Once the receipt is gone, the address has the status 404.
+Your application can link to a record. Its address is `Prefix + "/records/" + ID.String()`, and [`jobs.KeyID`](#repeat-a-submission) returns the ID of a job with a key. For a job from an [outbox table](#submit-jobs-with-a-database-transaction), the ID is the producer and the sequence of its row, and the [shop](../examples/shop/shop.go) links each order to its job this way. After the record has finished, its page says so while the queue has the [receipt](#receipts-and-capacity). Once the receipt is gone, the address has the status 404.
 
 | Field of `Config` | Effect |
 | --- | --- |
