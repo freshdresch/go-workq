@@ -690,7 +690,7 @@ func TestExplainLimitedRecords(t *testing.T) {
 				"and waits for a Receive call, but none is waiting")
 		checkReason(t, queue, 4, ReasonLimited, "ready since 00:00 UTC, "+
 			`but loaded records of its limit "running" go first and wait for a Receive call, `+
-			"and none is waiting")
+			"but none is waiting")
 		explanation, err := queue.Explain(t.Context(), ID{Sequence: 2})
 		require.NoError(t, err)
 		assert.Equal(t, LimitCauseLoaded, explanation.LimitCause)
