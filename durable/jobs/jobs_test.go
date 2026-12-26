@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -23,6 +26,7 @@ import (
 
 	"github.com/freshdresch/go-workq/durable"
 	"github.com/freshdresch/go-workq/durable/jobs"
+	"github.com/freshdresch/go-workq/durable/outbox"
 	"github.com/freshdresch/go-workq/durable/worker"
 )
 
@@ -424,6 +428,10 @@ func TestHandlePanicsForMistakes(t *testing.T) {
 	collect(queue)
 	drain(t, ran)
 	require.NoError(t, closed.Close())
+	handleWith := func(options jobs.KindOptions) func() {
+		nothing := func(context.Context, jobs.Job[list]) error { return nil }
+		return func() { jobs.HandleWith(queue, nothing, options) }
+	}
 	for text, handle := range map[string]func(){
 		"is empty":               handleNothing[nameless](queue),
 		"MaxCodec of 64":         handleNothing[long](queue),
@@ -433,6 +441,9 @@ func TestHandlePanicsForMistakes(t *testing.T) {
 		"embedded nil pointer":   handleNothing[missing](queue),
 		"with the interface":     handleNothing[jobs.Args](queue),
 		"a nil function":         func() { jobs.Handle[list](queue, nil) },
+		`"list" with limit "m"`:  handleWith(jobs.KindOptions{LimitName: "m"}),
+		`"list" with unknown Pr`: handleWith(jobs.KindOptions{Priority: 2}),
+		"unknown Priority(-2)":   handleWith(jobs.KindOptions{Priority: -2}),
 		"after Run":              handleNothing[list](ran),
 		"after Close":            handleNothing[list](closed),
 	} {
@@ -646,6 +657,179 @@ func TestOutboxJobWithWrappedDispatch(t *testing.T) {
 	job, _ := ran.Load(id)
 	want := jobs.Job[note]{ID: id, Attempt: 1, MaxAttempts: 25, Args: note{"from a row"}}
 	assert.Equal(t, want, job)
+}
+
+// openForRows opens a queue with the durability that a relay needs, and one kind with choices.
+func openForRows(t *testing.T, choices jobs.KindOptions) *jobs.Queue {
+	t.Helper()
+	config := jobs.Config{OnFailure: jobs.LogFailures(slog.New(slog.DiscardHandler))}
+	config.Store.Limits = []durable.Limit{{Name: "api", Starts: 1}, {Name: "free", Unlimited: true}}
+	queue, err := jobs.Open(t.Context(), filepath.Join(t.TempDir(), "queue"), config)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, queue.Close()) })
+	jobs.HandleWith(queue, func(context.Context, jobs.Job[note]) error { return nil }, choices)
+	handleNothing[list](queue)()
+	return queue
+}
+
+// table is a source in memory. It calls empty once all rows are settled.
+type table struct {
+	rows    []durable.Entry
+	settled []uint64
+	empty   func()
+}
+
+func (s *table) Unsettled(_ context.Context, limit int) ([]durable.Entry, error) {
+	return s.rows[:min(limit, len(s.rows))], nil
+}
+
+func (s *table) Settle(_ context.Context, results []outbox.Result) error {
+	for _, result := range results {
+		s.settled = append(s.settled, result.ID.Sequence)
+	}
+	s.rows = s.rows[len(results):]
+	if len(s.rows) == 0 {
+		s.empty()
+	}
+	return nil
+}
+
+func row(sequence uint64, kind string) durable.Entry {
+	return durable.Entry{ID: durable.ID{Sequence: sequence}, Codec: kind, Payload: []byte("{}")}
+}
+
+func TestChoicesOfKinds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ kind, own jobs.KindOptions }{
+		{jobs.KindOptions{MaxAttempts: 3}, jobs.KindOptions{MaxAttempts: 4}},
+		{jobs.KindOptions{Priority: 1}, jobs.KindOptions{Priority: -1}},
+		{jobs.KindOptions{LimitName: "api"}, jobs.KindOptions{LimitName: "free"}},
+		{jobs.KindOptions{LeaveKeyWhenDead: true}, jobs.KindOptions{LeaveKeyWhenDead: true}},
+		{jobs.KindOptions{}, jobs.KindOptions{LeaveKeyWhenDead: true}},
+	} {
+		t.Run(fmt.Sprintf("%+v", tc.kind), func(t *testing.T) {
+			t.Parallel()
+			queue := openForRows(t, tc.kind)
+			keyed := jobs.Options{SerialKey: "key"}
+			own := keyed
+			own.MaxAttempts, own.Priority = tc.own.MaxAttempts, tc.own.Priority
+			own.LimitName, own.LeaveKeyWhenDead = tc.own.LimitName, tc.own.LeaveKeyWhenDead
+			submissions, err := queue.SubmitBatch(t.Context(), []jobs.Request{
+				{Args: note{}, Options: keyed},
+				{Args: note{}, Options: own},
+				{Args: list{}, Options: keyed},
+			})
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			second := submissions[1].Entry
+			second.ID = durable.ID{Sequence: 1}
+			rows := []durable.Entry{row(0, "note"), second, row(2, "list")}
+			rows[0].SerialKey, rows[2].SerialKey = "key", "key"
+			report := func(_ context.Context, problem outbox.Problem) {
+				assert.NoError(t, problem.Err)
+				cancel()
+			}
+			config := outbox.Config{Source: &table{rows: rows, empty: cancel}, OnProblem: report}
+			require.NoError(t, queue.RelayOutbox(ctx, config))
+
+			for index, want := range []jobs.KindOptions{tc.kind, tc.own, {}} {
+				want.MaxAttempts = cmp.Or(want.MaxAttempts, 25)
+				for _, id := range []durable.ID{submissions[index].ID, row(uint64(index), "").ID} {
+					record, err := queue.Durable().LookupRecord(t.Context(), id)
+					require.NoError(t, err)
+					assert.Equal(t, want, jobs.KindOptions{
+						MaxAttempts: record.MaxAttempts, Priority: record.Priority,
+						LimitName: record.LimitName, LeaveKeyWhenDead: record.LeaveKeyWhenDead,
+					}, "job %d", index)
+				}
+			}
+		})
+	}
+}
+
+func TestKindRefusesALimitThatOnlyTheStoreHas(t *testing.T) {
+	t.Parallel()
+	directory := filepath.Join(t.TempDir(), "queue")
+	config := jobs.Config{OnFailure: jobs.LogFailures(slog.New(slog.DiscardHandler))}
+	config.Store.Limits = []durable.Limit{{Name: "old", Starts: 1}}
+	queue, err := jobs.Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	handleNothing[note](queue)()
+	_, err = queue.SubmitWith(t.Context(), note{}, jobs.Options{LimitName: "old"})
+	require.NoError(t, errors.Join(err, queue.Close()))
+
+	config.Store.Limits = nil
+	queue, err = jobs.Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, queue.Close()) })
+	require.Len(t, queue.Durable().Limits(), 1)
+	assert.Panics(t, func() {
+		nothing := func(context.Context, jobs.Job[note]) error { return nil }
+		jobs.HandleWith(queue, nothing, jobs.KindOptions{LimitName: "old"})
+	})
+}
+
+func TestRelayOutboxHoldsBackUnknownKinds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := openForRows(t, jobs.KindOptions{LimitName: "api"})
+		all := []durable.Entry{
+			row(1, "note"), row(2, "newer"), row(3, "note"), row(4, "newer"), row(5, "note"),
+		}
+		all[1].LimitName, all[4].LimitName = "free", "missing"
+		all[3].Payload = make([]byte, 64<<10+1)
+		source := &table{rows: slices.Clone(all), empty: t.FailNow}
+		wake, last := make(chan struct{}, 1), make(chan struct{})
+		wake <- struct{}{}
+		started := time.Now()
+		var reports []string
+		// The relay waits for each report, so the steps need no other synchronization.
+		report := func(_ context.Context, problem outbox.Problem) {
+			switch len(reports) {
+			case 0:
+				assert.Equal(t, []uint64{1}, source.settled)
+				assert.Equal(t, all[1:], source.rows, "the rows of the caller stay unchanged")
+			case 1:
+				source.rows = slices.Clone(all) // The application makes row 1 unsettled again.
+			case 2:
+				assert.Equal(t, []uint64{1, 1}, source.settled)
+				_, err := queue.Durable().SubmitBatch(t.Context(), all[1:2])
+				assert.NoError(t, err)
+			case 4:
+				assert.Equal(t, []uint64{1, 1, 2, 3, 4}, source.settled, "the queue has the job of row 2")
+				assert.Panics(t, handleNothing[custom](queue))
+				close(last)
+				synctest.Wait() // Close waits for this report.
+			}
+			var reason error
+			for _, known := range []error{
+				jobs.ErrUnknownKind, durable.ErrUnknownLimit, durable.ErrInvalidInput,
+			} {
+				if errors.Is(problem.Err, known) {
+					reason = known
+				}
+			}
+			at := time.Since(started)
+			reports = append(reports, fmt.Sprint(at, problem.Kind, problem.ID.Sequence, reason))
+		}
+		config := outbox.Config{OnProblem: report, BatchItems: 5, Wake: wake}
+		assert.ErrorIs(t, queue.RelayOutbox(t.Context(), config), durable.ErrInvalidInput)
+		finished := make(chan error, 2)
+		for _, each := range []*table{source, {}} {
+			relayed := config
+			relayed.Source = each
+			go func() { finished <- queue.RelayOutbox(t.Context(), relayed) }()
+		}
+		<-last
+		assert.NoError(t, queue.Close())
+		assert.Equal(t, []string{
+			"0s no room 2 unknown kind of job", "1s no room 2 unknown kind of job",
+			"2s no room 2 unknown kind of job", "3s refused 4 invalid input",
+			"3s no room 5 unknown limit",
+		}, reports)
+		assert.NoError(t, errors.Join(<-finished, <-finished))
+		assert.ErrorIs(t, queue.RelayOutbox(t.Context(), config), durable.ErrStopped)
+	})
 }
 
 func TestDefaultWorkersAndTimeouts(t *testing.T) {

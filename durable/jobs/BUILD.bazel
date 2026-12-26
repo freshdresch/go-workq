@@ -6,12 +6,14 @@ go_library(
         "doc.go",
         "handle.go",
         "jobs.go",
+        "relay.go",
         "submit.go",
     ],
     importpath = "github.com/freshdresch/go-workq/durable/jobs",
     visibility = ["//visibility:public"],
     deps = [
         "//durable",
+        "//durable/outbox",
         "//durable/worker",
     ],
 )

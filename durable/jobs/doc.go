@@ -8,11 +8,15 @@
 // queue, so its effect must be safe to repeat. Give the destination the text of Job.ID as an
 // idempotency key.
 //
+// [HandleWith] sets the limit, the priority, the attempts, and LeaveKeyWhenDead for all jobs of a
+// kind, so that no submission can forget them. [Queue.RelayOutbox] does the same for jobs from an
+// outbox table.
+//
 // # Changing a type
 //
 // Stored jobs outlive a release, so add fields, but do not rename them, reuse their names, or
-// change their types. Keep the function of an old kind until its jobs are gone. An older release
-// drops the fields that it does not know. A new field changes the bytes, so Options.SkipIfWaiting
-// does not match older jobs, and a repeated Options.Key returns an error. encoding/json replaces
-// invalid UTF-8 in strings.
+// change their types. Keep the function of an old kind until its jobs and its unsettled outbox rows
+// are gone. An older release drops the fields that it does not know. A new field changes the bytes,
+// so Options.SkipIfWaiting does not match older jobs, and a repeated Options.Key returns an error.
+// encoding/json replaces invalid UTF-8 in strings.
 package jobs

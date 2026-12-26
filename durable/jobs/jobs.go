@@ -1,11 +1,15 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/freshdresch/go-workq/durable"
@@ -46,27 +50,28 @@ type Queue struct {
 	worker  worker.Config
 	maxKind durable.Bytes
 	ids     generatedIDs
+	running atomic.Bool
 
 	mu    sync.Mutex
 	kinds map[string]registration
 	// sealed is why Handle is too late, or empty.
 	sealed string
 	closed bool
-	active *activeRun
+	active map[*activeCall]struct{}
 }
 
-// activeRun is a Run that has not returned.
-type activeRun struct {
+// activeCall is a Run or a RelayOutbox that has not returned.
+type activeCall struct {
 	stop     context.CancelFunc
 	finished chan struct{}
 }
 
 // Open opens the store in directory, or creates it. Use an absolute path, because a relative one
-// creates an empty store if the program starts elsewhere. Register each kind with [Handle], and
-// call [Queue.Close] at the end. ctx controls only the opening. The errors are those of
-// durable.Open. A store on sqlite-wal-v1 returns [durable.ErrConfigMismatch], and one that keeps
-// receipts forever returns [durable.ErrInvalidInput]. If RetireThrough gave the producer of the
-// generated IDs or of the keys a floor, Open returns [durable.ErrRetired].
+// creates an empty store if the program starts elsewhere. Register each kind with [Handle] or
+// [HandleWith], and call [Queue.Close] at the end. ctx controls only the opening. The errors are
+// those of durable.Open. A store on sqlite-wal-v1 returns [durable.ErrConfigMismatch], and one that
+// keeps receipts forever returns [durable.ErrInvalidInput]. If RetireThrough gave the producer of
+// the generated IDs or of the keys a floor, Open returns [durable.ErrRetired].
 func Open(ctx context.Context, directory string, config Config) (*Queue, error) {
 	if err := validate(config); err != nil {
 		return nil, err
@@ -87,6 +92,7 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 		durable: store,
 		maxKind: store.Snapshot().Store.Policy.MaxCodec,
 		kinds:   make(map[string]registration),
+		active:  make(map[*activeCall]struct{}),
 	}
 	queue.ids.start()
 	queue.worker = worker.Config{
@@ -161,50 +167,58 @@ func (q *Queue) Durable() *durable.Queue { return q.durable }
 // functions have returned. Otherwise, its results are those of worker.Run. While one call runs,
 // another one returns an error.
 func (q *Queue) Run(ctx context.Context) error {
-	if ctx == nil {
-		return fmt.Errorf("nil context: %w", durable.ErrInvalidInput)
-	}
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	run := &activeRun{stop: stop, finished: make(chan struct{})}
-	if err := q.begin(run); err != nil {
+	ctx, end, err := q.begin(ctx, "Run")
+	if err != nil {
 		return err
 	}
-	defer q.end(run)
+	defer end()
+	if !q.running.CompareAndSwap(false, true) {
+		return errors.New("another call of Run is active")
+	}
+	defer q.running.Store(false)
 	return worker.Run(ctx, q.durable, q.worker)
 }
 
-func (q *Queue) begin(run *activeRun) error {
+// begin returns a context that Close cancels. Close then waits for the call of end.
+func (q *Queue) begin(ctx context.Context, name string) (context.Context, func(), error) {
+	if ctx == nil {
+		return nil, nil, fmt.Errorf("nil context: %w", durable.ErrInvalidInput)
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
-		return fmt.Errorf("the queue is closed: %w", durable.ErrStopped)
+		return nil, nil, fmt.Errorf("the queue is closed: %w", durable.ErrStopped)
 	}
-	if q.active != nil {
-		return errors.New("another call of Run is active")
-	}
-	q.active, q.sealed = run, "Run"
-	return nil
+	q.sealed = cmp.Or(q.sealed, name)
+	ctx, stop := context.WithCancel(ctx)
+	call := &activeCall{stop: stop, finished: make(chan struct{})}
+	q.active[call] = struct{}{}
+	return ctx, func() { q.end(call) }, nil
 }
 
-func (q *Queue) end(run *activeRun) {
+func (q *Queue) end(call *activeCall) {
+	call.stop()
 	q.mu.Lock()
-	q.active = nil
+	delete(q.active, call)
 	q.mu.Unlock()
-	close(run.finished)
+	close(call.finished)
 }
 
-// Close stops a Run that is active, waits for it, and closes the store. Running functions get
-// Config.StopTimeout to finish, so do not call Close from one or from OnFailure, because it would
-// wait for itself. Later calls return the same result.
+// Close stops each [Queue.Run] and [Queue.RelayOutbox] that is active, waits for them, and closes
+// the store. Running functions get Config.StopTimeout to finish, and a relay needs up to about 20
+// seconds if its source and its OnProblem are slow. Do not call Close from a function of a job,
+// from either OnFailure or OnProblem, or from the source of a relay, because it would wait for
+// itself. Later calls return the same result.
 func (q *Queue) Close() error {
 	q.mu.Lock()
-	q.closed, q.sealed = true, "Close"
-	run := q.active
+	q.closed, q.sealed = true, cmp.Or(q.sealed, "Close")
+	active := slices.Collect(maps.Keys(q.active))
 	q.mu.Unlock()
-	if run != nil {
-		run.stop()
-		<-run.finished
+	for _, call := range active {
+		call.stop()
+	}
+	for _, call := range active {
+		<-call.finished
 	}
 	return q.durable.Close(context.Background())
 }

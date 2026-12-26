@@ -1,10 +1,11 @@
 // Package outbox copies jobs from an outbox table in the application's database to a durable
 // queue. The application writes each job into the table in the same transaction as its own change,
 // so that both happen or neither does. [Run] is the relay between the two. It needs no database
-// driver, because the application implements [Source] over its table with a few SQL statements. The
-// example of Run has a complete source for SQLite, which is tested. The guide durable/README.md in
-// the repository also shows what differs for Postgres, what to check for another database, and the
-// statements for old rows and restores.
+// driver, because the application implements [Source] over its table with a few SQL statements. For
+// the typed jobs of durable/jobs, use its Queue.RelayOutbox in place of Run. The example of Run has
+// a complete source for SQLite, which is tested. The guide durable/README.md in the repository also
+// shows what differs for Postgres, what to check for another database, and the statements for old
+// rows and restores.
 //
 // # Rules for the application
 //

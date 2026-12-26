@@ -41,7 +41,9 @@ func keyID(key string) durable.ID {
 	return durable.ID{Producer: keyProducer, Sequence: binary.BigEndian.Uint64(hash[:8])}
 }
 
-// Options are the choices for one job. The zero value has none.
+// Options are the choices for one job. The zero value has none. MaxAttempts, Priority, LimitName,
+// and LeaveKeyWhenDead win over those of the kind, whose choice applies if they are zero. See
+// [KindOptions] for what a submission can therefore not do.
 type Options struct {
 	// Key makes a submission safe to repeat, because the ID is made from it. While the queue has the
 	// job or its receipt, 7 days after its end by default, a second submission with the key and the
@@ -57,7 +59,7 @@ type Options struct {
 	Key string
 	// RunAt is the earliest time of the first attempt, as in [durable.Entry].
 	RunAt time.Time
-	// MaxAttempts overrides the maximum of the session, as in [durable.Entry].
+	// MaxAttempts replaces the maximum of the kind or of the session, as in [durable.Entry].
 	MaxAttempts durable.Count
 	// Priority chooses among the ready jobs, as in [durable.Entry].
 	Priority durable.Priority
@@ -199,7 +201,7 @@ func (q *Queue) entry(request Request) (durable.Entry, error) {
 	if options.Key == "" {
 		id = q.ids.next()
 	}
-	return durable.Entry{
+	return found.choices.fill(durable.Entry{
 		ID:               id,
 		Codec:            kind,
 		Payload:          payload,
@@ -210,7 +212,7 @@ func (q *Queue) entry(request Request) (durable.Entry, error) {
 		SerialKey:        options.SerialKey,
 		LeaveKeyWhenDead: options.LeaveKeyWhenDead,
 		LimitName:        options.LimitName,
-	}, nil
+	}), nil
 }
 
 func structType(args Args) reflect.Type {
@@ -250,8 +252,8 @@ func (q *Queue) submit(ctx context.Context, entries []durable.Entry) (durable.Su
 }
 
 // Encode returns the kind and the JSON of args, for the codec and the payload of a row in an
-// outbox table. The database gives the ID, and [Queue.Dispatch] accepts such jobs. Encode cannot
-// check that the kind has a function.
+// outbox table. The database gives the ID, and [Queue.RelayOutbox] stores the jobs with the choices
+// of their kinds. Encode cannot check that the kind has a function.
 func Encode(args Args) (kind string, payload []byte, err error) {
 	value := reflect.ValueOf(args)
 	if !value.IsValid() || value.Kind() == reflect.Pointer && value.IsNil() {
