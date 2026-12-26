@@ -251,7 +251,7 @@ func (s *teaShop) handleFailure(ctx context.Context, failure worker.Failure) {
 
 // flagDeadJobs finds the dead jobs that handleFailure missed, such as because of a crash.
 func (s *teaShop) flagDeadJobs(ctx context.Context) error {
-	dead := s.queue.Durable().Records(ctx, durable.RecordQuery{State: durable.RecordDead})
+	dead := s.queue.Durable().Records(ctx, durable.RecordQuery{List: durable.ListDead})
 	for record, err := range dead {
 		if err != nil {
 			return err
