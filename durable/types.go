@@ -202,7 +202,6 @@ type Limit struct {
 // that the field names. A field that is set must match the store. sqlite-wal-v1 has no defaults,
 // so a new store of it needs every field except MaxCodec. Queue.Snapshot shows the values that
 // apply.
-// Format selects storage format, not a resource preset or qualification claim.
 // Select sqlite-wal-v2 for expanded limits and retries.
 // The limits do not promise that the database, the disk, or the memory can hold that much.
 // Changes require exclusive offline ownership through [Resize].

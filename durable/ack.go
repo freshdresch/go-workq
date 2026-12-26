@@ -81,7 +81,8 @@ func (q *Queue) ackBatchObserved(
 // nothing. Cancellation after handoff can return Unknown. Repeat the call then, with a ctx that has
 // not ended, because Applied and ErrStaleToken both mean that the attempt has ended.
 // On sqlite-wal-v2 it writes to the store, and a failed write returns [ErrStorage] and stops the
-// session.
+// session. Even with Synchronized, a power loss can undo an Applied release, and the next Open then
+// counts the attempt.
 func (q *Queue) Release(ctx context.Context, token Token) (ReleaseResult, error) {
 	slot, err := q.reserve(ctx, &q.progress, fixedCharge, false)
 	if err != nil {
