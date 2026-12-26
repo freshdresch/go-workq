@@ -358,7 +358,7 @@ func (q *Queue) validateStoredSubmit(
 	roles := make([]entryRole, len(entries))
 	producers := make([][16]byte, 0, len(entries))
 	var found foundWork
-	batch := batchWork{lastOfKey: make(map[serialKey]int), lastEqual: make(map[equalWork]int)}
+	batch := newBatchWork(entries, limits)
 	for index, entry := range entries {
 		stored, err := q.opened.storage.readEntry(ctx, metadata.policy.Format, entry.ID)
 		if err != nil {
@@ -368,17 +368,8 @@ func (q *Queue) validateStoredSubmit(
 			return submitPlan{}, retired(entry.ID)
 		}
 		if stored.digest != nil {
-			digest := entryDigest(entry.Codec, entry.Payload)
-			if !bytes.Equal(stored.digest, digest[:]) {
-				return submitPlan{}, &RecordError{ID: entry.ID, Err: fmt.Errorf(
-					"record %s is stored with another codec or payload: %w",
-					entry.ID.text(), ErrConflict,
-				)}
-			}
-			if stored.pending() && stored.key != keys[index] {
-				return submitPlan{}, &RecordError{ID: entry.ID, Err: fmt.Errorf(
-					"record %s is pending with another serial key: %w", entry.ID.text(), ErrConflict,
-				)}
+			if err := stored.checkRepeat(entry, keys[index]); err != nil {
+				return submitPlan{}, err
 			}
 			if found.existing == nil {
 				found.existing = make([]ExistingEntry, 0, len(entries)-index)
@@ -394,7 +385,7 @@ func (q *Queue) validateStoredSubmit(
 		work := equalWork{limit: limitAt(limits, index), maximum: entry.MaxAttempts}
 		if entry.SkipIfWaiting {
 			work.digest = entryDigest(entry.Codec, entry.Payload)
-			waiting, waits, err := q.findWaiting(ctx, entries, limits, index, key, work, batch)
+			waiting, waits, err := q.findWaiting(ctx, batch, index, key, work)
 			if err != nil {
 				return submitPlan{}, errors.Join(ErrStorage, err)
 			}
@@ -410,42 +401,19 @@ func (q *Queue) validateStoredSubmit(
 			return submitPlan{}, &RecordError{ID: entry.ID, Err: ErrUnknownLimit}
 		}
 		roles[index] = entryFresh
-		counts, policy := metadata.counts, metadata.policy
-		if counts.PendingItems >= policy.MaxPendingItems {
-			return submitPlan{}, &capacityError{
-				limit: "MaxPendingItems", value: uint64(policy.MaxPendingItems), kind: errPendingFull,
-			}
-		}
-		if counts.PendingPayload > policy.MaxPendingPayload ||
-			Bytes(len(entry.Payload)) > policy.MaxPendingPayload-counts.PendingPayload {
-			return submitPlan{}, &capacityError{
-				limit: "MaxPendingPayload", value: uint64(policy.MaxPendingPayload), kind: errPendingFull,
-			}
-		}
-		if counts.Receipts >= policy.MaxReceipts {
-			full := &capacityError{
-				limit: "MaxReceipts", value: uint64(policy.MaxReceipts), kind: ErrCapacity,
-			}
-			if policy.Format == FormatV2 {
-				full.remedy = ", which a shorter Config.ReceiptRetention frees sooner"
-			}
-			return submitPlan{}, full
+		if err := metadata.checkRoom(Bytes(len(entry.Payload))); err != nil {
+			return submitPlan{}, err
 		}
 		metadata.counts.PendingItems++
 		metadata = metadata.withPending(work.limit)
 		metadata.counts.PendingPayload += Bytes(len(entry.Payload))
 		metadata.counts.Receipts++
-		if key != (serialKey{}) {
-			_, used := batch.lastOfKey[key]
-			if !used {
-				used, err = q.opened.storage.keyInUse(ctx, key)
-				if err != nil {
-					return submitPlan{}, errors.Join(ErrStorage, err)
-				}
-			}
-			if used {
-				roles[index] = entryBlocked
-			}
+		mustWait, err := q.mustWait(ctx, batch, key)
+		if err != nil {
+			return submitPlan{}, errors.Join(ErrStorage, err)
+		}
+		if mustWait {
+			roles[index] = entryBlocked
 		}
 		batch.add(index, entry, key, work)
 		switch {
@@ -459,9 +427,9 @@ func (q *Queue) validateStoredSubmit(
 		if stored.knownProducer || slices.Contains(producers, entry.ID.Producer) {
 			continue
 		}
-		if metadata.counts.Producers >= policy.MaxProducers {
+		if metadata.counts.Producers >= metadata.policy.MaxProducers {
 			return submitPlan{}, &capacityError{
-				limit: "MaxProducers", value: uint64(policy.MaxProducers), kind: ErrCapacity,
+				limit: "MaxProducers", value: uint64(metadata.policy.MaxProducers), kind: ErrCapacity,
 			}
 		}
 		producers = append(producers, entry.ID.Producer)
@@ -470,6 +438,59 @@ func (q *Queue) validateStoredSubmit(
 	return submitPlan{
 		metadata: metadata, roles: roles, producers: producers, found: found,
 	}, nil
+}
+
+// checkRepeat reports whether an entry with a known ID repeats the first accepted submission.
+func (e storedEntry) checkRepeat(entry Entry, key serialKey) error {
+	digest := entryDigest(entry.Codec, entry.Payload)
+	if !bytes.Equal(e.digest, digest[:]) {
+		return &RecordError{ID: entry.ID, Err: fmt.Errorf(
+			"record %s is stored with another codec or payload: %w", entry.ID.text(), ErrConflict,
+		)}
+	}
+	if e.pending() && e.key != key {
+		return &RecordError{ID: entry.ID, Err: fmt.Errorf(
+			"record %s is pending with another serial key: %w", entry.ID.text(), ErrConflict,
+		)}
+	}
+	return nil
+}
+
+// checkRoom reports whether the store accepts one more record with a payload of this size.
+func (m storeMetadata) checkRoom(payload Bytes) error {
+	counts, policy := m.counts, m.policy
+	if counts.PendingItems >= policy.MaxPendingItems {
+		return &capacityError{
+			limit: "MaxPendingItems", value: uint64(policy.MaxPendingItems), kind: errPendingFull,
+		}
+	}
+	if counts.PendingPayload > policy.MaxPendingPayload ||
+		payload > policy.MaxPendingPayload-counts.PendingPayload {
+		return &capacityError{
+			limit: "MaxPendingPayload", value: uint64(policy.MaxPendingPayload), kind: errPendingFull,
+		}
+	}
+	if counts.Receipts >= policy.MaxReceipts {
+		full := &capacityError{
+			limit: "MaxReceipts", value: uint64(policy.MaxReceipts), kind: ErrCapacity,
+		}
+		if policy.Format == FormatV2 {
+			full.remedy = ", which a shorter Config.ReceiptRetention frees sooner"
+		}
+		return full
+	}
+	return nil
+}
+
+// mustWait reports whether an earlier record has the key, in the batch or in the store.
+func (q *Queue) mustWait(ctx context.Context, batch batchWork, key serialKey) (bool, error) {
+	if key == (serialKey{}) {
+		return false, nil
+	}
+	if _, inBatch := batch.lastOfKey[key]; inBatch {
+		return true, nil
+	}
+	return q.opened.storage.keyInUse(ctx, key)
 }
 
 func (s *store) insertProducers(ctx context.Context, producers [][16]byte) error {
