@@ -65,7 +65,6 @@ func TestConfigRelationsBeforeOpening(t *testing.T) {
 		{"v1 retention", func(cfg *Config) { cfg.Retry.DeadRetention = -1 }},
 		{"v1 receipt retention", func(cfg *Config) { cfg.ReceiptRetention = time.Hour }},
 		{"v1 pause", func(cfg *Config) { cfg.PauseRetention = true }},
-		{"group delay", func(cfg *Config) { cfg.Runtime.Group.MaxDelay = -time.Millisecond }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

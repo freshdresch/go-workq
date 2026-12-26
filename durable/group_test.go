@@ -212,6 +212,7 @@ func TestCollectionDelay(t *testing.T) {
 		{"part of the commit", ackCommand, 0, 2 * time.Millisecond, time.Millisecond / 4, 3, 1, 0, 1},
 		{"after a slow commit", ackCommand, 0, time.Second, time.Millisecond, 3, 1, 5, 6},
 		{"set delay", ackCommand, time.Millisecond, 0, time.Millisecond, 0, 1, 1, 2},
+		{"no delay", ackCommand, -1, time.Second, 0, 3, 1, 5, 1},
 		{"full", ackCommand, time.Millisecond, 0, 0, 0, 7, 0, 7},
 		{"start", startCommand, time.Millisecond, 0, 0, 0, 1, 1, 1},
 	} {

@@ -359,8 +359,8 @@ type GroupConfig struct {
 	Encoded    Bytes
 	// MaxDelay is how long a group waits for more commands. Zero, the default, waits only after a
 	// commit that took at least 1 ms, for the callers that it released, and for at most 1/8 of its
-	// time, up to 1 ms. Linux rounds such a wait up to about 1 ms. One nanosecond turns the wait off,
-	// because it has passed before the wait begins.
+	// time, up to 1 ms. Linux rounds such a wait up to about 1 ms. A negative value turns the wait
+	// off.
 	MaxDelay time.Duration
 }
 

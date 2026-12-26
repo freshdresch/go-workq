@@ -119,6 +119,7 @@ func (q *Queue) collectGroupLocked(
 	if delay == 0 {
 		delay, expected = q.lastGroup.wait(), q.lastGroup.callers
 	}
+	delay = max(delay, 0)
 	if first.kind == startCommand {
 		delay = 0
 	}
