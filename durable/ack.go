@@ -25,7 +25,7 @@ func (q *Queue) ackBatchObserved(
 ) (CommitResult, error) {
 	refused := CommitResult{Decision: NotApplied}
 	if ctx == nil {
-		return refused, ErrInvalidInput
+		return refused, errNilContext
 	}
 	if err := cancellation(ctx); err != nil {
 		return refused, err
@@ -222,6 +222,9 @@ func (q *Queue) validateAck(
 	work = make([]ackWork, len(tokens))
 	for index, token := range tokens {
 		attempt, acknowledged, err := q.findAttempt(ctx, token)
+		if err != nil && len(tokens) > 1 {
+			return StoreCounts{}, nil, fmt.Errorf("token %d: %w", index, err)
+		}
 		if err != nil {
 			return StoreCounts{}, nil, err
 		}

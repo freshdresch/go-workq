@@ -472,7 +472,7 @@ func (q *Queue) withdrawReady(slot *command, order []byte) error {
 		return nil
 	}
 	if q.claims[index].acquired {
-		return stateConflict(slot.id, "held by a caller")
+		return stateConflict(slot.id, "held by a caller, or its last attempt is just ending")
 	}
 	q.removeLoadedLocked(index)
 	q.clearClaimLocked(index)

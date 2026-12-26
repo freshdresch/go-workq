@@ -165,7 +165,7 @@ func (s *store) configurePolicy(ctx context.Context, path string, policy Policy)
 		return corrupt("database exceeds stored page limit")
 	}
 	if actual != requested {
-		return ErrUnsupported
+		return fmt.Errorf("max_page_count=%d, requested %d: %w", actual, requested, ErrUnsupported)
 	}
 	var pages int64
 	if err := s.conn.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); err != nil {
@@ -229,7 +229,7 @@ func (s *store) selectDurability(ctx context.Context, durability Durability) err
 		return err
 	}
 	if actual != requested {
-		return ErrUnsupported
+		return fmt.Errorf("synchronous=%d, requested %d: %w", actual, requested, ErrUnsupported)
 	}
 	s.synchronous = actual
 	return nil

@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -200,7 +201,7 @@ func (q *Queue) reserve(
 	submit bool,
 ) (*command, error) {
 	if ctx == nil {
-		return nil, ErrInvalidInput
+		return nil, errNilContext
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -208,7 +209,10 @@ func (q *Queue) reserve(
 		return nil, err
 	}
 	if charge > pool.budget.Retained {
-		return nil, ErrInvalidInput
+		return nil, fmt.Errorf(
+			"the call needs %d bytes, above the Retained of %d of its budget: %w",
+			charge, pool.budget.Retained, ErrInvalidInput,
+		)
 	}
 	if pool.waiting.Len() == 0 {
 		if slot := q.takeLocked(pool, charge, submit); slot != nil {

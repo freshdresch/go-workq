@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -13,7 +14,7 @@ var (
 	ErrInvalidInput = errors.New("invalid input")
 	// ErrConflict identifies a conflicting retry, a retirement over pending work, or a
 	// RetryNow or Drop that the state of the record does not allow, such as a Drop while a
-	// caller holds the record or a RetryNow of a blocked record.
+	// caller holds the record or a RetryNow of a blocked record that has not failed.
 	ErrConflict = errors.New("conflict")
 	// ErrNotFound identifies an ID that RetryNow or Drop does not know, or that has no pending
 	// record for LookupRecord, Explain, or ReadPayload.
@@ -30,8 +31,9 @@ var (
 	//
 	// Finished work gives back MaxPendingItems, MaxPendingPayload, and pages of the database, but
 	// not MaxReceipts or MaxProducers. Receipts stay until [Queue.RetireThrough] or the end of
-	// Config.ReceiptRetention, 7 days by default on sqlite-wal-v2. Only that end removes producers,
-	// and only those without a retirement floor.
+	// Config.ReceiptRetention, 7 days by default on sqlite-wal-v2. A producer goes with
+	// its last receipt when that period ends, unless it has a retirement floor. RetireThrough never
+	// removes one.
 	ErrCapacity = errors.New("capacity")
 	// ErrUnknownLimit identifies a new entry whose Entry.LimitName is not in Config.Limits. Add the
 	// limit to the configuration, and submit the entry again after the next Open.
@@ -49,13 +51,27 @@ var (
 	// ErrConfigMismatch identifies a stored policy, durability, or store UUID that
 	// differs from the value the caller supplied.
 	ErrConfigMismatch = errors.New("configuration mismatch")
-	// ErrUnsupported identifies an unrecognized format or platform.
+	// ErrUnsupported identifies an unrecognized format or platform, and an operation that the format
+	// of the store does not support.
 	ErrUnsupported = errors.New("unsupported")
 	// ErrMaintenanceRequired identifies an irreversible session pressure stop.
 	ErrMaintenanceRequired = errors.New("maintenance required")
 	// ErrExhausted identifies an identity counter that cannot advance without wrapping.
 	ErrExhausted = errors.New("identity exhausted")
 )
+
+var errNilContext = fmt.Errorf("nil context: %w", ErrInvalidInput)
+
+// checkOfflineInput checks what every operation on a directory needs.
+func checkOfflineInput(ctx context.Context, directory string) error {
+	if ctx == nil {
+		return errNilContext
+	}
+	if directory == "" {
+		return fmt.Errorf("empty directory path: %w", ErrInvalidInput)
+	}
+	return nil
+}
 
 // capacityError formats its text only on demand, because an overloaded caller can get it often.
 type capacityError struct {

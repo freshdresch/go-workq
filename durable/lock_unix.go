@@ -12,6 +12,15 @@ import (
 
 const maxDirectoryBytes = 4095
 
+func checkPathLength(path string) error {
+	if len(path) <= maxDirectoryBytes {
+		return nil
+	}
+	return fmt.Errorf(
+		"directory path of %d bytes, above %d: %w", len(path), maxDirectoryBytes, ErrInvalidInput,
+	)
+}
+
 // SQLite refuses a database path above 504 bytes, its MAX_PATHNAME less 8 for "-journal".
 const maxCanonicalBytes = 504 - len("/"+databaseName)
 
@@ -57,26 +66,26 @@ func acquireDirectoryMode(
 		}
 	}()
 	// Bound caller-controlled cleaning before filepath.Abs can allocate from its length.
-	if len(path) > maxDirectoryBytes {
-		return nil, ErrInvalidInput
+	if err := checkPathLength(path); err != nil {
+		return nil, err
 	}
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	if len(absolute) > maxDirectoryBytes {
-		return nil, ErrInvalidInput
+	if err := checkPathLength(absolute); err != nil {
+		return nil, err
 	}
 	parentPath, err := filepath.EvalSymlinks(filepath.Dir(absolute))
 	if err != nil {
 		return nil, err
 	}
-	if len(parentPath) > maxDirectoryBytes {
-		return nil, ErrInvalidInput
+	if err := checkPathLength(parentPath); err != nil {
+		return nil, err
 	}
 	canonical := filepath.Join(parentPath, filepath.Base(absolute))
-	if len(canonical) > maxDirectoryBytes {
-		return nil, ErrInvalidInput
+	if err := checkPathLength(canonical); err != nil {
+		return nil, err
 	}
 	if create {
 		if err := ensureDirectory(canonical); err != nil {

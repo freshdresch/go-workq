@@ -11,7 +11,7 @@ import (
 // input is an ordered barrier. An error returns nil and never implies StatusAbsent.
 func (q *Queue) Lookup(ctx context.Context, ids []ID) ([]Status, error) {
 	if ctx == nil {
-		return nil, ErrInvalidInput
+		return nil, errNilContext
 	}
 	if len(ids) > int(q.config.Runtime.Batches.LookupItems) {
 		return nil, fmt.Errorf(

@@ -90,8 +90,8 @@ func startStoreObserved(
 	observer startupObserver,
 ) (_ *validatedStore, err error) {
 	defer func() { err = classifyStartupError(err) }()
-	if ctx == nil || directory == "" {
-		return nil, ErrInvalidInput
+	if err := checkOfflineInput(ctx, directory); err != nil {
+		return nil, err
 	}
 	// This refuses what no store allows. Its SQLite settings do not depend on the policy.
 	provisional, err := config.forPolicy(config.Policy.loosest())

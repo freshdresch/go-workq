@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"fmt"
 )
 
 // ChangeDurability changes the stored durability while no session owns the directory.
@@ -29,8 +30,11 @@ func changeDurabilityObserved(
 	observer offlineObserver,
 ) (result CommitResult, err error) {
 	result.Decision = NotApplied
-	if ctx == nil || directory == "" || expected > ProcessCrash || next > ProcessCrash {
-		return result, ErrInvalidInput
+	if err := checkOfflineInput(ctx, directory); err != nil {
+		return result, err
+	}
+	if expected > ProcessCrash || next > ProcessCrash {
+		return result, fmt.Errorf("change from %v to %v: %w", expected, next, ErrInvalidInput)
 	}
 	opened, err := openOffline(ctx, directory)
 	if err != nil {

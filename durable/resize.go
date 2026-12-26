@@ -48,8 +48,8 @@ func resizeObserved(
 	observer offlineObserver,
 ) (result CommitResult, err error) {
 	result.Decision = NotApplied
-	if ctx == nil || directory == "" {
-		return result, ErrInvalidInput
+	if err := checkOfflineInput(ctx, directory); err != nil {
+		return result, err
 	}
 	if err = validatePolicy(request.Expected); err != nil {
 		return result, err

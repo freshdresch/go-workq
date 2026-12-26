@@ -35,7 +35,7 @@ func (q *Queue) submitBatchObserved(
 ) (SubmitResult, error) {
 	refused := SubmitResult{Decision: NotApplied}
 	if ctx == nil {
-		return refused, ErrInvalidInput
+		return refused, errNilContext
 	}
 	if err := cancellation(ctx); err != nil {
 		return refused, err

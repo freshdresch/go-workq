@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"time"
 )
@@ -118,8 +119,11 @@ func (q *Queue) receiveObserved(
 	limit int,
 	observer receiveObserver,
 ) ([]Delivery, error) {
-	if ctx == nil || limit <= 0 {
-		return nil, ErrInvalidInput
+	if ctx == nil {
+		return nil, errNilContext
+	}
+	if limit <= 0 {
+		return nil, fmt.Errorf("Receive with a limit of %d: %w", limit, ErrInvalidInput)
 	}
 	limit = min(limit, int(q.config.Runtime.Delivery.ReceiveItems))
 	q.mu.Lock()

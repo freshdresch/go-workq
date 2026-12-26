@@ -2,6 +2,7 @@ package durable
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -19,8 +20,13 @@ type snooze struct {
 // Unknown. It returns [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) Snooze(ctx context.Context, request SnoozeRequest) (SnoozeResult, error) {
 	refused := SnoozeResult{Decision: NotApplied}
-	if ctx == nil || request.Delay < 0 {
-		return refused, ErrInvalidInput
+	if ctx == nil {
+		return refused, errNilContext
+	}
+	if request.Delay < 0 {
+		return refused, fmt.Errorf(
+			"SnoozeRequest.Delay of %v is negative: %w", request.Delay, ErrInvalidInput,
+		)
 	}
 	if q.config.Policy.Format != FormatV2 {
 		return refused, ErrUnsupported
@@ -50,7 +56,9 @@ func (q *Queue) applySnooze(
 	}
 	dueAt := time.Now().Add(slot.snooze.delay)
 	if !storable(dueAt) {
-		return storeMetadata{}, ErrInvalidInput
+		return storeMetadata{}, fmt.Errorf(
+			"SnoozeRequest.Delay of %v ends after the year 2262: %w", slot.snooze.delay, ErrInvalidInput,
+		)
 	}
 
 	dueAt = ceilMillis(dueAt)

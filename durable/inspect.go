@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -47,8 +48,11 @@ func inspectObserved(
 	ids []ID,
 	observer offlineObserver,
 ) (inspection Inspection, err error) {
-	if ctx == nil || directory == "" || len(ids) > 256 {
-		return Inspection{}, ErrInvalidInput
+	if err := checkOfflineInput(ctx, directory); err != nil {
+		return Inspection{}, err
+	}
+	if len(ids) > 256 {
+		return Inspection{}, fmt.Errorf("Inspect with %d IDs, above 256: %w", len(ids), ErrInvalidInput)
 	}
 	opened, err := openOffline(ctx, directory)
 	if err != nil {

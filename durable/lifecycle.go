@@ -10,6 +10,9 @@ import (
 // controls startup only. A failed publication returns nil and releases all handles.
 // It creates directory if needed, but not its parent. It does not check the filesystem.
 // Settings that no store allows fail before it creates anything.
+// If the WAL has reached SQLiteConfig.CheckpointTrigger, Open first empties it. Meanwhile, it
+// ignores ctx, and it can wait for BusyTimeout. If another reader blocks this, Open succeeds, and
+// the session starts in maintenance. A full disk returns [ErrStorage].
 // It finishes the creation of a store that an earlier Open did not complete. It returns
 // [ErrStorage] if the database of a complete store is missing, or if it can tell that the WAL is.
 // On sqlite-wal-v2, it counts each attempt that the last session left unresolved as failed,
@@ -139,7 +142,7 @@ func (q *Queue) Wait() error {
 // ctx can hide an SQL error, so cancellation alone does not prove that the storage is healthy.
 func (q *Queue) Close(ctx context.Context) error {
 	if ctx == nil {
-		return ErrInvalidInput
+		return errNilContext
 	}
 	q.mu.Lock()
 	q.cutoffLocked()

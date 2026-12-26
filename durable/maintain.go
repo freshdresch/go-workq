@@ -36,8 +36,8 @@ func maintainObserved(
 	directory string,
 	observer offlineObserver,
 ) (result MaintenanceResult, err error) {
-	if ctx == nil || directory == "" {
-		return result, ErrInvalidInput
+	if err := checkOfflineInput(ctx, directory); err != nil {
+		return result, err
 	}
 	result.MoreWork = true
 	opened, err := openOffline(ctx, directory)
