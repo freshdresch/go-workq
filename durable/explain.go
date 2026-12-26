@@ -29,6 +29,10 @@ const (
 	// start at the moment, or none beyond those of its loaded records, which go first.
 	// Explanation.LimitCause says which.
 	ReasonLimited
+	// ReasonMemory means that the record is ready, but that the next record to load does not fit in
+	// the free part of DeliveryConfig.Retained. Until it does, no other record loads either. The
+	// next one can be this record or another one.
+	ReasonMemory
 )
 
 // String returns the reason name, or Reason(n) for an undeclared value n.
@@ -50,6 +54,8 @@ func (r Reason) String() string {
 		return "dead"
 	case ReasonLimited:
 		return "limited"
+	case ReasonMemory:
+		return "memory"
 	default:
 		return "Reason(" + strconv.Itoa(int(r)) + ")"
 	}
@@ -224,6 +230,10 @@ func (q *Queue) explain(ctx context.Context, id ID) (Explanation, error) {
 		if explanation.Reason != ReasonReady {
 			break
 		}
+		if q.memoryHoldsBackLocked(record, explanation.at) {
+			explanation.Reason = ReasonMemory
+			break
+		}
 		explanation.LimitCause, explanation.NextStart = q.limitCauseLocked(record.LimitName)
 		if explanation.LimitCause == LimitCauseNone {
 			break
@@ -271,6 +281,20 @@ func (q *Queue) limitCauseLocked(name string) (cause LimitCause, nextStart time.
 	}
 }
 
+// memoryHoldsBackLocked reports whether a ready record that is not loaded waits only for the next
+// one to fit in the memory, and not for its own limit.
+func (q *Queue) memoryHoldsBackLocked(record Record, now time.Time) bool {
+	if !q.waitsForMemory || q.deliveryStopped {
+		return false
+	}
+	group := &q.unlimited
+	if record.LimitName != "" {
+		group = q.groupNamed(record.LimitName)
+	}
+	loadable, _ := group.loadableLanes(now)
+	return loadable[laneOf(record.Priority)]
+}
+
 func (q *Queue) readyReasonLocked(id ID) Reason {
 	index := q.claimLocked(id)
 	switch {
@@ -312,6 +336,14 @@ func (e Explanation) reasonText() string {
 			e.Held,
 			e.Loaded,
 			e.ItemsLimit,
+			bytesText(e.DeliveryRetained),
+			bytesText(e.DeliveryRetainedLimit),
+		)
+	case ReasonMemory:
+		return fmt.Sprintf(
+			"%s, but nothing loads until the next record fits in the memory, "+
+				"of which %s of %s are in use",
+			e.stateText(e.Record),
 			bytesText(e.DeliveryRetained),
 			bytesText(e.DeliveryRetainedLimit),
 		)
