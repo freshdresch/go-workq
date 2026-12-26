@@ -92,10 +92,16 @@ func (q *Queue) validateSubmit(
 				index, payloadBytes, q.config.Policy.MaxPayload, ErrInvalidInput,
 			)
 		}
-		needsV2 := entry.MaxAttempts != 0 || !entry.RunAt.IsZero() || entry.SerialKey != ""
+		if entry.Priority < PriorityLow || entry.Priority > PriorityHigh {
+			return submitAllocation{}, fmt.Errorf(
+				"entry %d: unknown %v: %w", index, entry.Priority, ErrInvalidInput,
+			)
+		}
+		needsV2 := entry.MaxAttempts != 0 || !entry.RunAt.IsZero() || entry.SerialKey != "" ||
+			entry.Priority != PriorityNormal
 		if needsV2 && q.config.Policy.Format != FormatV2 {
 			return submitAllocation{}, fmt.Errorf(
-				"entry %d: MaxAttempts, RunAt, or SerialKey on %s: %w",
+				"entry %d: MaxAttempts, RunAt, SerialKey, or Priority on %s: %w",
 				index, q.config.Policy.Format, ErrInvalidInput,
 			)
 		}
@@ -159,8 +165,14 @@ func copyEntries(entries []Entry, payloadBytes int) []Entry {
 	for index, entry := range entries {
 		end := offset + len(entry.Payload)
 		copy(arena[offset:end], entry.Payload)
-		copied[index] = Entry{ID: entry.ID, Codec: strings.Clone(entry.Codec),
-			Payload: arena[offset:end:end], MaxAttempts: entry.MaxAttempts, RunAt: entry.RunAt}
+		copied[index] = Entry{
+			ID:          entry.ID,
+			Codec:       strings.Clone(entry.Codec),
+			Payload:     arena[offset:end:end],
+			MaxAttempts: entry.MaxAttempts,
+			Priority:    entry.Priority,
+			RunAt:       entry.RunAt,
+		}
 		offset = end
 	}
 	return copied
@@ -198,6 +210,16 @@ func earliestDue(entries []Entry, roles []entryRole, now time.Time) time.Time {
 		}
 	}
 	return earliest
+}
+
+// readyLanes marks the lanes of the fresh entries that can run now.
+func readyLanes(entries []Entry, roles []entryRole, now time.Time) (ready [laneCount]bool) {
+	for index, entry := range entries {
+		if roles[index] == entryFresh && entry.firstDue(now).IsZero() {
+			ready[laneOf(entry.Priority)] = true
+		}
+	}
+	return ready
 }
 
 func countFreshAfter(roles []entryRole, index int) int {
@@ -411,7 +433,13 @@ func (s *store) insertRecord(ctx context.Context, format Format, record newRecor
 		}
 		maximum := binary.BigEndian.AppendUint32(nil, uint32(entry.MaxAttempts))
 		receipt = append(
-			receipt, maximum, state, stateAt[:], acceptedAt[:], record.key.encoded(),
+			receipt,
+			maximum,
+			state,
+			stateAt[:],
+			acceptedAt[:],
+			record.key.encoded(),
+			entry.Priority,
 		)
 	}
 	insert := receiptQueriesForFormat(format).insert

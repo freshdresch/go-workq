@@ -20,7 +20,7 @@ const earliestStateAtQuery = `SELECT state_at FROM receipts
 const moveDueQuery = `UPDATE receipts SET state=0 WHERE id IN (
  SELECT id FROM receipts
  WHERE state=2 AND state IN (2,3) AND state_at<=? ORDER BY state_at,id LIMIT ?)
- RETURNING accept_order,failed_attempts>zeroblob(4)`
+ RETURNING accept_order,failed_attempts>zeroblob(4),priority`
 
 func (q *Queue) refreshNextDue(ctx context.Context) error {
 	var next time.Time
@@ -114,7 +114,7 @@ func (q *Queue) moveDueRecords(ctx context.Context) error {
 
 	for _, record := range moved {
 		q.opened.metadata = q.opened.metadata.withoutWaiting(receiptScheduled, record.failed)
-		q.scan.addReady(record.order)
+		q.wakeLane(record.priority).addReady(record.order)
 	}
 	q.mu.Lock()
 	q.cacheCountsLocked()
@@ -127,8 +127,9 @@ func (q *Queue) moveDueRecords(ctx context.Context) error {
 }
 
 type movedRecord struct {
-	order  []byte
-	failed bool
+	order    []byte
+	failed   bool
+	priority Priority
 }
 
 func (s *store) makeDueReady(ctx context.Context, now time.Time) (moved []movedRecord, err error) {
@@ -140,7 +141,7 @@ func (s *store) makeDueReady(ctx context.Context, now time.Time) (moved []movedR
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
 		var record movedRecord
-		if err := rows.Scan(&record.order, &record.failed); err != nil {
+		if err := rows.Scan(&record.order, &record.failed, &record.priority); err != nil {
 			return nil, err
 		}
 		moved = append(moved, record)

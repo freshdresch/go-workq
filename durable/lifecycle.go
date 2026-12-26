@@ -3,8 +3,6 @@ package durable
 import (
 	"context"
 	"errors"
-
-	"github.com/freshdresch/go-workq/workq"
 )
 
 // Open validates and owns directory until the returned Queue joins. Its context
@@ -29,16 +27,8 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 	if err != nil {
 		return nil, err
 	}
-	capacity, err := deliveryRingCapacity(config.Runtime.Delivery.Items)
-	if err != nil {
-		return nil, errors.Join(err, opened.close())
-	}
-	deliveryQueue, err := workq.New[int](capacity)
-	if err != nil {
-		return nil, errors.Join(err, opened.close())
-	}
 	queue := &Queue{
-		deliveryQueue: deliveryQueue, claims: make([]claim, config.Runtime.Delivery.Items),
+		claims:        make([]claim, config.Runtime.Delivery.Items),
 		deliveryDirty: true, deliverable: opened.metadata.deliverableItems(),
 		opened: opened, config: config,
 		ordinary: admissionPool{slots: make([]command, config.Runtime.Ordinary.Commands),
@@ -48,6 +38,7 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 		changed: make(chan struct{}), noDelivery: make(chan struct{}),
 		stopping: make(chan struct{}), done: make(chan struct{}),
 	}
+	queue.wakeLanes()
 	err = errors.Join(queue.refreshNextDue(ctx), queue.refreshOldestDead(ctx), cancellation(ctx))
 	if err != nil {
 		return nil, errors.Join(err, opened.close())

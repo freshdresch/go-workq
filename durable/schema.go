@@ -53,6 +53,7 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
  started INTEGER,
  accepted_at BLOB NOT NULL CHECK(typeof(accepted_at)='blob' AND length(accepted_at)=8),
  serial_key BLOB,
+ priority INTEGER NOT NULL CHECK(typeof(priority)='integer' AND priority BETWEEN -8 AND 7),
  CHECK((state<>1 AND ack_token IS NULL) OR
   (state=1 AND typeof(ack_token)='blob' AND length(ack_token)=16)),
  CHECK((failed_attempts IS NULL AND max_attempts IS NULL AND
@@ -92,7 +93,8 @@ const receiptIndexDDLV1 = `CREATE INDEX pending_order ON receipts(accept_order,i
 CREATE INDEX pending_producer ON receipts(id) WHERE state=0;
 `
 
-const receiptIndexDDLV2 = `CREATE INDEX pending_order ON receipts(accept_order,id) WHERE state=0;
+const receiptIndexDDLV2 = `CREATE INDEX pending_order
+ ON receipts(priority,accept_order,id) WHERE state=0;
 CREATE INDEX state_order ON receipts(state,state_at,id) WHERE state IN (2,3);
 CREATE INDEX failure_order ON receipts(state,id)
  WHERE state IN (2,3) AND failed_attempts>zeroblob(4);
@@ -123,6 +125,8 @@ const schemaDDLV2 = metadataDDL + producersDDL + receiptsDDLV2 + payloadDDLV2 + 
 // receiptQueries holds every runtime statement whose text differs between the formats.
 type receiptQueries struct {
 	validate, insert, deliver, claimed, acknowledge, findPending, findCleanup, hasCleanup string
+	// next returns the first ready record after a position. On v2, it takes the priority last.
+	next string
 	// stored returns what storedEntry holds.
 	stored string
 	// status returns the state, accepted_at, and state_at, whose meaning depends on the state.
@@ -141,7 +145,9 @@ var receiptQueriesV1 = receiptQueries{
 	findCleanup: `SELECT id FROM receipts
  WHERE id>=? AND id<=? AND state=1 ORDER BY id LIMIT ?`,
 	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state=1 LIMIT 1",
-	stored:     `SELECT p.has_retirement,p.retired_through,r.digest,0,NULL` + storedEntrySource,
+	next: `SELECT accept_order,id FROM receipts
+ WHERE state=0 AND (accept_order,id)>(?,?) ORDER BY accept_order,id LIMIT 1`,
+	stored: `SELECT p.has_retirement,p.retired_through,r.digest,0,NULL` + storedEntrySource,
 	// v1 stores no times, and zero means unknown.
 	status: "SELECT state,zeroblob(8),zeroblob(8) FROM receipts WHERE id=?",
 }
@@ -150,17 +156,20 @@ var receiptQueriesV2 = receiptQueries{
 	validate: `SELECT` + validationReceiptColumns + `,` + validationAttemptColumns +
 		` FROM receipts ORDER BY id`,
 	insert: `INSERT INTO receipts
- VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0,?7,?8)`,
+ VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0,?7,?8,?9)`,
 	deliver: `SELECT p.payload,p.codec,r.digest,r.failed_attempts,r.max_attempts
  FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
 	claimed: "SELECT state,ack_token,coalesce(started,0),serial_key FROM receipts WHERE id=?",
 	acknowledge: `UPDATE receipts SET state=1,ack_token=?1,failed_attempts=NULL,max_attempts=NULL,
- failed_at=NULL,state_at=?3,started=NULL,serial_key=NULL WHERE id=?2 AND state=0`,
+ failed_at=NULL,state_at=?3,started=NULL,serial_key=NULL,priority=0
+ WHERE id=?2 AND state=0`,
 	// SQLite uses pending_producer only when the query repeats the index's own condition.
 	findPending: "SELECT 1 FROM receipts WHERE state IN (0,2,3,6) AND id>=? AND id<=? LIMIT 1",
 	findCleanup: `SELECT id FROM receipts
  WHERE id>=? AND id<=? AND state IN (1,4,5) ORDER BY id LIMIT ?`,
 	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state IN (1,4,5) LIMIT 1",
+	next: `SELECT accept_order,id FROM receipts
+ WHERE state=0 AND priority=?3 AND (accept_order,id)>(?1,?2) ORDER BY accept_order,id LIMIT 1`,
 	// Only a pending record has failed_attempts.
 	stored: `SELECT p.has_retirement,p.retired_through,r.digest,r.failed_attempts IS NOT NULL,
  r.serial_key` + storedEntrySource,

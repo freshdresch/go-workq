@@ -14,10 +14,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/freshdresch/go-data-structures/ring/frontier"
-
-	"github.com/freshdresch/go-workq/workq"
 )
 
 func TestLayoutFixedStorage(t *testing.T) {
@@ -27,8 +23,7 @@ func TestLayoutFixedStorage(t *testing.T) {
 	// These are the allocations retained by Open, plus the cleanup key array.
 	// Backend objects, path-resolution scratch, and caller-lifetime notifications are separate.
 	sizes := []uintptr{
-		unsafe.Sizeof(Queue{}), unsafe.Sizeof(workq.Queue[int]{}),
-		unsafe.Sizeof(frontier.MPMCQueue[int]{}),
+		unsafe.Sizeof(Queue{}),
 		unsafe.Sizeof(validatedStore{}), unsafe.Sizeof(store{}), unsafe.Sizeof(directoryOwner{}),
 		unsafe.Sizeof([256][24]byte{}),
 	}
@@ -227,7 +222,6 @@ func TestLayoutMaximumDeliveryWindow(t *testing.T) {
 	assert.Equal(t, 64, cap(queue.ordinary.slots))
 	assert.Equal(t, 64, cap(queue.progress.slots))
 	assert.Equal(t, 256, cap(queue.claims))
-	assert.Equal(t, 256, queue.deliveryQueue.Capacity())
 	assert.Equal(t, Bytes(256*256), queue.deliveryRetained)
 	for _, slot := range queue.claims {
 		assert.Nil(t, slot.delivery.Payload)
@@ -414,15 +408,13 @@ func TestLayoutConfiguredWorkingStorage(t *testing.T) {
 		config.Runtime.Delivery.ReceiveItems = items
 		actual, err := runtimeWorkingCharge(config.Runtime)
 		require.NoError(t, err)
-		capacity, err := deliveryRingCapacity(items)
-		require.NoError(t, err)
 		sizes := []Bytes{
 			Bytes(config.Runtime.Ordinary.Commands) * Bytes(unsafe.Sizeof(command{})),
 			Bytes(config.Runtime.Progress.Commands) * Bytes(unsafe.Sizeof(command{})),
 			Bytes(items) * Bytes(unsafe.Sizeof(claim{})),
 			Bytes(items) * Bytes(unsafe.Sizeof(scanPosition{})),
-			Bytes(capacity) * Bytes(unsafe.Sizeof(int(0))),
-			Bytes(capacity) * 8, Bytes(capacity) * 8,
+			Bytes(items) * Bytes(unsafe.Sizeof(scanPosition{})),
+			Bytes(items) * Bytes(unsafe.Sizeof(scanPosition{})),
 			Bytes(config.Runtime.Group.Commands) * Bytes(unsafe.Sizeof(groupedCommand{})),
 		}
 		var expected Bytes
@@ -430,6 +422,6 @@ func TestLayoutConfiguredWorkingStorage(t *testing.T) {
 			expected += expectedAllocation(int(size))
 		}
 		assert.Equal(t, expected, actual)
-		t.Logf("delivery items=%d ring=%d array allowance=%d", items, capacity, actual)
+		t.Logf("delivery items=%d array allowance=%d", items, actual)
 	}
 }

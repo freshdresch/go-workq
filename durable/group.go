@@ -196,6 +196,7 @@ func (q *Queue) applyCommand(
 			return storeMetadata{}, err
 		}
 		slot.dueAt = earliestDue(slot.entries, roles, now)
+		slot.readyLanes = readyLanes(slot.entries, roles, now)
 		return next, nil
 	}
 	if slot.kind == retireCommand {
@@ -338,6 +339,11 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			continue
 		}
 		q.expectDueLocked(command.slot.dueAt)
+		for each, ready := range command.slot.readyLanes {
+			if ready {
+				q.wakeLane(lane(each).priority())
+			}
+		}
 		switch command.slot.kind {
 		case ackCommand:
 			for _, token := range command.slot.tokens {
@@ -356,11 +362,11 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			}
 		case retryNowCommand:
 			if command.slot.order != nil {
-				q.scan.addReady(command.slot.order)
+				q.wakeLane(command.slot.priority).addReady(command.slot.order)
 			}
 		case dropCommand:
 			if command.slot.order != nil {
-				q.scan.removeReady(command.slot.order)
+				q.lanes[laneOf(command.slot.priority)].removeReady(command.slot.order)
 			}
 		}
 		q.publishPromotionsLocked(command.slot.promoted)

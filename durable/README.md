@@ -10,6 +10,7 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 - [Receipts and capacity](#receipts-and-capacity), before you use the queue in production
 - [Run work later](#run-work-later) or on a schedule
 - [Run records in order](#run-records-in-order), one at a time for each key
+- [Set priorities](#set-priorities), so that urgent records do not wait for the others
 - [Operate a store](#operate-a-store): monitoring, backup and restore, upgrades, and offline changes
 - [Write your own loop](#write-your-own-loop) in place of `worker.Run`
 
@@ -17,7 +18,7 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 
 | Term | Meaning |
 | --- | --- |
-| Record | One job. You submit it as a `durable.Entry` with an ID, a codec, and a payload. With a `SerialKey`, it also [runs in order](#run-records-in-order) with the other records of that key. |
+| Record | One job. You submit it as a `durable.Entry` with an ID, a codec, and a payload. With a `SerialKey`, it also [runs in order](#run-records-in-order) with the other records of that key. Its [`Priority`](#set-priorities) says how urgent it is. |
 | ID | A producer and a sequence. The producer is 16 bytes that name a source, such as a table, a stream, or a schedule. The sequence is the position of the record in that source, a 64-bit number. |
 | Payload and codec | Your bytes, and your own label for their encoding. The queue stores both and returns them, but interprets neither. |
 | Attempt | One delivery of a record to a handler. |
@@ -258,7 +259,7 @@ If the queue itself stops, because of `Close`, `Abort`, a fault, or [maintenance
 
 ## Retry failed work
 
-Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, `Entry.RunAt`, or `Entry.SerialKey` returns `ErrInvalidInput`, and so does `Config.PauseRetention`. To migrate, use [`Resize`](#change-the-limits-or-the-format).
+Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, `Entry.RunAt`, `Entry.SerialKey`, or `Entry.Priority` returns `ErrInvalidInput`, and so does `Config.PauseRetention`. To migrate, use [`Resize`](#change-the-limits-or-the-format).
 
 After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead. `worker.Final` makes it dead at once.
 
@@ -357,7 +358,7 @@ The reserve does not set aside disk space, so a full disk stops the session. If 
 
 `Entry.RunAt` sets the earliest time of the first delivery. Until then, the record is scheduled, also across restarts. Zero, or a time that has passed, means now. A repeated submission keeps the first accepted time. To change the time, drop the record and submit it under a new ID. `RetryNow` runs it at once.
 
-A due record that is older than the ones now being delivered shares one load in ten with released and retried records. While a backlog never empties, delayed work above that share falls behind.
+A due record that is older than the ones of its priority that are now being delivered shares one load in ten of that priority with released and retried records. While a backlog never empties, delayed work above that share falls behind. Many records that become due at the same moment are made ready in the order of their due times, whatever their [priority](#set-priorities).
 
 ### Run a periodic job
 
@@ -449,6 +450,36 @@ A crash between the failure and the drop leaves the key stopped. So does an atte
 - With `ProcessCrash`, a power loss can undo recent Acks, so a record can run again after a later one of its key ran. With `Synchronized`, it cannot, if the storage honors sync. A restored backup can repeat records in this way with both settings.
 - Repeat a submission with the same key. While the record is pending, another key returns `ErrConflict`.
 
+## Set priorities
+
+Set `Priority` to have urgent records delivered before the others. It needs the format `sqlite-wal-v2`:
+
+```go
+entry := durable.Entry{
+    ID:       durable.ID{Producer: source, Sequence: number},
+    Priority: durable.PriorityHigh,
+    Payload:  payload,
+}
+```
+
+The priorities are `PriorityHigh`, `PriorityNormal`, and `PriorityLow`, and the default is normal. No priority starves another:
+
+| Ready records | Deliveries |
+| --- | --- |
+| high ones, and any others | nine of ten are high, and one goes to the others |
+| normal and low ones | nine of ten are normal, and one is low |
+| all three | 90 of 100 are high, 9 are normal, and 1 is low |
+
+An urgent record does not wait for the backlog. When the queue has already loaded its limit of records, it puts loaded ones of a lower priority back. They keep their attempts and load again before later records of their priority, but a released or retried record can still go first. The next `Receive` after the urgent record has loaded returns it, or first one record of a lower priority whose turn it is. If every worker is busy, the urgent record is the first or second to start once a handler ends. Other urgent records that wait go first. A priority never interrupts a handler.
+
+A tenth of the loaded records, rounded up, and at least the last one of each priority stay loaded. If that leaves too little room in `Delivery.Items` or `Delivery.Retained`, such as for very large payloads, the urgent record waits until a handler ends or `Receive` takes more of the loaded records.
+
+- **The shares count records, not time.** Long handlers of low records can hold every worker, and an urgent record then waits for one of them. Give long jobs a queue of their own, in another directory.
+- **Use one priority for each `SerialKey`.** An urgent record waits for a less urgent one that comes before it in its key.
+- A low record that was released or retried can wait about ten times longer than other low ones, because it shares one load in ten of its priority. Under a full load of all three priorities, that is one delivery in a thousand for all such low records together.
+- A repeated submission keeps the first priority. To change it, drop the record and submit it under a new ID. `Priority` in the result of `LookupRecord` and `ListRecords` shows it.
+- Alert on the backlog of the priorities that matter to you, with [`BacklogByPriority`](#monitor-the-queue). A backlog of low records is normal under load.
+
 ## Operate a store
 
 ### Monitor the queue
@@ -466,8 +497,9 @@ Three calls show the state of the queue. `Snapshot` returns cached counts for th
 | `RetentionPaused` | The session applies neither period. A service should not run this way for long. |
 | `Outcomes.Expired`, `Outcomes.ReceiptsRemoved` | Expired records and removed receipts in this session |
 | `BacklogSince` | How far delivery is behind |
+| `BacklogByPriority` | The same for each [priority](#set-priorities). Alert on those that matter to you. |
 
-`BacklogSince` is the time at which the next record that was not loaded yet became ready, or zero without one. It ignores the records that handlers hold. It also ignores records that became ready behind the current position, through a release, a retry, a due time, or the end of an earlier record with the same `Entry.SerialKey`. With serial keys, its age can be too small, because the next record may have been unblocked a moment ago while records behind it have been ready for longer. For one record, `LookupRecord` returns the same time as `ReadyAt`.
+`BacklogSince` is the time at which the next record that was not loaded yet became ready, or zero without one. `BacklogByPriority` has this time for each priority, and `BacklogSince` is the oldest of them. Both ignore the records that handlers hold. They also ignore records that became ready behind the current position of their priority, through a release, a retry, a due time, or the end of an earlier record with the same `Entry.SerialKey`, and records that made room for a more urgent one. With serial keys, the age can be too small, because the next record may have been unblocked a moment ago while records behind it have been ready for longer. For one record, `LookupRecord` returns the same time as `ReadyAt`.
 
 ### When a session stops
 
@@ -585,9 +617,9 @@ The example receives a batch, calls the handler, and reports the result before i
 - Call `Receive` from one goroutine or a few, and hand the records to your workers. Each change of the queue wakes every waiting `Receive`, so hundreds of them slow it down.
 - On v2, `Receive` commits the start of each attempt before it returns, and `Release` also writes, so a full disk can stop the session in either call. On v1, neither writes.
 
-Ready records load in the order in which they were accepted. A record that was blocked usually loads before those that were accepted later, once the one before it ends. Released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number.
+Records of a higher [priority](#set-priorities) come first, but the others keep a share. Within a priority, ready records load in the order in which they were accepted. A record that was blocked usually loads before those that were accepted later, once the one before it ends. Released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number.
 
-**Report the records that you hold without waiting to receive more.** If the next record does not fit in the free part of `Delivery.Retained`, nothing else loads until an Ack, `Fail`, `Snooze`, `Release`, or `Drop` frees enough space for it. To hold more large records at once, raise `Delivery.Retained`.
+**Report the records that you hold without waiting to receive more.** If the next record does not fit in the free part of `Delivery.Retained`, the queue makes room with loaded records of lower priorities. If that is not enough, nothing else loads until an Ack, `Fail`, `Snooze`, `Release`, or `Drop` frees enough space for it, or until a further `Receive` lets more records of lower priorities make room. To hold more large records at once, raise `Delivery.Retained`.
 
 ### Resolve each attempt
 

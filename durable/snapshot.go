@@ -242,6 +242,11 @@ func (r MaintenanceReason) String() string {
 	}
 }
 
+// PriorityBacklog holds a time for the ready records of each priority, or zero without a backlog.
+type PriorityBacklog struct {
+	High, Normal, Low time.Time
+}
+
 // Snapshot is cached diagnostic state, not authoritative ID reconciliation.
 // Disk/native values require their validity flags. After Wait it is stable.
 // Final admission occupancy describes the resource-join instant, including settled
@@ -270,13 +275,17 @@ type Snapshot struct {
 	Cleanup         CleanupStats
 	Overflow        bool
 	// BacklogSince is when the next record that delivery has not loaded became ready, or zero
-	// without one. Its age is how far delivery is behind. Claimed records do not count, and neither
-	// do those that delivery must go back to, because they were released, retried, or blocked, or came
-	// due after it had loaded later ones. With serial keys, the age can be too small, because the
-	// next record may have been unblocked a moment ago while records behind it have been ready for
-	// longer. BacklogSince can be about two CheckpointIntervals old, and it no longer changes after
-	// StopDelivery. It is always zero on sqlite-wal-v1.
+	// without one. With several priorities, it is the oldest time in BacklogByPriority. Its age is how
+	// far delivery is behind. Claimed records do not count, and neither do those that delivery must go
+	// back to, because they were released, retried, or blocked, made room for a more urgent record, or
+	// came due after it had loaded later ones of their priority. With serial keys, the age can be too
+	// small, because the next record may have been unblocked a moment ago while records behind it have
+	// been ready for longer. BacklogSince can be about two CheckpointIntervals old, and it no longer
+	// changes after StopDelivery. It is always zero on sqlite-wal-v1.
 	BacklogSince time.Time
+	// BacklogByPriority has the time of BacklogSince for each priority. A backlog of low records is
+	// normal, so watch the priorities that matter.
+	BacklogByPriority PriorityBacklog
 }
 
 // Snapshot returns bounded cached values without SQL, syscalls, or coordinator

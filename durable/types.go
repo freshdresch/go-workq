@@ -69,6 +69,35 @@ type Token struct {
 	bytes [56]byte
 }
 
+// Priority says how urgent a record is. A larger value is more urgent. No priority starves
+// another. While high records wait, all others together get one delivery in ten. Of the deliveries
+// that high records leave, low ones get one in ten while normal ones wait.
+type Priority int8
+
+const (
+	// PriorityLow is for work that can wait. Under a full load of all three priorities, it gets one
+	// delivery in a hundred.
+	PriorityLow Priority = -1
+	// PriorityNormal is the default.
+	PriorityNormal Priority = 0
+	// PriorityHigh is for urgent work.
+	PriorityHigh Priority = 1
+)
+
+// String returns the priority name, or Priority(n) for an undeclared value n.
+func (p Priority) String() string {
+	switch p {
+	case PriorityLow:
+		return "low"
+	case PriorityNormal:
+		return "normal"
+	case PriorityHigh:
+		return "high"
+	default:
+		return "Priority(" + strconv.Itoa(int(p)) + ")"
+	}
+}
+
 // Entry is application-encoded work. Callers retain ownership of its storage.
 type Entry struct {
 	ID      ID
@@ -77,6 +106,10 @@ type Entry struct {
 	// MaxAttempts overrides RetryConfig.MaxAttempts for this record. Zero keeps the session's.
 	// A repeated submission keeps the first accepted value. It must be zero on sqlite-wal-v1.
 	MaxAttempts Count
+	// Priority chooses among the ready records. It does not interrupt a handler, and it does not
+	// change the order within a SerialKey, so use one priority for each key. A repeated submission
+	// keeps the first accepted value. It must be PriorityNormal on sqlite-wal-v1.
+	Priority Priority
 	// RunAt is the earliest time of the first delivery, rounded up to a millisecond. Zero or a
 	// time that has passed means now. A repeated submission keeps the first accepted value. To
 	// change it, drop the record and submit it under a new ID. A time that 64 bits of milliseconds
@@ -411,7 +444,9 @@ type Record struct {
 	Held bool
 	// Blocking is true if other records of the same Entry.SerialKey wait for this one, and it waits
 	// for none.
-	Blocking       bool
+	Blocking bool
+	// Priority is that of the first accepted submission.
+	Priority       Priority
 	FailedAttempts Count
 	// MaxAttempts is the effective maximum in this session. FailedAttempts can be larger.
 	MaxAttempts Count

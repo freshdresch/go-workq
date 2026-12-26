@@ -7,6 +7,7 @@ go_library(
         "fault_disabled.go",
         "doc.go",
         "inspect.go",
+        "lanes.go",
         "maintain.go",
         "durability.go",
         "resize.go",
@@ -49,7 +50,6 @@ go_library(
     importpath = "github.com/freshdresch/go-workq/durable",
     visibility = ["//visibility:public"],
     deps = [
-        "//workq",
         "@com_github_mattn_go_sqlite3//:go-sqlite3",
     ],
 )
@@ -68,6 +68,7 @@ go_test(
         "attempt_test.go",
         "fail_test.go",
         "pages_test.go",
+        "priority_test.go",
         "failures_test.go",
         "large_limits_test.go",
         "layout_test.go",
@@ -100,8 +101,6 @@ go_test(
     ],
     embed = [":durable"],
     deps = [
-        "//workq",
-        "@com_github_freshdresch_go_data_structures//ring/frontier",
         "@com_github_mattn_go_sqlite3//:go-sqlite3",
         "@com_github_stretchr_testify//assert:assert",
         "@com_github_stretchr_testify//require:require",
@@ -117,6 +116,7 @@ go_library(
         "fault_enabled.go",
         "doc.go",
         "inspect.go",
+        "lanes.go",
         "maintain.go",
         "durability.go",
         "resize.go",
@@ -159,7 +159,6 @@ go_library(
     importpath = "github.com/freshdresch/go-workq/durable",
     visibility = ["//visibility:public"],
     deps = [
-        "//workq",
         "//durable/internal/sqlitefault",
         "@com_github_mattn_go_sqlite3//:go-sqlite3",
     ],
@@ -191,6 +190,7 @@ go_test(
         "attempt_test.go",
         "fail_test.go",
         "pages_test.go",
+        "priority_test.go",
         "failures_test.go",
         "large_limits_test.go",
         "layout_test.go",
@@ -223,9 +223,7 @@ go_test(
     ],
     embed = [":durable_fault"],
     deps = [
-        "//workq",
         "//durable/internal/sqlitefault",
-        "@com_github_freshdresch_go_data_structures//ring/frontier",
         "@com_github_mattn_go_sqlite3//:go-sqlite3",
         "@com_github_stretchr_testify//assert:assert",
         "@com_github_stretchr_testify//require:require",
