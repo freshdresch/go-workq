@@ -51,8 +51,9 @@ type registration struct {
 //
 // The choices apply when a job is stored, and older jobs keep their own. Leave an old limit in
 // Config.Store.Limits until its jobs are gone. Jobs from before the first limit of a kind run
-// without it, and Options.SkipIfWaiting does not match jobs with another limit. A submission
-// through [Queue.Durable] knows no kinds.
+// without it. Options.SkipIfWaiting does not match older jobs with another MaxAttempts, LimitName,
+// or LeaveKeyWhenDead, or with a lower priority. A submission through [Queue.Durable] knows no
+// kinds.
 type KindOptions struct {
 	// MaxAttempts replaces the maximum of the session, as in [durable.Entry].
 	MaxAttempts durable.Count
@@ -61,7 +62,8 @@ type KindOptions struct {
 	// LimitName names an entry of Config.Store.Limits, as in [durable.Entry].
 	LimitName string
 	// LeaveKeyWhenDead lets the later jobs of a SerialKey run once one is dead, as in
-	// [durable.Entry]. It means nothing for a job without a SerialKey.
+	// [durable.Entry]. It means nothing for a job without a SerialKey. Kinds that share a SerialKey
+	// need the same value. A stored job keeps its own, so an older dead one can still stop its key.
 	LeaveKeyWhenDead bool
 }
 

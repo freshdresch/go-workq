@@ -66,9 +66,15 @@ type table struct {
 	rows    []durable.Entry
 	settled []uint64
 	empty   func()
+	// fails is the error of the first read.
+	fails error
 }
 
 func (s *table) Unsettled(_ context.Context, limit int) ([]durable.Entry, error) {
+	if err := s.fails; err != nil {
+		s.fails = nil
+		return nil, err
+	}
 	return s.rows[:min(limit, len(s.rows))], nil
 }
 
@@ -96,8 +102,9 @@ func TestRelayOutboxHoldsBackUnknownKinds(t *testing.T) {
 		all[1].LimitName, all[4].LimitName = "free", "missing"
 		all[3].Payload = make([]byte, 64<<10+1)
 		source := &table{rows: slices.Clone(all), empty: t.FailNow}
-		wake, last := make(chan struct{}, 1), make(chan struct{})
+		wake := make(chan struct{}, 1)
 		wake <- struct{}{}
+		ctx, cancel := context.WithCancel(t.Context())
 		started := time.Now()
 		var reports []string
 		// The relay waits for each report, so the steps need no other synchronization.
@@ -114,9 +121,7 @@ func TestRelayOutboxHoldsBackUnknownKinds(t *testing.T) {
 				assert.NoError(t, err)
 			case 4:
 				assert.Equal(t, []uint64{1, 1, 2, 3, 4}, source.settled, "the queue has the job of row 2")
-				assert.Panics(t, handleNothing[custom](queue))
-				close(last)
-				synctest.Wait() // Close waits for this report.
+				cancel()
 			}
 			var reason error
 			for _, known := range []error{
@@ -129,22 +134,54 @@ func TestRelayOutboxHoldsBackUnknownKinds(t *testing.T) {
 			at := time.Since(started)
 			reports = append(reports, fmt.Sprint(at, problem.Kind, problem.ID.Sequence, reason))
 		}
-		config := outbox.Config{OnProblem: report, BatchItems: 5, Wake: wake}
-		assert.ErrorIs(t, queue.RelayOutbox(t.Context(), config), durable.ErrInvalidInput)
-		finished := make(chan error, 2)
-		for _, each := range []*table{source, {}} {
-			relayed := config
-			relayed.Source = each
-			go func() { finished <- queue.RelayOutbox(t.Context(), relayed) }()
-		}
-		<-last
-		assert.NoError(t, queue.Close())
+		config := outbox.Config{Source: source, OnProblem: report, BatchItems: 5, Wake: wake}
+		require.NoError(t, queue.RelayOutbox(ctx, config))
 		assert.Equal(t, []string{
 			"0s no room 2 unknown kind of job", "1s no room 2 unknown kind of job",
 			"2s no room 2 unknown kind of job", "3s refused 4 invalid input",
 			"3s no room 5 unknown limit",
 		}, reports)
+	})
+}
+
+func TestCloseStopsAllRelays(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := openForRows(t, jobs.KindOptions{})
+		reported, returned := make(chan error, 1), false
+		config := outbox.Config{OnProblem: func(_ context.Context, problem outbox.Problem) {
+			assert.Equal(t, outbox.ProblemReading, problem.Kind)
+			reported <- problem.Err
+			synctest.Wait() // Close waits for this report.
+			returned = true
+		}}
+		assert.ErrorIs(t, queue.RelayOutbox(t.Context(), config), durable.ErrInvalidInput)
+		failing := &table{rows: []durable.Entry{row(1, "note")}, empty: func() {}, fails: errRefused}
+		finished := make(chan error, 2)
+		for _, source := range []*table{failing, {}} {
+			relayed := config
+			relayed.Source = source
+			go func() { finished <- queue.RelayOutbox(t.Context(), relayed) }()
+		}
+		assert.ErrorIs(t, <-reported, errRefused)
+		assert.Panics(t, handleNothing[custom](queue))
+		assert.NoError(t, queue.Close())
+		assert.True(t, returned)
 		assert.NoError(t, errors.Join(<-finished, <-finished))
 		assert.ErrorIs(t, queue.RelayOutbox(t.Context(), config), durable.ErrStopped)
+	})
+}
+
+func TestRelayReadsAgainAfterAnError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := openForRows(t, jobs.KindOptions{})
+		ctx, cancel := context.WithCancel(t.Context())
+		source := &table{rows: []durable.Entry{row(1, "note")}, empty: cancel, fails: errRefused}
+		var problems []outbox.Problem
+		report := func(_ context.Context, problem outbox.Problem) {
+			problems = append(problems, problem)
+		}
+		require.NoError(t, queue.RelayOutbox(ctx, outbox.Config{Source: source, OnProblem: report}))
+		assert.Equal(t, []outbox.Problem{{Kind: outbox.ProblemReading, Err: errRefused}}, problems)
+		assert.Equal(t, []uint64{1}, source.settled)
 	})
 }
