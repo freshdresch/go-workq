@@ -146,7 +146,7 @@ for index, delivery := range deliveries {
 return results
 ```
 
-The [batch example](../examples/batches/main.go) reports whole batches without a runner. If you use one, the guide to [your own loop](README.md#write-your-own-loop) lists what to avoid with canceled handlers, panics, and the limit on retained failures. `runner.SubmitBatch` transfers its accepted prefix even when it returns an error. Release the unaccepted suffix that nobody is processing, and the work that the runner abandons. Keep Ack service alive until workers and terminal callbacks finish. A terminal callback returns its error, which aborts the runner. It cannot join its own runner. On interruption, stop delivery, cancel and join the feeder and workers, finish callbacks, and then close the queue and destination. Runner success counters do not prove Ack committed.
+The [batch example](../examples/batches/main.go) reports whole batches without a runner. If you use one, the guide to [your own loop](own-loop.md) lists what to avoid with canceled handlers, panics, and the limit on retained failures. `runner.SubmitBatch` transfers its accepted prefix even when it returns an error. Release the unaccepted suffix that nobody is processing, and the work that the runner abandons. Keep Ack service alive until workers and terminal callbacks finish. A terminal callback returns its error, which aborts the runner. It cannot join its own runner. On interruption, stop delivery, cancel and join the feeder and workers, finish callbacks, and then close the queue and destination. Runner success counters do not prove Ack committed.
 
 ## Keep source intent in an outbox
 

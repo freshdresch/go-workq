@@ -1,7 +1,7 @@
 // Package durable is a job queue for one process that keeps its records in a SQLite database, so
 // they survive a restart. Delivery is at least once, so external effects must be safe to repeat.
-// The guide durable/README.md in the repository has a complete program, the terms, and the
-// operation of a store. The guide durable/external-effects.md shows how to make effects safe.
+// The guide durable/README.md in the repository has a complete program and the terms, and it links
+// to the guides for operating a store, for your own loop, and for effects that are safe to repeat.
 //
 // # Getting started
 //
