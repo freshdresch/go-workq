@@ -806,7 +806,7 @@ jobs.HandleWith(queue, sendWelcome, jobs.KindOptions{LimitName: "mail-api"})
 
 ## Skip work that already waits
 
-A source can submit the same piece of work many times, such as "rebuild the index of customer 42" after every change. Set `SkipIfWaiting`, and the queue keeps one record that has not started yet instead of hundreds. This helps when the workers are busy. [When workers are free](#skip-more-when-workers-are-free), combine it with a `SerialKey` or a limit. It needs the format `sqlite-wal-v2`, and it cannot be combined with `RunAt`:
+A source can submit the same piece of work many times, such as "rebuild the index of customer 42" after every change. Set `SkipIfWaiting`, and the queue keeps one waiting record instead of hundreds. This helps when the workers are busy. Set it only for work that repeats, because looking for equal work makes other submissions slower. [When workers are free](#skip-more-when-workers-are-free), combine it with a `SerialKey` or a limit. It needs the format `sqlite-wal-v2`, and it cannot be combined with `RunAt`:
 
 ```go
 entry := durable.Entry{
@@ -818,13 +818,13 @@ entry := durable.Entry{
 
 The queue skips the entry if an equal record waits. After the last submission that is not a repeat, an attempt of an equal record starts from the beginning, unless you drop the waiting record or it expires. An attempt can count although no handler ran, if the process ends right after its start. A waiting record counts as equal if all of these are true:
 
-- It has the same codec, payload, `SerialKey`, `LeaveKeyWhenDead`, and `LimitName`, and it was also submitted with `SkipIfWaiting`. Its ID differs. Entries with other bytes are different work, so the payload must name the work and nothing else, such as the customer without a time or a trace ID.
+- It has the same codec, payload, `SerialKey`, `LeaveKeyWhenDead`, `LimitName`, and `MaxAttempts`, and it was also submitted with `SkipIfWaiting`. Its ID differs. Entries with other bytes are different work, so the payload must name the work and nothing else, such as the customer without a time or a trace ID.
 - It is ready, scheduled, or blocked. A record that a handler holds does not count, because the handler may already have read the old state. A dead record does not count either, not even after `RetryNow`.
 - Its priority is at least that of the new entry.
 - It has not failed yet, or its last failure left it more than one attempt. The maximum at that failure decides, even if a later session has another one.
 - With a `SerialKey`, it is the last record in the line of its key. Equal work that alternates with other work of the key is therefore stored each time, because the order requires it.
 
-A skipped entry leaves no record and no receipt, so submissions of equal work alone cannot fill the queue, and a skip succeeds even when it is full. Work that keeps failing with few attempts can still add one record each time a record reaches its last attempt. `Skipped` in the result lists each skipped entry with the ID of the record that made it redundant. That record can be an earlier entry of the same batch. `MaxAttempts` of a skipped entry has no effect.
+A skipped entry leaves no record and no receipt, so submissions of equal work alone cannot fill the queue, and a skip succeeds even when it is full. Work that keeps failing with few attempts can still add one record each time a record reaches its last attempt. `Skipped` in the result lists each skipped entry with the ID of the record that made it redundant. That record can be an earlier entry of the same batch.
 
 **Every attempt must read the current state from the beginning**, also after a failure or a snooze. A handler that continues from saved progress, or that only polls an external job, misses changes.
 
@@ -837,11 +837,11 @@ In the source:
 - Treat a skip as done in your own records. `Lookup` reports `StatusAbsent` for a skipped ID. If you submit the same ID again later, the queue can accept it, and the work runs once more. A source that submits all its IDs again at every start gets such extra runs.
 - To know when the work is done, follow `WaitingID`, not the skipped ID.
 
-A new change can have to wait for a record that failed or was snoozed before. After 23 failures, that is about 3.2 days with the default delays, and after a snooze, it is as long as the handler chose. `DueAt` says when the waiting record is due, and is zero if the record is ready or blocked. If that is too far away, call `RetryNow`, as this function does:
+A new change can have to wait for a record that failed or was snoozed before. After 23 failures, that is about 3.2 days with the default delays, and after a snooze, it is as long as the handler chose. `DueAt` says when the waiting record is due, and is zero if the record is ready or blocked. A blocked record waits for the records before it in its key, whose times `DueAt` does not show, and `RetryNow` does not help it. If an entry without a `SerialKey` would wait too long, call `RetryNow`, as this function does:
 
 ```go
-// submitChange submits an entry with SkipIfWaiting whose work must not wait longer than longest for
-// an earlier record that failed or was snoozed.
+// submitChange submits an entry with SkipIfWaiting and without a SerialKey. Its work must not wait
+// longer than longest for an earlier record that failed or was snoozed.
 func submitChange(
     ctx context.Context,
     queue *durable.Queue,
@@ -857,7 +857,9 @@ func submitChange(
             continue
         }
         _, err := queue.RetryNow(ctx, skipped.WaitingID)
-        if err != nil && !errors.Is(err, durable.ErrConflict) {
+        finished := errors.Is(err, durable.ErrConflict) ||
+            errors.Is(err, durable.ErrRetired) || errors.Is(err, durable.ErrNotFound)
+        if err != nil && !finished {
             return err
         }
     }
@@ -865,7 +867,7 @@ func submitChange(
 }
 ```
 
-`ErrConflict` means that an attempt has started and finished meanwhile, which serves the change, or that someone dropped the record, which withdraws the change too.
+`ErrConflict` means that an attempt has started and finished meanwhile, which serves the change, or that someone dropped the record, which withdraws the change too. `ErrRetired` and `ErrNotFound` mean the same for a record whose ID was retired or whose receipt is gone.
 
 - **Two equal records can run at the same time**, one that is held and one that was accepted after it started. To prevent that, set a `SerialKey`, and [`LeaveKeyWhenDead`](#let-later-records-run) too, because a dead record otherwise stops the key.
 - **`Drop` of a waiting record also withdraws the submissions that were skipped because of it.** The same holds for a dead record that is dropped or expires. To keep the work, first submit it again under a new ID, which the queue accepts because a dead record does not count, and then drop the dead one.
@@ -1090,7 +1092,7 @@ A row whose `LimitName` is not in `Config.Limits` of the queue is not refused. L
 
 If the table has a column for the queue, restrict both statements to one queue.
 
-**Take both times earlier than the backup by more than the clocks can differ.** `settled_at` comes from the clock of the database, and the time of the backup can come from another machine. If a clock lags or was set back, a time that is too late leaves out rows, and their jobs are lost. An hour too early changes nothing while the queue has the receipts.
+**Take both times earlier than the backup by more than the clocks can differ.** `settled_at` comes from the clock of the database, and the time of the backup can come from another machine. If a clock lags or was set back, a time that is too late leaves out rows, and their jobs are lost. An hour too early changes nothing for a job whose receipt the queue still has. A row that was [skipped](#skip-work-that-already-waits) has no receipt, so its work can run once more.
 
 This statement deletes old settled rows. `?` is a time in seconds before the oldest backup of the queue that you would restore. It keeps the refused rows. Delete each of those yourself once you have resolved it:
 

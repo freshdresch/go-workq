@@ -55,6 +55,8 @@ func run(
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
+	// After the first signal, a second one ends the program at once.
+	context.AfterFunc(ctx, stop)
 	config := exampleConfig()
 	if _, statErr := os.Stat(queuePath); statErr == nil {
 		if _, err := durable.Inspect(ctx, queuePath, sourceIDs()); err != nil {

@@ -112,10 +112,10 @@ type Entry struct {
 	Priority Priority
 	// SkipIfWaiting skips the entry if equal work already waits, so that many changes of the same
 	// thing need one record. Equal work has the same Codec, Payload, SerialKey, LeaveKeyWhenDead,
-	// and LimitName, and was also submitted with SkipIfWaiting. The record must be pending, neither
-	// held nor dead, at least as urgent, and with a SerialKey the last one in its line. After a
-	// failure that leaves a record one attempt, it no longer counts, whatever the maximum of a later
-	// session.
+	// LimitName, and MaxAttempts, and was also submitted with SkipIfWaiting. The record must be
+	// pending, neither held nor dead, at least as urgent, and with a SerialKey the last one in its
+	// line. After a failure that leaves a record one attempt, it no longer counts, whatever the
+	// maximum of a later session.
 	// SubmitResult.Skipped lists the skipped entries. They leave no receipt, so Lookup reports
 	// StatusAbsent for them.
 	//
@@ -458,8 +458,9 @@ type SkippedEntry struct {
 	// WaitingID is that record, which can be an earlier entry of the same batch. If several qualify,
 	// it is a ready one, or else the one that is due first.
 	WaitingID ID
-	// DueAt is when that record is due. It is zero if the record is ready or blocked. If you cannot
-	// wait that long, call RetryNow with WaitingID.
+	// DueAt is when that record is due. It is zero if the record is ready or blocked. A blocked one
+	// also waits for the records before it in its key, which can be due much later or be dead. If you
+	// cannot wait that long for a record without a SerialKey, call RetryNow with WaitingID.
 	DueAt time.Time
 }
 

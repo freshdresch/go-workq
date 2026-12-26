@@ -4,24 +4,25 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 )
 
-// Each query returns the waiting record with the digest, the flag, the limit, and at least the
-// priority of an entry that is due first, and a zero due time for a ready or blocked one. SQLite
-// takes id from the row with the minimum, and uses equal_order only if the query repeats the
-// condition of the index.
+// Each query returns the waiting record with the digest, the flag, the limit, the maximum of
+// attempts, and at least the priority of an entry that is due first, and a zero due time for a
+// ready or blocked one. SQLite takes id from the row with the minimum, and uses equal_order only
+// if the query repeats the condition of the index.
 const (
 	soonestWaiting = `SELECT id,min(CASE state WHEN 2 THEN state_at ELSE zeroblob(8) END)`
 	equalWorkQuery = soonestWaiting + ` FROM receipts
  WHERE digest=?1 AND absorbs_equal=1 AND serial_key IS NULL AND started=0 AND priority>=?2
- AND limit_number=?3
+ AND limit_number=?3 AND max_attempts=?4
  HAVING count(*)>0`
 	equalLastOfKeyQuery = soonestWaiting + ` FROM (
- SELECT * FROM receipts WHERE serial_key=?4 AND ` + inLineOfKey + `
+ SELECT * FROM receipts WHERE serial_key=?5 AND ` + inLineOfKey + `
  ORDER BY accept_order DESC LIMIT 1)
  WHERE digest=?1 AND absorbs_equal=1 AND started=0 AND priority>=?2
- AND limit_number=?3 AND leaves_key=?5
+ AND limit_number=?3 AND max_attempts=?4 AND leaves_key=?6
  HAVING count(*)>0`
 )
 
@@ -37,15 +38,16 @@ func countFlagged(entries []Entry) int {
 
 // absorbs reports whether a later entry of the same batch and key is redundant once e is stored.
 func (e Entry) absorbs(later Entry) bool {
-	return e.SkipIfWaiting && e.Priority >= later.Priority &&
+	return e.SkipIfWaiting && e.Priority >= later.Priority && e.MaxAttempts == later.MaxAttempts &&
 		e.LeaveKeyWhenDead == later.LeaveKeyWhenDead &&
 		e.Codec == later.Codec && bytes.Equal(e.Payload, later.Payload)
 }
 
 // equalWork is what two equal entries share besides a serial key.
 type equalWork struct {
-	digest [32]byte
-	limit  limitNumber
+	digest  [32]byte
+	limit   limitNumber
+	maximum Count
 }
 
 // batchWork finds the entries of a batch that are stored anew, by their indexes.
@@ -91,7 +93,9 @@ func (q *Queue) findWaiting(
 		return SkippedEntry{}, false, nil
 	}
 
-	query, arguments := equalWorkQuery, []any{work.digest[:], entry.Priority, work.limit}
+	maximum := binary.BigEndian.AppendUint32(nil, uint32(work.maximum))
+	query := equalWorkQuery
+	arguments := []any{work.digest[:], entry.Priority, work.limit, maximum}
 	if hasKey {
 		query, arguments = equalLastOfKeyQuery, append(arguments, key[:], entry.LeaveKeyWhenDead)
 	}

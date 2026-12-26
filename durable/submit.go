@@ -374,7 +374,7 @@ func (q *Queue) validateStoredSubmit(
 			return submitPlan{}, err
 		}
 		key := keys[index]
-		work := equalWork{limit: limitAt(limits, index)}
+		work := equalWork{limit: limitAt(limits, index), maximum: entry.MaxAttempts}
 		if entry.SkipIfWaiting {
 			work.digest = entryDigest(entry.Codec, entry.Payload)
 			waiting, found, err := q.findWaiting(ctx, entries, limits, index, key, work, batch)

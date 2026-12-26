@@ -21,7 +21,8 @@ const (
 type Source interface {
 	// Unsettled returns up to limit rows that are not settled yet, in the order in which they must
 	// be submitted. The entries must stay unchanged until the next call. Its ctx ends with Run's
-	// context and after 10 seconds, and Run then reports the error and calls it again.
+	// context, and Run then returns. It also ends after 10 seconds, and Run then reports the error
+	// and calls Unsettled again.
 	Unsettled(ctx context.Context, limit int) ([]durable.Entry, error)
 	// Settle records what happened to rows. It must store all results or return an error, and Run
 	// then calls it again with the same ones. It can also get a row that it has settled before. Its
@@ -73,7 +74,8 @@ const (
 	ProblemUnknown ProblemKind = iota
 	// ProblemReading is an error of Source.Unsettled, or rows that it must not return: more than
 	// asked for, two with one ID, or one that Settle has just confirmed. Run submits none of them and
-	// reads again after Config.PollInterval. If a confirmed row is still there, Run then submits it.
+	// reads again after Config.PollInterval. If a confirmed row is still there, Run then submits it,
+	// and if it was skipped because of durable.Entry.SkipIfWaiting, its work can run once more.
 	ProblemReading
 	// ProblemSettling is an error of Source.Settle. Until it succeeds, Run reads and submits
 	// nothing. It tries again after Config.PollInterval.
