@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
@@ -63,6 +64,11 @@ func migrationFixture(t *testing.T, config Config, count, payloadSize int) strin
 // fullToken matches a printed 56-byte token and captures the epoch and the attempt number.
 var fullToken = regexp.MustCompile(`\[(?:\d+ ){16}((?:\d+ ){8})(?:\d+ ){24}((?:\d+ ){7}\d+)\]`)
 
+// migratedColumns matches the printed columns that only v2 has. Their time is the migration's.
+var migratedColumns = regexp.MustCompile(
+	` (\[0 0 0 0\] \[0 0 0 0\] \[(0 ){7}0\]|<nil> <nil> <nil>) \[(\d+ ){7}\d+\] (0|<nil>)\]$`,
+)
+
 func migrationRecords(t *testing.T, directory string) []string {
 	t.Helper()
 	var records []string
@@ -74,9 +80,7 @@ func migrationRecords(t *testing.T, directory string) []string {
 			}
 		}
 		if !changed {
-			const zeros = "[0 0 0 0] [0 0 0 0] [0 0 0 0 0 0 0 0] [0 0 0 0 0 0 0 0] 0]"
-			row = strings.Replace(row, " "+zeros, "]", 1)
-			row = strings.Replace(row, " <nil> <nil> <nil> <nil> <nil>]", "]", 1)
+			row = migratedColumns.ReplaceAllString(row, "]")
 			records = append(records, fullToken.ReplaceAllString(row, "[$1$2]"))
 		}
 	}
@@ -130,8 +134,10 @@ func TestMigrationPreservesHistoryAndRetries(t *testing.T) {
 				}
 				return nil
 			}}
+			started := time.Now()
 			result, err := resizeObserved(t.Context(), directory, request, observer)
 			require.NoError(t, err)
+			migrated := time.Now()
 			assert.Equal(t, Applied, result.Decision)
 			assert.Equal(t, 3, batches)
 			assert.Equal(t, before, migrationRecords(t, directory))
@@ -146,6 +152,9 @@ func TestMigrationPreservesHistoryAndRetries(t *testing.T) {
 			config.Policy = request.Next
 			queue, err = Open(t.Context(), directory, config)
 			require.NoError(t, err)
+			record, err := queue.LookupAttempts(t.Context(), ID{Sequence: 512})
+			require.NoError(t, err)
+			assert.WithinRange(t, record.ReadyAt, started, migrated.Add(time.Millisecond))
 			require.NoError(t, queue.Close(t.Context()))
 		})
 	}

@@ -32,6 +32,7 @@ const (
 	failCommand
 	retryNowCommand
 	dropCommand
+	snoozeCommand
 	readFailuresCommand
 )
 
@@ -49,6 +50,7 @@ type command struct {
 	token      Token
 	deliveries []Delivery
 	failure    *failure
+	snooze     *snooze
 	read       *failureRead
 	// id is the record that RetryNow or Drop changes.
 	id ID
@@ -56,10 +58,12 @@ type command struct {
 	readied    []byte
 	retirement ID
 	entries    []Entry
-	ids        []ID
-	result     CommitResult
-	statuses   []Status
-	err        error
+	// dueAt is the earliest due time of the records that a submission or Snooze scheduled, or zero.
+	dueAt    time.Time
+	ids      []ID
+	result   CommitResult
+	statuses []Status
+	err      error
 	// A private per-call gate lets tests stop execution after ownership transferred.
 	observer commandObserver
 }
@@ -93,13 +97,18 @@ type Queue struct {
 	deliveryRetained Bytes
 	lastAttempt      uint64
 	scan             deliveryScan
-	// nextDue is when the first scheduled record is due, or zero without one. Only the
-	// coordinator uses it.
+	// nextDue is when the first scheduled record is due, or earlier if that record is no longer
+	// scheduled. It is zero without one. Only Open and the coordinator change it, with mu held.
 	nextDue time.Time
 	// oldestDead is when the longest-dead record died, or earlier if that record is no longer
 	// dead. It is zero only without a dead record. Only the coordinator uses it.
-	oldestDead  time.Time
-	deliverable Count
+	oldestDead time.Time
+	sweep      receiptSweep
+	// backlogStale is set by each dispatch until BacklogSince is current. Only the coordinator
+	// uses it and nextBacklogRead.
+	backlogStale    bool
+	nextBacklogRead time.Time
+	deliverable     Count
 	// Only the coordinator uses lastGroup.
 	lastGroup        committedGroup
 	receiveSlot      [1]int
@@ -226,6 +235,22 @@ func (q *Queue) handoff(ctx context.Context, slot *command) error {
 	}
 	q.handoffLocked(slot)
 	return nil
+}
+
+// run hands off a reserved command and waits for its result.
+func (q *Queue) run(
+	ctx context.Context,
+	pool *admissionPool,
+	slot *command,
+) (CommitResult, error) {
+	if err := q.handoff(ctx, slot); err != nil {
+		q.mu.Lock()
+		q.clearLocked(pool, slot)
+		q.mu.Unlock()
+		return CommitResult{Decision: NotApplied}, err
+	}
+	result, _, err := q.await(ctx, pool, slot)
+	return result, err
 }
 
 func (q *Queue) handoffLocked(slot *command) {

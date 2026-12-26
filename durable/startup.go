@@ -152,7 +152,7 @@ func startStoreObserved(
 	if err != nil {
 		return nil, err
 	}
-	opened.metadata.retries = counts.retries
+	opened.metadata.retries, opened.metadata.delayed = counts.retries, counts.delayed
 	opened.validation = ValidationStats{LogicalRecords: records, Duration: time.Since(started)}
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, context.Cause(ctx))

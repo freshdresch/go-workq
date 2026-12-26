@@ -39,12 +39,13 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 			budget: config.Runtime.Progress},
 		changed: make(chan struct{}), stopping: make(chan struct{}), done: make(chan struct{}),
 	}
-	if err := cancellation(ctx); err != nil {
+	err = errors.Join(queue.refreshNextDue(ctx), queue.refreshOldestDead(ctx), cancellation(ctx))
+	if err != nil {
 		return nil, errors.Join(err, opened.close())
 	}
 	queue.snapshot.Store = StoreInfo{UUID: opened.metadata.uuid, Epoch: opened.metadata.epoch,
 		Policy: config.Policy, Durability: config.Durability, Counts: opened.metadata.counts,
-		Retries: opened.metadata.retries}
+		Retries: opened.metadata.retries, Delayed: opened.metadata.delayed}
 	queue.snapshot.Outcomes = OutcomeStats{Interrupted: opened.interrupted, Dead: opened.dead}
 	queue.snapshot.Validation = opened.validation
 	queue.snapshot.Disk.Cache = config.Runtime.SQLite.Cache / 1024 * 1024

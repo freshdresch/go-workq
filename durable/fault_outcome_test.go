@@ -61,7 +61,7 @@ func TestFaultAttemptOutcomes(t *testing.T) {
 			{"short", "native-write", sqlitefault.ShortWrite(8)},
 			{"sync", "native-sync", sqlitefault.SyncError},
 		} {
-			synced := operation != "start" && operation != "release"
+			synced := operation != "start" && operation != "release" && operation != "due"
 			if fault.name == "sync" && !synced {
 				continue
 			}

@@ -4,44 +4,23 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"time"
 )
 
 // cleanupTurn either removes eligible receipts or clears an empty marker. Its
 // fixed key buffer is independent of the configured turn quota.
 func (q *Queue) cleanupTurn(ctx context.Context) error {
-	if err := q.beforeWrite(ctx); err != nil {
-		return err
-	}
-	defer q.sampleOrFault(ctx)
-	storage := q.opened.storage
-	if err := storage.begin(ctx, q.config.Durability); err != nil {
-		return err
-	}
-	metadata, err := q.deleteRetiredReceipts(ctx)
-	if err != nil {
-		_, failure := q.rollbackSubmit(ctx, errors.Join(ErrStorage, err))
-		return failure
-	}
-	if err := storage.writeSubmitMetadata(ctx, metadata); err != nil {
-		_, failure := q.rollbackSubmit(ctx, errors.Join(ErrStorage, err))
-		return failure
-	}
-	commitStarted := time.Now()
-	if _, err := storage.conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return errors.Join(ErrStorage, err)
-	}
-	previous := q.opened.metadata.counts
-	q.opened.metadata = metadata
-	q.mu.Lock()
-	q.snapshot.Store.Counts = metadata.counts
-	q.snapshot.Cleanup = CleanupStats{Deleted: previous.Receipts - metadata.counts.Receipts,
-		MarkerCleared: previous.CleanupMarkers > metadata.counts.CleanupMarkers}
-	q.addCounterLocked(&q.snapshot.Outcomes.Commits, 1)
-	q.addLatencyLocked(&q.snapshot.CommitLatency, time.Since(commitStarted))
-	q.addCounterLocked(&q.snapshot.Outcomes.CleanupTurns, 1)
-	q.mu.Unlock()
-	return nil
+	return q.commitMaintenance(
+		ctx,
+		func() (storeMetadata, error) { return q.deleteRetiredReceipts(ctx) },
+		func(previous storeMetadata) {
+			before, after := previous.counts, q.opened.metadata.counts
+			q.snapshot.Cleanup = CleanupStats{
+				Deleted:       before.Receipts - after.Receipts,
+				MarkerCleared: before.CleanupMarkers > after.CleanupMarkers,
+			}
+			q.addCounterLocked(&q.snapshot.Outcomes.CleanupTurns, 1)
+		},
+	)
 }
 
 func (q *Queue) deleteRetiredReceipts(ctx context.Context) (storeMetadata, error) {

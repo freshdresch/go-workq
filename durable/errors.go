@@ -24,7 +24,8 @@ var (
 	ErrCapacity = errors.New("capacity")
 	// ErrStopped identifies a session cutoff.
 	ErrStopped = errors.New("stopped")
-	// ErrDrained identifies a stopped admission stream whose remaining records are all dead.
+	// ErrDrained identifies a stopped admission stream whose remaining records are all dead, or
+	// scheduled without a failed attempt and not due yet.
 	ErrDrained = errors.New("drained")
 	// ErrStorage identifies a storage failure and preserves the underlying cause.
 	ErrStorage = errors.New("storage")

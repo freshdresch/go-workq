@@ -20,8 +20,8 @@ const recoverReadyQuery = `SELECT accept_order,id,state,failed_attempts,max_atte
 
 // The query repeats the condition of failure_order, or SQLite does not use that index.
 const recoverScheduledQuery = `SELECT accept_order,id,state,failed_attempts,max_attempts,started
- FROM receipts WHERE state=2 AND state IN (2,3) AND id>?2 AND ` +
-	usedUpCondition + ` ORDER BY id LIMIT ?4`
+ FROM receipts WHERE state=2 AND state IN (2,3) AND failed_attempts>zeroblob(4)
+ AND id>?2 AND ` + usedUpCondition + ` ORDER BY id LIMIT ?4`
 
 // recoveredRecord is a record with an unresolved attempt or with none left.
 type recoveredRecord struct {

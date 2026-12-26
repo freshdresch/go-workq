@@ -6,8 +6,10 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // SubmitBatch atomically accepts all entries or identical retries. Caller inputs
@@ -75,7 +77,11 @@ func (q *Queue) validateSubmit(
 		if codecBytes > q.config.Policy.MaxCodec || payloadBytes > q.config.Policy.MaxPayload {
 			return submitAllocation{}, ErrInvalidInput
 		}
-		if entry.MaxAttempts != 0 && q.config.Policy.Profile != profileSQLiteWALV2 {
+		needsV2 := entry.MaxAttempts != 0 || !entry.RunAt.IsZero()
+		if needsV2 && q.config.Policy.Profile != profileSQLiteWALV2 {
+			return submitAllocation{}, ErrInvalidInput
+		}
+		if !storable(entry.RunAt) {
 			return submitAllocation{}, ErrInvalidInput
 		}
 		work, err := checkedAdd(codecBytes, payloadBytes)
@@ -127,10 +133,33 @@ func copyEntries(entries []Entry, payloadBytes int) []Entry {
 		end := offset + len(entry.Payload)
 		copy(arena[offset:end], entry.Payload)
 		copied[index] = Entry{ID: entry.ID, Codec: strings.Clone(entry.Codec),
-			Payload: arena[offset:end:end], MaxAttempts: entry.MaxAttempts}
+			Payload: arena[offset:end:end], MaxAttempts: entry.MaxAttempts, RunAt: entry.RunAt}
 		offset = end
 	}
 	return copied
+}
+
+// firstDue is zero if the entry can run now.
+func (e Entry) firstDue(now time.Time) time.Time {
+	if !e.RunAt.After(now) {
+		return time.Time{}
+	}
+	return ceilMillis(e.RunAt)
+}
+
+// earliestDue is zero if every fresh entry can run now.
+func earliestDue(entries []Entry, fresh []bool, now time.Time) time.Time {
+	var earliest time.Time
+	for index, entry := range entries {
+		due := entry.firstDue(now)
+		if !fresh[index] || due.IsZero() {
+			continue
+		}
+		if earliest.IsZero() || due.Before(earliest) {
+			earliest = due
+		}
+	}
+	return earliest
 }
 
 func countFreshAfter(fresh []bool, index int) int {
@@ -174,11 +203,15 @@ func (s *store) readEntry(ctx context.Context, id ID) (storedEntry, error) {
 	return stored, nil
 }
 
+// errPendingFull is an ErrCapacity that removing receipts cannot help. Callers get ErrCapacity.
+var errPendingFull = fmt.Errorf("pending work: %w", ErrCapacity)
+
 // validateStoredSubmit returns the metadata after the submission, which entries are fresh, and
 // their unknown producers.
 func (q *Queue) validateStoredSubmit(
 	ctx context.Context,
 	entries []Entry,
+	now time.Time,
 	metadata storeMetadata,
 ) (_ storeMetadata, fresh []bool, producers [][16]byte, err error) {
 	fresh = make([]bool, len(entries))
@@ -205,16 +238,21 @@ func (q *Queue) validateStoredSubmit(
 		}
 		counts, policy := metadata.counts, metadata.policy
 		if counts.PendingItems >= policy.MaxPendingItems ||
-			counts.Receipts >= policy.MaxReceipts ||
 			counts.PendingPayload > policy.MaxPendingPayload {
-			return storeMetadata{}, nil, nil, ErrCapacity
+			return storeMetadata{}, nil, nil, errPendingFull
 		}
 		if Bytes(len(entry.Payload)) > policy.MaxPendingPayload-counts.PendingPayload {
+			return storeMetadata{}, nil, nil, errPendingFull
+		}
+		if counts.Receipts >= policy.MaxReceipts {
 			return storeMetadata{}, nil, nil, ErrCapacity
 		}
 		metadata.counts.PendingItems++
 		metadata.counts.PendingPayload += Bytes(len(entry.Payload))
 		metadata.counts.Receipts++
+		if !entry.firstDue(now).IsZero() {
+			metadata.delayed++
+		}
 		if stored.knownProducer || slices.Contains(producers, entry.ID.Producer) {
 			continue
 		}
@@ -243,6 +281,7 @@ func (s *store) insertFresh(
 	ctx context.Context,
 	entries []Entry,
 	fresh []bool,
+	now time.Time,
 	metadata storeMetadata,
 ) error {
 	for index, entry := range entries {
@@ -250,7 +289,7 @@ func (s *store) insertFresh(
 			continue
 		}
 		order := metadata.lastOrder - uint64(countFreshAfter(fresh, index))
-		if err := s.insertEntry(ctx, metadata.policy.Profile, entry, order); err != nil {
+		if err := s.insertEntry(ctx, metadata.policy.Profile, entry, now, order); err != nil {
 			return errors.Join(ErrStorage, err)
 		}
 	}
@@ -261,6 +300,7 @@ func (s *store) insertEntry(
 	ctx context.Context,
 	profile ProfileID,
 	entry Entry,
+	now time.Time,
 	order uint64,
 ) error {
 	encoded := encodeID(entry.ID)
@@ -268,7 +308,12 @@ func (s *store) insertEntry(
 	encodedOrder := encodeUint64(order)
 	receipt := []any{encoded[:], digest[:], encodedOrder[:]}
 	if profile == profileSQLiteWALV2 {
-		receipt = append(receipt, binary.BigEndian.AppendUint32(nil, uint32(entry.MaxAttempts)))
+		state, stateAt := receiptReady, storedMillis(now)
+		if due := entry.firstDue(now); !due.IsZero() {
+			state, stateAt = receiptScheduled, storedMillis(due)
+		}
+		maximum := binary.BigEndian.AppendUint32(nil, uint32(entry.MaxAttempts))
+		receipt = append(receipt, maximum, state, stateAt[:])
 	}
 	insert := receiptQueriesForProfile(profile).insert
 	if _, err := s.conn.ExecContext(ctx, insert, receipt...); err != nil {

@@ -16,18 +16,28 @@ const (
 const earliestStateAtQuery = `SELECT state_at FROM receipts
  WHERE state=? AND state IN (2,3) ORDER BY state_at,id LIMIT 1`
 
-const moveDueQuery = `UPDATE receipts SET state=0,state_at=zeroblob(8) WHERE id IN (
+// A record keeps its due time, so state_at shows how long it waited to be delivered.
+const moveDueQuery = `UPDATE receipts SET state=0 WHERE id IN (
  SELECT id FROM receipts
  WHERE state=2 AND state IN (2,3) AND state_at<=? ORDER BY state_at,id LIMIT ?)
- RETURNING accept_order`
+ RETURNING accept_order,failed_attempts>zeroblob(4)`
 
-func (q *Queue) refreshNextDue(ctx context.Context) (err error) {
-	q.nextDue = time.Time{}
-	if q.opened.metadata.retries.Scheduled == 0 {
-		return nil
+func (q *Queue) refreshNextDue(ctx context.Context) error {
+	var next time.Time
+	if q.opened.metadata.retries.Scheduled > 0 || q.opened.metadata.delayed > 0 {
+		var err error
+		next, err = q.opened.storage.earliestStateAt(ctx, receiptScheduled)
+		if err != nil {
+			return err
+		}
 	}
-	q.nextDue, err = q.opened.storage.earliestStateAt(ctx, receiptScheduled)
-	return err
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.nextDue = next
+	// The old time may have been that of a dropped record, and then a drain can end now.
+	q.signalLocked()
+	return nil
 }
 
 // earliestStateAt requires at least one record in state, which is scheduled or dead.
@@ -35,13 +45,13 @@ func (s *store) earliestStateAt(ctx context.Context, state int) (time.Time, erro
 	var stored []byte
 	err := s.conn.QueryRowContext(ctx, earliestStateAtQuery, state).Scan(&stored)
 	if err != nil {
-		return time.Time{}, errors.Join(ErrStorage, err)
+		return time.Time{}, classifySQLError(err)
 	}
 	return decodeTime(stored)
 }
 
-// expectDue ignores a zero time, which a dead record has.
-func (q *Queue) expectDue(due time.Time) {
+// expectDueLocked ignores a zero time, which a dead record and a submission without RunAt have.
+func (q *Queue) expectDueLocked(due time.Time) {
 	if due.IsZero() {
 		return
 	}
@@ -54,6 +64,12 @@ func (q *Queue) expectDue(due time.Time) {
 // delivery.
 func (q *Queue) awaitingDueLocked() bool {
 	return !q.deliveryStopped && !q.nextDue.IsZero()
+}
+
+// maybeDueLocked reports whether a scheduled record may be due. Due times are rounded up to a
+// millisecond, so it counts the current one, or a Snooze without a delay would not be due yet.
+func (q *Queue) maybeDueLocked() bool {
+	return !q.nextDue.IsZero() && !q.nextDue.After(ceilMillis(time.Now()))
 }
 
 func (q *Queue) dueTimerLocked() <-chan time.Time {
@@ -70,10 +86,11 @@ func (q *Queue) moveDueRecords(ctx context.Context) error {
 	}
 	defer q.sampleOrFault(ctx)
 	storage := q.opened.storage
-	if err := storage.begin(ctx, q.config.Durability); err != nil {
+	// If a power loss undoes the move, the record is still scheduled and due.
+	if err := storage.begin(ctx, ProcessCrash); err != nil {
 		return err
 	}
-	orders, err := storage.makeDueReady(ctx, time.Now())
+	moved, err := storage.makeDueReady(ctx, time.Now())
 	if err != nil {
 		_, failure := q.rollbackSubmit(ctx, errors.Join(ErrStorage, err))
 		return failure
@@ -83,12 +100,13 @@ func (q *Queue) moveDueRecords(ctx context.Context) error {
 		return errors.Join(ErrStorage, err)
 	}
 
-	q.opened.metadata.retries.Scheduled -= Count(len(orders))
-	for _, order := range orders {
-		q.scan.addReady(order)
+	for _, record := range moved {
+		q.opened.metadata = q.opened.metadata.withoutWaiting(receiptScheduled, record.failed)
+		q.scan.addReady(record.order)
 	}
 	q.mu.Lock()
-	q.snapshot.Store.Retries = q.opened.metadata.retries
+	q.cacheCountsLocked()
+	q.deliverable = q.opened.metadata.deliverableItems()
 	q.addCounterLocked(&q.snapshot.Outcomes.Commits, 1)
 	q.addLatencyLocked(&q.snapshot.CommitLatency, time.Since(commitStarted))
 	q.deliveryDirty = true
@@ -96,8 +114,12 @@ func (q *Queue) moveDueRecords(ctx context.Context) error {
 	return q.refreshNextDue(ctx)
 }
 
-// makeDueReady returns the acceptance order of each record that it changed.
-func (s *store) makeDueReady(ctx context.Context, now time.Time) (orders [][]byte, err error) {
+type movedRecord struct {
+	order  []byte
+	failed bool
+}
+
+func (s *store) makeDueReady(ctx context.Context, now time.Time) (moved []movedRecord, err error) {
 	due := storedMillis(now)
 	rows, err := s.conn.QueryContext(ctx, moveDueQuery, due[:], dueBatch)
 	if err != nil {
@@ -105,11 +127,11 @@ func (s *store) makeDueReady(ctx context.Context, now time.Time) (orders [][]byt
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
-		var order []byte
-		if err := rows.Scan(&order); err != nil {
+		var record movedRecord
+		if err := rows.Scan(&record.order, &record.failed); err != nil {
 			return nil, err
 		}
-		orders = append(orders, order)
+		moved = append(moved, record)
 	}
-	return orders, rows.Err()
+	return moved, rows.Err()
 }

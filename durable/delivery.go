@@ -68,12 +68,15 @@ func (q *Queue) claimLocked(id ID) int {
 // Ready records load in acceptance order, and those released or retried get a share of the
 // loads. Each of them loads eventually, even under a backlog that never empties, but the wait
 // grows with their number. While the next record does not fit in the free part of
-// DeliveryConfig.Retained, nothing else loads. Acknowledge, fail, or release held deliveries
-// without waiting to receive more, or Receive can block forever.
+// DeliveryConfig.Retained, nothing else loads. Acknowledge, fail, snooze, or release held
+// deliveries without waiting to receive more, or Receive can block forever.
 //
 // Once acquisition wins, cancellation and StopDelivery no longer stop it. On sqlite-wal-v2,
 // Receive then waits until the start of each attempt commits, and returns [ErrStopped] if the
 // session ends first. An attempt still held when the session ends counts as failed.
+//
+// After StopAdmission, Receive returns [ErrDrained] once every remaining record is dead, or is
+// scheduled without a failed attempt and not due yet. It still waits for scheduled retries.
 // An error always returns nil deliveries.
 func (q *Queue) Receive(ctx context.Context, limit int) ([]Delivery, error) {
 	return q.receiveObserved(ctx, limit, nil)
@@ -182,7 +185,7 @@ func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command,
 }
 
 func (q *Queue) drainedLocked() bool {
-	if !q.admissionStopped || q.deliverable != 0 {
+	if !q.admissionStopped || q.deliverable != 0 || q.maybeDueLocked() {
 		return false
 	}
 	for index := range q.ordinary.slots {
@@ -418,7 +421,7 @@ func (q *Queue) loadDeliveries(ctx context.Context) error {
 		}
 		if needsSpace {
 			// Skipping to smaller records would starve a large one under steady load.
-			// Only an Ack, Fail, or Release frees space, and each sets deliveryDirty again.
+			// Only an Ack, Fail, Snooze, or Release frees space. Each sets deliveryDirty again.
 			q.mu.Lock()
 			q.deliveryDirty = false
 			q.mu.Unlock()

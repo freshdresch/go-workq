@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"time"
 )
 
 // AckBatch atomically completes current attempts or exact retained duplicate Acks.
-// Duplicate inputs are invalid. Cancellation after handoff can return Unknown.
+// Config.ReceiptRetention can end that retention. Duplicate inputs are invalid. Cancellation
+// after handoff can return Unknown.
 // After reopening, every token from an earlier epoch is stale.
 func (q *Queue) AckBatch(ctx context.Context, tokens []Token) (CommitResult, error) {
 	return q.ackBatchObserved(ctx, tokens, nil)
@@ -63,8 +65,8 @@ func (q *Queue) ackBatchObserved(
 
 // Release gives back a current attempt, so it does not count and the record is ready at once.
 // It runs in global handoff order and has no cancellation ambiguity. Stop processing before
-// calling it. Release after Release, Ack, or Fail is stale. A cutoff before handoff leaves the
-// claim intact. On sqlite-wal-v2 it writes to the store, and a failed write returns
+// calling it. Release after Release, Ack, Fail, or Snooze is stale. A cutoff before handoff
+// leaves the claim intact. On sqlite-wal-v2 it writes to the store, and a failed write returns
 // [ErrStorage] and stops the session.
 func (q *Queue) Release(token Token) error {
 	ctx := context.Background()
@@ -241,16 +243,16 @@ func (s *store) deleteWork(ctx context.Context, id []byte, failedBefore bool) er
 func (q *Queue) applyAck(ctx context.Context, tokens []Token, work []ackWork) error {
 	profile := q.opened.metadata.policy.Profile
 	queries := receiptQueriesForProfile(profile)
+	finishedAt := storedMillis(ceilMillis(time.Now()))
 	for index, token := range tokens {
 		if work[index] == ackDuplicate {
 			continue
 		}
-		err := q.opened.storage.changeOne(
-			ctx,
-			queries.acknowledge,
-			storedToken(profile, token),
-			token.bytes[24:48],
-		)
+		arguments := []any{storedToken(profile, token), token.bytes[24:48]}
+		if profile == profileSQLiteWALV2 {
+			arguments = append(arguments, finishedAt[:])
+		}
+		err := q.opened.storage.changeOne(ctx, queries.acknowledge, arguments...)
 		if err != nil {
 			return err
 		}

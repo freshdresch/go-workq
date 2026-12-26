@@ -38,11 +38,21 @@ func TestSubmitCapacityBeforeAddition(t *testing.T) {
 				{ID: ID{Producer: [16]byte{3}}, Payload: []byte{3}},
 			}
 			before := metadata
-			next, fresh, _, err := queue.validateStoredSubmit(t.Context(), entries[:1], metadata)
+			next, fresh, _, err := queue.validateStoredSubmit(
+				t.Context(),
+				entries[:1],
+				time.Now(),
+				metadata,
+			)
 			require.NoError(t, err)
 			assert.Equal(t, []bool{true}, fresh)
 			assert.Greater(t, next.lastOrder, before.lastOrder)
-			next, fresh, _, err = queue.validateStoredSubmit(t.Context(), entries, metadata)
+			next, fresh, _, err = queue.validateStoredSubmit(
+				t.Context(),
+				entries,
+				time.Now(),
+				metadata,
+			)
 			require.ErrorIs(t, err, ErrCapacity)
 			assert.Equal(t, storeMetadata{}, next)
 			assert.Nil(t, fresh)
@@ -331,6 +341,22 @@ func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
 			{"expired", findExpiredQuery,
 				"SEARCH receipts USING COVERING INDEX state_order (state=? AND state_at<?)",
 				[]any{make([]byte, 8), expiryBatch}},
+			{"backlog", backlogQuery, "SEARCH receipts USING INDEX pending_order",
+				[]any{make([]byte, 8), lower[:]}},
+			{"order range", orderRangeQuery,
+				"SCAN receipts USING COVERING INDEX sqlite_autoindex_receipts_2", nil},
+			{"sweep start", sweepStartQuery,
+				"SEARCH receipts USING INDEX sqlite_autoindex_receipts_2 (accept_order>?)",
+				[]any{make([]byte, 8)}},
+			{"old receipts", oldReceiptsQuery,
+				"SEARCH receipts USING PRIMARY KEY (id>? AND id<?)",
+				[]any{lower[:], upper[:], 16, make([]byte, 8), 1}},
+			{"sweep reach", sweepReachQuery,
+				"SEARCH receipts USING PRIMARY KEY (id>? AND id<?)",
+				[]any{lower[:], upper[:], 16}},
+			{"idle producer", deleteProducerQuery,
+				"SEARCH receipts USING PRIMARY KEY (id>? AND id<?)",
+				[]any{producer, lower[:], upper[:]}},
 			{"attempts", lookupAttemptsQuery, "SEARCH r USING PRIMARY KEY (id=?)", []any{lower[:]}},
 			{"failures", listFailuresQuery,
 				"SEARCH r USING INDEX failure_order (state=? AND id>?)",

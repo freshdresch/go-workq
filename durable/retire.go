@@ -7,8 +7,9 @@ import (
 )
 
 // RetireThrough establishes an inclusive replay barrier, including holes and zero.
-// Pending work at or below sequence refuses the whole command with ErrConflict.
-// Producer records consume lifetime capacity. Receipt capacity returns after cleanup.
+// Pending work at or below sequence refuses the whole command with ErrConflict, so give records
+// with a distant Entry.RunAt a producer of their own.
+// Producer records with a floor consume lifetime capacity. Receipt capacity returns after cleanup.
 // On a full database, an unknown producer returns [ErrCapacity], and a known one still works.
 // Cancellation after handoff can return Unknown.
 func (q *Queue) RetireThrough(

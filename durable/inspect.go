@@ -159,7 +159,7 @@ func openOffline(ctx context.Context, directory string) (result *validatedStore,
 	if err != nil {
 		return nil, err
 	}
-	metadata.retries = counts.retries
+	metadata.retries, metadata.delayed = counts.retries, counts.delayed
 	opened.metadata = metadata
 	opened.validation = ValidationStats{LogicalRecords: records, Duration: time.Since(started)}
 	if err := owner.verify(); err != nil {
@@ -228,7 +228,8 @@ func (s *validatedStore) offlineWALBytes() (Bytes, error) {
 func (s *validatedStore) offlineInfo(ctx context.Context) (StoreInfo, error) {
 	metadata := s.metadata
 	info := StoreInfo{UUID: metadata.uuid, Epoch: metadata.epoch, Policy: metadata.policy,
-		Durability: metadata.durability, Counts: metadata.counts, Retries: metadata.retries}
+		Durability: metadata.durability, Counts: metadata.counts, Retries: metadata.retries,
+		Delayed: metadata.delayed}
 	if err := verifyOwnedDescriptor(s.main, filepath.Join(s.owner.path, "queue.sqlite3")); err != nil {
 		return StoreInfo{}, err
 	}

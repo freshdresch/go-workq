@@ -1,7 +1,7 @@
 // Package durable stores bounded work in SQLite WAL for delivery across process restarts.
 // Applications own encoding, workers, and external effects. The queue supplies stable
 // occurrence IDs, atomic submission and acknowledgement batches, fenced attempts, and, on
-// sqlite-wal-v2, delayed retries. It does not provide exactly-once external effects.
+// sqlite-wal-v2, delayed work and retries. It does not provide exactly-once external effects.
 // See the repository guide durable/external-effects.md for atomic destination
 // receipts, durable HTTP idempotency, source outboxes, and runnable examples.
 //
@@ -33,31 +33,36 @@
 //
 // [Queue.Receive] transfers detached bytes and one attempt per ID. Ack only established
 // external success. On an uncertain Ack, reconcile before repeating the effect. There are
-// no visibility leases. Stop using an attempt before [Queue.Fail] or [Queue.Release] permits
-// redelivery. Tokens fence queue operations, not external effects in old workers.
+// no visibility leases. Stop using an attempt before [Queue.Fail], [Queue.Snooze], or
+// [Queue.Release] permits redelivery. Tokens fence queue operations, not external effects in
+// old workers.
 //
 // On sqlite-wal-v2, [Queue.Fail] counts a failed attempt. The record then waits for the delay
 // that [RetryConfig] chooses, or becomes dead if no attempts remain. [Queue.Release] gives an
-// attempt back without counting it. The next [Open] counts an attempt that was still held when
-// the session ended. Dead records keep using capacity. Find them with [Queue.ListFailures], then
-// call [Queue.RetryNow] or [Queue.Drop]. After 7 days, or RetryConfig.DeadRetention, a dead
-// record becomes [Expired], and its payload cannot be recovered. A negative period keeps dead
-// records. sqlite-wal-v1 counts no attempts and has no delays.
+// attempt back without counting it, and [Queue.Snooze] also makes the record wait. The next
+// [Open] counts an attempt that was still held when the session ended. Dead records keep using
+// capacity. Find them with [Queue.ListFailures], then call [Queue.RetryNow] or [Queue.Drop].
+// After 7 days, or RetryConfig.DeadRetention, a dead record becomes [Expired], and its payload
+// cannot be recovered. A negative period keeps dead records. sqlite-wal-v1 counts no attempts
+// and has no delays.
 //
 // Stop sources and admission to drain. A drain waits for scheduled retries, but not for dead
-// records. Keep Ack service alive until workers and their terminal callbacks finish, then close
-// the queue. For an interrupted service, stop delivery, cancel and join workers, release their
-// unfinished attempts, then close. [Queue.Close] does not complete pending work. Its
-// deadline requests abort and still joins resources. Stuck kernel I/O can delay return.
+// records or for scheduled records that never failed and are not due yet. Keep Ack service alive
+// until workers and their terminal callbacks finish, then close the queue. For an interrupted
+// service, stop delivery, cancel and join workers, release their unfinished attempts, then
+// close. [Queue.Close] does not complete pending work. Its deadline requests abort and still
+// joins resources. Stuck kernel I/O can delay return.
 // Closure reports explicit synchronization failures and errors returned by owned resources.
 // SQLite suppresses some native destructor errors. Cancellation can also hide a concurrent
 // SQL failure inside the driver, so cancellation alone does not establish storage health.
 //
 // The receipts of acknowledged, dropped, and expired records consume capacity until
-// [Queue.RetireThrough] and bounded cleanup.
+// [Queue.RetireThrough] and bounded cleanup, or until Config.ReceiptRetention ends. That period
+// must exceed the longest outage plus the time after which a source can repeat a submission, or
+// finished work can run twice.
 // Retirement also retires holes and must be coordinated with source retries. Producers
-// consume lifetime capacity. [Maintain] reclaims available physical pages offline, without
-// removing logical obligations or promising future Ack capacity. Preserve the database and
+// with a floor consume lifetime capacity. [Maintain] reclaims available physical pages offline,
+// without removing logical obligations or promising future Ack capacity. Preserve the database and
 // surviving WAL together. Never delete WAL to recover from an error.
 //
 // The queue keeps part of DatabaseLimit in reserve to finish the work it has. New records and

@@ -45,18 +45,17 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
  failed_attempts BLOB,
  max_attempts BLOB,
  failed_at BLOB,
- state_at BLOB,
+ state_at BLOB NOT NULL
+  CHECK(typeof(state_at)='blob' AND length(state_at)=8 AND state_at<>zeroblob(8)),
  started INTEGER,
  CHECK((state<>1 AND ack_token IS NULL) OR
   (state=1 AND typeof(ack_token)='blob' AND length(ack_token)=16)),
  CHECK((state IN (1,4,5) AND failed_attempts IS NULL AND max_attempts IS NULL AND
-   failed_at IS NULL AND state_at IS NULL AND started IS NULL) OR
+   failed_at IS NULL AND started IS NULL) OR
   (state IN (0,2,3) AND
    typeof(failed_attempts)='blob' AND length(failed_attempts)=4 AND
    typeof(max_attempts)='blob' AND length(max_attempts)=4 AND
    typeof(failed_at)='blob' AND length(failed_at)=8 AND
-   typeof(state_at)='blob' AND length(state_at)=8 AND
-   (state_at<>zeroblob(8))=(state IN (2,3)) AND
    typeof(started)='integer' AND (started=0 OR (started=1 AND state=0))))
 ) WITHOUT ROWID;
 `
@@ -82,7 +81,8 @@ CREATE INDEX pending_producer ON receipts(id) WHERE state=0;
 
 const receiptIndexDDLV2 = `CREATE INDEX pending_order ON receipts(accept_order,id) WHERE state=0;
 CREATE INDEX state_order ON receipts(state,state_at,id) WHERE state IN (2,3);
-CREATE INDEX failure_order ON receipts(state,id) WHERE state IN (2,3);
+CREATE INDEX failure_order ON receipts(state,id)
+ WHERE state IN (2,3) AND failed_attempts>zeroblob(4);
 CREATE INDEX pending_producer ON receipts(id) WHERE state IN (0,2,3);
 `
 
@@ -129,12 +129,12 @@ var receiptQueriesV2 = receiptQueries{
 	validate: `SELECT` + validationReceiptColumns + `,` + validationAttemptColumns +
 		` FROM receipts ORDER BY id`,
 	insert: `INSERT INTO receipts
- VALUES(?,?,0,?,NULL,zeroblob(4),?,zeroblob(8),zeroblob(8),0)`,
+ VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0)`,
 	deliver: `SELECT p.payload,p.codec,r.digest,r.failed_attempts,r.max_attempts
  FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
 	claimed: "SELECT state,ack_token,coalesce(started,0) FROM receipts WHERE id=?",
-	acknowledge: `UPDATE receipts SET state=1,ack_token=?,failed_attempts=NULL,max_attempts=NULL,
- failed_at=NULL,state_at=NULL,started=NULL WHERE id=? AND state=0`,
+	acknowledge: `UPDATE receipts SET state=1,ack_token=?1,failed_attempts=NULL,max_attempts=NULL,
+ failed_at=NULL,state_at=?3,started=NULL WHERE id=?2 AND state=0`,
 	// SQLite uses pending_producer only when the query repeats the index's own condition.
 	findPending: "SELECT 1 FROM receipts WHERE state IN (0,2,3) AND id>=? AND id<=? LIMIT 1",
 	findCleanup: `SELECT id FROM receipts

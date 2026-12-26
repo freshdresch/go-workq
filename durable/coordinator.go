@@ -33,12 +33,6 @@ func (q *Queue) coordinate() {
 	ticker := time.NewTicker(q.config.Runtime.SQLite.CheckpointInterval)
 	defer ticker.Stop()
 	q.sampleOrFault(ctx)
-	if err := errors.Join(q.refreshNextDue(ctx), q.refreshOldestDead(ctx)); err != nil {
-		detail := describeCause(err)
-		q.mu.Lock()
-		q.faultLocked(err, detail)
-		q.mu.Unlock()
-	}
 	q.mu.Lock()
 	var commandTurns Count
 	for {
@@ -60,17 +54,31 @@ func (q *Queue) coordinate() {
 			if err != nil && !detail.Maintenance {
 				q.faultLocked(err, detail)
 			}
+			q.backlogStale = true
 		}
+		q.updateBacklogLocked(ctx)
 		if q.deliveryStopped && !q.deliveryClosed {
 			q.closeDeliveryLocked()
 		}
 		pool, slot := q.nextLocked()
 		if slot == nil || commandTurns >= q.config.Runtime.Maintenance.MaxCommandTurns {
-			// One batch of each in a turn starves neither, nor the commands.
+			// One batch of each in a turn starves none of them, nor the commands.
 			expired := q.maintainLocked(ctx, q.expiryDue(time.Now()), q.expireDeadRecords)
 			cleanupDue := q.opened.metadata.counts.CleanupMarkers > 0
 			cleaned := q.maintainLocked(ctx, cleanupDue, q.cleanupTurn)
-			if expired || cleaned {
+			swept := q.maintainLocked(ctx, q.sweepDue(time.Now()), q.sweepReceipts)
+			// A pass takes many turns without a wait, and a tick must not wait for its end.
+			idlePass := swept && slot == nil
+			if idlePass {
+				select {
+				case <-ticker.C:
+					q.mu.Unlock()
+					q.idleTurn(ctx)
+					q.mu.Lock()
+				default:
+				}
+			}
+			if expired || cleaned || swept {
 				commandTurns = 0
 				continue
 			}
@@ -87,25 +95,12 @@ func (q *Queue) coordinate() {
 			select {
 			case <-changed:
 			case <-due:
-			case <-ticker.C:
+				// If the clock moved back, nothing is due anymore, and a drain can end.
 				q.mu.Lock()
-				healthy := !q.aborting && !q.maintenance && !q.closing
+				q.signalLocked()
 				q.mu.Unlock()
-				if healthy {
-					err := q.sampleStorage(ctx)
-					if err == nil {
-						err = q.idleCheckpoint(ctx)
-						if errors.Is(err, ErrStopped) {
-							err = nil
-						}
-					}
-					detail := describeCause(err)
-					if err != nil && !detail.Maintenance {
-						q.mu.Lock()
-						q.faultLocked(err, detail)
-						q.mu.Unlock()
-					}
-				}
+			case <-ticker.C:
+				q.idleTurn(ctx)
 			}
 			q.mu.Lock()
 			continue
@@ -207,13 +202,41 @@ func (q *Queue) coordinate() {
 	q.mu.Unlock()
 }
 
+func (q *Queue) healthy() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.healthyLocked()
+}
+
+func (q *Queue) healthyLocked() bool { return !q.aborting && !q.closing && !q.maintenance }
+
+// idleTurn samples the storage and checkpoints the WAL of a healthy session.
+func (q *Queue) idleTurn(ctx context.Context) {
+	if !q.healthy() {
+		return
+	}
+	err := q.sampleStorage(ctx)
+	if err == nil {
+		err = q.idleCheckpoint(ctx)
+		if errors.Is(err, ErrStopped) {
+			err = nil
+		}
+	}
+	detail := describeCause(err)
+	if err != nil && !detail.Maintenance {
+		q.mu.Lock()
+		q.faultLocked(err, detail)
+		q.mu.Unlock()
+	}
+}
+
 // maintainLocked runs work without the mutex if it is due and the session is healthy.
 func (q *Queue) maintainLocked(
 	ctx context.Context,
 	due bool,
 	work func(context.Context) error,
 ) (ran bool) {
-	if !due || q.aborting || q.closing || q.maintenance {
+	if !due || !q.healthyLocked() {
 		return false
 	}
 	q.mu.Unlock()
@@ -224,6 +247,45 @@ func (q *Queue) maintainLocked(
 		q.faultLocked(err, detail)
 	}
 	return true
+}
+
+// commitMaintenance commits the metadata that change returns. publishLocked gets the metadata
+// from before the commit.
+func (q *Queue) commitMaintenance(
+	ctx context.Context,
+	change func() (storeMetadata, error),
+	publishLocked func(previous storeMetadata),
+) error {
+	if err := q.beforeWrite(ctx); err != nil {
+		return err
+	}
+	defer q.sampleOrFault(ctx)
+	storage := q.opened.storage
+	if err := storage.begin(ctx, q.config.Durability); err != nil {
+		return err
+	}
+	metadata, err := change()
+	if err == nil {
+		err = storage.writeSubmitMetadata(ctx, metadata)
+	}
+	if err != nil {
+		_, failure := q.rollbackSubmit(ctx, errors.Join(ErrStorage, err))
+		return failure
+	}
+	commitStarted := time.Now()
+	if _, err := storage.conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return errors.Join(ErrStorage, err)
+	}
+
+	previous := q.opened.metadata
+	q.opened.metadata = metadata
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.cacheCountsLocked()
+	q.addCounterLocked(&q.snapshot.Outcomes.Commits, 1)
+	q.addLatencyLocked(&q.snapshot.CommitLatency, time.Since(commitStarted))
+	publishLocked(previous)
+	return nil
 }
 
 func (q *Queue) rollbackSubmit(ctx context.Context, cause error) (CommitResult, error) {
@@ -279,6 +341,7 @@ func (q *Queue) finishLocked(
 	}
 	slot.tokens, slot.entries, slot.ids, slot.observer = nil, nil, nil, nil
 	slot.deliveries, slot.failure, slot.read, slot.readied = nil, nil, nil, nil
+	slot.snooze = nil
 	slot.result, slot.statuses, slot.err = result, statuses, err
 	slot.finished = true
 	if slot.abandoned {

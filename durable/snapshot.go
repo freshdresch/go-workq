@@ -11,12 +11,15 @@ import (
 // Disk values in Snapshot are valid only when Snapshot.Disk.Valid is true.
 // A successful Inspection always contains valid disk observations.
 type StoreInfo struct {
-	UUID          UUID
-	Epoch         uint64
-	Policy        DurablePolicy
-	Durability    Durability
-	Counts        StoreCounts
-	Retries       RetryCounts
+	UUID       UUID
+	Epoch      uint64
+	Policy     DurablePolicy
+	Durability Durability
+	Counts     StoreCounts
+	Retries    RetryCounts
+	// Delayed counts the scheduled records without a failed attempt. Counts.PendingItems includes
+	// them.
+	Delayed       Count
 	DatabaseBytes Bytes
 	WALBytes      Bytes
 	PageCount     uint64
@@ -156,6 +159,8 @@ type OutcomeStats struct {
 	Dead uint64
 	// Expired counts the dead records that expired after RetryConfig.DeadRetention.
 	Expired uint64
+	// ReceiptsRemoved counts the receipts that Config.ReceiptRetention removed.
+	ReceiptsRemoved uint64
 }
 
 // DiskStats describes the last completed physical observation. Unknown allocated
@@ -250,6 +255,12 @@ type Snapshot struct {
 	Maintenance      MaintenanceDiagnostic
 	Cleanup          CleanupStats
 	Overflow         bool
+	// BacklogSince is when the next record that delivery has not loaded became ready, or zero
+	// without one. Its age is how far delivery is behind. Claimed records do not count, and neither
+	// do those that delivery must go back to, because they were released, retried, or came due
+	// after it had loaded later ones. It can be about two CheckpointIntervals old, and it no longer
+	// changes after StopDelivery. It is always zero on sqlite-wal-v1.
+	BacklogSince time.Time
 }
 
 // Snapshot returns bounded cached values without SQL, syscalls, or coordinator
@@ -292,6 +303,13 @@ func (q *Queue) cacheStateLocked() {
 		}
 	}
 	q.snapshot.Delivery = delivery
+}
+
+func (q *Queue) cacheCountsLocked() {
+	metadata := q.opened.metadata
+	q.snapshot.Store.Counts = metadata.counts
+	q.snapshot.Store.Retries = metadata.retries
+	q.snapshot.Store.Delayed = metadata.delayed
 }
 
 func poolStats(pool *admissionPool) AdmissionStats {
