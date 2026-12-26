@@ -66,7 +66,10 @@ func (q *Queue) validateSubmit(
 	entries []Entry,
 ) (submitAllocation, error) {
 	if len(entries) > int(q.config.Runtime.Batches.SubmitItems) {
-		return submitAllocation{}, ErrInvalidInput
+		return submitAllocation{}, fmt.Errorf(
+			"batch of %d entries exceeds Batches.SubmitItems of %d: %w",
+			len(entries), q.config.Runtime.Batches.SubmitItems, ErrInvalidInput,
+		)
 	}
 	var encoded, payload, codecs, largestCodec Bytes
 	for index, entry := range entries {
@@ -76,15 +79,29 @@ func (q *Queue) validateSubmit(
 		}
 
 		codecBytes, payloadBytes := Bytes(len(entry.Codec)), Bytes(len(entry.Payload))
-		if codecBytes > q.config.Policy.MaxCodec || payloadBytes > q.config.Policy.MaxPayload {
-			return submitAllocation{}, ErrInvalidInput
+		if codecBytes > q.config.Policy.MaxCodec {
+			return submitAllocation{}, fmt.Errorf(
+				"entry %d: codec of %d bytes exceeds MaxCodec of %d: %w",
+				index, codecBytes, q.config.Policy.MaxCodec, ErrInvalidInput,
+			)
+		}
+		if payloadBytes > q.config.Policy.MaxPayload {
+			return submitAllocation{}, fmt.Errorf(
+				"entry %d: payload of %d bytes exceeds MaxPayload of %d: %w",
+				index, payloadBytes, q.config.Policy.MaxPayload, ErrInvalidInput,
+			)
 		}
 		needsV2 := entry.MaxAttempts != 0 || !entry.RunAt.IsZero()
 		if needsV2 && q.config.Policy.Profile != profileSQLiteWALV2 {
-			return submitAllocation{}, ErrInvalidInput
+			return submitAllocation{}, fmt.Errorf(
+				"entry %d: MaxAttempts or RunAt on %s: %w",
+				index, q.config.Policy.Profile, ErrInvalidInput,
+			)
 		}
 		if !storable(entry.RunAt) {
-			return submitAllocation{}, ErrInvalidInput
+			return submitAllocation{}, fmt.Errorf(
+				"entry %d: RunAt out of range: %w", index, ErrInvalidInput,
+			)
 		}
 		work, err := checkedAdd(codecBytes, payloadBytes)
 		if err != nil {
@@ -96,7 +113,10 @@ func (q *Queue) validateSubmit(
 		}
 		encoded, err = checkedAdd(encoded, work)
 		if err != nil || encoded > q.config.Runtime.Batches.SubmitEncoded {
-			return submitAllocation{}, ErrInvalidInput
+			return submitAllocation{}, fmt.Errorf(
+				"entry %d: batch exceeds Batches.SubmitEncoded of %d: %w",
+				index, q.config.Runtime.Batches.SubmitEncoded, ErrInvalidInput,
+			)
 		}
 		payload, err = checkedAdd(payload, payloadBytes)
 		if err != nil {
@@ -113,7 +133,10 @@ func (q *Queue) validateSubmit(
 		largestCodec = max(largestCodec, codec)
 		for previous := range index {
 			if entries[previous].ID == entry.ID {
-				return submitAllocation{}, ErrInvalidInput
+				return submitAllocation{}, fmt.Errorf(
+					"entries %d and %d have the same ID %s: %w",
+					previous, index, entry.ID.text(), ErrInvalidInput,
+				)
 			}
 		}
 	}
@@ -205,7 +228,7 @@ func (s *store) readEntry(ctx context.Context, id ID) (storedEntry, error) {
 	return stored, nil
 }
 
-// errPendingFull is an ErrCapacity that removing receipts cannot help. Callers get ErrCapacity.
+// errPendingFull is an ErrCapacity that removing receipts cannot help.
 var errPendingFull = fmt.Errorf("pending work: %w", ErrCapacity)
 
 // validateStoredSubmit returns the metadata after the submission, which entries are fresh, and
@@ -224,12 +247,15 @@ func (q *Queue) validateStoredSubmit(
 			return storeMetadata{}, nil, nil, errors.Join(ErrStorage, err)
 		}
 		if stored.retired {
-			return storeMetadata{}, nil, nil, ErrRetired
+			return storeMetadata{}, nil, nil, retired(entry.ID)
 		}
 		if stored.digest != nil {
 			digest := entryDigest(entry.Codec, entry.Payload)
 			if !bytes.Equal(stored.digest, digest[:]) {
-				return storeMetadata{}, nil, nil, ErrConflict
+				return storeMetadata{}, nil, nil, fmt.Errorf(
+					"record %s is stored with another codec or payload: %w",
+					entry.ID.text(), ErrConflict,
+				)
 			}
 			continue
 		}
@@ -239,15 +265,21 @@ func (q *Queue) validateStoredSubmit(
 			return storeMetadata{}, nil, nil, err
 		}
 		counts, policy := metadata.counts, metadata.policy
-		if counts.PendingItems >= policy.MaxPendingItems ||
-			counts.PendingPayload > policy.MaxPendingPayload {
-			return storeMetadata{}, nil, nil, errPendingFull
+		if counts.PendingItems >= policy.MaxPendingItems {
+			return storeMetadata{}, nil, nil, &capacityError{
+				limit: "MaxPendingItems", value: uint64(policy.MaxPendingItems), kind: errPendingFull,
+			}
 		}
-		if Bytes(len(entry.Payload)) > policy.MaxPendingPayload-counts.PendingPayload {
-			return storeMetadata{}, nil, nil, errPendingFull
+		if counts.PendingPayload > policy.MaxPendingPayload ||
+			Bytes(len(entry.Payload)) > policy.MaxPendingPayload-counts.PendingPayload {
+			return storeMetadata{}, nil, nil, &capacityError{
+				limit: "MaxPendingPayload", value: uint64(policy.MaxPendingPayload), kind: errPendingFull,
+			}
 		}
 		if counts.Receipts >= policy.MaxReceipts {
-			return storeMetadata{}, nil, nil, ErrCapacity
+			return storeMetadata{}, nil, nil, &capacityError{
+				limit: "MaxReceipts", value: uint64(policy.MaxReceipts), kind: ErrCapacity,
+			}
 		}
 		metadata.counts.PendingItems++
 		metadata.counts.PendingPayload += Bytes(len(entry.Payload))
@@ -258,8 +290,10 @@ func (q *Queue) validateStoredSubmit(
 		if stored.knownProducer || slices.Contains(producers, entry.ID.Producer) {
 			continue
 		}
-		if metadata.counts.Producers >= metadata.policy.MaxProducers {
-			return storeMetadata{}, nil, nil, ErrCapacity
+		if metadata.counts.Producers >= policy.MaxProducers {
+			return storeMetadata{}, nil, nil, &capacityError{
+				limit: "MaxProducers", value: uint64(policy.MaxProducers), kind: ErrCapacity,
+			}
 		}
 		producers = append(producers, entry.ID.Producer)
 		metadata.counts.Producers++

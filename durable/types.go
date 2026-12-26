@@ -38,6 +38,13 @@ func (d Durability) String() string {
 }
 
 // ID is a stable producer occurrence. Every producer and sequence value is legal.
+//
+// Do not copy a name longer than 16 bytes into Producer. Names with the same first 16 bytes are
+// then one producer, and an equal entry of the second is lost with Applied, as a repeated
+// submission. Use the first 16 bytes of a hash:
+//
+//	hash := sha256.Sum256([]byte(name))
+//	id := durable.ID{Producer: [16]byte(hash[:]), Sequence: sequence}
 type ID struct {
 	Producer [16]byte
 	Sequence uint64
@@ -130,7 +137,8 @@ type RetryConfig struct {
 	// DeadRetention is how long a dead record stays before it expires and the queue deletes its
 	// payload, which cannot be recovered. Zero means 7 days, and a negative value keeps dead
 	// records until the caller acts. A positive value must be at least 1 millisecond. It also
-	// applies to records that are already dead. The store does not keep this setting.
+	// applies to records that are already dead. The store does not keep this setting, so a tool that
+	// opens the store must set the value of the service or a negative one.
 	DeadRetention time.Duration
 }
 
@@ -203,7 +211,8 @@ type GroupConfig struct {
 type DeliveryConfig struct {
 	Items    Count
 	Retained Bytes
-	// ReceiveItems is the most records that one Receive returns.
+	// ReceiveItems is the most records that one Receive returns. It can exceed Batches.AckItems,
+	// and the caller must then acknowledge a full batch in parts.
 	ReceiveItems Count
 	ScanRows     Count
 	ReadScratch  Bytes
@@ -285,7 +294,7 @@ type FailRequest struct {
 	Token Token
 	// Err must not be nil. The store keeps at most 900 bytes of its text.
 	Err error
-	// Final makes the record dead even if attempts remain.
+	// Final makes the record dead even if attempts remain. An Err from worker.Final does not.
 	Final bool
 }
 

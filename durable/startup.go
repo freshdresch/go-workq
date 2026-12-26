@@ -143,6 +143,9 @@ func startStoreObserved(
 		if err := opened.recoverAttempts(ctx, config); err != nil {
 			return nil, err
 		}
+	} else if _, err := opened.checkpointLargeWAL(ctx, config); err != nil {
+		// Without this, a WAL above WALRefusal would put the new session into maintenance.
+		return nil, err
 	}
 	if observer != nil {
 		observer.Observe(startupBeforeEpoch)
@@ -316,8 +319,10 @@ func (s *validatedStore) validate(
 	if err := s.storage.validateSchemaForProfile(ctx, metadata.policy.Profile); err != nil {
 		return recordCounts{}, err
 	}
-	if expected != nil && !metadata.matches(*expected) {
-		return recordCounts{}, ErrConfigMismatch
+	if expected != nil {
+		if err := metadata.checkConfig(*expected); err != nil {
+			return recordCounts{}, err
+		}
 	}
 	if err := s.storage.configurePolicy(ctx, path, metadata.policy); err != nil {
 		return recordCounts{}, err

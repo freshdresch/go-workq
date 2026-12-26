@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"math"
+	"reflect"
 	"strings"
 )
 
@@ -24,8 +25,38 @@ type storeMetadata struct {
 	delayed Count
 }
 
-func (m storeMetadata) matches(config Config) bool {
-	return m.policy == config.Policy && m.durability == config.Durability
+// checkConfig returns an ErrConfigMismatch that names each field that differs from the store.
+func (m storeMetadata) checkConfig(config Config) error {
+	differences := policyDifferences(m.policy, config.Policy)
+	if m.durability != config.Durability {
+		differences = append(differences, difference("Durability", m.durability, config.Durability))
+	}
+	if len(differences) == 0 {
+		return nil
+	}
+	return mismatch(differences)
+}
+
+// policyDifferences uses reflection, so that it cannot miss a field.
+func policyDifferences(stored, given DurablePolicy) []string {
+	var differences []string
+	storedFields, givenFields := reflect.ValueOf(stored), reflect.ValueOf(given)
+	for index := range storedFields.NumField() {
+		was, is := storedFields.Field(index).Interface(), givenFields.Field(index).Interface()
+		if was != is {
+			name := storedFields.Type().Field(index).Name
+			differences = append(differences, difference(name, was, is))
+		}
+	}
+	return differences
+}
+
+func difference(name string, stored, given any) string {
+	return fmt.Sprintf("%s (stored %v, given %v)", name, stored, given)
+}
+
+func mismatch(differences []string) error {
+	return fmt.Errorf("%s: %w", strings.Join(differences, ", "), ErrConfigMismatch)
 }
 
 // deliverableItems is what a drain waits for, besides delayed records that are due.
@@ -103,7 +134,7 @@ func (s *store) validateSchemaForProfile(ctx context.Context, profile ProfileID)
 		expected[i] = strings.Join(strings.Fields(expected[i]), " ")
 	}
 	// Bound Go transfers before Scan. SQLite's native schema loading is separate.
-	rows, err = s.conn.QueryContext(ctx, `SELECT
+	rows, err = s.conn.QueryContext(ctx, `SELECT coalesce(substr(name,1,80),''),
  CASE WHEN length(CAST(sql AS BLOB))<=? THEN sql ELSE NULL END
  FROM sqlite_schema WHERE sql IS NOT NULL LIMIT ?`, len(ddl), len(expected)+1)
 	if err != nil {
@@ -112,12 +143,14 @@ func (s *store) validateSchemaForProfile(ctx context.Context, profile ProfileID)
 	defer func(opened *sql.Rows) { err = errors.Join(err, classifySQLError(opened.Close())) }(rows)
 	count := 0
 	for rows.Next() {
+		var name string
 		var statement sql.NullString
-		if err := rows.Scan(&statement); err != nil {
+		if err := rows.Scan(&name, &statement); err != nil {
 			return err
 		}
+		unknown := fmt.Errorf("unknown table or index %q: %w", name, ErrUnsupported)
 		if !statement.Valid || count == len(expected) {
-			return ErrUnsupported
+			return unknown
 		}
 		normalized := strings.Join(strings.Fields(statement.String), " ")
 		found := false
@@ -128,7 +161,7 @@ func (s *store) validateSchemaForProfile(ctx context.Context, profile ProfileID)
 			}
 		}
 		if !found {
-			return ErrUnsupported
+			return unknown
 		}
 		count++
 	}
@@ -136,7 +169,9 @@ func (s *store) validateSchemaForProfile(ctx context.Context, profile ProfileID)
 		return err
 	}
 	if count != len(expected) {
-		return ErrUnsupported
+		return fmt.Errorf(
+			"%d of %d tables and indexes: %w", count, len(expected), ErrUnsupported,
+		)
 	}
 	return nil
 }
@@ -159,12 +194,12 @@ func (s *store) validateMetadataSchema(ctx context.Context) error {
 		return classifySQLError(err)
 	}
 	if !isTable || !statement.Valid {
-		return ErrUnsupported
+		return fmt.Errorf("unknown layout of the table meta: %w", ErrUnsupported)
 	}
 	expected := strings.TrimSuffix(strings.TrimSpace(metadataDDL), ";")
 	if strings.Join(strings.Fields(statement.String), " ") !=
 		strings.Join(strings.Fields(expected), " ") {
-		return ErrUnsupported
+		return fmt.Errorf("unknown layout of the table meta: %w", ErrUnsupported)
 	}
 	return nil
 }
@@ -221,12 +256,20 @@ func (s *store) readMetadata(ctx context.Context) (_ storeMetadata, err error) {
 	if err != nil {
 		return storeMetadata{}, err
 	}
-	if binary.BigEndian.Uint64(values[metaSchema-1]) != version {
-		return storeMetadata{}, ErrUnsupported
-	}
-	for _, key := range []int{metaProfileVersion, metaAccountingVersion} {
-		if binary.BigEndian.Uint64(values[key-1]) != 1 {
-			return storeMetadata{}, ErrUnsupported
+	for _, field := range []struct {
+		name      string
+		key       int
+		supported uint64
+	}{
+		{"schema", metaSchema, version},
+		{"profile", metaProfileVersion, 1},
+		{"accounting", metaAccountingVersion, 1},
+	} {
+		if found := binary.BigEndian.Uint64(values[field.key-1]); found != field.supported {
+			return storeMetadata{}, fmt.Errorf(
+				"%s version %d of %s, but this build supports %d: %w",
+				field.name, found, profile, field.supported, ErrUnsupported,
+			)
 		}
 	}
 	policy, err := decodePolicy(ProfileID(values[metaProfile-1]), values[metaPolicy-1])
@@ -235,7 +278,7 @@ func (s *store) readMetadata(ctx context.Context) (_ storeMetadata, err error) {
 	}
 	durability := Durability(values[metaDurability-1][0])
 	if durability > ProcessCrash {
-		return storeMetadata{}, ErrUnsupported
+		return storeMetadata{}, fmt.Errorf("stored %v: %w", durability, ErrUnsupported)
 	}
 	metadata := storeMetadata{policy: policy, durability: durability}
 	copy(metadata.uuid[:], values[metaUUID-1])

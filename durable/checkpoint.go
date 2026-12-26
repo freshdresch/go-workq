@@ -85,10 +85,11 @@ func (q *Queue) enterMaintenanceLocked(reason MaintenanceReason) error {
 		DatabaseBytes: q.snapshot.Store.DatabaseBytes, PageCount: q.snapshot.Store.PageCount,
 		FreePages: q.snapshot.Store.FreePages,
 	}
+	// Whoever sees the end of delivery can then rely on Stopping.
+	q.publishStoppingLocked()
 	q.stopDeliveryLocked()
 	q.cacheCauseLocked()
 	q.cacheStateLocked()
-	q.publishStoppingLocked()
 	q.signalLocked()
 	return ErrMaintenanceRequired
 }

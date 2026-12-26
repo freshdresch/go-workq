@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 )
 
@@ -76,7 +77,9 @@ func resizeObserved(
 		}
 	}()
 	if opened.metadata.uuid != request.UUID {
-		return result, ErrConfigMismatch
+		return result, fmt.Errorf(
+			"UUID (stored %x, given %x): %w", opened.metadata.uuid, request.UUID, ErrConfigMismatch,
+		)
 	}
 	if err = observeOffline(observer, "before-barrier", opened); err != nil {
 		return result, err
@@ -96,7 +99,8 @@ func resizeObserved(
 		return result, nil
 	}
 	if opened.metadata.policy != request.Expected {
-		return result, ErrConfigMismatch
+		differences := policyDifferences(opened.metadata.policy, request.Expected)
+		return result, mismatch(differences)
 	}
 	if err = opened.checkResizeUsage(ctx, request.Next); err != nil {
 		return result, err
@@ -186,16 +190,26 @@ func resizeObserved(
 
 func (s *validatedStore) checkResizeUsage(ctx context.Context, next DurablePolicy) error {
 	counts := s.metadata.counts
-	fits := counts.PendingItems <= next.MaxPendingItems &&
-		counts.PendingPayload <= next.MaxPendingPayload && counts.Receipts <= next.MaxReceipts &&
-		counts.Producers <= next.MaxProducers
-	if !fits {
-		return ErrCapacity
+	for _, usage := range []struct {
+		name          string
+		limit, stored uint64
+	}{
+		{"MaxPendingItems", uint64(next.MaxPendingItems), uint64(counts.PendingItems)},
+		{"MaxPendingPayload", uint64(next.MaxPendingPayload), uint64(counts.PendingPayload)},
+		{"MaxReceipts", uint64(next.MaxReceipts), uint64(counts.Receipts)},
+		{"MaxProducers", uint64(next.MaxProducers), uint64(counts.Producers)},
+	} {
+		if usage.stored > usage.limit {
+			return belowStored(usage.name, usage.limit, usage.stored)
+		}
 	}
 	old := s.metadata.policy
 	smallerRows := next.MaxPayload < old.MaxPayload || next.MaxCodec < old.MaxCodec
 	if smallerRows && counts.Receipts > counts.PendingItems {
-		return ErrCapacity
+		return fmt.Errorf(
+			"cannot lower MaxPayload or MaxCodec with %d receipts of finished records: %w",
+			counts.Receipts-counts.PendingItems, ErrCapacity,
+		)
 	}
 	var tooLarge bool
 	err := s.storage.conn.QueryRowContext(
@@ -209,7 +223,10 @@ func (s *validatedStore) checkResizeUsage(ctx context.Context, next DurablePolic
 		return err
 	}
 	if tooLarge {
-		return ErrCapacity
+		return fmt.Errorf(
+			"a pending record exceeds MaxPayload of %d or MaxCodec of %d: %w",
+			next.MaxPayload, next.MaxCodec, ErrCapacity,
+		)
 	}
 	return nil
 }
@@ -229,8 +246,12 @@ func (s *validatedStore) checkResizeSize(ctx context.Context, limit Bytes) error
 	if info.Size() < 0 {
 		return ErrStorage
 	}
-	if uint64(pages) > uint64(limit/pageSize) || uint64(info.Size()) > uint64(limit) {
-		return ErrCapacity
+	if stored := max(Bytes(pages)*pageSize, Bytes(info.Size())); stored > limit {
+		return belowStored("DatabaseLimit", uint64(limit), uint64(stored))
 	}
 	return nil
+}
+
+func belowStored(name string, limit, stored uint64) error {
+	return fmt.Errorf("%s of %d is below the stored %d: %w", name, limit, stored, ErrCapacity)
 }

@@ -40,7 +40,7 @@ func (s *validatedStore) recoverAttempts(ctx context.Context, config Config) err
 			return err
 		}
 		if !checkpointBlocked {
-			checkpointBlocked, err = s.checkpointRecovery(ctx, config)
+			checkpointBlocked, err = s.checkpointLargeWAL(ctx, config)
 			if err != nil {
 				return err
 			}
@@ -49,7 +49,7 @@ func (s *validatedStore) recoverAttempts(ctx context.Context, config Config) err
 	}
 }
 
-func (s *validatedStore) checkpointRecovery(
+func (s *validatedStore) checkpointLargeWAL(
 	ctx context.Context,
 	config Config,
 ) (blocked bool, err error) {

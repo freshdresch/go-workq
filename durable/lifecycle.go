@@ -73,12 +73,12 @@ func (q *Queue) cutoffLocked() {
 	if q.closing {
 		return
 	}
+	q.publishStoppingLocked()
 	q.stopDeliveryLocked()
 	q.closing = true
 	q.admissionStopped = true
 	q.cacheCauseLocked()
 	q.cacheStateLocked()
-	q.publishStoppingLocked()
 	q.refuseWaitersLocked()
 	q.signalLocked()
 }
@@ -136,7 +136,8 @@ func (q *Queue) Wait() error {
 // [Queue.Release] for unfinished work first.
 //
 // The final sync is not guaranteed after an abort or a fault, or if another reader blocks the
-// checkpoint, for which Close returns [ErrMaintenanceRequired].
+// checkpoint. Close returns [ErrMaintenanceRequired] for the reader, but also if the session
+// needed maintenance before and the final sync succeeded.
 //
 // Close returns every error that it can observe. SQLite hides some errors at close, and a canceled
 // ctx can hide an SQL error, so cancellation alone does not prove that the storage is healthy.
