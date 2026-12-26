@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -28,8 +29,11 @@ type Config struct {
 	// failures cannot go unnoticed. [LogFailures] returns one that logs. Calls can overlap, and
 	// Queue.Run waits for them. See worker.Config.OnFailure for the failures that it misses.
 	OnFailure func(ctx context.Context, failure worker.Failure)
-	// Workers is the number of functions that run at the same time. Zero means 16. Many workers or
-	// large payloads need a larger Delivery.Retained in Store.Runtime.
+	// Workers is the number of functions that run at the same time. Zero means 16. Unless you set
+	// Store.Runtime, Open makes room for that many jobs of the largest size that the store allows, and
+	// returns [durable.ErrInvalidInput] if several need more than the 512 MiB of
+	// durable.Config.Deliveries. With a Store.Runtime, its Delivery must have the room, or fewer
+	// functions run.
 	Workers int
 	// Timeout cancels the context of each attempt after this long. Zero means 1 minute, and a
 	// negative value means no limit. A longer one needs a longer StopTimeout.
@@ -80,6 +84,10 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 		// Opening a store changes it, so this refuses one of sqlite-wal-v1 before that.
 		config.Store.Policy.Format = durable.FormatV2
 	}
+	config.Workers = cmp.Or(config.Workers, defaultWorkers)
+	if config.Store.Runtime == (durable.RuntimeConfig{}) {
+		config.Store.Deliveries = max(config.Store.Deliveries, durable.Count(config.Workers))
+	}
 	store, err := durable.Open(ctx, directory, config.Store)
 	if err != nil {
 		return nil, err
@@ -102,9 +110,6 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 		StopTimeout: orDefault(config.StopTimeout, defaultStopTimeout),
 		OnFailure:   config.OnFailure,
 	}
-	if queue.worker.Workers == 0 {
-		queue.worker.Workers = defaultWorkers
-	}
 	return queue, nil
 }
 
@@ -112,7 +117,7 @@ func validate(config Config) error {
 	if config.OnFailure == nil {
 		return fmt.Errorf("nil OnFailure, such as LogFailures: %w", durable.ErrInvalidInput)
 	}
-	if config.Workers < 0 {
+	if config.Workers < 0 || uint64(config.Workers) > math.MaxUint32 {
 		return fmt.Errorf("%d workers: %w", config.Workers, durable.ErrInvalidInput)
 	}
 	if format := config.Store.Policy.Format; format == durable.FormatV1 {

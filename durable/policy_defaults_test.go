@@ -56,6 +56,32 @@ func TestZeroPolicyFieldsOfNewStore(t *testing.T) {
 	}
 }
 
+func TestDeliveriesFitTheStoredPolicy(t *testing.T) {
+	t.Parallel()
+	stored := Policy{MaxPayload: 16 << 20}
+	directory := filepath.Join(t.TempDir(), "queue")
+	_, err := Open(t.Context(), directory, Config{Policy: stored, Deliveries: 16})
+	require.ErrorIs(t, err, ErrInvalidInput)
+	assert.ErrorContains(t, err, "above 536870912")
+	assert.NoDirExists(t, directory)
+
+	openedPolicy(t, directory, Config{Policy: stored})
+	record, err := deliveryCharge(stored.MaxPayload, defaultPolicy.MaxCodec)
+	require.NoError(t, err)
+	for deliveries, want := range map[Count]Bytes{1: record, 15: 15 * record} {
+		queue, err := Open(t.Context(), directory, Config{Deliveries: deliveries})
+		require.NoError(t, err)
+		assert.Equal(t, want, queue.Snapshot().Delivery.RetainedLimit)
+		require.NoError(t, queue.Close(t.Context()))
+	}
+	runtime, err := DefaultRuntime(stored)
+	require.NoError(t, err)
+	for _, config := range []Config{{Deliveries: 16}, {Deliveries: 1, Runtime: runtime}} {
+		_, err = Open(t.Context(), directory, config)
+		assert.ErrorIs(t, err, ErrInvalidInput)
+	}
+}
+
 func TestZeroPolicyFieldsKeepStoredValues(t *testing.T) {
 	t.Parallel()
 	old := testPolicy()

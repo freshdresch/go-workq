@@ -518,7 +518,7 @@ func TestKeysMakeSubmissionsRepeatable(t *testing.T) {
 	assert.Equal(t, durable.StatusPending, again.Existing.Status)
 	assert.Nil(t, first.Existing)
 	again.Existing = nil
-		assert.Equal(t, first, again)
+	assert.Equal(t, first, again)
 	batch, err := queue.SubmitBatch(t.Context(), []jobs.Request{{Args: list{}}, {note{"a"}, key}})
 	require.NoError(t, err)
 	assert.Nil(t, batch[0].Existing)
@@ -869,6 +869,46 @@ func TestDefaultWorkersAndTimeouts(t *testing.T) {
 		}
 		drain(t, queue)
 	}
+}
+
+func TestAllWorkersAreBusy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		workers    int
+		maxPayload durable.Bytes
+	}{{0, 2 << 20}, {100, 64 << 10}, {300, 1 << 10}} {
+		t.Run(fmt.Sprint(tc.workers), func(t *testing.T) {
+			t.Parallel()
+			config := jobs.Config{Workers: tc.workers}
+			config.Store.Policy.MaxPayload = tc.maxPayload
+			queue := open(t, config)
+			workers := cmp.Or(tc.workers, 16)
+			var busy atomic.Int32
+			release := make(chan struct{})
+			jobs.Handle(queue, func(context.Context, jobs.Job[note]) error {
+				busy.Add(1)
+				<-release
+				return nil
+			})
+			largest := note{strings.Repeat("x", int(tc.maxPayload)-len(`{"text":""}`))}
+			for range workers + 1 {
+				_, err := queue.Submit(t.Context(), largest)
+				require.NoError(t, err)
+			}
+			queue.Durable().StopAdmission()
+			finished := make(chan error, 1)
+			go func() { finished <- queue.Run(t.Context()) }()
+			assert.Eventually(t, func() bool { return int(busy.Load()) == workers },
+				20*time.Second, time.Millisecond)
+			close(release)
+			require.NoError(t, <-finished)
+		})
+	}
+
+	config := jobs.Config{OnFailure: func(context.Context, worker.Failure) {}}
+	config.Store.Policy.MaxPayload = 16 << 20
+	_, err := jobs.Open(t.Context(), filepath.Join(t.TempDir(), "queue"), config)
+	assert.ErrorIs(t, err, durable.ErrInvalidInput)
 }
 
 func TestLogFailures(t *testing.T) {
