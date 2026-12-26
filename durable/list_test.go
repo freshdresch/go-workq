@@ -315,7 +315,9 @@ func TestListRefusals(t *testing.T) {
 		return other
 	}
 	startOf := func(kind RecordList) Cursor {
-		list := recordList{kind: kind, position: make([]byte, kind.positionLength())}
+		list := recordList{
+			kind: kind, scope: queue.cursorScope(kind), position: make([]byte, kind.positionLength()),
+		}
 		return list.cursor()
 	}
 	for name, refused := range map[string]RecordQuery{
@@ -344,6 +346,47 @@ func TestListRefusals(t *testing.T) {
 
 	larger := cursorOf(func(other *RecordQuery) { other.Limit = 9 })
 	assert.Equal(t, []uint64{1}, listSequences(t, queue, larger), "the limit can change")
+}
+
+func TestCursorOfAnotherStoreOrSession(t *testing.T) {
+	config := retryConfig(t, 0, 0)
+	pageAfter := func(queue *Queue, list RecordList, after Cursor) (Cursor, error) {
+		query := RecordQuery{List: list, Limit: 1, After: after}
+		page, err := queue.ListRecords(t.Context(), query)
+		return page.Next, err
+	}
+	cursors := func(queue *Queue) (scheduled, held Cursor) {
+		for sequence := range uint64(2) {
+			receiveOne(t, queue)
+			submitAt(t, queue, 10+sequence, time.Now().Add(time.Hour))
+		}
+		scheduled, err := pageAfter(queue, ListScheduled, "")
+		require.NoError(t, err)
+		held, err = pageAfter(queue, ListHeld, "")
+		require.NoError(t, err)
+		require.NotEmpty(t, held)
+		return scheduled, held
+	}
+	queue, directory := openTestQueue(t, config)
+	submitSequences(t, queue, 2)
+	scheduled, held := cursors(queue)
+	other, _ := openTestQueue(t, config)
+	for _, foreign := range []struct {
+		list  RecordList
+		after Cursor
+	}{{ListScheduled, scheduled}, {ListHeld, held}} {
+		_, err := pageAfter(other, foreign.list, foreign.after)
+		assert.ErrorIs(t, err, ErrInvalidInput, foreign.list)
+	}
+
+	require.NoError(t, queue.Close(t.Context()))
+	reopened, err := Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	_, err = pageAfter(reopened, ListScheduled, scheduled)
+	assert.NoError(t, err)
+	_, err = pageAfter(reopened, ListHeld, held)
+	assert.ErrorIs(t, err, ErrInvalidInput)
+	require.NoError(t, reopened.Close(t.Context()))
 }
 
 func FuzzCursor(f *testing.F) {
