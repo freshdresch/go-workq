@@ -168,7 +168,8 @@ func hasFields(argsType reflect.Type) bool {
 		if stored && optional {
 			return false
 		}
-		if field.Name != "_" && !(field.Anonymous && kind == reflect.Struct) {
+		embedded := field.Anonymous && kind == reflect.Struct
+		if field.Name != "_" && !embedded {
 			found = true
 		}
 	}
