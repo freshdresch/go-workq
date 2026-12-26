@@ -447,7 +447,7 @@ func runAttempt(
 		require.NoError(t, err)
 		require.NoError(t, hookCommits(opened, hook))
 		return func() { assert.NoError(t, opened.close()) },
-			opened.recoverAttempts(t.Context(), v2Config(t, Synchronized), true)
+			opened.recoverAttempts(t.Context(), v2Config(t, Synchronized))
 	}
 	queue, err := Open(t.Context(), directory, attemptConfig(t, operation, Synchronized))
 	require.NoError(t, err)

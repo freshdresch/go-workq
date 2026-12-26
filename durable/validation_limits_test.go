@@ -183,7 +183,7 @@ func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
 		"UPDATE receipts SET state_at=zeroblob(8)",
 		"UPDATE receipts SET state_at=zeroblob(7)",
 		"UPDATE receipts SET state_at=x'8000000000000000'",
-		"UPDATE receipts SET started=1,failed_attempts=x'ffffffff',failed_at=x'0000000000000001'",
+		"UPDATE receipts SET failed_attempts=x'ffffffff',failed_at=x'0000000000000001'",
 		makeDead + ",started=1",
 		makeDead + ",ack_token=zeroblob(16)",
 		makeDead + ",failed_at=x'8000000000000000'",

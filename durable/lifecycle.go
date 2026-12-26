@@ -12,8 +12,8 @@ import (
 // It creates directory if needed, but not its parent. It does not check the filesystem.
 // It finishes the creation of a store that an earlier Open did not complete. It returns
 // [ErrStorage] if the database of a complete store is missing, or if it can tell that the WAL is.
-// On sqlite-wal-v2, it counts each attempt that the last session left unresolved as failed
-// and makes records with no attempts left dead. The queue keeps database pages in
+// On sqlite-wal-v2, it counts each attempt that the last session left unresolved as failed,
+// and the record is dead if no attempts remain. The queue keeps database pages in
 // reserve for that. If a store has used them up, such as one that an earlier build filled, Open
 // returns [ErrStorage]. Call [Resize] with a larger DatabaseLimit, then open the store again.
 // Directory input and its absolute form must each fit 4095 bytes, and its resolved form 490.

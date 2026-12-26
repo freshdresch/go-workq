@@ -101,12 +101,12 @@ func (q *Queue) readFailures(
 }
 
 // RetryNow makes a scheduled or dead record ready and keeps its failed attempts and last error.
-// A record with no attempts left gets one more, or [ErrCapacity] at the largest count. A ready
-// or claimed record is Applied without a change. An acknowledged, dropped, or expired record
-// returns [ErrConflict], a retired one [ErrRetired], and an absent one [ErrNotFound]. It works
-// after StopAdmission. Cancellation after handoff can return Unknown. Check that with
-// [Queue.LookupAttempts], because repeating RetryNow can grant another attempt.
-// It returns [ErrUnsupported] on sqlite-wal-v1.
+// A record with no attempts left runs once more and keeps its maximum. At the largest count of
+// failed attempts, RetryNow returns [ErrCapacity]. A ready or claimed record is Applied without a
+// change. An acknowledged, dropped, or expired record returns [ErrConflict], a retired one
+// [ErrRetired], and an absent one [ErrNotFound]. RetryNow works after StopAdmission. Cancellation
+// after handoff can return Unknown. Check that with [Queue.LookupAttempts], because repeating
+// RetryNow can grant another attempt. It returns [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) RetryNow(ctx context.Context, id ID) (CommitResult, error) {
 	return q.changeRecord(ctx, retryNowCommand, id)
 }
@@ -238,27 +238,22 @@ func (q *Queue) applyRetryNow(
 	}
 
 	id := encodeID(slot.id)
-	var order, failed, maximum []byte
+	var order, failed []byte
 	err = storage.conn.QueryRowContext(ctx,
-		"SELECT accept_order,failed_attempts,max_attempts FROM receipts WHERE id=?", id[:]).
-		Scan(&order, &failed, &maximum)
+		"SELECT accept_order,failed_attempts FROM receipts WHERE id=?", id[:]).
+		Scan(&order, &failed)
 	if err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	attempts := binary.BigEndian.Uint32(failed)
-	effective := cmp.Or(Count(binary.BigEndian.Uint32(maximum)), q.config.Retry.maximum())
-	if Count(attempts) >= effective {
-		if attempts == math.MaxUint32 {
-			return storeMetadata{}, ErrCapacity
-		}
-		maximum = binary.BigEndian.AppendUint32(nil, attempts+1)
+	if attempts == math.MaxUint32 {
+		return storeMetadata{}, ErrCapacity
 	}
 	readyAt := storedMillis(time.Now())
 	err = storage.changeOne(
 		ctx,
-		"UPDATE receipts SET state=0,state_at=?,max_attempts=? WHERE id=? AND state=?",
+		"UPDATE receipts SET state=0,state_at=? WHERE id=? AND state=?",
 		readyAt[:],
-		maximum,
 		id[:],
 		state,
 	)

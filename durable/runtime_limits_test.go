@@ -328,11 +328,9 @@ func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
 			[]any{lower[:], upper[:]}},
 	}
 	if profile == profileSQLiteWALV2 {
-		key := []any{make([]byte, 8), lower[:], make([]byte, 4), recoveryBatch}
 		cases = append(cases, []queryPlanCase{
-			{"ready recovery", recoverReadyQuery, "SEARCH receipts USING INDEX pending_order", key},
-			{"scheduled recovery", recoverScheduledQuery,
-				"SEARCH receipts USING INDEX failure_order", key},
+			{"recovery", recoverQuery, "SEARCH receipts USING INDEX pending_order",
+				[]any{make([]byte, 8), lower[:], recoveryBatch}},
 			{"earliest", earliestStateAtQuery,
 				"SEARCH receipts USING COVERING INDEX state_order (state=?)", []any{receiptDead}},
 			{"move due", moveDueQuery,

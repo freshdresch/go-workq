@@ -122,7 +122,8 @@ type Config struct {
 
 // RetryConfig controls retries on sqlite-wal-v2. It must be zero on sqlite-wal-v1.
 type RetryConfig struct {
-	// MaxAttempts includes the first attempt. Zero means 25.
+	// MaxAttempts includes the first attempt. Zero means 25. A ready or scheduled record that
+	// has already used up a lowered maximum still gets one more attempt.
 	MaxAttempts Count
 	// Policy chooses each delay. Nil means DefaultRetryPolicy.
 	Policy RetryPolicy
@@ -347,7 +348,7 @@ type AttemptRecord struct {
 	ID             ID
 	State          RecordState
 	FailedAttempts Count
-	// MaxAttempts is the effective maximum in this session.
+	// MaxAttempts is the effective maximum in this session. FailedAttempts can be larger.
 	MaxAttempts Count
 	// FailedAt is zero if no attempt failed.
 	FailedAt time.Time
@@ -439,6 +440,8 @@ type Delivery struct {
 	Payload []byte
 	Token   Token
 	// Attempt starts at 1. It and MaxAttempts are zero on sqlite-wal-v1.
-	Attempt     Count
+	Attempt Count
+	// MaxAttempts is the effective maximum in this session. Attempt can be larger after RetryNow or
+	// a lowered maximum, and the record is then dead if this attempt fails.
 	MaxAttempts Count
 }

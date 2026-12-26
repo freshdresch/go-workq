@@ -37,8 +37,8 @@ type recordCounts struct {
 	StoreCounts
 	retries RetryCounts
 	delayed Count
-	// readyAttempts is set when a ready record has a failed or unresolved attempt.
-	readyAttempts bool
+	// interrupted is set when a record has an unresolved attempt.
+	interrupted bool
 }
 
 func (s *store) validateLogicalState(
@@ -364,8 +364,8 @@ func (s *store) validateRecordsObserved(
 			if attempts.errorLength.Valid {
 				errorRows++
 			}
-			if state == receiptReady && attempts.exist() {
-				counts.readyAttempts = true
+			if attempts.started.Int64 == 1 {
+				counts.interrupted = true
 			}
 		}
 		if state == receiptAcknowledged {
@@ -410,7 +410,7 @@ func (s *store) validateRecordsObserved(
 			switch {
 			case state == receiptDead:
 				counts.retries.Dead++
-			case state == receiptScheduled && attempts.exist():
+			case state == receiptScheduled && attempts.anyFailed():
 				counts.retries.Scheduled++
 			case state == receiptScheduled:
 				counts.delayed++
@@ -488,9 +488,9 @@ func (a attemptColumns) scanDestinations() int {
 	return cap(a.failed) + cap(a.maximum) + cap(a.failedAt) + cap(a.stateAt)
 }
 
-// exist requires a pending record's validated columns.
-func (a attemptColumns) exist() bool {
-	return a.started.Int64 == 1 || binary.BigEndian.Uint32(a.failed) != 0
+// anyFailed requires a pending record's validated columns.
+func (a attemptColumns) anyFailed() bool {
+	return binary.BigEndian.Uint32(a.failed) != 0
 }
 
 func (a attemptColumns) validate(state int, pending bool) error {
@@ -525,7 +525,10 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	if state == receiptDead && failed == 0 {
 		return corrupt("dead record without a failed attempt")
 	}
-	if a.started.Int64 == 1 && (state != receiptReady || failed == math.MaxUint32) {
+	if state != receiptDead && failed == math.MaxUint32 {
+		return corrupt("attempt count of a live record")
+	}
+	if a.started.Int64 == 1 && state != receiptReady {
 		return corrupt("started attempt")
 	}
 	if a.errorLength.Valid {
