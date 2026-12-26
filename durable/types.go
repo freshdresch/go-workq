@@ -256,7 +256,12 @@ type Config struct {
 	// Otherwise, a zero field does not request a default, except SQLiteConfig.WALRefusal and
 	// GroupConfig.MaxDelay, and Open returns ErrInvalidInput if the settings do not fit that policy.
 	Runtime RuntimeConfig
-	Retry   RetryConfig
+	// Deliveries is how many records callers want to hold at once, such as the number of workers.
+	// Open then makes room for that many of the largest records that the policy allows. It returns
+	// ErrInvalidInput if several of them need more than 512 MiB in all, at about twice the size of
+	// each payload. Zero means the room of DefaultRuntime. It must be zero if Runtime is set.
+	Deliveries Count
+	Retry      RetryConfig
 	// ReceiptRetention is how long the receipt of an acknowledged, dropped, or expired record
 	// stays. The queue then removes it, and the producer with its last receipt, unless
 	// RetireThrough gave the producer a floor. Zero keeps the period that the store holds, or 7 days

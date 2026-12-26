@@ -103,10 +103,13 @@ func (p Policy) loosest() Policy {
 // A zero field of policy counts as the default of a new store. If a store holds a larger MaxPayload
 // or MaxCodec, set that field.
 func DefaultRuntime(policy Policy) (RuntimeConfig, error) {
-	return defaultRuntime(policy.forNewStore())
+	return defaultRuntime(policy.forNewStore(), 0)
 }
 
-func defaultRuntime(policy Policy) (RuntimeConfig, error) {
+// maxDeliveryRoom is the most that Open sets by itself for several records.
+const maxDeliveryRoom Bytes = 512 << 20
+
+func defaultRuntime(policy Policy, deliveries Count) (RuntimeConfig, error) {
 	if err := validatePolicy(policy); err != nil {
 		return RuntimeConfig{}, err
 	}
@@ -152,7 +155,17 @@ func defaultRuntime(policy Policy) (RuntimeConfig, error) {
 	}
 	runtime.Ordinary.Retained = max(runtime.Ordinary.Retained, submit, lookup)
 	runtime.Group.Encoded = max(runtime.Group.Encoded, runtime.Batches.SubmitEncoded)
-	runtime.Delivery.Retained = max(runtime.Delivery.Retained, delivery)
+	// Both formats bound the charge of a record far below the overflow of this product.
+	room := Bytes(deliveries) * delivery
+	if deliveries > 1 && room > maxDeliveryRoom {
+		return RuntimeConfig{}, fmt.Errorf(
+			"%d deliveries at once with a MaxPayload of %d can need %d bytes, above %d, "+
+				"so allow fewer, or set Runtime with your own Delivery.Retained: %w",
+			deliveries, policy.MaxPayload, room, maxDeliveryRoom, ErrInvalidInput,
+		)
+	}
+	runtime.Delivery.Items = max(runtime.Delivery.Items, deliveries)
+	runtime.Delivery.Retained = max(runtime.Delivery.Retained, delivery, room)
 	runtime.Delivery.ReadScratch = max(runtime.Delivery.ReadScratch, scratch)
 	if err := validateConfig(Config{Policy: policy, Runtime: runtime}); err != nil {
 		return RuntimeConfig{}, err
@@ -347,8 +360,13 @@ func validateConfig(config Config) error {
 // runtime settings whose zero value means a default.
 func (c Config) forPolicy(policy Policy) (Config, error) {
 	c.Policy, c.Limits = policy, slices.Clone(c.Limits)
+	if c.Deliveries != 0 && c.Runtime != (RuntimeConfig{}) {
+		return Config{}, fmt.Errorf(
+			"both Runtime and Deliveries, set Runtime.Delivery instead: %w", ErrInvalidInput,
+		)
+	}
 	if c.Runtime == (RuntimeConfig{}) {
-		runtime, err := defaultRuntime(policy)
+		runtime, err := defaultRuntime(policy, c.Deliveries)
 		if err != nil {
 			return Config{}, err
 		}

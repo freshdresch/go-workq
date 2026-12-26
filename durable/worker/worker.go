@@ -28,9 +28,8 @@ type Handler func(ctx context.Context, delivery durable.Delivery) error
 
 // Config configures [Run].
 type Config struct {
-	// Workers is the number of concurrent handler calls. It must be positive. The queue's
-	// Delivery.Items and Delivery.Retained can keep fewer busy, so raise them for many workers or
-	// large payloads.
+	// Workers is the number of concurrent handler calls. It must be positive. The queue can keep fewer
+	// busy, so set durable.Config.Deliveries to the workers of all calls of Run together.
 	Workers int
 	Handler Handler
 	// Timeout cancels the handler's context after this long. Zero means no limit.

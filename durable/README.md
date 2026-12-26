@@ -80,7 +80,7 @@ A second start within 7 days prints nothing, because the [`Key`](#repeat-a-submi
 
 **Watch for dead jobs.** A job that fails is retried after a delay. It is dead after 25 failed attempts, or at once if its function returns `jobs.Final(err)`. After 7 days more, the queue deletes its data for good. `LogFailures` logs a dead job as an error. **A job that crashes the process on its last attempt is dead without a call of `OnFailure`**, so also [list the dead jobs](#handle-dead-records) at each start. That section shows how to retry them.
 
-By default, 16 functions run at the same time, and the context of each attempt ends after 1 minute. A stop waits 20 seconds before it cancels the functions that still run. An attempt that a stop canceled does not count, and the next start runs the job again. `Workers`, `Timeout`, and `StopTimeout` in `jobs.Config` change this. **If you raise `Timeout`, raise `StopTimeout` too**, or a long job is canceled at every restart and never finishes. If you raise `Workers` above about 30 or submit payloads above 64 KiB, also raise `Delivery.Retained`, as [process records](#process-records) explains.
+By default, 16 functions run at the same time, and the context of each attempt ends after 1 minute. A stop waits 20 seconds before it cancels the functions that still run. An attempt that a stop canceled does not count, and the next start runs the job again. `Workers`, `Timeout`, and `StopTimeout` in `jobs.Config` change this. **If you raise `Timeout`, raise `StopTimeout` too**, or a long job is canceled at every restart and never finishes. `Open` makes room for the largest jobs of all workers, and returns an error if several need more than [512 MiB](#process-records).
 
 **You need few of the options at first.** `jobs.Config` needs only `OnFailure`, and its defaults suit most services. Give a job a [`Key`](#repeat-a-submission) if its submission can be repeated, such as after a restart or from another job. Then add only what your work needs: [a limit for the kind](#set-the-limit-of-a-kind) if the jobs call an API that allows a certain rate, and a [`SerialKey`](#run-records-in-order) if two jobs for the same thing must not run at once. Leave all other options at zero until you have a reason to set them.
 
@@ -478,7 +478,9 @@ After a panic, the process continues, so data that handlers share can be damaged
 
 Several calls to `Run` can share a queue. Each gets any of its records, so every handler must accept every kind of record. If your handlers work on batches, [write your own loop](#write-your-own-loop).
 
-The queue can keep some workers idle. `Delivery.Items` in the `RuntimeConfig` is the most records that can be loaded at once, 256 by default. `Delivery.Retained` limits their memory, 4 MiB by default, and counts about twice the size of each payload. With the defaults and payloads of 64 KiB, 31 of 200 workers were busy. For many workers or large payloads, raise both. This allows 100 workers with payloads of 64 KiB:
+**Set `Deliveries` in `durable.Config` to the number of workers of all calls to `Run` together, or some can stay idle.** `Open` then makes room for that many records of the largest size that the store allows. It returns `ErrInvalidInput` if several need more than 512 MiB in all, at about twice the size of each payload. Without `Deliveries`, the queue loads at most 256 records and 4 MiB at once, or one record if that is larger. With payloads of 64 KiB, 31 of 200 workers were then busy. `jobs.Open` sets `Deliveries` from its `Workers`.
+
+To choose the room yourself, such as more than 512 MiB, or less because few payloads are large, set `Delivery.Items` and `Delivery.Retained` in the `RuntimeConfig` instead:
 
 ```go
 runtime, err := durable.DefaultRuntime(durable.Policy{})
@@ -489,7 +491,7 @@ runtime.Delivery.Retained = 16 << 20
 config.Runtime = runtime
 ```
 
-`DefaultRuntime` takes the defaults of a new store for zero fields. If your store holds a larger `MaxPayload` or `MaxCodec`, set it there. With typed jobs, assign the result to `Config.Store.Runtime`. The profile has [starting values for memory and disk](PROFILE.md#calibration-and-provision), measured with the limits of `sqlite-wal-v1`.
+`DefaultRuntime` takes the defaults of a new store for zero fields. If your store holds a larger `MaxPayload` or `MaxCodec`, set it there. With typed jobs, assign the result to `Config.Store.Runtime`. The room then no longer follows `Workers`. The profile has [starting values for memory and disk](PROFILE.md#calibration-and-provision), measured with the limits of `sqlite-wal-v1`.
 
 ### Stop the workers
 
@@ -1424,7 +1426,7 @@ The example receives a batch, calls the handler, and reports the result before i
 
 Records of a higher [priority](#set-priorities) come first, but the others keep a share. Within a priority, ready records load in the order in which they were accepted. A record that was blocked usually loads before those that were accepted later, once the one before it ends. Released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number.
 
-**Report the records that you hold without waiting to receive more.** If the next record does not fit in the free part of `Delivery.Retained`, the queue makes room with loaded records of lower priorities. If that is not enough, nothing else loads until an Ack, `Fail`, `Snooze`, `Release`, or `Drop` frees enough space for it, or until a further `Receive` lets more records of lower priorities make room. To hold more large records at once, raise `Delivery.Retained`.
+**Report the records that you hold without waiting to receive more.** If the next record does not fit in the free part of `Delivery.Retained`, the queue makes room with loaded records of lower priorities. If that is not enough, nothing else loads until an Ack, `Fail`, `Snooze`, `Release`, or `Drop` frees enough space for it, or until a further `Receive` lets more records of lower priorities make room. To hold more large records at once, set [`Deliveries`](#process-records).
 
 ### Resolve each attempt
 
