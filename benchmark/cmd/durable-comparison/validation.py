@@ -55,8 +55,11 @@ def expected_config(policy, batch):
             "SQLite": {
                 "Cache": 64 << 20, "Mmap": 256 << 20, "CheckpointTrigger": 16 << 20,
                 "CheckpointInterval": 1000000000, "BusyTimeout": 5000000000,
+                "WALRefusal": 64 << 20,
             },
         },
+        "Retry": {"MaxAttempts": 0, "Policy": None, "DeadRetention": 0},
+        "ReceiptRetention": 0, "PauseRetention": False, "Limits": None,
     }
 
 

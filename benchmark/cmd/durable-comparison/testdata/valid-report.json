@@ -54,13 +54,22 @@
         "MaxCommandTurns": 8
       },
       "SQLite": {
+        "WALRefusal": 67108864,
         "Cache": 67108864,
         "Mmap": 268435456,
         "CheckpointTrigger": 16777216,
         "CheckpointInterval": 1000000000,
         "BusyTimeout": 5000000000
       }
-    }
+    },
+    "Retry": {
+      "MaxAttempts": 0,
+      "Policy": null,
+      "DeadRetention": 0
+    },
+    "ReceiptRetention": 0,
+    "PauseRetention": false,
+    "Limits": null
   },
   "go_version": "go1.27.3",
   "build": {
