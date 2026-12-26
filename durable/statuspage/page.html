@@ -40,8 +40,8 @@
 {{- else if .Retried}}<p>{{.Retried}} records will run again.</p>{{end}}
 {{- if and .Dropped $.Problem}}<p>The queue confirmed the drop, but this page cannot show the record.</p>
 {{- else if .Dropped}}<p>The record was dropped.</p>{{end}}
-{{- if eq .Changed 1}}<p>1 record had changed since the page was shown, so nothing was done to it.</p>
-{{- else if .Changed}}<p>{{.Changed}} records had changed since the page was shown, so nothing was done to them.</p>{{end}}
+{{- if eq .Changed 1}}<p>1 record is no longer as the page showed it, so this request did nothing to it. An earlier click or someone else may have changed it.</p>
+{{- else if .Changed}}<p>{{.Changed}} records are no longer as the page showed them, so this request did nothing to them. An earlier click or someone else may have changed them.</p>{{end}}
 {{- if .HasUnknown}}<p><strong>Unknown result.</strong> The queue did not confirm the change to {{template "id" ($.Link .Unknown)}}. It may still happen. Look at the record before you try again.</p>{{end}}
 {{- if eq .Left 1}}<p>1 record was not tried, because the queue took no more changes at that moment.</p>
 {{- else if .Left}}<p>{{.Left}} records were not tried, because the queue took no more changes at that moment.</p>{{end}}
