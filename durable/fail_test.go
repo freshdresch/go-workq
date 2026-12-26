@@ -368,12 +368,12 @@ func TestFullDatabaseKeepsEveryAttempt(t *testing.T) {
 	opened, err := openOffline(t.Context(), directory)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, opened.close()) }()
-	var once, errorRows int
+	var once, replaced int
 	require.NoError(t, opened.storage.conn.QueryRowContext(t.Context(),
-		`SELECT count(*),(SELECT count(*) FROM failures)
- FROM receipts WHERE failed_attempts=x'00000001'`).Scan(&once, &errorRows))
+		`SELECT count(*),(SELECT count(*) FROM failures WHERE error=?)
+ FROM receipts WHERE failed_attempts=x'00000001'`, []byte(textNotStored)).Scan(&once, &replaced))
 	assert.Equal(t, total, once)
-	assert.Equal(t, stored, errorRows)
+	assert.Equal(t, stored, replaced)
 }
 
 // attemptOperations maps each transaction to attemptRow before and after its commit.

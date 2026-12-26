@@ -310,7 +310,8 @@ type AttemptRecord struct {
 	RetryAt time.Time
 	// DeadAt is zero unless the record is dead. RetryConfig.DeadRetention starts then.
 	DeadAt time.Time
-	// LastError is "attempt interrupted" if the session ended before the attempt did.
+	// LastError is "attempt interrupted" if the session ended before the attempt did, and
+	// "error text not stored: database full" if the database had no room for the text.
 	LastError string
 }
 

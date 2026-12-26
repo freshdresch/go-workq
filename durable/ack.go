@@ -145,7 +145,8 @@ func (q *Queue) currentAttempt(
 	}
 	var state, started int
 	var stored []byte
-	query := receiptQueriesForProfile(q.opened.metadata.policy.Profile).claimed
+	profile := q.opened.metadata.policy.Profile
+	query := receiptQueriesForProfile(profile).claimed
 	err = q.opened.storage.conn.QueryRowContext(ctx, query, token.bytes[24:48]).
 		Scan(&state, &stored, &started)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -154,7 +155,7 @@ func (q *Queue) currentAttempt(
 	if err != nil {
 		return Delivery{}, false, errors.Join(ErrStorage, err)
 	}
-	if state == receiptAcknowledged && bytes.Equal(stored, token.bytes[:]) {
+	if state == receiptAcknowledged && bytes.Equal(stored, storedToken(profile, token)) {
 		return Delivery{}, true, nil
 	}
 
@@ -233,7 +234,7 @@ func (q *Queue) applyAck(ctx context.Context, tokens []Token, live []bool) error
 		err := q.opened.storage.changeOne(
 			ctx,
 			queries.acknowledge,
-			token.bytes[:],
+			storedToken(profile, token),
 			token.bytes[24:48],
 		)
 		if err != nil {

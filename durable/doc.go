@@ -60,6 +60,9 @@
 // removing logical obligations or promising future Ack capacity. Preserve the database and
 // surviving WAL together. Never delete WAL to recover from an error.
 //
+// The queue keeps part of DatabaseLimit in reserve to finish the work it has. New records and
+// producers that do not fit in the rest return [ErrCapacity], and the session continues.
+//
 // Bound concurrent callers separately from command and delivery budgets. Waiting calls can
 // retain old queue-created notification channels, plus caller stacks, contexts, and runtime
 // wait state. A caller waiting in [Queue.Fail] can also hold up to 900 bytes of error text.

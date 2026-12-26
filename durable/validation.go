@@ -364,14 +364,8 @@ func (s *store) validateRecordsObserved(
 			}
 		}
 		if state == receiptAcknowledged {
-			if len(token) != 56 {
-				return counts, records, corrupt("ack token length")
-			}
-			if !bytes.Equal(token[:16], metadata.uuid[:]) || !bytes.Equal(token[24:48], key) ||
-				binary.BigEndian.Uint64(token[16:24]) == 0 ||
-				binary.BigEndian.Uint64(token[16:24]) > metadata.epoch ||
-				binary.BigEndian.Uint64(token[48:]) == 0 {
-				return counts, records, corrupt("ack token identity")
+			if err := metadata.validateStoredToken(key, token); err != nil {
+				return counts, records, err
 			}
 		} else if len(token) != 0 {
 			return counts, records, corrupt("pending token")
@@ -452,6 +446,29 @@ func (s *store) validateRecordsObserved(
 		return counts, records, corrupt("error relationship")
 	}
 	return counts, records, nil
+}
+
+func (m storeMetadata) validateStoredToken(key, stored []byte) error {
+	length := 56
+	if m.policy.Profile == profileSQLiteWALV2 {
+		length = 16
+	}
+	if len(stored) != length {
+		return corrupt("ack token length")
+	}
+
+	epochBytes, attemptBytes := stored[:8], stored[length-8:]
+	if m.policy.Profile != profileSQLiteWALV2 {
+		if !bytes.Equal(stored[:16], m.uuid[:]) || !bytes.Equal(stored[24:48], key) {
+			return corrupt("ack token identity")
+		}
+		epochBytes = stored[16:24]
+	}
+	epoch := binary.BigEndian.Uint64(epochBytes)
+	if epoch == 0 || epoch > m.epoch || binary.BigEndian.Uint64(attemptBytes) == 0 {
+		return corrupt("ack token identity")
+	}
+	return nil
 }
 
 // attemptColumns holds what only a v2 receipt has, including the length of its error row.
@@ -656,7 +673,7 @@ const validationReceiptColumns = `
  CASE WHEN typeof(state)='integer' THEN state ELSE -1 END,
  CASE WHEN typeof(accept_order)='blob' AND length(accept_order)=8 THEN accept_order END,
  CASE WHEN ack_token IS NULL THEN NULL
- WHEN typeof(ack_token)='blob' AND length(ack_token)=56 THEN ack_token ELSE x'00' END`
+ WHEN typeof(ack_token)='blob' AND length(ack_token) IN (16,56) THEN ack_token ELSE x'00' END`
 
 const validationAttemptColumns = `
  CASE WHEN failed_attempts IS NULL THEN NULL

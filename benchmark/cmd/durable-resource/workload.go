@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
-
 	"github.com/freshdresch/go-workq/durable"
 )
 
@@ -527,10 +525,7 @@ func (h *harness) smallMain(ctx context.Context) error {
 	if boundaryErr != nil {
 		return boundaryErr
 	}
-	var native sqlite3.Error
-	if result.Decision == durable.Applied || !errors.Is(err, durable.ErrStorage) ||
-		errors.Is(err, durable.ErrCapacity) ||
-		!errors.As(err, &native) || native.Code != sqlite3.ErrFull {
+	if result.Decision != durable.NotApplied || !errors.Is(err, durable.ErrCapacity) {
 		return fmt.Errorf("main cap returned %s, %w", result.Decision, err)
 	}
 	if err := h.recorder.write(event{
@@ -538,11 +533,9 @@ func (h *harness) smallMain(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	joined := h.queue.Wait()
-	if !errors.Is(joined, durable.ErrStorage) {
-		return fmt.Errorf("fault join: %w", joined)
+	if err := h.close(ctx); err != nil {
+		return fmt.Errorf("close after refusal: %w", err)
 	}
-	h.queue = nil
 	inspection, err := h.inspect(ctx, h.frontierStatuses(durable.Absent))
 	if err != nil {
 		return err

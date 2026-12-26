@@ -20,6 +20,7 @@ type failure struct {
 
 // Fail reports that a current attempt failed. The record waits for the delay that
 // [RetryConfig] chooses, or becomes dead if request.Final is set or no attempts remain.
+// If the database is almost full, the text of request.Err is replaced by a short note.
 // A repeated Fail returns [ErrStaleToken] even if the first one was applied. Cancellation
 // after handoff can return Unknown. It returns [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) Fail(ctx context.Context, request FailRequest) (FailResult, error) {
@@ -109,6 +110,7 @@ func (q *Queue) applyFail(
 	ctx context.Context,
 	slot *command,
 	metadata storeMetadata,
+	nearLimit bool,
 ) (storeMetadata, error) {
 	attempt, acknowledged, err := q.currentAttempt(ctx, slot.token)
 	if err != nil {
@@ -133,8 +135,15 @@ func (q *Queue) applyFail(
 	if err := storage.failAttempt(ctx, id, attempt.Attempt, now, result.RetryAt); err != nil {
 		return storeMetadata{}, err
 	}
+	text := reported.text
+	if nearLimit {
+		text, err = storage.textToStore(ctx, text, metadata)
+		if err != nil {
+			return storeMetadata{}, err
+		}
+	}
 	if _, err := storage.conn.ExecContext(ctx,
-		"REPLACE INTO failures VALUES(?,?)", id, reported.text); err != nil {
+		"REPLACE INTO failures VALUES(?,?)", id, text); err != nil {
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	reported.result = result

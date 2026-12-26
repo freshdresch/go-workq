@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -292,6 +294,9 @@ func checkResizeImage(t *testing.T, boundary resizeImageBoundary) {
 	checkResizeSnapshot(t, root, before, boundary.Request.Next)
 }
 
+// quotedFullToken is fullToken for the output of the SQL function quote.
+var quotedFullToken = regexp.MustCompile(`X'[0-9A-F]{32}([0-9A-F]{16})[0-9A-F]{48}([0-9A-F]{16})'`)
+
 func checkResizeSnapshot(
 	t *testing.T,
 	root string,
@@ -307,10 +312,16 @@ func checkResizeSnapshot(
 	schema := encodeUint64(version)
 	metadata[metaSchema] = schema[:]
 	metadata[metaProfile] = []byte(expected.Profile)
+	receipts := slices.Clone(before.receipts)
+	if expected.Profile == profileSQLiteWALV2 {
+		for i, receipt := range receipts {
+			receipts[i] = quotedFullToken.ReplaceAllString(receipt, "X'$1$2'")
+		}
+	}
 	actual := readCrashLogicalSnapshot(t, root)
 	assert.Equal(t, metadata, actual.metadata)
 	assert.Equal(t, before.producers, actual.producers)
-	assert.Equal(t, before.receipts, actual.receipts)
+	assert.Equal(t, receipts, actual.receipts)
 	assert.Equal(t, before.payloads, actual.payloads)
 	migrationSchema(t, root)
 }

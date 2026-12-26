@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash"
 	"math"
+	"slices"
 )
 
 // These values are storage format identifiers. Renumbering requires a schema migration.
@@ -89,6 +90,14 @@ func encodeToken(uuid UUID, epoch uint64, id ID, attempt uint64) Token {
 	copy(token.bytes[24:48], encodedID[:])
 	binary.BigEndian.PutUint64(token.bytes[48:], attempt)
 	return token
+}
+
+// storedToken returns what a receipt keeps of token. v2 leaves out what the store already knows.
+func storedToken(profile ProfileID, token Token) []byte {
+	if profile != profileSQLiteWALV2 {
+		return token.bytes[:]
+	}
+	return slices.Concat(token.bytes[16:24], token.bytes[48:])
 }
 
 func decodeToken(encoded []byte) (Token, error) {
