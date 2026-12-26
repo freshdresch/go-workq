@@ -83,7 +83,7 @@ func run(
 	if err != nil {
 		return fmt.Errorf("open the queue: %w", err)
 	}
-	// After serve, this does nothing.
+	// After serve, this only returns the error of its Close again.
 	defer func() { err = errors.Join(err, shop.queue.Close()) }()
 	shop.handleJobs()
 	if err := shop.flagDeadJobs(ctx); err != nil {
@@ -155,7 +155,7 @@ func (s *teaShop) serve(ctx context.Context, server *http.Server, listener net.L
 	closing, cancel := context.WithTimeout(working, 10*time.Second)
 	defer cancel()
 	shutdownErr := server.Shutdown(closing)
-	// The deferred call in run returns the same error.
+	// run handles the error of its own Close, which is the same.
 	_ = s.queue.Close()
 	running.Wait()
 	if errors.Is(serveErr, http.ErrServerClosed) {
