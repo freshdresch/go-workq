@@ -39,7 +39,7 @@ func openSource(t *testing.T) *durable.Queue {
 	t.Cleanup(func() { _ = queue.Close(context.Background()) })
 	_, err = queue.SubmitBatch(t.Context(), sourceEntries())
 	require.NoError(t, err)
-	for int(queue.Snapshot().Delivery.Claims) < len(sourceEntries()) {
+	for int(queue.Snapshot().Delivery.Loaded) < len(sourceEntries()) {
 		time.Sleep(time.Millisecond)
 	}
 	return queue
@@ -49,7 +49,7 @@ func openSource(t *testing.T) *durable.Queue {
 func assertAllReleased(t *testing.T, queue *durable.Queue) {
 	t.Helper()
 	snapshot := queue.Snapshot()
-	assert.Equal(t, snapshot.Delivery.Unpublished, snapshot.Delivery.Claims, "records are still held")
+	assert.Zero(t, snapshot.Delivery.Held, "records are still held")
 	assert.Zero(t, snapshot.Outcomes.Failures)
 	assert.Zero(t, snapshot.Outcomes.Acks)
 }

@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
@@ -17,103 +18,138 @@ const recordCharge Bytes = 2048
 const interruptedText = "attempt interrupted"
 
 const recordColumns = `SELECT r.id,r.state,r.failed_attempts,r.max_attempts,r.failed_at,
- r.state_at,r.accepted_at,r.started,r.priority,f.error,
+ r.state_at,r.accepted_at,r.priority,f.error,(SELECT codec FROM payloads p WHERE p.id=r.id),
  r.state<>6 AND EXISTS(SELECT 1 FROM receipts b
  WHERE b.serial_key=r.serial_key AND b.accept_order>r.accept_order)
  FROM receipts r LEFT JOIN failures f ON f.id=r.id`
 
 const lookupRecordQuery = recordColumns + ` WHERE r.id=? AND r.state IN (0,2,3,6) LIMIT 1`
 
-// The query repeats the condition of failure_order, or SQLite does not use that index.
-const listRecordsQuery = recordColumns +
-	` WHERE r.state=? AND r.state IN (2,3) AND r.failed_attempts>zeroblob(4) AND r.id>?
- ORDER BY r.id LIMIT ?`
+const readPayloadQuery = `SELECT codec,substr(payload,1,?),length(payload)
+ FROM payloads WHERE id=? LIMIT 1`
 
-// recordRead is the part of a command that only LookupRecord and ListRecords use. The
-// coordinator owns it from the handoff until the command finishes.
-type recordRead struct {
-	query     string
-	arguments []any
-	records   []Record
+// recordsCharge covers count records. The last codec covers the filter of a list and the copy that
+// SQLite returns. The policy and the limit of a page keep the sum far from an overflow.
+func (q *Queue) recordsCharge(count int) (Bytes, error) {
+	codec, err := allocationCharge(q.config.Policy.MaxCodec)
+	if err != nil {
+		return 0, err
+	}
+	return commandBase + Bytes(count)*(recordCharge+codec) + codec, nil
 }
 
-// LookupRecord returns a pending record, and [ErrNotFound] for any other ID.
-// It runs after every earlier command, like [Queue.Lookup]. It returns [ErrInvalidInput] if
-// RuntimeConfig.Ordinary.Retained is below 2,304 bytes, and [ErrUnsupported] on sqlite-wal-v1.
+// readStore runs read on the coordinator, after every earlier command. After an error, read can
+// still run, so the caller must not touch what it writes.
+func (q *Queue) readStore(
+	ctx context.Context,
+	charge Bytes,
+	read func(context.Context) error,
+) error {
+	if budget := q.config.Runtime.Ordinary.Retained; charge > budget {
+		return fmt.Errorf(
+			"a read of %d bytes exceeds Ordinary.Retained of %d: %w", charge, budget, ErrInvalidInput,
+		)
+	}
+	slot, err := q.reserve(ctx, &q.ordinary, charge, false)
+	if err != nil {
+		return err
+	}
+	slot.kind, slot.read = readCommand, read
+	_, err = q.run(ctx, &q.ordinary, slot)
+	return err
+}
+
+// LookupRecord returns a pending record, and [ErrNotFound] for any other ID. To find out why the
+// record does not run, call [Queue.Explain]. It runs after every earlier command, like
+// [Queue.Lookup]. It returns [ErrStopped] once the session ends, [ErrInvalidInput] if
+// RuntimeConfig.Ordinary.Retained cannot hold a record with the largest codec, and
+// [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) LookupRecord(ctx context.Context, id ID) (Record, error) {
 	if q.config.Policy.Format != FormatV2 {
 		return Record{}, ErrUnsupported
 	}
-	encoded := encodeID(id)
-	records, err := q.readRecords(ctx, lookupRecordQuery, 1, encoded[:])
+	charge, err := q.recordsCharge(1)
 	if err != nil {
 		return Record{}, err
 	}
-	if len(records) == 0 {
-		return Record{}, ErrNotFound
+	var records []Record
+	err = q.readStore(ctx, charge, func(ctx context.Context) error {
+		var err error
+		records, err = q.readRecords(ctx, []ID{id})
+		return err
+	})
+	if err != nil {
+		return Record{}, err
 	}
 	return records[0], nil
 }
 
-// ListRecords returns one page of scheduled or dead records in ID order. It leaves out scheduled
-// records that never failed, and listing those is not supported, so RecordScheduled without
-// query.Failed returns [ErrInvalidInput], and so does RecordBlocked. To get the next page, set
-// query.After to the last ID. Only an empty page ends the list. A limit whose results do not fit in
-// RuntimeConfig.Ordinary also returns ErrInvalidInput. It returns [ErrUnsupported] on
-// sqlite-wal-v1. A separate tool that opens the store to call this should set
-// Config.PauseRetention, so that no dead record expires.
-func (q *Queue) ListRecords(ctx context.Context, query RecordQuery) ([]Record, error) {
+// ReadPayload returns the first limit bytes of the payload of a pending record, also while a caller
+// holds it. It returns [ErrNotFound] for any other ID, because a finished record has no payload.
+//
+// limit bounds what the caller gets and what the call reserves in RuntimeConfig.Ordinary. SQLite
+// still loads the whole payload into memory of its own, so a large payload holds up the other
+// commands even with a small limit.
+//
+// It returns [ErrInvalidInput] if the reservation exceeds the whole budget, [ErrStopped] once the
+// session ends, and [ErrUnsupported] on sqlite-wal-v1.
+func (q *Queue) ReadPayload(ctx context.Context, id ID, limit Bytes) (Payload, error) {
 	if q.config.Policy.Format != FormatV2 {
-		return nil, ErrUnsupported
+		return Payload{}, ErrUnsupported
 	}
-	state := receiptScheduled
-	if query.State == RecordDead {
-		state = receiptDead
+	limit = min(limit, q.config.Policy.MaxPayload)
+	charge, err := payloadCharge(limit, q.config.Policy.MaxCodec)
+	if err != nil {
+		return Payload{}, err
 	}
-	listable := query.State == RecordScheduled || query.State == RecordDead
-	if !listable || query.Limit <= 0 {
-		return nil, ErrInvalidInput
+	var payload Payload
+	err = q.readStore(ctx, charge, func(ctx context.Context) error {
+		var err error
+		payload, err = q.opened.storage.readPayload(ctx, id, limit)
+		return err
+	})
+	if err != nil {
+		return Payload{}, err
 	}
-	if query.State == RecordScheduled && !query.Failed {
-		return nil, fmt.Errorf(
-			"RecordScheduled without Failed: "+
-				"listing scheduled records that never failed is not supported: %w",
-			ErrInvalidInput,
-		)
-	}
-	// The empty BLOB precedes every ID.
-	after := []byte{}
-	if query.After != nil {
-		encoded := encodeID(*query.After)
-		after = encoded[:]
-	}
-	return q.readRecords(ctx, listRecordsQuery, query.Limit, state, after, query.Limit)
+	return payload, nil
 }
 
-func (q *Queue) readRecords(
-	ctx context.Context,
-	query string,
-	limit int,
-	arguments ...any,
-) ([]Record, error) {
-	charge, err := checkedMultiply(Bytes(limit), recordCharge)
+// payloadCharge covers the copies that SQLite returns and those for the caller.
+func payloadCharge(payload, codec Bytes) (Bytes, error) {
+	source, err := deliveryScratchCharge(payload, codec)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	charge, err = checkedAdd(commandBase, charge)
+	result, err := deliveryCharge(payload, codec)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	slot, err := q.reserve(ctx, &q.ordinary, charge, false)
+	return checkedAdd(source, result)
+}
+
+func notPending(id ID) error {
+	return fmt.Errorf("record %s is not pending: %w", id.text(), ErrNotFound)
+}
+
+func (s *store) readPayload(ctx context.Context, id ID, limit Bytes) (_ Payload, err error) {
+	encoded := encodeID(id)
+	rows, err := s.conn.QueryContext(ctx, readPayloadQuery, int64(limit), encoded[:])
 	if err != nil {
-		return nil, err
+		return Payload{}, classifySQLError(err)
 	}
-	read := &recordRead{query: query, arguments: arguments}
-	slot.kind, slot.read = readRecordsCommand, read
-	if _, err := q.run(ctx, &q.ordinary, slot); err != nil {
-		return nil, err
+	defer func() { err = errors.Join(err, classifySQLError(rows.Close())) }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return Payload{}, classifySQLError(err)
+		}
+		return Payload{}, notPending(id)
 	}
-	return read.records, nil
+	var codec, data sql.RawBytes
+	var size int64
+	if err := rows.Scan(&codec, &data, &size); err != nil {
+		return Payload{}, classifySQLError(err)
+	}
+	return Payload{Codec: string(codec), Data: bytes.Clone(data), Size: Bytes(size)}, nil
 }
 
 // RetryNow makes a scheduled or dead record ready and keeps its failed attempts and last error.
@@ -153,29 +189,66 @@ func (q *Queue) changeRecord(ctx context.Context, kind commandKind, id ID) (Comm
 	return q.run(ctx, &q.ordinary, slot)
 }
 
-func (s *store) readRecords(
-	ctx context.Context,
-	read *recordRead,
-	sessionMaximum Count,
-) (records []Record, err error) {
-	rows, err := s.conn.QueryContext(ctx, read.query, read.arguments...)
-	if err != nil {
-		return nil, classifySQLError(err)
-	}
-	defer func() { err = errors.Join(err, classifySQLError(rows.Close())) }()
-	for rows.Next() {
-		record, err := scanRecord(rows, sessionMaximum)
+// readRecords returns the records with ids in their order, or ErrNotFound if one is not pending. It
+// runs on the coordinator, so nothing changes between the store and the claims.
+func (q *Queue) readRecords(ctx context.Context, ids []ID) ([]Record, error) {
+	records := make([]Record, 0, len(ids))
+	for _, id := range ids {
+		record, err := q.opened.storage.readRecord(ctx, id, q.config.Retry.maximum())
 		if err != nil {
-			return nil, classifySQLError(err)
+			return nil, err
 		}
 		records = append(records, record)
 	}
-	return records, classifySQLError(rows.Err())
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.markHeldLocked(records)
+	return records, nil
+}
+
+// markHeldLocked uses the claims, because the store learns only later that Receive took a record.
+func (q *Queue) markHeldLocked(records []Record) {
+	places := make(map[ID]int, len(records))
+	for place := range records {
+		places[records[place].ID] = place
+	}
+	for index := range q.claims {
+		slot := &q.claims[index]
+		if !slot.acquired {
+			continue
+		}
+		if place, ok := places[slot.delivery.ID]; ok {
+			records[place].Held, records[place].HeldSince = true, slot.heldSince
+		}
+	}
+}
+
+func (s *store) readRecord(
+	ctx context.Context,
+	id ID,
+	sessionMaximum Count,
+) (_ Record, err error) {
+	encoded := encodeID(id)
+	rows, err := s.conn.QueryContext(ctx, lookupRecordQuery, encoded[:])
+	if err != nil {
+		return Record{}, classifySQLError(err)
+	}
+	defer func() { err = errors.Join(err, classifySQLError(rows.Close())) }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return Record{}, classifySQLError(err)
+		}
+		return Record{}, notPending(id)
+	}
+	record, err := scanRecord(rows, sessionMaximum)
+	return record, classifySQLError(err)
 }
 
 func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 	var id, failed, maximum, failedAt, stateAt, acceptedAt []byte
-	var state, started int
+	var codec sql.RawBytes
+	var state int
 	var blocking bool
 	var priority Priority
 	var text sql.NullString
@@ -187,9 +260,9 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 		&failedAt,
 		&stateAt,
 		&acceptedAt,
-		&started,
 		&priority,
 		&text,
+		&codec,
 		&blocking,
 	)
 	if err != nil {
@@ -198,8 +271,8 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 	// Validation already checked the state and these lengths.
 	record := Record{
 		State:          RecordReady,
+		Codec:          string(codec),
 		Priority:       priority,
-		Held:           started == 1,
 		Blocking:       blocking,
 		FailedAttempts: Count(binary.BigEndian.Uint32(failed)),
 		MaxAttempts:    cmp.Or(Count(binary.BigEndian.Uint32(maximum)), sessionMaximum),

@@ -79,8 +79,6 @@ func TestKeyRunsOneRecordAtATimeInAcceptanceOrder(t *testing.T) {
 	assert.ErrorIs(t, err, ErrConflict)
 	assert.Equal(t, NotApplied, result.Decision)
 	assert.Equal(t, RecordBlocked, recordState(t, queue, 7))
-	_, err = queue.ListRecords(t.Context(), RecordQuery{State: RecordBlocked, Limit: 1})
-	assert.ErrorIs(t, err, ErrInvalidInput)
 	_, err = queue.RetireThrough(t.Context(), [16]byte{1}, 4)
 	assert.ErrorIs(t, err, ErrConflict, "a blocked record is pending")
 	for _, delivery := range held[1:] {
@@ -106,7 +104,7 @@ func TestKeyRunsOneRecordAtATimeInAcceptanceOrder(t *testing.T) {
 		require.Equal(t, id, delivery.ID)
 		_, err = queue.Lookup(t.Context(), nil)
 		require.NoError(t, err)
-		assert.Equal(t, Count(1), queue.Snapshot().Delivery.Claims, "nothing else is ready")
+		assert.Equal(t, Count(1), claimsOf(queue), "nothing else is ready")
 		ackOne(t, queue, delivery)
 	}
 	assert.Zero(t, queue.Snapshot().Store.Blocked)

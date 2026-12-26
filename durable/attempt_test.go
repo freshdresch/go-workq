@@ -427,7 +427,7 @@ func TestCutoffWhileStartWaits(t *testing.T) {
 			if test.refused {
 				assert.ErrorIs(t, err, ErrStopped)
 				assert.Empty(t, deliveries)
-				assert.Zero(t, queue.Snapshot().Delivery.Claims)
+				assert.Zero(t, claimsOf(queue))
 			} else {
 				require.NoError(t, err)
 				require.Len(t, deliveries, 1)

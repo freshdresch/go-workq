@@ -225,7 +225,7 @@ func (q *Queue) wakeLanes() {
 // cursor of an active lane reaches each of them.
 func (q *Queue) unlistedLocked() bool {
 	metadata := q.opened.metadata
-	known := int(q.snapshot.Delivery.Claims)
+	known := int(q.snapshot.Delivery.Held + q.snapshot.Delivery.Loaded)
 	for index := range q.lanes {
 		known += len(q.lanes[index].listed) + q.lanes[index].released
 	}

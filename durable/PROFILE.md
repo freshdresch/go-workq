@@ -22,7 +22,7 @@ A stored v2 policy has positive payload, pending item/byte, receipt, producer, a
 
 Runtime counts and byte budgets are caller-selected, subject to checked arithmetic, allocation representability, and minimum relationships. Delivery.Items can be at most 2^30. DefaultRuntime preserves default counts and raises byte budgets for larger records. SQLite cache rounds down to KiB, with a positive signed-32-bit KiB setting. BusyTimeout rounds down to signed-32-bit milliseconds. Mmap requires exact readback. On Linux and macOS, the pinned backend refuses requests above 2,147,418,112 bytes instead of silently clamping.
 
-The default WALRefusal is 67,108,864 bytes (64 MiB), including when its field is explicitly zero. Require `0 < CheckpointTrigger < WALRefusal <= MaxInt64`. The default trigger is 16 MiB. Cached and current observations prevent a later low sample from bypassing refusal. An observation strictly above the threshold irreversibly stops new delivery and unstarted mutations for that session. Equality is allowed. A crossing commit remains Applied. Healthy Lookup, LookupRecord, ListRecords, and Release remain available. On v2, each Release still appends about one page to the WAL. The threshold reserves no disk and is not a hard file-size or allocated-block cap. The main database cap excludes the WAL and filesystem overhead, and the checkpoint trigger permits one group's overshoot, so it is not a hard WAL cap either. `WALRefusal` does not apply to offline migration.
+The default WALRefusal is 67,108,864 bytes (64 MiB), including when its field is explicitly zero. Require `0 < CheckpointTrigger < WALRefusal <= MaxInt64`. The default trigger is 16 MiB. Cached and current observations prevent a later low sample from bypassing refusal. An observation strictly above the threshold irreversibly stops new delivery and unstarted mutations for that session. Equality is allowed. A crossing commit remains Applied. Healthy Lookup, LookupRecord, Explain, ReadPayload, ListRecords, and Release remain available. On v2, each Release still appends about one page to the WAL. The threshold reserves no disk and is not a hard file-size or allocated-block cap. The main database cap excludes the WAL and filesystem overhead, and the checkpoint trigger permits one group's overshoot, so it is not a hard WAL cap either. `WALRefusal` does not apply to offline migration.
 
 Both formats keep available pages for finishing work. The available pages are `DatabaseLimit / 4096`, minus `page_count`, plus `freelist_count`. The reserve is 32 pages, plus 448 bytes for each pending record, plus 64 bytes for each producer, with the sum of the bytes rounded up to a page. The text room is 1,024 bytes for each pending record, rounded up to a page, but at most 1/16 of the limit. A submission that stores a new record, or a RetireThrough that stores a new producer, returns ErrCapacity if it leaves fewer pages than both together. Before inserting, a submission counts the full pages in the payload and codec bytes of each new record, rounded down, and returns ErrCapacity if those pages do not fit. Fail replaces its text if fewer than 8 pages above the reserve are available. The sizes are margins from measurements, not proofs. Resize and Maintain do not check them, and they reserve no disk space.
 
@@ -95,10 +95,8 @@ Commands for retries reserve these amounts before they run. The group columns co
 | Fail | Progress | 384 + 2 for each kept byte of error text | 1 | 56 + the kept text |
 | Snooze | Progress | 384 | 1 | 56 |
 | RetryNow, Drop | Ordinary | 384 | 1 | 24 |
-| LookupRecord | Ordinary | 2,304 | none | none |
-| ListRecords | Ordinary | 256 + 2,048 for each record of the limit | none | none |
 
-If `Progress.Retained` cannot hold 900 bytes of error text, Fail keeps `(Progress.Retained - 384) / 2` bytes. Callers that find no room in a budget are served in the order in which they came, so a small command can wait behind a large one. The next Start has priority over that line in `Progress`. A start that exceeds a group limit runs in a group of its own. LookupRecord and ListRecords return ErrInvalidInput if their reservation exceeds `Ordinary.Retained`.
+If `Progress.Retained` cannot hold 900 bytes of error text, Fail keeps `(Progress.Retained - 384) / 2` bytes. Callers that find no room in a budget are served in the order in which they came, so a small command can wait behind a large one. The next Start has priority over that line in `Progress`. A start that exceeds a group limit runs in a group of its own. The [reads of records](#reading-records) have a table of their own.
 
 One transaction makes at most 256 due records ready, and recovery in Open changes at most 256 records in each transaction. Recovery covers the attempts that the last session left unresolved, at most its `Delivery.Items`. It checkpoints when the WAL reaches `CheckpointTrigger`. If a reader blocks that checkpoint, the WAL can grow by the rest of the recovery, and a WAL above `WALRefusal` starts the session in maintenance.
 
@@ -109,6 +107,35 @@ Unless receipts stay forever or `Config.PauseRetention` is set, a pass over all 
 `Snapshot.BacklogSince` and `Snapshot.BacklogByPriority` together cost one query on `pending_order` for each priority that may have such a record, after a dispatch and at most once for each `CheckpointInterval`. They cost none while no ready record waits beyond the main cursor of its priority, which is the last record of that priority that delivery loaded in acceptance order. A record behind that cursor does not count, whether it was released, retried, came due for its first run, was blocked until then, or made room for a more urgent record.
 
 A dispatch reads only the priorities that may have a ready record that is not loaded. A priority stops being read when a search finds none, and starts again when one of its records becomes ready. After Open, each priority is searched once, so a queue that uses one priority runs two more queries for each session.
+
+## Reading records
+
+LookupRecord, Explain, ListRecords, and ReadPayload read `sqlite-wal-v2` on the coordinator, between the other commands and in one read transaction each. They write nothing. They reserve these amounts in `Ordinary.Retained`, where C is `A(MaxCodec)`, and return ErrInvalidInput if that is more than the whole budget. The [ledger](#parameterized-working-memory-ledger) defines A:
+
+| Command | Reserved bytes |
+| --- | --- |
+| LookupRecord | 256 + 2,048 + 2C |
+| Explain | 256 + 2 * (2,048 + C) + C |
+| ListRecords | 256 + n * (2,048 + C) + C for a page of n records, and with `Held` also `A(80 * min(256, Delivery.Items))` |
+| ReadPayload | 1,280 + A(p) + S(p) + C + S(MaxCodec) + 2 * MaxCodec, where p is the smaller of its limit and MaxPayload, and S(p) is the smaller of A(p) and p rounded up to a multiple of 8,192 |
+
+The 2,048 bytes hold one Record with 900 bytes of error text. A codec has no fixed limit on v2, so each record counts the largest one that the policy allows. The last C covers the codec of the query and the copy that the driver returns. With the smallest budget that DefaultRuntime returns, 8 MiB, a page can have 256 records if MaxCodec is at most 2 KiB. A page has at most as many records as its limit, and at most as many as have a reservation that fits in a quarter of `Ordinary.Retained`, but at least 1. ListRecords returns ErrInvalidInput for the budget only if the reservation for 1 record is more than the whole of it. With `Held`, that includes the room to order the claims.
+
+Each list follows an index without a sort, and its cursor is the position of the last row read:
+
+| List | Index | Rows that count but are left out |
+| --- | --- | --- |
+| ready | `pending_order`, one search for each priority | records that callers hold |
+| held | none, because the claims in memory give the order | none |
+| scheduled, dead | `state_order` | none |
+| scheduled with `Failed` | `failure_order` | none |
+| blocked | `key_order` | the first record of each key |
+
+Records with another codec count too, and each one costs a search in the index of the payloads. The filter compares the lengths first, which loads no codec, and then loads each codec of the same length. One call ends after 4,096 rows. In one run on an Apple M3 Pro, the store had 100,000 records in each state with payloads of 256 bytes and codecs of 4 bytes, 5,000 more were held, and other programs used the machine heavily. The median time of a page of 256 records was 2.3 to 4.1 ms, and that of 50 records 0.6 to 1.1 ms, whatever the list and the place in it. A call that read 4,096 rows and found no match took 6 to 13 ms in the median for the lists in the store, 13 to 21 ms for the held records, and at most 27 ms. With 4,096 records whose codecs had 100 KiB, a filter of another length took about 8 ms, and one of the same length that differed only in its last byte about 80 ms. LookupRecord, Explain, and ReadPayload took 0.1 to 0.2 ms in the median. A page of 256 dead records with error texts of 900 bytes kept 332 KB in memory, and its reservation was 557 KB.
+
+The limit of ReadPayload bounds what the caller gets and what the call reserves, but neither the time nor the native memory of SQLite, because the driver has no incremental reading of BLOBs and SQLite loads the whole payload to cut it. On the same machine, a limit of 1 byte took 0.04 ms in the median for a payload of 1 MiB, 0.9 ms for 16 MiB, and 85 ms for 256 MiB, with one outlier of 0.9 seconds. The coordinator runs nothing else meanwhile.
+
+A record counts as held from the moment at which Receive takes it, which the claim in memory shows before the store has the start. One call reads the store and then the claims in one turn of the coordinator, so nothing changes in between.
 
 ## Parameterized working-memory ledger
 

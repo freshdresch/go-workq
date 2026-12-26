@@ -42,12 +42,15 @@ func (q *Queue) expectDeadLocked(deadAt time.Time) {
 
 // nextExpiry returns when the longest-dead record expires, or zero if none does. It uses the period
 // in the snapshot, because only the coordinator can read opened.metadata.
-func (q *Queue) nextExpiry() time.Time {
+func (q *Queue) nextExpiry() time.Time { return q.expiryOf(q.oldestDead) }
+
+// expiryOf returns zero for a zero time and in a session that expires nothing.
+func (q *Queue) expiryOf(deadAt time.Time) time.Time {
 	retention := q.snapshot.Store.DeadRetention
-	if q.config.PauseRetention || retention < 0 || q.oldestDead.IsZero() {
+	if q.config.PauseRetention || retention < 0 || deadAt.IsZero() {
 		return time.Time{}
 	}
-	return q.oldestDead.Add(retention)
+	return deadAt.Add(retention)
 }
 
 func (q *Queue) expiryDue(now time.Time) bool {

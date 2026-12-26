@@ -1539,9 +1539,12 @@
       "Waiters": 0
     },
     "Delivery": {
-      "Claims": 0,
-      "Unpublished": 0,
-      "Retained": 0
+      "Receivers": 0,
+      "Held": 0,
+      "Loaded": 0,
+      "ItemsLimit": 256,
+      "Retained": 0,
+      "RetainedLimit": 4194304
     },
     "CurrentGroup": {
       "Commands": 0,
@@ -1685,9 +1688,12 @@
       "Waiters": 0
     },
     "Delivery": {
-      "Claims": 0,
-      "Unpublished": 0,
-      "Retained": 0
+      "Receivers": 0,
+      "Held": 0,
+      "Loaded": 0,
+      "ItemsLimit": 256,
+      "Retained": 0,
+      "RetainedLimit": 4194304
     },
     "CurrentGroup": {
       "Commands": 0,

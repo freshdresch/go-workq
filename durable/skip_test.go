@@ -346,10 +346,8 @@ func (m *changeModel) work() bool {
 // revive retries dead records and those that an abort interrupted, which wait for a second or more.
 func (m *changeModel) revive() {
 	for _, state := range []RecordState{RecordScheduled, RecordDead} {
-		query := RecordQuery{State: state, Failed: true, Limit: 1000}
-		records, err := m.queue.ListRecords(m.Context(), query)
-		require.NoError(m, err)
-		for _, record := range records {
+		for record, err := range m.queue.Records(m.Context(), RecordQuery{State: state, Failed: true}) {
+			require.NoError(m, err)
 			require.NoError(m, errorOf(m.queue.RetryNow(m.Context(), record.ID)))
 		}
 	}

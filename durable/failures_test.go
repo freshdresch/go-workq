@@ -5,12 +5,12 @@ package durable
 import (
 	"context"
 	"errors"
-	"math"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -211,62 +211,6 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	require.NoError(t, queue.Close(t.Context()))
 }
 
-func TestListRecordsPages(t *testing.T) {
-	config := retryConfig(t, 0, time.Hour)
-	directory := filepath.Join(t.TempDir(), "queue")
-	queue, err := Open(t.Context(), directory, config)
-	require.NoError(t, err)
-	// Accepting the records in reverse separates ID order from acceptance order.
-	for sequence := uint64(6); sequence > 0; sequence-- {
-		_, err := queue.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: sequence}}})
-		require.NoError(t, err)
-		if sequence < 6 {
-			failOne(t, queue, FailRequest{Final: sequence%2 == 1})
-			continue
-		}
-		receiveOne(t, queue)
-	}
-	queue.mu.Lock()
-	_ = queue.enterMaintenanceLocked(WALEnvelopeExceeded)
-	queue.mu.Unlock()
-	list := func(query RecordQuery) (sequences []uint64) {
-		t.Helper()
-		records, err := queue.ListRecords(t.Context(), query)
-		require.NoError(t, err)
-		for _, record := range records {
-			assert.Equal(t, query.State, record.State)
-			checkRecord(t, queue, record)
-			sequences = append(sequences, record.ID.Sequence)
-		}
-		return sequences
-	}
-	assert.Equal(t, []uint64{1, 3}, list(RecordQuery{State: RecordDead, Limit: 2}))
-	after := &ID{Sequence: 3}
-	lastPage := RecordQuery{State: RecordDead, Failed: true, After: after, Limit: 2}
-	assert.Equal(t, []uint64{5}, list(lastPage))
-	assert.Equal(t, []uint64{2, 4}, list(RecordQuery{State: RecordScheduled, Failed: true, Limit: 9}))
-	lastPage = RecordQuery{State: RecordScheduled, Failed: true, After: &ID{Sequence: 4}, Limit: 9}
-	assert.Empty(t, list(lastPage))
-
-	tooMany := int((config.Runtime.Ordinary.Retained-256)/2048) + 1
-	for _, query := range []RecordQuery{
-		{State: RecordDead},
-		{State: RecordDead, Limit: -1},
-		{State: RecordDead, Limit: tooMany},
-		{State: RecordDead, Limit: math.MaxInt},
-		{State: RecordReady, Limit: 1},
-		{State: RecordScheduled, Limit: 1},
-		{Limit: 1},
-	} {
-		records, err := queue.ListRecords(t.Context(), query)
-		assert.ErrorIs(t, err, ErrInvalidInput, "%+v", query)
-		assert.Nil(t, records)
-	}
-	_, err = queue.RetryNow(t.Context(), ID{Sequence: 1})
-	assert.ErrorIs(t, err, ErrMaintenanceRequired)
-	require.ErrorIs(t, queue.Close(t.Context()), ErrMaintenanceRequired)
-}
-
 func TestDrainWaitsForHandedOffRetryNowAndDrop(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -385,8 +329,12 @@ func TestFailedReadStopsSession(t *testing.T) {
 			_, err := queue.LookupRecord(t.Context(), ID{})
 			return err
 		},
+		"explain": func(queue *Queue) error {
+			_, err := queue.Explain(t.Context(), ID{})
+			return err
+		},
 		"list": func(queue *Queue) error {
-			_, err := queue.ListRecords(t.Context(), RecordQuery{State: RecordDead, Limit: 1})
+			_, err := queue.ListRecords(t.Context(), RecordQuery{State: RecordDead})
 			return err
 		},
 	}
@@ -409,6 +357,33 @@ func TestFailedReadStopsSession(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestFailedRollbackAfterHarmlessErrorStopsSession(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "queue")
+	queue, err := Open(t.Context(), directory, retryConfig(t, 0, 0))
+	require.NoError(t, err)
+	var setupErr error
+	_, err = queue.submitBatchObserved(t.Context(), nil, beforeExecute(func() {
+		setupErr = queue.opened.storage.conn.Raw(func(raw any) error {
+			raw.(*sqlite3.SQLiteConn).RegisterAuthorizer(func(action int, name, _, _ string) int {
+				if action == sqlite3.SQLITE_TRANSACTION && name == "ROLLBACK" {
+					return sqlite3.SQLITE_DENY
+				}
+				return sqlite3.SQLITE_OK
+			})
+			return nil
+		})
+	}))
+	require.NoError(t, errors.Join(err, setupErr))
+
+	_, err = queue.LookupRecord(t.Context(), ID{})
+	assert.ErrorIs(t, err, ErrStorage)
+	assert.NotErrorIs(t, err, ErrNotFound)
+	assert.ErrorContains(t, err, "is not pending", "the cause stays in the text")
+	_, err = queue.SubmitBatch(t.Context(), []Entry{{}})
+	assert.ErrorIs(t, err, ErrStopped)
+	assert.ErrorIs(t, queue.Close(t.Context()), ErrStorage)
 }
 
 func TestDropBeforeDueTimeStrandsNothing(t *testing.T) {

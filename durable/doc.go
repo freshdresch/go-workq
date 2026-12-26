@@ -42,6 +42,10 @@
 // after RetryConfig.DeadRetention, 7 days by default. Its payload is then gone for good. Drop also
 // withdraws any other pending record that no caller holds.
 //
+// To find out why a record does not run, call [Queue.Explain]. [Queue.Records] lists the pending
+// records of one state, and [Queue.ReadPayload] returns the payload of one. They need
+// sqlite-wal-v2.
+//
 // On sqlite-wal-v2, records with the same Entry.SerialKey run one at a time, in the order in which
 // the queue accepted them. A dead record stops its key until it is retried and acknowledged, is
 // dropped, or expires.

@@ -152,12 +152,8 @@ func (q *Queue) coordinate() {
 			switch slot.kind {
 			case releaseCommand:
 				result, err = q.executeRelease(ctx, slot.token)
-			case readRecordsCommand:
-				slot.read.records, err = q.opened.storage.readRecords(
-					ctx,
-					slot.read,
-					q.config.Retry.maximum(),
-				)
+			case readCommand:
+				err = q.opened.storage.readTogether(ctx, slot.read)
 			default:
 				statuses, err = q.opened.storage.lookup(ctx, q.config.Policy.Format, slot.ids)
 			}
@@ -296,7 +292,7 @@ func (q *Queue) commitMaintenance(
 
 func (q *Queue) rollbackSubmit(ctx context.Context, cause error) (CommitResult, error) {
 	if err := q.opened.storage.rollbackBeforeCommit(ctx); err != nil {
-		return CommitResult{Decision: Unknown}, errors.Join(ErrStorage, cause, err)
+		return CommitResult{Decision: Unknown}, errors.Join(cause, err)
 	}
 
 	q.mu.Lock()

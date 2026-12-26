@@ -149,6 +149,7 @@ To use your own bytes and IDs in place of types, read [use your own bytes and ID
 - [Set priorities](#set-priorities), so that urgent records do not wait for the others
 - [Skip work that already waits](#skip-work-that-already-waits), so that many changes of one thing need one record
 - [Submit jobs with a database transaction](#submit-jobs-with-a-database-transaction), so that a change in your database and its job both happen or neither does
+- [Find out why a job does not run](#find-out-why-a-job-does-not-run), and list what is in the queue
 - [Operate a store](#operate-a-store): monitoring, backup and restore, upgrades, and offline changes
 - [Write your own loop](#write-your-own-loop) in place of `worker.Run`
 
@@ -449,7 +450,7 @@ Due times, the retention of dead records, the removal of receipts, and all repor
 
 In every other program that opens the store, such as an operator's tool, set `Config.PauseRetention`. The session then expires no dead records, removes no receipts because of their age, and leaves the stored periods as they are. Also set the `MaxAttempts` of the service, because the store does not keep it and `Open` applies it to attempts that were interrupted.
 
-To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero. `ListRecords` returns the dead records in pages or, with `Failed` set in the query, the scheduled records that have failed. It cannot list scheduled records that never failed. `LookupRecord` returns the same for one pending record. Each result has the failed attempts and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts.
+To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero. `Records` [lists](#list-the-records) the dead records, the longest dead first, and `ReadPayload` returns the payload of one. `LookupRecord` returns one pending record. Each result has the codec, the failed attempts, and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts.
 
 List, retry, and drop records from the service itself, such as in an admin endpoint. While the service has the store open, no other program can open it.
 
@@ -458,7 +459,7 @@ Before you act on a dead record, check the destination, because a dead record do
 - `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left runs once more, and is dead again if that attempt fails.
 - `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing.
 
-An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `StatusExpired`, and a record that you dropped as `StatusDropped`. No method lists expired records, so look them up by ID. `Snapshot().Outcomes.Expired` counts the records that have expired in this session, and `ListRecords` no longer has their error text. If you need them, save the count before the session ends and the text while the record is dead.
+An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `StatusExpired`, and a record that you dropped as `StatusDropped`. No method lists expired records, so look them up by ID. `Snapshot().Outcomes.Expired` counts the records that have expired in this session, and the list of dead records no longer has their error text. If you need them, save the count before the session ends and the text while the record is dead.
 
 Expiry runs between commands or at the next `CheckpointInterval`, so it can come slightly late. It continues after `StopAdmission` and `StopDelivery`, and stops when the session needs maintenance. After `StopDelivery`, scheduled records stay scheduled even when they are due.
 
@@ -942,27 +943,108 @@ Nothing here is tested with other databases. Check these points in the documenta
 
 ### Monitor the queue
 
-Three calls show the state of the queue. `Snapshot` returns cached counts for the whole queue, so use it to monitor the queue and not to reconcile an ID. `Lookup` returns the status of IDs that you know, with the times at which each record was accepted and finished. Both times are zero on `sqlite-wal-v1` and for a record that was accepted there. They come from the wall clock, so after a clock step their difference can be wrong or negative. `LookupRecord` returns the attempts, the times, and the last error of one pending record, and `Held` in its result shows whether a caller holds the record.
+These calls show the state of the queue. `Snapshot` returns cached counts for the whole queue, so use it to monitor the queue and not to reconcile an ID. `Lookup` returns the status of IDs that you know, with the times at which each record was accepted and finished. Both times are zero on `sqlite-wal-v1` and for a record that was accepted there. They come from the wall clock, so after a clock step their difference can be wrong or negative. `LookupRecord` returns the attempts, the times, and the last error of one pending record, and `Held` and `HeldSince` in its result show whether a caller holds the record and since when. [`Explain`](#find-out-why-a-job-does-not-run) says why a record does not run, and [`Records`](#list-the-records) lists them.
 
 | Value in `Snapshot()` | Meaning |
 | --- | --- |
 | `Store.Counts`, `Store.PageCount`, `Store.FreePages` | [What fills the store](#what-fills-the-store) |
 | `Store.Retries.Dead` | Dead records. Alert when it rises above zero, because they expire. |
 | `Store.Retries.Scheduled` | Scheduled records with a failed attempt |
-| `Store.Delayed` | Scheduled records that never failed. `ListRecords` leaves them out. |
+| `Store.Delayed` | Scheduled records that never failed |
 | `Store.Blocked` | Records that wait for an earlier one with the same `SerialKey`. If `Store.Retries.Dead` is also above zero, a dead record may have [stopped its key](#run-records-in-order). |
 | `Store.ReceiptRetention`, `Store.DeadRetention` | [The stored periods](#how-the-store-keeps-the-periods), negative for forever |
 | `RetentionPaused` | The session applies neither period. A service should not run this way for long. |
 | `Outcomes.Expired`, `Outcomes.ReceiptsRemoved` | Expired records and removed receipts in this session |
 | `Outcomes.Skipped` | Entries in this session that were [skipped](#skip-work-that-already-waits), because equal work already waited |
+| `Delivery.Receivers` | `Receive` calls that wait. This is not the number of free workers, because `worker.Run` makes one call for all of its free workers. If it stays zero while `BacklogSince` gets older, all workers are busy, or none runs. Once delivery has stopped, it is always zero. |
+| `Delivery.Held`, `Delivery.Loaded` | Records that callers hold, and records that the next `Receive` can take. `Delivery.ItemsLimit` limits both together, and `Delivery.RetainedLimit` limits their memory in `Delivery.Retained`. |
 | `BacklogSince` | How far delivery is behind |
 | `BacklogByPriority` | The same for each [priority](#set-priorities). Alert on those that matter to you. |
 
 `BacklogSince` is the time at which the next record that was not loaded yet became ready, or zero without one. `BacklogByPriority` has this time for each priority, and `BacklogSince` is the oldest of them. Both ignore the records that handlers hold. They also ignore records that became ready behind the current position of their priority, through a release, a retry, a due time, or the end of an earlier record with the same `Entry.SerialKey`, and records that made room for a more urgent one. With serial keys, the age can be too small, because the next record may have been unblocked a moment ago while records behind it have been ready for longer. For one record, `LookupRecord` returns the same time as `ReadyAt`.
 
+### Find out why a job does not run
+
+`Explain` answers this for one pending record. It needs the format `sqlite-wal-v2`. Call it from the service itself, such as in an admin endpoint, because no other program can open the store meanwhile:
+
+```go
+// whyNot returns a sentence such as "scheduled for a retry at 14:05 UTC after 3 failed attempts".
+func whyNot(ctx context.Context, queue *durable.Queue, id durable.ID) (string, error) {
+    explanation, err := queue.Explain(ctx, id)
+    if errors.Is(err, durable.ErrNotFound) {
+        // The record is not pending, so Lookup says what became of it.
+        statuses, err := queue.Lookup(ctx, []durable.ID{id})
+        if err != nil {
+            return "", err
+        }
+        return statuses[0].Kind.String(), nil
+    }
+    if err != nil {
+        return "", err
+    }
+    return explanation.String(), nil
+}
+```
+
+The sentence is for people and can change with each release. A program uses `Reason`:
+
+| `Reason` | Meaning | What to do |
+| --- | --- | --- |
+| `ReasonHeld` | A caller holds the record, since `Record.HeldSince`. | If that is too long ago, look at the handler. An attempt has no time limit of its own, so a loop without a timeout can hold a record until the session ends. |
+| `ReasonLoaded` | The record is ready and loaded, and waits for a `Receive`. | If `Receivers` is zero, all workers are busy, or none runs. |
+| `ReasonReady` | The record is ready, but the queue has not loaded it yet. | Compare `Held` and `Loaded` with `ItemsLimit`, and `DeliveryRetained` with `DeliveryRetainedLimit`. If a limit is reached, records must end first, or [raise it](#process-records). Otherwise, others go first. |
+| `ReasonScheduled` | The record waits for `Record.DueAt`, for its `RunAt`, a retry, or a snooze. | To run it at once, call `RetryNow`. |
+| `ReasonBlocked` | An earlier record of the same `SerialKey` is not finished. `Head` is the one that holds the key. | Look at `Head`. If it is dead, it [stops its key](#run-records-in-order). |
+| `ReasonDead` | The record has no attempts left. `ExpiresAt` is when it expires, or zero if this session does not expire it. | [Retry or drop it](#handle-dead-records). |
+
+- **If `DeliveryStopped` is true, the record does not run in this session, whatever the reason says.** After `StopDelivery` or in [maintenance](#when-a-session-stops), only a new session delivers records.
+- The answer describes one moment, and a ready record can start right after it. The queue does not promise a place in line, because the priorities, the released and retried records, and large records change the order all the time.
+- The queue cannot know whether a worker process is healthy, or whether a handler for a codec exists. A handler that hangs looks the same as one that is slow.
+
+`Record.LastError` has the text of the last error. It holds whatever the handler put into it, which can be sensitive.
+
+### List the records
+
+`Records` goes through all pending records of one state. Each record has its codec, attempts, times, and last error, but not its payload:
+
+```go
+for record, err := range queue.Records(ctx, durable.RecordQuery{State: durable.RecordDead}) {
+    if err != nil {
+        return err
+    }
+    fmt.Println(record.ID.Sequence, record.Codec, record.DeadAt, record.LastError)
+}
+```
+
+| Query | Order |
+| --- | --- |
+| `RecordReady` | the most urgent [priority](#set-priorities) first, and within it as accepted, without the records that callers hold |
+| `RecordReady` with `Held` | the longest held first |
+| `RecordScheduled` | due first |
+| `RecordScheduled` with `Failed` | only the records that failed before, by ID |
+| `RecordDead` | dead the longest first, which also expire first |
+| `RecordBlocked` | the records of each `SerialKey` together, in their order. The keys follow in the order of their hashes. |
+
+`Codec` in the query keeps only the records with that codec. No list has the finished records, so look those up by ID.
+
+To show one page at a time, call `ListRecords`. It returns at most `Limit` records and a cursor for the next page. The most is 256, which is also the default. A page never has more records than fit in a quarter of `Ordinary.Retained` with the largest codec, but at least one. With the default settings, 256 fit if `MaxCodec` is at most 2 KiB. `Records` reads pages of the same size. The cursor is text that fits into a URL. It works only with the same query, except that `Limit` can change, and `ListRecords` returns `ErrInvalidInput` if it is damaged. It belongs to one store, and for held records to one session.
+
+- **A page can be short or empty although more records follow**, because of the memory above, and because one call reads at most 4,096 rows, and those that do not match count too. Only an empty `Next` ends the list.
+- A list is not a snapshot. A record that changes between two pages can appear twice or not at all. Every other one appears exactly once.
+- A loop over `Records` can retry or drop the records that it gets. If records that you retry fail and die again meanwhile, they come back at the end of the list, so the loop can go on without an end. Stop it at the first record whose `DeadAt` is after its start.
+- Each call takes a turn between the other commands, so many calls in a row slow them down. The [profile](PROFILE.md#reading-records) has the cost.
+
+`ReadPayload` returns the codec, the first bytes, and the full size of the payload of one pending record, also while a handler holds it. Its last argument limits the bytes that it returns and the memory that it reserves in `Ordinary.Retained`. **It does not limit the time.** SQLite loads the whole payload first, into memory of its own, and no other command runs meanwhile. In a test on a laptop, reading 1 byte took less than 0.1 ms for a payload of 1 MiB, about 1 ms for 16 MiB, and about 85 ms for 256 MiB:
+
+```go
+payload, err := queue.ReadPayload(ctx, record.ID, 64<<10)
+```
+
+A payload can hold personal data, so do not log it or show it to everyone who can see the queue. After a record has finished, its payload is gone, and `ReadPayload` returns `ErrNotFound`.
+
 ### When a session stops
 
-If the WAL grows above `WALRefusal`, 64 MiB by default, or a checkpoint is blocked, the session needs maintenance. Until you open the queue again, it accepts and delivers no records, and it refuses every other change, including `AckBatch`, `Fail`, `Snooze`, `RetryNow`, `Drop`, and `RetireThrough`. **Work that finishes now cannot be acknowledged, so it can run again after you reopen the queue.** A commit that crosses the threshold still counts. `Lookup`, `LookupRecord`, `ListRecords`, and `Release` still work. A storage error also ends the session. In both cases, the channel from `Stopping` closes:
+If the WAL grows above `WALRefusal`, 64 MiB by default, or a checkpoint is blocked, the session needs maintenance. Until you open the queue again, it accepts and delivers no records, and it refuses every other change, including `AckBatch`, `Fail`, `Snooze`, `RetryNow`, `Drop`, and `RetireThrough`. **Work that finishes now cannot be acknowledged, so it can run again after you reopen the queue.** A commit that crosses the threshold still counts. `Lookup`, `LookupRecord`, `Explain`, `ReadPayload`, `ListRecords`, and `Release` still work. A storage error also ends the session. In both cases, the channel from `Stopping` closes:
 
 1. Stop the sources and the workers. Keep a note of the effects that you know succeeded, by ID.
 2. After the workers have returned, release the attempts that a loop of your own still holds, and close the queue. `worker.Run` releases its own.

@@ -179,8 +179,11 @@ def validate_report(report, options):
         exact(before[key], False, "before " + key)
         exact(final[key], True, "final " + key)
     for group in ("Ordinary", "Progress", "Delivery", "CurrentGroup"):
+        # The limits of a delivery stay after its records are gone.
+        limits = {"ItemsLimit": "Items", "RetainedLimit": "Retained"} if group == "Delivery" else {}
         for key, value in final[group].items():
-            exact(value, 0, "final occupancy " + group + "." + key)
+            expected = config["Runtime"]["Delivery"][limits[key]] if key in limits else 0
+            exact(value, expected, "final occupancy " + group + "." + key)
     checkpoint = final["Checkpoint"]
     exact(checkpoint["Valid"], True, "final checkpoint valid")
     exact(checkpoint["Busy"], 0, "final checkpoint busy")
@@ -252,7 +255,7 @@ def check_snapshot(snapshot):
     for group, keys in {
         "Ordinary": ("Commands", "Retained", "Waiters"),
         "Progress": ("Commands", "Retained", "Waiters"),
-        "Delivery": ("Claims", "Unpublished", "Retained"),
+        "Delivery": ("Receivers", "Held", "Loaded", "ItemsLimit", "Retained", "RetainedLimit"),
         "CurrentGroup": ("Commands", "Operations", "Encoded", "CollectionDelay"),
         "LastGroup": ("Commands", "Operations", "Encoded", "CollectionDelay"),
         "CommitLatency": ("Count", "Total", "Max", "Last"),
