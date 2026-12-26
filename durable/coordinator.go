@@ -138,13 +138,15 @@ func (q *Queue) coordinate() {
 		}
 		reject := q.aborting || (q.maintenance && slot.mutation())
 		cause := errors.Join(ErrStopped, q.terminal)
+		// Nobody gets the result of a read whose caller has given up.
+		unwanted := slot.kind == readCommand && slot.abandoned
 		q.mu.Unlock()
 		result := CommitResult{Decision: NotApplied}
 		var statuses []Status
 		var err error
 		if reject {
 			err = cause
-		} else {
+		} else if !unwanted {
 			if slot.observer != nil {
 				slot.observer.BeforeExecute()
 			}

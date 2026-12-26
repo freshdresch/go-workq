@@ -3,6 +3,7 @@
 package durable
 
 import (
+	"context"
 	"math"
 	"path/filepath"
 	"slices"
@@ -417,6 +418,33 @@ func TestReadsBetweenReceiveAndItsStart(t *testing.T) {
 	require.NoError(t, <-received)
 	_, _, err = queue.await(t.Context(), &queue.ordinary, gate)
 	require.NoError(t, err)
+}
+
+func TestReadWithoutACallerDoesNotRun(t *testing.T) {
+	queue, _ := openTestQueue(t, retryConfig(t, 0, 0))
+	entered, resume := make(chan struct{}), make(chan struct{})
+	gate, err := queue.reserve(t.Context(), &queue.ordinary, fixedCharge, false)
+	require.NoError(t, err)
+	gate.observer = executionGate{entered: entered, release: resume}
+	require.NoError(t, queue.handoff(t.Context(), gate))
+	<-entered
+
+	ctx, giveUp := context.WithCancel(t.Context())
+	var ran []string
+	read := func(ctx context.Context, name string) error {
+		return queue.readStore(ctx, fixedCharge, func(context.Context) error {
+			ran = append(ran, name)
+			return nil
+		})
+	}
+	abandoned := make(chan error, 1)
+	go func() { abandoned <- read(ctx, "abandoned") }()
+	waitForHandoff(t, queue, gate.sequence+1)
+	giveUp()
+	require.ErrorIs(t, <-abandoned, context.Canceled)
+	close(resume)
+	require.NoError(t, read(t.Context(), "wanted"))
+	assert.Equal(t, []string{"wanted"}, ran)
 }
 
 func TestPageTakesAtMostAQuarterOfTheBudget(t *testing.T) {
