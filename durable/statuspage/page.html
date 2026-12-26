@@ -247,7 +247,7 @@
 {{- if not .DueAt.IsZero}}<div><dt>Due</dt><dd>{{template "when" (when $.Now .DueAt)}}</dd></div>{{end}}
 {{- if not .FailedAt.IsZero}}<div><dt>Last failure</dt><dd>{{template "when" (when $.Now .FailedAt)}}</dd></div>{{end}}
 {{- if not .DeadAt.IsZero}}<div><dt>Dead since</dt><dd>{{template "when" (when $.Now .DeadAt)}}</dd></div>{{end}}
-{{- if not $.Body.ExpiresAt.IsZero}}<div><dt>Expires</dt><dd>{{template "when" (when $.Now $.Body.ExpiresAt)}}</dd></div>{{end}}
+{{- if and (not .DeadAt.IsZero) (not $.Body.ExpiresAt.IsZero)}}<div><dt>Expires</dt><dd>{{template "when" (when $.Now $.Body.ExpiresAt)}}</dd></div>{{end}}
 </dl>
 {{if .LastError}}
 <h2>Last error</h2>

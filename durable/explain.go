@@ -103,8 +103,8 @@ type Explanation struct {
 	Reason Reason
 	// Head is the record that holds the serial key. It is zero unless Reason is ReasonBlocked.
 	Head Record
-	// ExpiresAt is when a dead record expires. It is zero for any other Reason, and if this session
-	// does not expire the record.
+	// ExpiresAt is when the dead record expires, which is Head if Reason is ReasonBlocked. It is zero
+	// without a dead record, and if this session does not expire it.
 	ExpiresAt time.Time
 	// LimitCause is LimitCauseNone unless Reason is ReasonLimited.
 	LimitCause LimitCause
@@ -127,6 +127,10 @@ type Explanation struct {
 	at time.Time
 	// startWaits means that a Receive call waits for room in RuntimeConfig.Progress to store its start.
 	startWaits bool
+	// maintenance means that the session needs maintenance, which stops delivery.
+	maintenance bool
+	// headText says why Head does not run.
+	headText string
 }
 
 // Explain says why a pending record does not run. It returns [ErrNotFound] for any other ID, and
@@ -200,40 +204,53 @@ func (q *Queue) explain(ctx context.Context, id ID) (Explanation, error) {
 	defer q.mu.Unlock()
 	q.markHeldLocked(records)
 	explanation := Explanation{
-		Record: records[0], Delivery: q.deliveryStatsLocked(),
+		Delivery:        q.deliveryStatsLocked(),
 		DeliveryStopped: q.deliveryStopped, AdmissionStopped: q.admissionStopped,
-		at: time.Now(), startWaits: q.blockedStarts > 0,
+		at: time.Now(), startWaits: q.blockedStarts > 0, maintenance: q.maintenance,
 	}
+	if record.State == RecordBlocked {
+		head := q.withReasonLocked(explanation, records[1])
+		explanation.Record, explanation.Reason = records[0], ReasonBlocked
+		explanation.Head, explanation.ExpiresAt = records[1], head.ExpiresAt
+		explanation.headText = head.reasonText()
+		return explanation, nil
+	}
+	explanation = q.withReasonLocked(explanation, records[0])
+	if explanation.LimitCause == LimitCauseRunning && len(records) > 1 {
+		explanation.LongestHeld = records[1]
+	}
+	return explanation, nil
+}
+
+// withReasonLocked adds a record that is not blocked, and why it does not run.
+func (q *Queue) withReasonLocked(explanation Explanation, record Record) Explanation {
+	explanation.Record = record
 	switch record.State {
 	case RecordScheduled:
 		explanation.Reason = ReasonScheduled
-	case RecordBlocked:
-		explanation.Reason, explanation.Head = ReasonBlocked, records[1]
+		return explanation
 	case RecordDead:
 		explanation.Reason = ReasonDead
 		// Nothing expires while the session needs maintenance or ends.
 		if q.healthyLocked() {
 			explanation.ExpiresAt = q.expiryOf(record.DeadAt)
 		}
-	default:
-		explanation.Reason = q.readyReasonLocked(id)
-		if explanation.Reason != ReasonReady {
-			break
-		}
-		if q.memoryHoldsBackLocked(record, explanation.at) {
-			explanation.Reason = ReasonMemory
-			break
-		}
-		explanation.LimitCause, explanation.NextStart = q.limitCauseLocked(record.LimitName)
-		if explanation.LimitCause == LimitCauseNone {
-			break
-		}
-		explanation.Reason = ReasonLimited
-		if explanation.LimitCause == LimitCauseRunning && len(records) > 1 {
-			explanation.LongestHeld = records[1]
-		}
+		return explanation
 	}
-	return explanation, nil
+
+	explanation.Reason = q.readyReasonLocked(record.ID)
+	if explanation.Reason != ReasonReady {
+		return explanation
+	}
+	if q.memoryHoldsBackLocked(record, explanation.at) {
+		explanation.Reason = ReasonMemory
+		return explanation
+	}
+	explanation.LimitCause, explanation.NextStart = q.limitCauseLocked(record.LimitName)
+	if explanation.LimitCause != LimitCauseNone {
+		explanation.Reason = ReasonLimited
+	}
+	return explanation
 }
 
 // longestHeld returns the record that has been held the longest among those with the limit of a
@@ -302,6 +319,8 @@ func (q *Queue) readyReasonLocked(id ID) Reason {
 func (e Explanation) String() string {
 	text := e.reasonText()
 	switch {
+	case e.maintenance && e.Reason != ReasonHeld:
+		return text + ", and this session delivers no more records, because it needs maintenance"
 	// A record that a caller holds still runs.
 	case e.DeliveryStopped && e.Reason != ReasonHeld:
 		return text + ", and this session delivers no more records"
@@ -350,7 +369,7 @@ func (e Explanation) reasonText() string {
 	case ReasonLimited:
 		return e.stateText(e.Record) + ", but " + e.limitText()
 	case ReasonBlocked:
-		return "blocked by " + e.Head.ID.text() + ", which is " + e.stateText(e.Head)
+		return "blocked by " + e.Head.ID.text() + ", which is " + e.headText
 	case ReasonDead:
 		if e.ExpiresAt.IsZero() {
 			return e.stateText(e.Record) + ", and does not expire in this session"

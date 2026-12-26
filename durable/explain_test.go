@@ -46,7 +46,7 @@ func TestExplainBlockedRecordAndEachStateOfItsHead(t *testing.T) {
 		const loaded = "ready since 00:00 UTC and loaded, " +
 			"and waits for a Receive call, but none is waiting"
 		checkReason(t, queue, 1, ReasonLoaded, loaded)
-		checkReason(t, queue, 3, ReasonBlocked, blocked+"ready since 00:00 UTC")
+		checkReason(t, queue, 3, ReasonBlocked, blocked+loaded)
 
 		time.Sleep(time.Hour)
 		held := receiveOne(t, queue)
@@ -71,12 +71,16 @@ func TestExplainBlockedRecordAndEachStateOfItsHead(t *testing.T) {
 
 		failOne(t, queue, FailRequest{})
 		const dead = "dead since 04:00 UTC after 2 attempts"
-		checkReason(t, queue, 1, ReasonDead, dead+", and expires at 2000-01-09 04:00 UTC")
-		checkReason(t, queue, 2, ReasonBlocked, blocked+dead)
+		const expires = ", and expires at 2000-01-09 04:00 UTC"
+		checkReason(t, queue, 1, ReasonDead, dead+expires)
+		checkReason(t, queue, 2, ReasonBlocked, blocked+dead+expires)
 		explanation, err = queue.Explain(t.Context(), ID{Sequence: 1})
 		require.NoError(t, err)
 		assert.Equal(t, explanation.Record.DeadAt.Add(7*day), explanation.ExpiresAt)
 		assert.NotContains(t, explanation.String(), errWork.Error())
+		behind, err := queue.Explain(t.Context(), ID{Sequence: 2})
+		require.NoError(t, err)
+		assert.Equal(t, explanation.ExpiresAt, behind.ExpiresAt)
 
 		// After a stop, a due record stays scheduled.
 		submitAt(t, queue, 5, time.Now().Add(time.Hour))
@@ -84,7 +88,7 @@ func TestExplainBlockedRecordAndEachStateOfItsHead(t *testing.T) {
 		time.Sleep(2 * time.Hour)
 		const stopped = ", and this session delivers no more records"
 		checkReason(t, queue, 5, ReasonScheduled, "due since 05:00 UTC"+stopped)
-		checkReason(t, queue, 2, ReasonBlocked, blocked+dead+stopped)
+		checkReason(t, queue, 2, ReasonBlocked, blocked+dead+expires+stopped)
 		require.NoError(t, queue.Close(t.Context()))
 	})
 }
@@ -121,8 +125,9 @@ func TestExplainDeadRecordThatDoesNotExpire(t *testing.T) {
 				defer queue.mu.Unlock()
 				_ = queue.enterMaintenanceLocked(WALEnvelopeExceeded)
 			},
-			sentence: kept + ", and this session delivers no more records",
-			closed:   ErrMaintenanceRequired,
+			sentence: kept +
+				", and this session delivers no more records, because it needs maintenance",
+			closed: ErrMaintenanceRequired,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
