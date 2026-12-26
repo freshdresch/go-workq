@@ -1,4 +1,4 @@
-//go:build durable_faulttest && linux && amd64 && cgo
+//go:build durable_faulttest && (linux || darwin) && (amd64 || arm64) && cgo
 
 package sqlitefault
 
@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 )
 
@@ -281,6 +282,19 @@ func copyDescriptor(fd uintptr, destination string, length int64) error {
 	return errors.Join(file.Sync(), file.Close())
 }
 
+// On macOS, only a full sync flushes the drive's cache, and os.File.Sync always requests one.
+func durableSync(event Event) bool {
+	const typeMask, syncFull = 0x0f, 3
+	switch event.Operation {
+	case "owned-sync":
+		return true
+	case "native-sync":
+		return runtime.GOOS != "darwin" || event.SyncFlags&typeMask == syncFull
+	default:
+		return false
+	}
+}
+
 func (m *imageModel) observe(event Event) error {
 	if event.Actual != event.Expected {
 		return ErrObservation
@@ -289,8 +303,7 @@ func (m *imageModel) observe(event Event) error {
 		return m.scan()
 	}
 	if event.Role == "main" || event.Role == "wal" {
-		promote := event.Performed && event.ActualResult == 0 &&
-			(event.Operation == "native-sync" || event.Operation == "owned-sync")
+		promote := event.Performed && event.ActualResult == 0 && durableSync(event)
 		if err := m.capture(event.Descriptor, event.Actual, event.Role, promote); err != nil {
 			return err
 		}

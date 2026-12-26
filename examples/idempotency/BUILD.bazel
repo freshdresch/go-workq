@@ -15,7 +15,11 @@ go_library(
     ],
     importpath = "github.com/freshdresch/go-workq/examples/idempotency",
     visibility = ["//visibility:private"],
-    deps = ["//durable", "//examples/internal/inventory"],
+    deps = [
+        "//durable",
+        "//examples/internal/inventory",
+        "//examples/internal/localpath",
+    ],
 )
 
 go_binary(
@@ -39,6 +43,7 @@ go_test(
     deps = [
         "//durable",
         "//examples/internal/inventory",
+        "//examples/internal/localfs",
         "@com_github_stretchr_testify//assert:assert",
         "@com_github_stretchr_testify//require:require",
     ],

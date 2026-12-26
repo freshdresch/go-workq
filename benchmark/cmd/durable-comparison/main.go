@@ -1,3 +1,5 @@
+//go:build linux
+
 // Durable-comparison measures the production queue with bounded correctness bookkeeping.
 package main
 

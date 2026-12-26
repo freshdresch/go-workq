@@ -1,0 +1,18 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "localpath",
+    srcs = ["separate.go"],
+    importpath = "github.com/freshdresch/go-workq/examples/internal/localpath",
+    visibility = ["//examples:__subpackages__"],
+)
+
+go_test(
+    name = "localpath_test",
+    srcs = ["separate_test.go"],
+    embed = [":localpath"],
+    deps = [
+        "@com_github_stretchr_testify//assert:assert",
+        "@com_github_stretchr_testify//require:require",
+    ],
+)

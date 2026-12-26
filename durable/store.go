@@ -30,6 +30,7 @@ const (
 type sqliteSettings struct {
 	JournalMode    string
 	Synchronous    int64
+	FullSync       int64
 	AutoVacuum     int64
 	PageSize       int64
 	CacheSize      int64
@@ -120,6 +121,8 @@ func (s *store) configureTuning(ctx context.Context, tuning SQLiteConfig) error 
 		value int64
 	}{
 		{"synchronous", synchronousFull},
+		// On macOS, a plain fsync leaves data in the drive's cache. Other systems ignore it.
+		{"fullfsync", 1},
 		{"cache_size", -int64(tuning.Cache / 1024)},
 		{"mmap_size", int64(tuning.Mmap)},
 		{"temp_store", 2},
@@ -197,7 +200,8 @@ func (s *store) readSettings(ctx context.Context) (sqliteSettings, error) {
 		name  string
 		value *int64
 	}{
-		{"synchronous", &settings.Synchronous}, {"auto_vacuum", &settings.AutoVacuum},
+		{"synchronous", &settings.Synchronous}, {"fullfsync", &settings.FullSync},
+		{"auto_vacuum", &settings.AutoVacuum},
 		{"page_size", &settings.PageSize}, {"cache_size", &settings.CacheSize},
 		{"mmap_size", &settings.MmapSize}, {"temp_store", &settings.TempStore},
 		{"wal_autocheckpoint", &settings.AutoCheckpoint}, {"busy_timeout", &settings.BusyTimeout},

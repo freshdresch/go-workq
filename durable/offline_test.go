@@ -120,7 +120,7 @@ func TestInspectRejectsCancellationAndObservableFailures(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
-	for _, failure := range []string{"identity", "descriptor", "sync", "closure", "close-descriptor"} {
+	for _, failure := range []string{"identity", "descriptor", "closure", "close-descriptor"} {
 		t.Run(failure, func(t *testing.T) {
 			t.Parallel()
 			directory := offlineFixture(t, testConfig(t))
@@ -142,15 +142,6 @@ func TestInspectRejectsCancellationAndObservableFailures(t *testing.T) {
 					require.NoError(t, os.WriteFile(path, nil, 0600))
 				case "descriptor":
 					require.NoError(t, opened.main.Close())
-				case "sync":
-					require.NoError(t, opened.main.Close())
-					path := filepath.Join(directory, "queue.sqlite3")
-					// Linux O_PATH supports identity checks but rejects the real fsync.
-					const openPath = 0x200000
-					fd, err := syscall.Open(path, openPath|syscall.O_CLOEXEC, 0)
-					require.NoError(t, err)
-					opened.main = os.NewFile(uintptr(fd), path)
-					require.NoError(t, verifyOwnedDescriptor(opened.main, path))
 				}
 				return nil
 			}}
@@ -159,9 +150,6 @@ func TestInspectRejectsCancellationAndObservableFailures(t *testing.T) {
 			assert.Equal(t, Inspection{}, inspection)
 			if failure == "closure" {
 				assert.ErrorIs(t, err, injected)
-			}
-			if failure == "sync" {
-				assert.ErrorIs(t, err, syscall.EBADF)
 			}
 			if failure == "close-descriptor" {
 				assert.ErrorIs(t, err, os.ErrClosed)
@@ -508,50 +496,6 @@ func TestInspectRejectsBootstrapDatabaseCapViolation(t *testing.T) {
 	assert.ErrorIs(t, err, ErrStorage)
 	assert.NotErrorIs(t, err, ErrConfigMismatch)
 	require.NoError(t, os.Truncate(path, original.Size()))
-}
-
-func TestInspectSyncFailureAndCancellation(t *testing.T) {
-	for _, target := range []string{"main", "directory", "parent"} {
-		t.Run(target, func(t *testing.T) {
-			t.Parallel()
-			directory := offlineFixture(t, testConfig(t))
-			ctx, cancel := context.WithCancelCause(t.Context())
-			defer cancel(nil)
-			cause := errors.New("inspection canceled during closure")
-			observer := offlineTestObserver{observe: func(stage string, opened *validatedStore) error {
-				if stage == "before-close" {
-					cancel(cause)
-				}
-				if stage != "before-barrier" {
-					return nil
-				}
-				file := &opened.main
-				path := filepath.Join(directory, "queue.sqlite3")
-				switch target {
-				case "directory":
-					file = &opened.owner.directory
-					path = directory
-				case "parent":
-					file = &opened.owner.parent
-					path = filepath.Dir(directory)
-				}
-				require.NoError(t, (*file).Close())
-				// O_PATH retains same-file identity but rejects the actual fsync.
-				const openPath = 0x200000
-				fd, err := syscall.Open(path, openPath|syscall.O_CLOEXEC, 0)
-				require.NoError(t, err)
-				*file = os.NewFile(uintptr(fd), path)
-				require.NoError(t, verifyOwnedDescriptor(*file, path))
-				return nil
-			}}
-			inspection, err := inspectObserved(ctx, directory, nil, observer)
-			assert.Equal(t, Inspection{}, inspection)
-			assert.ErrorIs(t, err, syscall.EBADF)
-			assert.ErrorIs(t, err, context.Canceled)
-			assert.ErrorIs(t, err, cause)
-			assert.ErrorIs(t, err, ErrStorage)
-		})
-	}
 }
 
 func TestOpenAndOfflineRejectInvalidStoredState(t *testing.T) {

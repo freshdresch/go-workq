@@ -107,7 +107,7 @@ func startStoreObserved(
 	}
 	create, err := owner.checkContents()
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, owner.removeCreatedLock())
 	}
 	path := filepath.Join(owner.path, "queue.sqlite3")
 	flags := os.O_RDWR
@@ -195,37 +195,49 @@ func startStoreObserved(
 }
 
 func (o *directoryOwner) checkContents() (bool, error) {
-	entries, err := o.directory.ReadDir(5)
+	// Only five names are allowed, so six entries always include an unexpected one.
+	entries, err := o.directory.ReadDir(6)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
 	}
-	if len(entries) > 4 {
-		return false, ErrStorage
-	}
 	hasMain := false
+	sidecar := ""
 	for _, entry := range entries {
 		switch entry.Name() {
 		case "queue.sqlite3":
 			hasMain = true
-		case "LOCK", "queue.sqlite3-wal", "queue.sqlite3-shm":
+		case "queue.sqlite3-wal", "queue.sqlite3-shm":
+			sidecar = entry.Name()
+		case "LOCK", ".DS_Store": // The macOS Finder writes .DS_Store into any folder it shows.
 		default:
 			return false, fmt.Errorf("unexpected queue artifact %q: %w", entry.Name(), ErrStorage)
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return false, err
-		}
-		if !info.Mode().IsRegular() {
-			return false, ErrStorage
+		if !entry.Type().IsRegular() {
+			return false, fmt.Errorf("queue artifact %q is not a file: %w", entry.Name(), ErrStorage)
 		}
 	}
 	if hasMain {
 		return false, nil
 	}
-	if !o.lockCreated || len(entries) != 1 || entries[0].Name() != "LOCK" {
+	if sidecar != "" {
+		return false, fmt.Errorf("queue artifact %q has no database: %w", sidecar, ErrStorage)
+	}
+	if !o.lockCreated {
 		return false, ErrStorage
 	}
 	return true, nil
+}
+
+// removeCreatedLock must run under the lock. A concurrent Open that already opened the removed
+// file fails its identity check, so two owners cannot hold different files.
+func (o *directoryOwner) removeCreatedLock() error {
+	if !o.lockCreated {
+		return nil
+	}
+	if err := o.verify(); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(o.path, "LOCK"))
 }
 
 func (s *store) initializeObserved(

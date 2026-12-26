@@ -5,7 +5,11 @@ go_library(
     srcs = ["main.go", "source.go", "worker.go"],
     importpath = "github.com/freshdresch/go-workq/examples/transactional",
     visibility = ["//visibility:private"],
-    deps = ["//durable", "//examples/internal/inventory"],
+    deps = [
+        "//durable",
+        "//examples/internal/inventory",
+        "//examples/internal/localpath",
+    ],
 )
 
 go_binary(

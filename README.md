@@ -16,7 +16,7 @@ The ring engines remain in `github.com/freshdresch/go-data-structures`. The modu
 
 ## Requirements and builds
 
-The module requires Go 1.25.5 or later. Queue and runner builds support `CGO_ENABLED=0`. Durable operation requires Linux amd64, cgo, and a C compiler. Read the [durability profile](durable/PROFILE.md) for filesystem, storage, and resource requirements. That profile and the benchmark reports describe their recorded historical builds. Migration checks do not renew those qualification claims.
+The module requires Go 1.25.5 or later. Queue and runner builds support `CGO_ENABLED=0`. Durable operation requires Linux or macOS on amd64 or arm64, cgo, and a C compiler. Read the [durability profile](durable/PROFILE.md) for filesystem, storage, and resource requirements. That profile and the benchmark reports describe their recorded historical builds, which were all Linux amd64. Migration checks do not renew those qualification claims.
 
 From the repository root, ordinary Go builds need no Bazel installation.
 
@@ -30,7 +30,7 @@ CGO_ENABLED=1 go build ./durable/... ./examples/...
 The [queue guide](workq/README.md) covers admission and waiting. The [runner guide](runner/README.md) covers processing ownership and shutdown. For persistent work, start with the [durable guide](durable/README.md) and its [runnable example](examples/durable/main.go).
 
 ```sh
-go run ./examples/durable -directory /path/on/ext4/demo-queue
+go run ./examples/durable -directory /path/on/local/disk/demo-queue
 ```
 
 Use a new directory on a filesystem that meets the durability profile. The [transactional example](examples/transactional/README.md) and [idempotency example](examples/idempotency/README.md) show how to coordinate external effects. The [lifecycle](workq/lifecycle.md), [overload](workq/overload.md), and [observability](workq/observability.md) guides link to their examples under `examples/`.
@@ -58,4 +58,6 @@ The script limits Go concurrency to two processes and one build package at a tim
 
 Migration acceptance also requires source/hash accounting, copied historical v1/v2 fixture checks, and separate external consumers for default runner, both explicit configuration styles, direct queue use, and durable persistence. These checks use migration evidence outside the repository and are not part of the reusable script. Run verification commands sequentially and keep their combined active execution within 15 minutes during migration.
 
-Full suites, broad race runs, crash/fault stress matrices, resource qualification, fuzzing, and performance campaigns remain separate release qualification. No hosted CI was migrated or run.
+Crash and fault stress matrices, resource qualification, fuzzing, and performance campaigns remain separate release qualification.
+
+GitHub runs the workflows for [Linux](.github/workflows/test.yml) and [macOS](.github/workflows/macos.yml) on every push and on pull requests from forks. It sometimes has no free Mac and then cancels that run. Linux x64, Linux arm64, and macOS arm64 run vet, all tests, and the durable fault tests, and the arm64 jobs also test `workq` and `runner` without cgo. Linux x64 also runs lint and the race detector, and it tests the benchmark module. These jobs use the oldest supported Go version, and one more job runs all tests with the newest.

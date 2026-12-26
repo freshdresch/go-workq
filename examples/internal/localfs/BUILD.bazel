@@ -1,0 +1,9 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "localfs",
+    testonly = True,
+    srcs = ["local_darwin.go", "local_linux.go"],
+    importpath = "github.com/freshdresch/go-workq/examples/internal/localfs",
+    visibility = ["//examples:__subpackages__"],
+)

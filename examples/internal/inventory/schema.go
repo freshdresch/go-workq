@@ -41,11 +41,15 @@ func (s *Store) configureAndInitialize(ctx context.Context, created bool) error 
 	if journal != "wal" {
 		return fmt.Errorf("inventory journal mode is %q, want wal", journal)
 	}
+	// On macOS, a commit without this can stay in the drive's cache.
+	if _, err := s.conn.ExecContext(ctx, "PRAGMA fullfsync=1"); err != nil {
+		return err
+	}
 	for _, setting := range []struct {
 		name string
 		want int
 	}{
-		{"synchronous", 2}, {"busy_timeout", 250}, {"foreign_keys", 1},
+		{"synchronous", 2}, {"fullfsync", 1}, {"busy_timeout", 250}, {"foreign_keys", 1},
 	} {
 		var got int
 		if err := s.conn.QueryRowContext(ctx, "PRAGMA "+setting.name).Scan(&got); err != nil {

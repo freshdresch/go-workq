@@ -9,11 +9,10 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strings"
 
 	"github.com/freshdresch/go-workq/durable"
 	"github.com/freshdresch/go-workq/examples/internal/inventory"
+	"github.com/freshdresch/go-workq/examples/internal/localpath"
 )
 
 func main() {
@@ -51,7 +50,7 @@ func run(
 	if *directory == "" || *destination == "" || flags.NArg() != 0 {
 		return errors.New("use -directory and -destination with no positional arguments")
 	}
-	queuePath, destinationPath, err := separatePaths(*directory, *destination)
+	queuePath, destinationPath, err := localpath.Separate(*directory, *destination)
 	if err != nil {
 		return err
 	}
@@ -112,45 +111,4 @@ func run(
 		outputErr = errors.Join(outputErr, stateErr)
 	}
 	return errors.Join(workErr, snapshotErr, outputErr)
-}
-
-func separatePaths(directory, destination string) (string, string, error) {
-	queuePath, err := resolvedPath(directory)
-	if err != nil {
-		return "", "", err
-	}
-	destinationPath, err := resolvedPath(destination)
-	if err != nil {
-		return "", "", err
-	}
-	for _, pair := range [][2]string{{queuePath, destinationPath}, {destinationPath, queuePath}} {
-		relative, err := filepath.Rel(pair[0], pair[1])
-		if err != nil {
-			return "", "", err
-		}
-		outside := relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator))
-		if !outside {
-			return "", "", errors.New("queue and destination paths must be separate, not equal or nested")
-		}
-	}
-	return queuePath, destinationPath, nil
-}
-
-func resolvedPath(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	resolved, err := filepath.EvalSymlinks(absolute)
-	if err == nil {
-		return resolved, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(absolute))
-	if err != nil {
-		return "", fmt.Errorf("path requires an existing private parent directory: %w", err)
-	}
-	return filepath.Join(parent, filepath.Base(absolute)), nil
 }

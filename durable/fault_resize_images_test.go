@@ -1,4 +1,4 @@
-//go:build durable_faulttest && linux && amd64 && cgo
+//go:build durable_faulttest && (linux || darwin) && (amd64 || arm64) && cgo
 
 package durable
 
@@ -174,7 +174,7 @@ func resizeImageChild(t *testing.T, boundary resizeImageBoundary) {
 		pipe := os.NewFile(3, "resize-freeze")
 		require.NoError(t, json.NewEncoder(pipe).Encode(boundary))
 		for {
-			_ = syscall.Pause() // Parent kills and joins before restoring the captured image.
+			time.Sleep(time.Hour) // Parent kills and joins before restoring the captured image.
 		}
 	}
 	ctx, cancel := context.WithCancelCause(t.Context())

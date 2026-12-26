@@ -1,4 +1,4 @@
-//go:build durable_faulttest && linux && amd64 && cgo
+//go:build durable_faulttest && (linux || darwin) && (amd64 || arm64) && cgo
 
 package sqlitefault
 
@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -255,7 +256,7 @@ func runImageChild(t *testing.T, scenario string) {
 	require.NoError(t, json.NewEncoder(pipe).Encode(manifest))
 	// Keep all SQLite handles and the permanent lock live until the parent kills us.
 	for {
-		_ = syscall.Pause()
+		time.Sleep(time.Hour)
 	} // Parent owns termination.
 }
 
@@ -266,7 +267,7 @@ func rawImageWorkload(t *testing.T, controller *Controller, name, policy, main s
 	require.NoError(t, err)
 	db.SetMaxOpenConns(1)
 	for _, statement := range []string{
-		"PRAGMA journal_mode=WAL", "PRAGMA wal_autocheckpoint=0",
+		"PRAGMA fullfsync=1", "PRAGMA journal_mode=WAL", "PRAGMA wal_autocheckpoint=0",
 		"CREATE TABLE records(group_id INTEGER, value INTEGER)",
 		"PRAGMA wal_checkpoint(TRUNCATE)",
 	} {
@@ -352,6 +353,28 @@ func TestNativeSyncImages(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNativeSyncPromotion(t *testing.T) {
+	root, scratch := imageFixture(t)
+	path := filepath.Join(root, "queue.sqlite3")
+	require.NoError(t, os.WriteFile(path, []byte("bytes"), 0600))
+	model, err := newImageModel(root, scratch)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, model.close()) }()
+	id, err := pathIdentity(path)
+	require.NoError(t, err)
+	event := Event{Operation: "native-sync", Role: "main", Actual: id, Expected: id,
+		Descriptor: model.pins[id].Fd(), Performed: true, SyncFlags: 0x12}
+	require.NoError(t, model.observe(event))
+	plain := int64(len("bytes"))
+	if runtime.GOOS == "darwin" {
+		plain = 0
+	}
+	assert.Equal(t, plain, model.manifest.Images[0].SynchronizedLength)
+	event.SyncFlags = 0x13
+	require.NoError(t, model.observe(event))
+	assert.Equal(t, int64(len("bytes")), model.manifest.Images[0].SynchronizedLength)
 }
 
 func TestRawSQLiteImages(t *testing.T) {
