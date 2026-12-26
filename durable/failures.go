@@ -543,14 +543,31 @@ func (s *store) endRecord(
 		return storeMetadata{}, errors.Join(ErrStorage, err)
 	}
 	metadata.counts = counts
-	metadata = metadata.without(record)
+	metadata = metadata.without(record).withoutPending(record.limit)
 	return promoted.promoteNext(ctx, s, record.key, metadata)
 }
 
-// limitCounts counts the ready records of a limit and the scheduled ones that failed before. Only
-// for a limit that the session does not have does anything read retrying. It is still kept for each
-// limit, so that all records follow the same rules and the counts equal those of a validation.
-type limitCounts struct{ ready, retrying Count }
+// limitCounts counts all pending records of a limit, and of these the ready ones and the scheduled
+// ones that failed before. Only for a limit that the session does not have does anything read
+// retrying. It is still kept for each limit, so that all records follow the same rules and the
+// counts equal those of a validation.
+type limitCounts struct{ pending, ready, retrying Count }
+
+// withPending counts a new record. The counts of its state come on top.
+func (m storeMetadata) withPending(limit limitNumber) storeMetadata {
+	if limit != 0 {
+		m.limited[limit].pending++
+	}
+	return m
+}
+
+// withoutPending removes a record that ended.
+func (m storeMetadata) withoutPending(limit limitNumber) storeMetadata {
+	if limit != 0 {
+		m.limited[limit].pending--
+	}
+	return m
+}
 
 // withReady counts a record that became ready. Only those with a limit have a count.
 func (m storeMetadata) withReady(limit limitNumber) storeMetadata {

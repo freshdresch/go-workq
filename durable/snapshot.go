@@ -363,7 +363,8 @@ func (q *Queue) cacheCountsLocked() {
 	q.snapshot.Store.Blocked = metadata.blocked
 	q.snapshot.Store.StoppedKeys = metadata.stoppedKeys
 	for _, group := range q.limited {
-		group.ready = metadata.limited[group.number].ready
+		counts := metadata.limited[group.number]
+		group.pending, group.ready = counts.pending, counts.ready
 	}
 }
 

@@ -300,7 +300,8 @@ func (q *Queue) applyAck(
 			return storeMetadata{}, err
 		}
 		// Its other counts already went with countsWithout.
-		metadata = metadata.withoutWaiting(receiptReady, failedBefore, work[index].limit)
+		metadata = metadata.withoutWaiting(receiptReady, failedBefore, work[index].limit).
+			withoutPending(work[index].limit)
 		metadata, err = slot.promoted.promoteNext(ctx, q.opened.storage, work[index].key, metadata)
 		if err != nil {
 			return storeMetadata{}, err

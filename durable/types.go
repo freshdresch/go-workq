@@ -183,10 +183,11 @@ type Limit struct {
 	Starts Count
 	// Per is one second by default. It must be zero without Starts.
 	Per time.Duration
-	// Burst is how many records can start at once after a pause. Zero means the starts of a tenth of a
-	// second, and at least two. With a Burst of one, two starts are never closer together than
-	// Per / Starts, but each delay of the queue lowers the rate a little. It must be zero without
-	// Starts. Burst times Per / Starts can be at most 64 years, also for the default Burst.
+	// Burst is how many records can start at once after a pause. Zero means one if Per / Starts is a
+	// second or longer. Otherwise, it means the starts of a tenth of a second, and at least two. With
+	// a Burst of one, two starts are never closer together than Per / Starts, but each delay of the
+	// queue lowers the rate a little. It must be zero without Starts. Burst times Per / Starts can be
+	// at most 64 years, also for the default Burst.
 	Burst Count
 	// MaxRunning is how many records callers can hold at once, until the Ack, Fail, Snooze, or Release
 	// of each one or the end of the session. Zero means no limit. A handler that still runs after its

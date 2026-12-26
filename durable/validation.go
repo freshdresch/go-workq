@@ -89,7 +89,6 @@ type recordCounts struct {
 	stoppedKeys      Count
 	limits           []storedLimit
 	limited          [maxStoredLimits + 1]limitCounts
-	pendingOfLimit   [maxStoredLimits + 1]Count
 	// interrupted is set when a record has an unresolved attempt.
 	interrupted bool
 }
@@ -99,7 +98,7 @@ func (c *recordCounts) countLimit(limit limitNumber, state int, failed bool) {
 	if limit == 0 {
 		return
 	}
-	c.pendingOfLimit[limit]++
+	c.limited[limit].pending++
 	switch {
 	case state == receiptReady:
 		c.limited[limit].ready++

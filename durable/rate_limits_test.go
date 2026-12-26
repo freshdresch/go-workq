@@ -72,7 +72,8 @@ func TestLimitSettings(t *testing.T) {
 		{Limit{Starts: 19}, 52_631_579, time.Second, 2},
 		{Limit{Starts: 1000}, time.Millisecond, time.Second, 100},
 		{Limit{Starts: 1000, Per: time.Minute, Burst: 7}, 60 * time.Millisecond, time.Minute, 7},
-		{Limit{Starts: 1, Per: day}, day, day, 2},
+		{Limit{Starts: 1, Per: day}, day, day, 1},
+		{Limit{Starts: 2}, time.Second / 2, time.Second, 2},
 		{Limit{Starts: 1000, Per: 1}, 1, 1, math.MaxUint32},
 	} {
 		test.limit.Name = "api"
@@ -103,10 +104,10 @@ func TestLimitSettings(t *testing.T) {
 		assert.ErrorIs(t, err, ErrInvalidInput, name)
 		assert.Nil(t, queue)
 	}
-	_, err := resolveLimits([]Limit{{Name: "api", Starts: 1, Per: 40 * year}})
+	_, err := resolveLimits([]Limit{{Name: "api", Starts: 1, Per: 70 * year}})
 	require.ErrorIs(t, err, ErrInvalidInput)
 	assert.Contains(t, err.Error(),
-		"Burst 2 with Starts 1 and Per 350400h0m0s takes more than 64 years")
+		"Burst 1 with Starts 1 and Per 613200h0m0s takes more than 64 years")
 	v1 := testConfig(t)
 	v1.Limits = []Limit{valid}
 	_, err = Open(t.Context(), filepath.Join(t.TempDir(), "queue"), v1)
@@ -446,7 +447,7 @@ func TestRateSurvivesRestarts(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				config := limitedConfig(t, Limit{Name: "api", Starts: 1, Per: day})
+				config := limitedConfig(t, Limit{Name: "api", Starts: 1, Per: day, Burst: 2})
 				queue := openInBubble(t, config)
 				submitMany(t, queue, 0, 20, limitedEntry(0, "api"))
 				starts := 0
@@ -471,7 +472,7 @@ func TestRateSurvivesRestarts(t *testing.T) {
 					}
 					cancel()
 				}
-				assert.InDelta(t, test.starts, starts, 0.1)
+				assert.Equal(t, test.starts, starts)
 				require.NoError(t, queue.Close(t.Context()))
 			})
 		})
@@ -480,7 +481,7 @@ func TestRateSurvivesRestarts(t *testing.T) {
 
 func TestRateSurvivesASessionWithoutItsLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		config := limitedConfig(t, Limit{Name: "api", Starts: 1, Per: day})
+		config := limitedConfig(t, Limit{Name: "api", Starts: 1, Per: day, Burst: 2})
 		queue := openInBubble(t, config)
 		submitMany(t, queue, 0, 2, limitedEntry(0, "api"))
 		started := time.Now()
@@ -520,14 +521,14 @@ func TestFullBurstNeedsNoTimer(t *testing.T) {
 
 func TestLimitsShowTheValuesThatApply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		queue := openInBubble(t, limitedConfig(t, Limit{Name: "api", Starts: 1}))
+		queue := openInBubble(t, limitedConfig(t, Limit{Name: "api", Starts: 2}))
 		submitMany(t, queue, 0, 4, limitedEntry(0, "api"))
 		started := time.Now()
 		receiveSequence(t, queue, 0)
 		time.Sleep(time.Minute)
 		receiveSequence(t, queue, 1)
 		stats := queue.Limits()[0]
-		assert.Equal(t, Limit{Name: "api", Starts: 1, Per: time.Second, Burst: 2}, stats.Limit)
+		assert.Equal(t, Limit{Name: "api", Starts: 2, Per: time.Second, Burst: 2}, stats.Limit)
 		assert.Equal(t, started.Round(0), stats.HeldSince)
 		assert.Equal(t, []Count{2, 2}, []Count{stats.Held, stats.Ready})
 		require.NoError(t, queue.Close(t.Context()))
@@ -624,7 +625,8 @@ func TestRecordsOfAnUnknownLimitAreHeldBack(t *testing.T) {
 			`but its limit "old" is not in the configuration of this session`)
 		limits := queue.Limits()
 		require.Len(t, limits, 3)
-		assert.Equal(t, LimitStats{Limit: Limit{Name: "old"}, Ready: 4, BacklogSince: ready}, limits[2])
+		old := LimitStats{Limit: Limit{Name: "old"}, Pending: 4, Ready: 4, BacklogSince: ready}
+		assert.Equal(t, old, limits[2])
 		assert.Zero(t, queue.Snapshot().BacklogSince)
 
 		dropSequence(t, queue, 3)
@@ -720,10 +722,10 @@ func TestExplainLimitedRecords(t *testing.T) {
 		limits := queue.Limits()
 		assert.Zero(t, queue.Snapshot().BacklogSince)
 		assert.Equal(t, []LimitStats{
-			{Limit: config.Limits[0], Configured: true, Ready: 1, Held: 1,
+			{Limit: config.Limits[0], Configured: true, Pending: 2, Ready: 1, Held: 1,
 				NextStart: started.Add(time.Minute).Round(0),
 				HeldSince: started.Round(0), BacklogSince: limits[0].BacklogSince},
-			{Limit: config.Limits[1], Configured: true, Ready: 1, Held: 1,
+			{Limit: config.Limits[1], Configured: true, Pending: 2, Ready: 1, Held: 1,
 				HeldSince: started.Add(5 * time.Second).Round(0), BacklogSince: limits[1].BacklogSince},
 		}, limits)
 		assert.False(t, limits[0].BacklogSince.IsZero() || limits[1].BacklogSince.IsZero())

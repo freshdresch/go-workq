@@ -742,7 +742,7 @@ A limit bounds how often records start, how many are held at once, or both. Use 
 ```go
 config := durable.Config{Limits: []durable.Limit{
     {Name: "mail-api", Starts: 10, MaxRunning: 3},
-    {Name: "daily-report", Starts: 1, Per: 24 * time.Hour, Burst: 1},
+    {Name: "daily-report", Starts: 1, Per: 24 * time.Hour},
 }}
 ```
 
@@ -757,13 +757,13 @@ entry := durable.Entry{
 | Field | Meaning |
 | --- | --- |
 | `Starts` | How many records start in each `Per`, which is one second by default |
-| `Burst` | How many can start at once after a pause. The default is the starts of a tenth of a second, and at least two. |
+| `Burst` | How many can start at once after a pause. The default is one if `Per / Starts` is a second or longer. Otherwise, it is the starts of a tenth of a second, and at least two. |
 | `MaxRunning` | How many records callers can hold at once |
 | `Unlimited` | Lifts the limit. The other numbers must then be zero. |
 
 **In any span of time T, at most `Burst + Starts * T / Per` records of a limit start.** With `Starts: 10` and the default `Burst`, that is at most 12 in one second. Stay below the real limit of the API, for two reasons. The queue counts when `Receive` chooses a record, and the handler gets it after a commit, so the calls can be closer together than the starts. And every attempt counts, also a retry, a snoozed or released one, and one that never reached the API.
 
-A record that waits for its limit takes no worker and no memory of the queue, and other records go on. Within a limit, the [priorities](#set-priorities) and their shares apply as usual, and retried records get one start in ten. With a slow limit and a long backlog, a retry can therefore wait for ten other starts. `RetryNow` does not go past a limit.
+A record that waits for its limit takes no worker and no memory of the queue, and other records go on. Within a limit, the [priorities](#set-priorities) and their shares apply as usual, and retried records get one start in ten. With a slow limit and a long backlog, a retry can therefore wait for ten other starts. `RetryNow` does not go past a limit. **A record that waits for its limit also holds up the later records of its [`SerialKey`](#run-records-in-order),** whatever their limit. If its limit is not configured, they wait until it is.
 
 - **With a `Burst` of one, two starts are never closer together than `Per / Starts`,** but the rate stays a little below the limit, because each delay of the queue is lost. A larger burst makes up for delays.
 - **A restart gives no new burst and takes no start away.** The store keeps the state of each rate, so a limit of one start a day also works in a service that restarts every hour. If the wall clock jumps forward between two sessions, one more burst can start. If it jumps back, the limit waits for at most `Burst` times `Per / Starts`. After a machine has slept, a limit can wait longer than it must, by the time of the sleep, until the next restart.
@@ -775,9 +775,9 @@ A session can have 16 limits. At `Open`, you can change their numbers, add some,
 
 - **Records whose limit is missing from the configuration are held back.** Otherwise, a spelling mistake or a rollback of your program would send a whole backlog to the API at once. `SubmitBatch` refuses a new entry with such a name with `ErrUnknownLimit`. [`Queue.Limits`](#monitor-the-queue) shows the limit with `Configured` set to false, and a drain does not wait for its records.
 - **To lift a limit,** keep its name and set `Unlimited`. Its records then start like those without a limit.
-- **To remove a limit,** first submit no more entries with its name. Remove it from the configuration when no record has it anymore.
+- **To remove a limit,** first submit no more entries with its name. Remove it from the configuration once `Queue.Limits` shows zero for its `Pending`, which counts all records that have not ended, also the scheduled, blocked, and dead ones.
 - **To rename a limit,** configure both names until the records with the old one are gone. Each name has a rate of its own meanwhile, so split the numbers between them.
-- The store remembers at most 64 names. It forgets a name that is not configured once no pending record has it and its rate allows a full burst again. If there is no room for a new name, `Open` returns `ErrCapacity`.
+- The store remembers at most 64 names. `Open` forgets a name that is not configured if no pending record has it and its rate allows a full burst again. If there is no room for a new name, `Open` returns `ErrCapacity`.
 
 A repeated submission keeps the first limit. To change it, drop the record and submit it under a new ID.
 
@@ -877,19 +877,19 @@ func submitChange(
 
 ### Skip more when workers are free
 
-**`SkipIfWaiting` alone skips little while workers are free.** The waiting record starts at once, so the next equal entry finds none, and several run side by side. A `SerialKey` allows one to run and one to wait, but a dead record stops it unless you also set [`LeaveKeyWhenDead`](#let-later-records-run). A limit with a `Burst` of one also sets how often the work starts. This [test](jobs/skip_test.go) submits the same job 300 times, one every 100 milliseconds, to 16 free workers, and each run takes 450 milliseconds:
+**`SkipIfWaiting` alone skips little while workers are free.** The waiting record starts at once, so the next equal entry finds none, and several run side by side. A `SerialKey` allows one to run and one to wait, but a dead record stops it unless you also set [`LeaveKeyWhenDead`](#let-later-records-run). A limit also sets how often the work starts. This [test](jobs/skip_test.go) submits the same job 300 times, one every 100 milliseconds, to 16 free workers, and each run takes 450 milliseconds:
 
 | Used with `SkipIfWaiting` | Runs | At the same time |
 | --- | --- | --- |
 | Nothing else | 300 | 5 |
 | A `SerialKey` | 68 | 1 |
-| A limit with `Starts: 1`, `Per: 10 * time.Second`, and `Burst: 1` | 4 | 1 |
+| A limit with `Starts: 1` and `Per: 10 * time.Second` | 4 | 1 |
 
 For "at most once in ten seconds", use the [limit](#limit-how-often-records-start):
 
 ```go
 config := durable.Config{Limits: []durable.Limit{
-    {Name: "report", Starts: 1, Per: 10 * time.Second, Burst: 1},
+    {Name: "report", Starts: 1, Per: 10 * time.Second},
 }}
 ```
 
@@ -902,7 +902,7 @@ entry := durable.Entry{
 }
 ```
 
-The first record starts at once. The others are skipped while one waits for its turn, and that one reads the state of the last change. Without `Burst: 1`, two can start at once after a pause. If a run can take longer than ten seconds, also set `MaxRunning: 1`, or two can run side by side. A limit counts all records with its name, so give each piece of work that needs its own ten seconds a limit of its own. With typed jobs, you can [name the limit for the kind](#set-the-limit-of-a-kind).
+The first record starts at once. The others are skipped while one waits for its turn, and that one reads the state of the last change. If a run can take longer than ten seconds, also set `MaxRunning: 1`, or two can run side by side. A limit counts all records with its name, so give each piece of work that needs its own ten seconds a limit of its own. With typed jobs, you can [name the limit for the kind](#set-the-limit-of-a-kind).
 
 ## Submit jobs with a database transaction
 
@@ -1171,7 +1171,7 @@ These calls show the state of the queue. `Snapshot` returns cached counts for th
 
 `BacklogSince` is the time at which the next record that was not loaded yet became ready, or zero without one. `BacklogByPriority` has this time for each priority, and `BacklogSince` is the oldest of them. Both ignore the records that handlers hold. They also ignore records that became ready behind the current position of their priority, through a release, a retry, a due time, or the end of an earlier record with the same `Entry.SerialKey`, and records that made room for a more urgent one. With serial keys, the age can be too small, because the next record may have been unblocked a moment ago while records behind it have been ready for longer. For one record, `LookupRecord` returns the same time as `ReadyAt`.
 
-Records with a `LimitName` do not count in either, because they wait by design. `Queue.Limits` returns what matters for each [limit](#limit-how-often-records-start), also from cached values: how many records callers hold and since when, when the next start is possible, and `BacklogSince` for its records. If `HeldSince` is long ago and `Held` has reached `MaxRunning`, a handler that hangs stops the limit. `Ready` counts the ready records that no caller holds, and `Limit` has the numbers that apply, so a page can show "3 of 3". Also alert if `Configured` is false and `Ready` is above zero, because those records do not start in this session. A limit without records can also stay in the list with `Configured` set to false, until its rate allows a full burst again.
+Records with a `LimitName` do not count in either, because they wait by design. `Queue.Limits` returns what matters for each [limit](#limit-how-often-records-start), also from cached values: how many records callers hold and since when, when the next start is possible, and `BacklogSince` for its records. If `HeldSince` is long ago and `Held` has reached `MaxRunning`, a handler that hangs stops the limit. `Ready` counts the ready records that no caller holds, and `Limit` has the numbers that apply, so a page can show "3 of 3". `Pending` counts all records of the limit that have not ended. Also alert if `Configured` is false and `Pending` is above zero, because those records do not start in this session. A limit without records can also stay in the list with `Configured` set to false, until the first `Open` after its rate allows a full burst again.
 
 ### Find out why a job does not run
 

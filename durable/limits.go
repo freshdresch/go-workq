@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	maxLimits       = 16
+	maxLimits = 16
+	// readLimitsQuery reads one row more than maxStoredLimits.
 	maxStoredLimits = 64
 	maxLimitName    = 64
 	defaultPer      = time.Second
@@ -23,7 +24,7 @@ const (
 // limitNumber is the key of a limit in the store. Zero means no limit.
 type limitNumber uint8
 
-// unknownLimit stands for a name that the store does not have.
+// unknownLimit stands for a name that the store does not have. The schema refuses this number.
 const unknownLimit limitNumber = math.MaxUint8
 
 // limitSettings is a valid Limit. The zero value limits nothing.
@@ -55,9 +56,14 @@ func (l Limit) settings() (limitSettings, error) {
 	}
 
 	l.Per = cmp.Or(l.Per, defaultPer)
-	inTenth := int64(l.Starts) * int64(100*time.Millisecond) / int64(l.Per)
-	l.Burst = cmp.Or(l.Burst, Count(min(max(2, inTenth), math.MaxUint32)))
 	interval := (l.Per-1)/time.Duration(l.Starts) + 1
+	inTenth := int64(l.Starts) * int64(100*time.Millisecond) / int64(l.Per)
+	burst := max(2, inTenth)
+	if interval >= time.Second {
+		// The second start makes up for delays of milliseconds, which do not matter here.
+		burst = 1
+	}
+	l.Burst = cmp.Or(l.Burst, Count(min(burst, math.MaxUint32)))
 	if time.Duration(l.Burst) > longestDebt/interval {
 		return refused(fmt.Sprintf(
 			"Burst %d with Starts %d and Per %v takes more than 64 years", l.Burst, l.Starts, l.Per,
@@ -68,7 +74,9 @@ func (l Limit) settings() (limitSettings, error) {
 
 func resolveLimits(limits []Limit) ([]limitSettings, error) {
 	if len(limits) > maxLimits {
-		return nil, fmt.Errorf("%d limits, above %d: %w", len(limits), maxLimits, ErrInvalidInput)
+		return nil, fmt.Errorf(
+			"Config.Limits has %d entries, above %d: %w", len(limits), maxLimits, ErrInvalidInput,
+		)
 	}
 	var resolved []limitSettings
 	for index, limit := range limits {
@@ -85,26 +93,6 @@ func resolveLimits(limits []Limit) ([]limitSettings, error) {
 		resolved = append(resolved, settings)
 	}
 	return resolved, nil
-}
-
-// limitsWorkingCharge covers the groups of the limits and the lists of their lanes.
-func limitsWorkingCharge(limits []limitSettings, items Count) (Bytes, error) {
-	var working Bytes
-	for _, limit := range limits {
-		positions, err := checkedMultiply(Bytes(limit.mostRoom(int(items))), 32)
-		if err != nil {
-			return 0, err
-		}
-		list, err := allocationCharge(positions)
-		if err != nil {
-			return 0, err
-		}
-		working, err = checkedAdd(working, deliveryGroupCharge+Bytes(laneCount)*list)
-		if err != nil {
-			return 0, err
-		}
-	}
-	return working, nil
 }
 
 func (l limitSettings) limits() bool { return l.interval > 0 || l.MaxRunning > 0 }
@@ -139,8 +127,9 @@ type deliveryGroup struct {
 	// unsaved is set until the store has next.
 	unsaved      bool
 	loaded, held int
-	// ready is the cached count of the store, which includes the loaded and the held records.
-	ready Count
+	// pending and ready are the cached counts of the store, which include the loaded and the held
+	// records.
+	pending, ready Count
 	// inLine splits loaded by the line in which the records wait.
 	inLine       [laneCount]int
 	backlogSince time.Time
@@ -407,6 +396,9 @@ type LimitStats struct {
 	// Configured is false if the session does not have the limit but the store has records for it or
 	// needs its rate. No record of it starts, and a drain does not wait for them.
 	Configured bool
+	// Pending counts all records of the limit that have not ended, also held, scheduled, blocked, and
+	// dead ones. Remove a limit from Config.Limits only while it is zero and no new entry names it.
+	Pending Count
 	// Ready counts the ready records that no caller holds. After the end of the session, it includes
 	// those that a caller still had.
 	Ready Count
@@ -441,7 +433,7 @@ func (q *Queue) Limits() []LimitStats {
 	for _, group := range q.limited {
 		limit := LimitStats{
 			Limit: group.Limit, Configured: !group.withheld,
-			Ready: group.ready - Count(group.held), Held: Count(group.held),
+			Pending: group.pending, Ready: group.ready - Count(group.held), Held: Count(group.held),
 			HeldSince: heldSince[group.number], BacklogSince: group.backlogSince,
 		}
 		if group.interval > 0 {
@@ -541,7 +533,7 @@ func (s *validatedStore) limitsForSession(now time.Time) ([]storedLimit, error) 
 			return limit.Name == row.name
 		})
 		if place < 0 {
-			if s.pendingOfLimit[row.number] == 0 && row.nextFree <= now.UnixNano() {
+			if s.metadata.limited[row.number].pending == 0 && row.nextFree <= now.UnixNano() {
 				continue
 			}
 		} else {

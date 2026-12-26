@@ -254,7 +254,7 @@ func validateConfig(config Config) error {
 		return fmt.Errorf("receipt retention %v: %w", retention, ErrInvalidInput)
 	}
 	if len(config.Limits) > 0 && config.Policy.Format != FormatV2 {
-		return fmt.Errorf("limits on %s: %w", config.Policy.Format, ErrInvalidInput)
+		return fmt.Errorf("Config.Limits must be empty on %s: %w", config.Policy.Format, ErrInvalidInput)
 	}
 	runtime := config.Runtime
 	counts := []Count{

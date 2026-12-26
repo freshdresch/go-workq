@@ -415,6 +415,7 @@ func (q *Queue) validateStoredSubmit(
 			return submitPlan{}, full
 		}
 		metadata.counts.PendingItems++
+		metadata = metadata.withPending(work.limit)
 		metadata.counts.PendingPayload += Bytes(len(entry.Payload))
 		metadata.counts.Receipts++
 		if key != (serialKey{}) {

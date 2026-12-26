@@ -60,7 +60,7 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
  absorbs_equal INTEGER NOT NULL
   CONSTRAINT absorbs_equal_flag CHECK(typeof(absorbs_equal)='integer' AND absorbs_equal IN (0,1)),
  limit_number INTEGER NOT NULL
-  CONSTRAINT limit_range CHECK(typeof(limit_number)='integer' AND limit_number BETWEEN 0 AND 255),
+  CONSTRAINT limit_range CHECK(typeof(limit_number)='integer' AND limit_number BETWEEN 0 AND 254),
  leaves_key INTEGER NOT NULL
   CONSTRAINT leaves_key_flag CHECK(typeof(leaves_key)='integer' AND leaves_key IN (0,1)),
  CONSTRAINT token_shape
@@ -97,7 +97,7 @@ const retentionDDL = `CREATE TABLE retention (
 // database.
 const limitsDDL = `CREATE TABLE limits (
  number INTEGER NOT NULL PRIMARY KEY
-  CONSTRAINT number_range CHECK(typeof(number)='integer' AND number BETWEEN 1 AND 255),
+  CONSTRAINT number_range CHECK(typeof(number)='integer' AND number BETWEEN 1 AND 254),
  name BLOB NOT NULL UNIQUE CHECK(typeof(name)='blob' AND length(name) BETWEEN 1 AND 64),
  next_free BLOB NOT NULL CHECK(typeof(next_free)='blob' AND length(next_free)=8)
 ) WITHOUT ROWID;
