@@ -314,7 +314,7 @@ class ProvenanceTest(unittest.TestCase):
 
     def test_backing_device_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             device = root / "devices/test"
             (device / "device").mkdir(parents=True)
             (device / "slaves").mkdir()
