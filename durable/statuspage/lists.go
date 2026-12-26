@@ -100,27 +100,29 @@ func listQuery(kind string, after durable.Cursor) url.Values {
 	return query
 }
 
-func askList(queue *durable.Queue) question {
-	return func(r *http.Request, pages site) (http.Handler, askFunc) {
+func handleList(line gate) http.Handler {
+	return answering(func(r *http.Request) http.Handler {
+		pages := line.currentPages()
+		pages.outcome = listOutcome(r)
 		index := slices.IndexFunc(lists, func(each list) bool { return each.Name == r.PathValue("list") })
 		if index < 0 {
-			return pages.problem(noSuchPage), nil
+			return pages.problem(noSuchPage)
 		}
 		given := r.URL.Query()
 		page := listPage{
 			list: lists[index], Kind: given.Get("kind"), After: durable.Cursor(given.Get("after")),
 		}
-		longest := queue.Snapshot().Store.Policy.MaxCodec
+		longest := line.queue.Snapshot().Store.Policy.MaxCodec
 		if durable.Bytes(len(page.Kind)) > longest {
 			return pages.problem(problem{
 				http.StatusBadRequest, "No such kind",
 				fmt.Sprintf("This kind is too long. The queue allows at most %d bytes.", longest),
-			}), nil
+			})
 		}
-		return nil, func(ctx context.Context) http.Handler {
-			return readList(ctx, r.Context(), queue, pages, page)
-		}
-	}
+		return line.ask(r, pages, func(ctx context.Context) http.Handler {
+			return readList(ctx, r.Context(), line.queue, pages, page)
+		})
+	})
 }
 
 // readList stops between two calls to the queue if client has ended, because nobody then reads the

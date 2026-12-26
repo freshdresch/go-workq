@@ -44,8 +44,6 @@ func (o outcome) query() url.Values {
 
 // Each page reads only the outcomes that a change can leave there, because anyone can write a link.
 
-func noOutcome(*http.Request) outcome { return outcome{} }
-
 func listOutcome(r *http.Request) outcome {
 	if r.PathValue("list") != "dead" {
 		return outcome{}
@@ -59,11 +57,7 @@ func listOutcome(r *http.Request) outcome {
 	}
 }
 
-func recordOutcome(r *http.Request) outcome {
-	id, err := pathID(r)
-	if err != nil {
-		return outcome{}
-	}
+func recordOutcome(r *http.Request, id durable.ID) outcome {
 	query := r.URL.Query()
 	return outcome{
 		Retried: countOf(query, "retried", 1), Dropped: countOf(query, "dropped", 1),
@@ -131,54 +125,59 @@ func withForm(pages site, next http.Handler) http.Handler {
 	})
 }
 
-func refuseInMaintenance(next question) question {
-	return func(r *http.Request, pages site) (http.Handler, askFunc) {
+func refuseInMaintenance(line gate, next http.Handler) http.Handler {
+	return answering(func(*http.Request) http.Handler {
+		pages := line.currentPages()
 		if pages.maintenance {
-			return pages.problem(needsMaintenance), nil
+			return pages.problem(needsMaintenance)
 		}
-		return next(r, pages)
-	}
-}
-
-func askChange(queue *durable.Queue, change recordChange, applied outcome) question {
-	return withID(func(
-		ctx context.Context,
-		r *http.Request,
-		pages site,
-		id durable.ID,
-	) http.Handler {
-		decision, err := changeShown(ctx, queue, id, r.PostForm.Get("shown"), change)
-		var result outcome
-		switch {
-		case decision == durable.Applied:
-			result = applied
-		case decision == durable.Unknown:
-			result = outcome{Unknown: id, HasUnknown: true}
-		case movedOn(err):
-			result = outcome{Changed: 1}
-		default:
-			return pages.problem(problemOf(err).withoutChange())
-		}
-		return redirect(pages.recordPath(id), result.query())
+		return next
 	})
 }
 
-// askBeforeDrop shows a page that asks for a confirmation, because the queue cannot undo a Drop.
-func askBeforeDrop(queue *durable.Queue) question {
-	return withID(func(
-		ctx context.Context,
-		_ *http.Request,
-		pages site,
-		id durable.ID,
-	) http.Handler {
-		record, err := queue.LookupRecord(ctx, id)
-		if record.Held || movedOn(err) {
-			return redirect(pages.recordPath(id), outcome{Changed: 1}.query())
-		}
+func handleChange(line gate, change recordChange, applied outcome) http.Handler {
+	return answering(func(r *http.Request) http.Handler {
+		pages := line.currentPages()
+		id, err := pathID(r)
 		if err != nil {
-			return pages.problem(problemOf(err))
+			return pages.problem(noSuchPage)
 		}
-		return pages.page(http.StatusOK, "drop", "Drop this record?", record)
+		return line.ask(r, pages, func(ctx context.Context) http.Handler {
+			decision, err := changeShown(ctx, line.queue, id, r.PostForm.Get("shown"), change)
+			var result outcome
+			switch {
+			case decision == durable.Applied:
+				result = applied
+			case decision == durable.Unknown:
+				result = outcome{Unknown: id, HasUnknown: true}
+			case movedOn(err):
+				result = outcome{Changed: 1}
+			default:
+				return pages.problem(problemOf(err).withoutChange())
+			}
+			return redirect(pages.recordPath(id), result.query())
+		})
+	})
+}
+
+// handleDropQuestion asks for a confirmation, because the queue cannot undo a Drop.
+func handleDropQuestion(line gate) http.Handler {
+	return answering(func(r *http.Request) http.Handler {
+		pages := line.currentPages()
+		id, err := pathID(r)
+		if err != nil {
+			return pages.problem(noSuchPage)
+		}
+		return line.ask(r, pages, func(ctx context.Context) http.Handler {
+			record, err := line.queue.LookupRecord(ctx, id)
+			if record.Held || movedOn(err) {
+				return redirect(pages.recordPath(id), outcome{Changed: 1}.query())
+			}
+			if err != nil {
+				return pages.problem(problemOf(err))
+			}
+			return pages.page(http.StatusOK, "drop", "Drop this record?", record)
+		})
 	})
 }
 
@@ -203,17 +202,18 @@ func parseSelected(values []string) ([]selected, bool) {
 	return records, true
 }
 
-func askRetrySelected(queue *durable.Queue) question {
-	return func(r *http.Request, pages site) (http.Handler, askFunc) {
+func handleRetrySelected(line gate) http.Handler {
+	return answering(func(r *http.Request) http.Handler {
+		pages := line.currentPages()
 		records, ok := parseSelected(r.PostForm["record"])
 		if !ok {
 			return pages.problem(problem{
 				http.StatusBadRequest, "The form cannot be read",
 				fmt.Sprintf("It must name at most %d records. Nothing was changed.", pageRecords),
-			}), nil
+			})
 		}
-		return nil, func(ctx context.Context) http.Handler {
-			query := retrySelected(ctx, queue, records).query()
+		return line.ask(r, pages, func(ctx context.Context) http.Handler {
+			query := retrySelected(ctx, line.queue, records).query()
 			// A form would change a kind that is not valid UTF-8 or that has a line break.
 			for _, name := range []string{"kind", "after"} {
 				if given := r.URL.Query().Get(name); given != "" {
@@ -221,8 +221,8 @@ func askRetrySelected(queue *durable.Queue) question {
 				}
 			}
 			return redirect(pages.listPath("dead"), query)
-		}
-	}
+		})
+	})
 }
 
 // retrySelected stops at the first error that is not about its record, because the rest would fail

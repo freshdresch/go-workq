@@ -91,32 +91,31 @@ func addRoutes(
 	record := pages.base + "/records/{producer}/{sequence}"
 	mux.Handle("GET "+pages.base+"/{$}", handleOverview(queue, pages))
 	mux.Handle("GET "+pages.base+"/lookup", handleLookup(pages))
-	mux.Handle("GET "+pages.base+"/lists/{list}", line.handler(listOutcome, askList(queue)))
-	mux.Handle("GET "+record, line.handler(recordOutcome, askRecord(queue, format)))
+	mux.Handle("GET "+pages.base+"/lists/{list}", handleList(line))
+	mux.Handle("GET "+record, handleRecord(line, format))
 
-	change := func(method, path string, next question) {
+	change := func(method, path string, next http.Handler) {
 		handler := pages.problem(changesOff)
 		if pages.changes {
-			handler = line.handler(noOutcome, refuseInMaintenance(next))
+			handler = refuseInMaintenance(line, next)
 		}
 		if pages.changes && method == http.MethodPost {
 			handler = withForm(pages, handler)
 		}
 		mux.Handle(method+" "+path, handler)
 	}
-	drop := askChange(queue, queue.Drop, outcome{Dropped: 1})
-	retry := askChange(queue, queue.RetryNow, outcome{Retried: 1})
-	change(http.MethodGet, record+"/drop", askBeforeDrop(queue))
-	change(http.MethodPost, record+"/drop", drop)
-	change(http.MethodPost, record+"/retry", retry)
-	change(http.MethodPost, pages.base+"/lists/dead/retry", askRetrySelected(queue))
+	change(http.MethodGet, record+"/drop", handleDropQuestion(line))
+	change(http.MethodPost, record+"/drop", handleChange(line, queue.Drop, outcome{Dropped: 1}))
+	change(http.MethodPost, record+"/retry", handleChange(line, queue.RetryNow, outcome{Retried: 1}))
+	change(http.MethodPost, pages.base+"/lists/dead/retry", handleRetrySelected(line))
 }
 
-// question checks a request without the queue. It returns either the answer to a request that it
-// refuses, or a function that asks the queue. The answer of that function must not ask it again.
-type question func(r *http.Request, pages site) (refusal http.Handler, ask askFunc)
-
-type askFunc func(context.Context) http.Handler
+// answering returns a handler that chooses the answer of each request.
+func answering(choose func(*http.Request) http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		choose(r).ServeHTTP(w, r)
+	})
+}
 
 // gate lets one request at a time ask the queue, because each read delays the commands of the
 // application.
@@ -126,20 +125,15 @@ type gate struct {
 	turn  chan struct{}
 }
 
-func (g gate) handler(outcomeOf func(*http.Request) outcome, next question) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pages := g.pages.inState(g.queue.Snapshot().State)
-		pages.outcome = outcomeOf(r)
-		answer, ask := next(r, pages)
-		if answer == nil {
-			// The turn ends before the answer, because a slow client could otherwise hold it.
-			answer = g.takeTurn(r, pages, ask)
-		}
-		answer.ServeHTTP(w, r)
-	})
-}
+func (g gate) currentPages() site { return g.pages.inState(g.queue.Snapshot().State) }
 
-func (g gate) takeTurn(r *http.Request, pages site, ask askFunc) http.Handler {
+// ask waits for the turn and then calls next. The turn ends before the answer of next, because a
+// slow client could otherwise hold it. So that answer must not ask the queue.
+func (g gate) ask(
+	r *http.Request,
+	pages site,
+	next func(context.Context) http.Handler,
+) http.Handler {
 	waiting, stopWaiting := context.WithTimeout(r.Context(), turnLimit)
 	defer stopWaiting()
 	select {
@@ -157,7 +151,7 @@ func (g gate) takeTurn(r *http.Request, pages site, ask askFunc) http.Handler {
 	// The queue still runs a command whose caller has left, so a client that hangs up keeps its turn.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), askLimit)
 	defer cancel()
-	return ask(ctx)
+	return next(ctx)
 }
 
 // withPrefix adds a missing prefix, because the redirects of ServeMux repeat the path of a request.
