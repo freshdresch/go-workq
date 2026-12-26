@@ -137,8 +137,11 @@ func TestListsInOrderAcrossPages(t *testing.T) {
 		for _, test := range cases {
 			for _, limit := range []int{0, 1, 2, 256} {
 				test.query.Limit = limit
-				records, _ := walkList(t, queue, test.query, func(int) {})
+				records, pages := walkList(t, queue, test.query, func(int) {})
 				require.Equal(t, test.want, sequencesOf(records), "%s by %d", test.name, limit)
+				if limit == 1 {
+					assert.Equal(t, len(test.want), pages, "no empty page follows in %s", test.name)
+				}
 				for _, record := range records {
 					found, err := queue.LookupRecord(t.Context(), record.ID)
 					require.NoError(t, err)

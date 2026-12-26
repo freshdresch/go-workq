@@ -1236,7 +1236,7 @@ for record, err := range queue.Records(ctx, durable.RecordQuery{List: durable.Li
 | `ListDead` | dead the longest first, which also expire first |
 | `ListBlocked` | the records of each `SerialKey` together, in their order. The keys follow in the order of their hashes. |
 
-`Codec` in the query keeps only the records with that codec. No list has the finished records, so look those up by ID.
+`Codec` in the query keeps only the records with that codec. An empty one keeps all, so no query finds only the records without a codec. No list has the finished records, so look those up by ID.
 
 To show one page at a time, call `ListRecords`. It returns at most `Limit` records and a cursor for the next page. The most is 256, which is also the default. A page never has more records than fit in a quarter of `Ordinary.Retained` with the largest codec, but at least one. With the default settings, 256 fit if `MaxCodec` is at most 2 KiB. `Records` reads pages of the same size. The cursor is text that fits into a URL. It works only with the same query, except that `Limit` can change, only in the same store, and for `ListHeld` only in the same session. `ListRecords` returns `ErrInvalidInput` for any other cursor and for a damaged one.
 
