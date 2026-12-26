@@ -21,6 +21,8 @@ import (
 // not wait if the queue already has its job, or if the queue refuses it for another reason, such as
 // its size. The relay settles it then, as outbox.Run does.
 //
+// The source and OnProblem must return soon after their context ends, or they block Close.
+//
 // Several calls can run at once, each with a table of its own. [Queue.Close] stops them, and
 // RelayOutbox then returns what outbox.Run returns after the end of ctx. After Close, it returns
 // [durable.ErrStopped].

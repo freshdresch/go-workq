@@ -259,7 +259,7 @@ func (q *Queue) submit(ctx context.Context, entries []durable.Entry) (durable.Su
 		return refused, fmt.Errorf("nil context: %w", durable.ErrInvalidInput)
 	}
 	if ctx.Err() != nil {
-		return refused, errors.Join(ctx.Err(), context.Cause(ctx))
+		return refused, contextError(ctx)
 	}
 
 	waiting, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
@@ -274,9 +274,18 @@ func (q *Queue) submit(ctx context.Context, entries []durable.Entry) (durable.Su
 	defer stop()
 	result, err := q.durable.SubmitBatch(waiting, entries)
 	if err != nil && ctx.Err() != nil {
-		err = errors.Join(ctx.Err(), context.Cause(ctx), err)
+		err = errors.Join(contextError(ctx), err)
 	}
 	return result, err
+}
+
+// contextError returns why ctx ended, with its cause if that says more.
+func contextError(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	if errors.Is(cause, ctx.Err()) {
+		return cause
+	}
+	return errors.Join(ctx.Err(), cause)
 }
 
 // Encode returns the kind and the JSON of args, for the codec and the payload of a row in an

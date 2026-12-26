@@ -152,6 +152,7 @@ func TestCancelAtEveryMoment(t *testing.T) {
 				}
 				if err != nil {
 					assert.ErrorIs(t, err, context.DeadlineExceeded)
+					assert.Equal(t, 1, strings.Count(err.Error(), "deadline"))
 					assert.Equal(t, durable.NotApplied, submission.Decision)
 					_, err = queue.Durable().LookupRecord(t.Context(), submission.ID)
 					assert.ErrorIs(t, err, durable.ErrNotFound)
@@ -394,7 +395,39 @@ type hidden struct{ secret int }
 
 func (h hidden) Kind() string { return fmt.Sprint("hidden", h.secret > 0) }
 
-type missing struct{ *note }
+type missing struct{ *WelcomeEmail }
+
+type base struct{ Text string }
+
+type Base struct{ Text string }
+
+type hiddenPointer struct {
+	*base
+	Text string
+}
+
+func (hiddenPointer) Kind() string { return "hidden pointer" }
+
+type tagged struct {
+	Text string `json:"-"`
+}
+
+func (tagged) Kind() string { return "tagged" }
+
+type embedsPointer struct{ *Base }
+
+func (embedsPointer) Kind() string { return "embeds pointer" }
+
+type embedsOptional struct {
+	base `json:"base,omitzero"`
+}
+
+func (embedsOptional) Kind() string { return "embeds optional" }
+
+// partly holds a value that encodes itself, but not while it is zero.
+type partly struct{ Inner brittle }
+
+func (partly) Kind() string { return "partly" }
 
 type blank struct{ _ int }
 
@@ -433,19 +466,21 @@ func TestHandlePanicsForMistakes(t *testing.T) {
 		return func() { jobs.HandleWith(queue, nothing, options) }
 	}
 	for text, handle := range map[string]func(){
-		"is empty":               handleNothing[nameless](queue),
-		"MaxCodec of 64":         handleNothing[long](queue),
-		"already has a function": handleNothing[copied](queue),
-		"the pointer *jobs_test": handleNothing[*list](queue),
-		"only unexported fields": handleNothing[hidden](queue),
-		"embedded nil pointer":   handleNothing[missing](queue),
-		"with the interface":     handleNothing[jobs.Args](queue),
-		"a nil function":         func() { jobs.Handle[list](queue, nil) },
-		`"list" with limit "m"`:  handleWith(jobs.KindOptions{LimitName: "m"}),
-		`"list" with unknown Pr`: handleWith(jobs.KindOptions{Priority: 2}),
-		"unknown Priority(-2)":   handleWith(jobs.KindOptions{Priority: -2}),
-		"after Run":              handleNothing[list](ran),
-		"after Close":            handleNothing[list](closed),
+		"is empty":                       handleNothing[nameless](queue),
+		"MaxCodec of 64":                 handleNothing[long](queue),
+		"already has a function":         handleNothing[copied](queue),
+		"the pointer *jobs_test":         handleNothing[*list](queue),
+		"all fields of jobs_test.hidden": handleNothing[hidden](queue),
+		"all fields of jobs_test.tagged": handleNothing[tagged](queue),
+		"pointer to an unexported":       handleNothing[hiddenPointer](queue),
+		"embedded nil pointer":           handleNothing[missing](queue),
+		"with the interface":             handleNothing[jobs.Args](queue),
+		"a nil function":                 func() { jobs.Handle[list](queue, nil) },
+		`"list" with limit "m"`:          handleWith(jobs.KindOptions{LimitName: "m"}),
+		`"list" with unknown Pr`:         handleWith(jobs.KindOptions{Priority: 2}),
+		"unknown Priority(-2)":           handleWith(jobs.KindOptions{Priority: -2}),
+		"after Run":                      handleNothing[list](ran),
+		"after Close":                    handleNothing[list](closed),
 	} {
 		func() {
 			defer func() { assert.Contains(t, fmt.Sprint(recover()), text) }()
@@ -454,6 +489,8 @@ func TestHandlePanicsForMistakes(t *testing.T) {
 	}
 	for _, handle := range []func(){
 		handleNothing[blank](queue), handleNothing[optional](queue), handleNothing[brittle](queue),
+		handleNothing[embedsPointer](queue), handleNothing[embedsOptional](queue),
+		handleNothing[partly](queue),
 	} {
 		assert.NotPanics(t, handle)
 	}
@@ -569,7 +606,7 @@ func TestCloseDuringRunAndSubmit(t *testing.T) {
 	<-running
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	assert.ErrorContains(t, queue.Run(canceled), "another call")
+	assert.ErrorIs(t, queue.Run(canceled), jobs.ErrRunning)
 	for range 2 {
 		closers.Go(func() { assert.NoError(t, queue.Close()) })
 	}
@@ -614,20 +651,24 @@ func TestOpenRefusesUnsuitableConfigAndStores(t *testing.T) {
 		assert.NoDirExists(t, directory)
 	}
 
-	for want, config := range map[error]durable.Config{
-		durable.ErrInvalidInput: {ReceiptRetention: -1},
-		durable.ErrConfigMismatch: {Policy: durable.Policy{
+	for _, tc := range []struct {
+		want   error
+		config durable.Config
+	}{
+		{durable.ErrInvalidInput, durable.Config{ReceiptRetention: -1}},
+		{durable.ErrInvalidInput, durable.Config{Policy: durable.Policy{MaxProducers: 1}}},
+		{durable.ErrConfigMismatch, durable.Config{Policy: durable.Policy{
 			Format: durable.FormatV1, MaxPayload: 1, MaxPendingItems: 1, MaxPendingPayload: 1,
 			MaxReceipts: 1, MaxProducers: 1, DatabaseLimit: 1 << 20,
-		}},
+		}}},
 	} {
 		directory := filepath.Join(t.TempDir(), "queue")
-		config.Durability = durable.ProcessCrash
-		store, err := durable.Open(t.Context(), directory, config)
+		tc.config.Durability = durable.ProcessCrash
+		store, err := durable.Open(t.Context(), directory, tc.config)
 		require.NoError(t, err)
 		require.NoError(t, store.Close(t.Context()))
 		_, err = jobs.Open(t.Context(), directory, valid)
-		assert.ErrorIs(t, err, want)
+		assert.ErrorIs(t, err, tc.want)
 	}
 
 	for _, options := range []jobs.Options{{}, {Key: "key"}} {
