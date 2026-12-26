@@ -20,7 +20,7 @@ import (
 const (
 	// maxPageRecords bounds the memory of one ListRecords call, and maxPageRows its time.
 	maxPageRecords = 256
-	maxPageRows    = 4096
+	maxPageRows    = 1024
 	// heldBatch is how many claims one pass over them selects, at most.
 	heldBatch = 256
 )
@@ -237,7 +237,7 @@ func (l *recordList) start(after Cursor) error {
 //   - RecordDead: dead the longest first, which are also the first to expire
 //   - RecordBlocked: the records of each Entry.SerialKey together, in the order in which they run
 //
-// For the next page, set RecordQuery.After to RecordPage.Next. One call reads at most 4,096
+// For the next page, set RecordQuery.After to RecordPage.Next. One call reads at most 1,024
 // records, and a page reserves at most a quarter of RuntimeConfig.Ordinary.Retained unless it has
 // only one record. So a page can be short or empty although more follow. [Queue.Records] hides the
 // pages.

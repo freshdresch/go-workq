@@ -232,9 +232,9 @@ func TestListCallReadsABoundedNumberOfRows(t *testing.T) {
 		pages int
 	}{
 		// 8,000 high records and 1,000 normal ones come before the last one.
-		{"across priorities", RecordQuery{State: RecordReady, Codec: "last"}, []uint64{9000}, 3},
-		{"nothing matches", RecordQuery{State: RecordReady, Codec: "none"}, nil, 3},
-		{"held", RecordQuery{State: RecordReady, Held: true, Codec: "none"}, nil, 2},
+		{"across priorities", RecordQuery{State: RecordReady, Codec: "last"}, []uint64{9000}, 9},
+		{"nothing matches", RecordQuery{State: RecordReady, Codec: "none"}, nil, 9},
+		{"held", RecordQuery{State: RecordReady, Held: true, Codec: "none"}, nil, 5},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			records, pages := walkList(t, queue, test.query, func(int) {})

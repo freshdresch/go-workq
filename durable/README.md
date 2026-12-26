@@ -1238,7 +1238,7 @@ for record, err := range queue.Records(ctx, durable.RecordQuery{State: durable.R
 
 To show one page at a time, call `ListRecords`. It returns at most `Limit` records and a cursor for the next page. The most is 256, which is also the default. A page never has more records than fit in a quarter of `Ordinary.Retained` with the largest codec, but at least one. With the default settings, 256 fit if `MaxCodec` is at most 2 KiB. `Records` reads pages of the same size. The cursor is text that fits into a URL. It works only with the same query, except that `Limit` can change, and `ListRecords` returns `ErrInvalidInput` if it is damaged. It belongs to one store, and for held records to one session.
 
-- **A page can be short or empty although more records follow**, because of the memory above, and because one call reads at most 4,096 rows, and those that do not match count too. Only an empty `Next` ends the list.
+- **A page can be short or empty although more records follow**, because of the memory above, and because one call reads at most 1,024 rows, and those that do not match count too. Only an empty `Next` ends the list.
 - A list is not a snapshot. A record that changes between two pages can appear twice or not at all. Every other one appears exactly once.
 - A loop over `Records` can retry or drop the records that it gets. If records that you retry fail and die again meanwhile, they come back at the end of the list, so the loop can go on without an end. Stop it at the first record whose `DeadAt` is after its start.
 - Each call takes a turn between the other commands, so many calls in a row slow them down. The [profile](PROFILE.md#reading-records) has the cost.

@@ -139,7 +139,16 @@ Each list follows an index without a sort, and its cursor is the position of the
 | scheduled with `Failed` | `failure_order` | none |
 | blocked | `key_order` | the first record of each key |
 
-Records with another codec count too, and each one costs a search in the index of the payloads. The filter compares the lengths first, which loads no codec, and then loads each codec of the same length. One call ends after 4,096 rows. In one run on an Apple M3 Pro, the store had 100,000 records in each state with payloads of 256 bytes and codecs of 4 bytes, 5,000 more were held, and other programs used the machine heavily. The median time of a page of 256 records was 2.3 to 4.1 ms, and that of 50 records 0.6 to 1.1 ms, whatever the list and the place in it. A call that read 4,096 rows and found no match took 6 to 13 ms in the median for the lists in the store, 13 to 21 ms for the held records, and at most 27 ms. With 4,096 records whose codecs had 100 KiB, a filter of another length took about 8 ms, and one of the same length that differed only in its last byte about 80 ms. LookupRecord, Explain, and ReadPayload took 0.1 to 0.2 ms in the median. A page of 256 dead records with error texts of 900 bytes kept 332 KB in memory, and its reservation was 557 KB.
+Records with another codec count too, and each one costs a search in the index of the payloads. The filter compares the lengths first, which loads no codec, and then loads each codec of the same length. One call ends after 1,024 rows. In one run on an Apple M3 Pro, the store had 100,000 records in each state with payloads of 256 bytes and codecs of 4 bytes, 5,000 more were held, and other programs used the machine heavily. The median time of a page of 256 records was 2.3 to 4.1 ms, and that of 50 records 0.6 to 1.1 ms, whatever the list and the place in it. LookupRecord, Explain, and ReadPayload took 0.1 to 0.2 ms in the median. A page of 256 dead records with error texts of 900 bytes kept 332 KB in memory, and its reservation was 557 KB.
+
+The number of rows in one call decides how long the other commands wait. On the same busy machine, a call that read 1,024 rows and found no match took 1.6 to 2.6 ms in the median for the ready, scheduled, and blocked records, with 100,000 in each list, and 3.8 ms for 5,000 held ones. With codecs of 100 KiB, a filter of another length took 1.4 ms, and one of the same length that differed only in its last byte 15 ms. The next table has 300,000 ready records, `ProcessCrash`, and a filter without a match. Each reader asks for the next page as soon as it has one, and one caller sends an Ack at a time. Each value is the range of the medians of two runs of four seconds:
+
+| Rows in one call | Time of a call | Ack without a reader | with 1 reader | with 8 readers |
+| --- | --- | --- | --- | --- |
+| 1,024, the limit | 1.8 to 2.1 ms | 0.14 to 0.15 ms | 2.8 to 3.1 ms | 18 to 25 ms |
+| 4,096, for comparison | 7.3 to 8.4 ms | 0.16 to 0.20 ms | 7.2 to 8.7 ms | 67 to 84 ms |
+
+Reading the whole list took 0.5 to 0.9 s with either limit.
 
 The limit of ReadPayload bounds what the caller gets and what the call reserves, but neither the time nor the native memory of SQLite, because the driver has no incremental reading of BLOBs and SQLite loads the whole payload to cut it. On the same machine, a limit of 1 byte took 0.04 ms in the median for a payload of 1 MiB, 0.9 ms for 16 MiB, and 85 ms for 256 MiB, with one outlier of 0.9 seconds. The coordinator runs nothing else meanwhile.
 
