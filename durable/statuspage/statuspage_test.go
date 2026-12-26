@@ -298,6 +298,7 @@ func TestHeadersAllowOnlyTheInlineStyle(t *testing.T) {
 		assert.Equal(t, "no-store", response.Header.Get("Cache-Control"))
 		assert.Equal(t, "nosniff", response.Header.Get("X-Content-Type-Options"))
 		assert.Equal(t, "same-origin", response.Header.Get("Referrer-Policy"))
+		assert.Equal(t, "same-origin", response.Header.Get("Cross-Origin-Resource-Policy"))
 		_, rest, styled := strings.Cut(body, "<style>")
 		if !styled {
 			continue
@@ -308,6 +309,31 @@ func TestHeadersAllowOnlyTheInlineStyle(t *testing.T) {
 			base64.StdEncoding.EncodeToString(sum[:])+"'; form-action 'self'; "+
 			"frame-ancestors 'none'; base-uri 'none'", response.Header.Get("Content-Security-Policy"))
 		assert.NotContains(t, body, ` style="`)
+	}
+}
+
+func TestOtherSitesCanOnlyLinkToThePage(t *testing.T) {
+	t.Parallel()
+	page := newClient(t, open(t, nil), statuspage.Config{})
+	for _, test := range []struct {
+		site, mode string
+		status     int
+	}{
+		{"cross-site", "no-cors", http.StatusForbidden},
+		{"same-site", "cors", http.StatusForbidden},
+		{"cross-site", "navigate", http.StatusOK},
+		{"cross-site", "", http.StatusOK},
+		{"same-origin", "cors", http.StatusOK},
+		{"none", "navigate", http.StatusOK},
+		{"", "", http.StatusOK},
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			request := httptest.NewRequest(method, "/", nil)
+			request.Header.Set("Sec-Fetch-Site", test.site)
+			request.Header.Set("Sec-Fetch-Mode", test.mode)
+			response, _ := page.do(request)
+			assert.Equal(t, test.status, response.StatusCode, "%s %+v", method, test)
+		}
 	}
 }
 

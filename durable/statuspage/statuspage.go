@@ -65,7 +65,8 @@ func NewHandler(queue *durable.Queue, config Config) (http.Handler, error) {
 
 	mux := http.NewServeMux()
 	addRoutes(mux, queue, pages, config.FormatPayload)
-	return withHeaders(withPrefix(prefix, pages.base, protection.Handler(mux))), nil
+	handler := refuseEmbedding(pages, protection.Handler(mux))
+	return withHeaders(withPrefix(prefix, pages.base, handler)), nil
 }
 
 func parsePrefix(prefix string) (string, error) {
@@ -173,6 +174,20 @@ func withPrefix(prefix, escaped string, next http.Handler) http.Handler {
 	})
 }
 
+// refuseEmbedding refuses reads that a page of another site makes with the sign-in of its visitor. A
+// link to this page is a navigation, and old browsers and other clients do not send the headers.
+func refuseEmbedding(pages site, next http.Handler) http.Handler {
+	return answering(func(r *http.Request) http.Handler {
+		origin, mode := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Sec-Fetch-Mode")
+		fromOtherSite := origin == "cross-site" || origin == "same-site"
+		isRead := r.Method == http.MethodGet || r.Method == http.MethodHead
+		if isRead && fromOtherSite && mode != "" && mode != "navigate" {
+			return pages.problem(embedded)
+		}
+		return next
+	})
+}
+
 func withHeaders(next http.Handler) http.Handler {
 	policy := "default-src 'none'; style-src '" + styleHash() + "'; form-action 'self'; " +
 		"frame-ancestors 'none'; base-uri 'none'"
@@ -180,6 +195,7 @@ func withHeaders(next http.Handler) http.Handler {
 		header := w.Header()
 		header.Set("Cache-Control", "no-store")
 		header.Set("Content-Security-Policy", policy)
+		header.Set("Cross-Origin-Resource-Policy", "same-origin")
 		header.Set("Referrer-Policy", "same-origin")
 		header.Set("X-Content-Type-Options", "nosniff")
 		next.ServeHTTP(w, r)
