@@ -110,25 +110,29 @@ type listCase struct {
 
 func listCases() []listCase {
 	return []listCase{
-		{"held", RecordQuery{State: RecordReady, Held: true}, []uint64{33, 32, 31}},
-		{"scheduled", RecordQuery{State: RecordScheduled}, []uint64{21, 20, 22, 53, 52, 51}},
-		{"failed", RecordQuery{State: RecordScheduled, Failed: true}, []uint64{51, 52, 53}},
-		{"dead", RecordQuery{State: RecordDead}, []uint64{43, 42, 41}},
+		{"held", RecordQuery{List: ListHeld}, []uint64{33, 32, 31}},
+		{"scheduled", RecordQuery{List: ListScheduled}, []uint64{21, 20, 22, 53, 52, 51}},
+		{"failed", RecordQuery{List: ListRetrying}, []uint64{51, 52, 53}},
+		{"dead", RecordQuery{List: ListDead}, []uint64{43, 42, 41}},
 		// The hash of "b" sorts before that of "a".
-		{"blocked", RecordQuery{State: RecordBlocked}, []uint64{65, 62, 61}},
+		{"blocked", RecordQuery{List: ListBlocked}, []uint64{65, 62, 61}},
 	}
 }
 
 func TestListsInOrderAcrossPages(t *testing.T) {
+	states := map[RecordList]RecordState{
+		ListReady: RecordReady, ListHeld: RecordReady, ListScheduled: RecordScheduled,
+		ListRetrying: RecordScheduled, ListDead: RecordDead, ListBlocked: RecordBlocked,
+	}
 	synctest.Test(t, func(t *testing.T) {
 		queue := openLists(t)
 		cases := listCases()
 		// The order of acceptance of the two heads is random.
-		ready := listSequences(t, queue, RecordQuery{State: RecordReady})
+		ready := listSequences(t, queue, RecordQuery{List: ListReady})
 		require.Len(t, ready, 8)
 		assert.Equal(t, []uint64{12, 15, 11, 14, 10, 13}, slices.Delete(slices.Clone(ready), 2, 4))
 		assert.ElementsMatch(t, []uint64{71, 74}, ready[2:4])
-		cases = append(cases, listCase{"ready", RecordQuery{State: RecordReady}, ready})
+		cases = append(cases, listCase{"ready", RecordQuery{List: ListReady}, ready})
 		for _, test := range cases {
 			for _, limit := range []int{0, 1, 2, 256} {
 				test.query.Limit = limit
@@ -138,8 +142,8 @@ func TestListsInOrderAcrossPages(t *testing.T) {
 					found, err := queue.LookupRecord(t.Context(), record.ID)
 					require.NoError(t, err)
 					assert.Equal(t, found, record)
-					assert.Equal(t, test.query.State, record.State)
-					assert.Equal(t, test.query.Held, record.Held)
+					assert.Equal(t, states[test.query.List], record.State)
+					assert.Equal(t, test.query.List == ListHeld, record.Held)
 					assert.Equal(t, record.Held, !record.HeldSince.IsZero())
 				}
 
@@ -159,7 +163,7 @@ func TestListsInOrderAcrossPages(t *testing.T) {
 
 func TestListsKeepUnchangedRecordsWhileOthersChange(t *testing.T) {
 	for _, test := range append(listCases(), listCase{
-		"ready", RecordQuery{State: RecordReady}, []uint64{12, 15, 11, 14, 10, 13},
+		"ready", RecordQuery{List: ListReady}, []uint64{12, 15, 11, 14, 10, 13},
 	}) {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -232,9 +236,9 @@ func TestListCallReadsABoundedNumberOfRows(t *testing.T) {
 		pages int
 	}{
 		// 8,000 high records and 1,000 normal ones come before the last one.
-		{"across priorities", RecordQuery{State: RecordReady, Codec: "last"}, []uint64{9000}, 9},
-		{"nothing matches", RecordQuery{State: RecordReady, Codec: "none"}, nil, 9},
-		{"held", RecordQuery{State: RecordReady, Held: true, Codec: "none"}, nil, 5},
+		{"across priorities", RecordQuery{List: ListReady, Codec: "last"}, []uint64{9000}, 9},
+		{"nothing matches", RecordQuery{List: ListReady, Codec: "none"}, nil, 9},
+		{"held", RecordQuery{List: ListHeld, Codec: "none"}, nil, 5},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			records, pages := walkList(t, queue, test.query, func(int) {})
@@ -243,15 +247,15 @@ func TestListCallReadsABoundedNumberOfRows(t *testing.T) {
 		})
 	}
 
-	first, err := queue.ListRecords(t.Context(), RecordQuery{State: RecordReady})
+	first, err := queue.ListRecords(t.Context(), RecordQuery{List: ListReady})
 	require.NoError(t, err)
 	assert.Empty(t, first.Records, "it read only held records")
 	var unheld, held []uint64
-	for record, err := range queue.Records(t.Context(), RecordQuery{State: RecordReady}) {
+	for record, err := range queue.Records(t.Context(), RecordQuery{List: ListReady}) {
 		require.NoError(t, err)
 		unheld = append(unheld, record.ID.Sequence)
 	}
-	for record, err := range queue.Records(t.Context(), RecordQuery{State: RecordReady, Held: true}) {
+	for record, err := range queue.Records(t.Context(), RecordQuery{List: ListHeld}) {
 		require.NoError(t, err)
 		held = append(held, record.ID.Sequence)
 	}
@@ -269,7 +273,7 @@ func TestListCallReadsABoundedNumberOfRows(t *testing.T) {
 func TestRecordsStopsAndStartsAgain(t *testing.T) {
 	queue, _ := openTestQueue(t, retryConfig(t, 0, 0))
 	submitSequences(t, queue, 5)
-	records := queue.Records(t.Context(), RecordQuery{State: RecordReady, Limit: 2})
+	records := queue.Records(t.Context(), RecordQuery{List: ListReady, Limit: 2})
 	for _, stop := range []int{4, 5} {
 		seen := 0
 		for record, err := range records {
@@ -293,7 +297,7 @@ func TestRecordsStopsAndStartsAgain(t *testing.T) {
 func TestListRefusals(t *testing.T) {
 	queue, _ := openTestQueue(t, retryConfig(t, 0, 0))
 	submitMany(t, queue, 0, 2, Entry{Codec: "a"})
-	query := RecordQuery{State: RecordReady, Codec: "a", Limit: 1}
+	query := RecordQuery{List: ListReady, Codec: "a", Limit: 1}
 	page, err := queue.ListRecords(t.Context(), query)
 	require.NoError(t, err)
 	next := page.Next
@@ -309,27 +313,24 @@ func TestListRefusals(t *testing.T) {
 		change(&other)
 		return other
 	}
-	startOf := func(kind listKind) Cursor {
+	startOf := func(kind RecordList) Cursor {
 		list := recordList{kind: kind, position: make([]byte, kind.positionLength())}
 		return list.cursor()
 	}
 	for name, refused := range map[string]RecordQuery{
-		"no state":       {},
-		"unknown state":  {State: 9},
-		"negative limit": {State: RecordDead, Limit: -1},
-		"large limit":    {State: RecordDead, Limit: 257},
-		"held dead":      {State: RecordDead, Held: true},
-		"failed ready":   {State: RecordReady, Failed: true},
-		"failed blocked": {State: RecordBlocked, Failed: true},
-		"large codec":    {State: RecordDead, Codec: strings.Repeat("c", 128<<10+1)},
-		"no cursor":      {State: RecordReady, After: "next"},
-		"of held":        cursorOf(func(other *RecordQuery) { other.Held = true }),
-		"of the dead":    cursorOf(func(other *RecordQuery) { other.State = RecordDead }),
+		"no list":        {},
+		"unknown list":   {List: ListBlocked + 1},
+		"negative limit": {List: ListDead, Limit: -1},
+		"large limit":    {List: ListDead, Limit: 257},
+		"large codec":    {List: ListDead, Codec: strings.Repeat("c", 128<<10+1)},
+		"no cursor":      {List: ListReady, After: "next"},
+		"of held":        cursorOf(func(other *RecordQuery) { other.List = ListHeld }),
+		"of the dead":    cursorOf(func(other *RecordQuery) { other.List = ListDead }),
 		"of all codecs":  cursorOf(func(other *RecordQuery) { other.Codec = "" }),
 		"of other codec": cursorOf(func(other *RecordQuery) { other.Codec = "b" }),
 		// The positions of these lists have the same length.
-		"of scheduled":    {State: RecordDead, After: startOf(scheduledList)},
-		"of failed":       {State: RecordBlocked, After: startOf(failedList)},
+		"of scheduled":    {List: ListDead, After: startOf(ListScheduled)},
+		"of failed":       {List: ListBlocked, After: startOf(ListRetrying)},
 		"shortened":       cursorOf(func(other *RecordQuery) { other.After = next[:len(next)-1] }),
 		"extended":        cursorOf(func(other *RecordQuery) { other.After += "A" }),
 		"changed":         cursorOf(func(other *RecordQuery) { other.After = altered }),
@@ -345,12 +346,12 @@ func TestListRefusals(t *testing.T) {
 }
 
 func FuzzCursor(f *testing.F) {
-	for kind := readyList; kind <= blockedList; kind++ {
+	for kind := ListReady; kind <= ListBlocked; kind++ {
 		list := recordList{kind: kind, position: make([]byte, kind.positionLength())}
 		f.Add(uint8(kind), string(list.cursor()))
 	}
 	f.Fuzz(func(t *testing.T, kind uint8, text string) {
-		list := recordList{kind: readyList + listKind(kind)%blockedList}
+		list := recordList{kind: ListReady + RecordList(kind)%ListBlocked}
 		if err := list.start(Cursor(text)); err != nil {
 			assert.ErrorIs(t, err, ErrInvalidInput)
 			return
@@ -380,16 +381,16 @@ func TestReadsBetweenReceiveAndItsStart(t *testing.T) {
 		page RecordPage
 		err  error
 	}
-	list := func(held bool) <-chan answer {
+	list := func(from RecordList) <-chan answer {
 		answers := make(chan answer, 1)
 		go func() {
-			query := RecordQuery{State: RecordReady, Held: held, Limit: 1}
+			query := RecordQuery{List: from, Limit: 1}
 			page, err := queue.ListRecords(t.Context(), query)
 			answers <- answer{page, err}
 		}()
 		return answers
 	}
-	ready, held := list(false), list(true)
+	ready, held := list(ListReady), list(ListHeld)
 	explained := make(chan Explanation, 1)
 	go func() {
 		explanation, err := queue.Explain(t.Context(), ID{})
@@ -444,7 +445,7 @@ func TestPageTakesAtMostAQuarterOfTheBudget(t *testing.T) {
 		}
 
 		for limit, want := range test.want {
-			query := RecordQuery{State: RecordReady, Limit: limit}
+			query := RecordQuery{List: ListReady, Limit: limit}
 			page, err := queue.ListRecords(t.Context(), query)
 			require.NoError(t, err)
 			require.Len(t, page.Records, want, "%d of %d", limit, test.retained)
@@ -452,11 +453,11 @@ func TestPageTakesAtMostAQuarterOfTheBudget(t *testing.T) {
 			assert.Len(t, listSequences(t, queue, query), 3)
 		}
 		if test.want == nil {
-			_, err := queue.ListRecords(t.Context(), RecordQuery{State: RecordReady, Limit: 1})
+			_, err := queue.ListRecords(t.Context(), RecordQuery{List: ListReady, Limit: 1})
 			assert.ErrorIs(t, err, ErrInvalidInput)
 		}
 		// The held records also reserve room to order the claims.
-		_, err = queue.ListRecords(t.Context(), RecordQuery{State: RecordReady, Held: true})
+		_, err = queue.ListRecords(t.Context(), RecordQuery{List: ListHeld})
 		if test.retained <= oneRecord {
 			assert.ErrorIs(t, err, ErrInvalidInput)
 		} else {

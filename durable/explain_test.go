@@ -26,12 +26,7 @@ func checkReason(t *testing.T, queue *Queue, sequence uint64, reason Reason, sen
 	require.NoError(t, err)
 	assert.Equal(t, record, explanation.Record)
 	assert.Equal(t, reason == ReasonBlocked, explanation.Head.State != RecordUnknown)
-	delivery := queue.Snapshot().Delivery
-	assert.Equal(t, delivery, DeliveryStats{
-		Receivers: explanation.Receivers, Held: explanation.Held, Loaded: explanation.Loaded,
-		ItemsLimit: explanation.ItemsLimit, Retained: explanation.DeliveryRetained,
-		RetainedLimit: explanation.DeliveryRetainedLimit,
-	})
+	assert.Equal(t, queue.Snapshot().Delivery, explanation.Delivery)
 }
 
 // openInBubble leaves Close to the test, because a cleanup runs outside the bubble.

@@ -25,19 +25,6 @@ const (
 	heldBatch = 256
 )
 
-// listKind selects the order of a list and the layout of its cursors. Cursors contain it, so a
-// number must not get another meaning.
-type listKind uint8
-
-const (
-	readyList listKind = iota + 1
-	heldList
-	scheduledList
-	failedList
-	deadList
-	blockedList
-)
-
 // Each query takes the codec or NULL, the most rows, and the position after which it starts. It
 // returns whether a row belongs to the list, the ID, and the position. A row that does not belong
 // still counts, so that a call reads a bounded number of them.
@@ -77,34 +64,36 @@ type listLayout struct {
 	first, second int
 }
 
-func (k listKind) layout() listLayout {
-	switch k {
-	case scheduledList:
+func (l RecordList) layout() listLayout {
+	switch l {
+	case ListScheduled:
 		return listLayout{query: listScheduledQuery, first: 8, second: 24}
-	case failedList:
+	case ListRetrying:
 		return listLayout{query: listFailedQuery, first: 24}
-	case deadList:
+	case ListDead:
 		return listLayout{query: listDeadQuery, first: 8, second: 24}
-	default:
+	case ListBlocked:
 		return listLayout{query: listBlockedQuery, first: 16, second: 8}
+	default:
+		return listLayout{}
 	}
 }
 
-func (k listKind) positionLength() int {
-	switch k {
-	case readyList:
+func (l RecordList) positionLength() int {
+	switch l {
+	case ListReady:
 		return 9
-	case heldList:
+	case ListHeld:
 		return 16
 	default:
-		layout := k.layout()
+		layout := l.layout()
 		return layout.first + layout.second
 	}
 }
 
 // recordList is one ListRecords call while the coordinator reads it.
 type recordList struct {
-	kind  listKind
+	kind  RecordList
 	codec string
 	limit int
 	// position is that of the last row read, or empty before the first one.
@@ -113,35 +102,12 @@ type recordList struct {
 	ids      []ID
 }
 
-func (query RecordQuery) kind() (listKind, error) {
-	failable := query.State == RecordScheduled || query.State == RecordDead
-	switch {
-	case query.Held && query.State != RecordReady:
-		return 0, fmt.Errorf("a list of %v records with Held: %w", query.State, ErrInvalidInput)
-	case query.Failed && !failable:
-		return 0, fmt.Errorf("a list of %v records with Failed: %w", query.State, ErrInvalidInput)
-	case query.Held:
-		return heldList, nil
-	case query.Failed && query.State == RecordScheduled:
-		return failedList, nil
-	}
-	switch query.State {
-	case RecordReady:
-		return readyList, nil
-	case RecordScheduled:
-		return scheduledList, nil
-	case RecordDead:
-		return deadList, nil
-	case RecordBlocked:
-		return blockedList, nil
-	}
-	return 0, fmt.Errorf("a list of %v records: %w", query.State, ErrInvalidInput)
-}
-
 func (q *Queue) newRecordList(query RecordQuery) (*recordList, error) {
-	kind, err := query.kind()
-	if err != nil {
-		return nil, err
+	if query.List < ListReady || query.List > ListBlocked {
+		return nil, fmt.Errorf(
+			"RecordQuery.List is %v, but it must name a list such as ListReady: %w",
+			query.List, ErrInvalidInput,
+		)
 	}
 	if query.Limit < 0 || query.Limit > maxPageRecords {
 		return nil, fmt.Errorf(
@@ -154,11 +120,11 @@ func (q *Queue) newRecordList(query RecordQuery) (*recordList, error) {
 			len(query.Codec), q.config.Policy.MaxCodec, ErrInvalidInput,
 		)
 	}
-	limit, err := q.pageRecords(kind, cmp.Or(query.Limit, maxPageRecords))
+	limit, err := q.pageRecords(query.List, cmp.Or(query.Limit, maxPageRecords))
 	if err != nil {
 		return nil, err
 	}
-	list := &recordList{kind: kind, codec: query.Codec, limit: limit}
+	list := &recordList{kind: query.List, codec: query.Codec, limit: limit}
 	if query.After != "" {
 		if err := list.start(query.After); err != nil {
 			return nil, err
@@ -168,9 +134,9 @@ func (q *Queue) newRecordList(query RecordQuery) (*recordList, error) {
 }
 
 // pageCharge covers a page of count records.
-func (q *Queue) pageCharge(kind listKind, count int) (Bytes, error) {
+func (q *Queue) pageCharge(kind RecordList, count int) (Bytes, error) {
 	charge, err := q.recordsCharge(count)
-	if err != nil || kind != heldList {
+	if err != nil || kind != ListHeld {
 		return charge, err
 	}
 	batches, err := allocationCharge(
@@ -183,7 +149,7 @@ func (q *Queue) pageCharge(kind listKind, count int) (Bytes, error) {
 }
 
 // pageRecords returns at most limit records, and leaves most of the budget to the other commands.
-func (q *Queue) pageRecords(kind listKind, limit int) (int, error) {
+func (q *Queue) pageRecords(kind RecordList, limit int) (int, error) {
 	for count := limit; count > 1; count-- {
 		charge, err := q.pageCharge(kind, count)
 		if err != nil {
@@ -221,7 +187,7 @@ func (l *recordList) start(after Cursor) error {
 	if !bytes.Equal(sum, l.cursorSum(position)) {
 		return refused
 	}
-	if l.kind == readyList && laneOf(Priority(position[0])) >= laneCount {
+	if l.kind == ListReady && laneOf(Priority(position[0])) >= laneCount {
 		return refused
 	}
 	l.position = position
@@ -231,11 +197,12 @@ func (l *recordList) start(after Cursor) error {
 // ListRecords returns one page of the pending records that query selects, in the order of their
 // list:
 //
-//   - RecordReady: the most urgent [Priority] first, and within it in acceptance order
-//   - RecordReady with Held: those that callers hold, the longest held first
-//   - RecordScheduled: due first, or with Failed in the order of their IDs
-//   - RecordDead: dead the longest first, which are also the first to expire
-//   - RecordBlocked: the records of each Entry.SerialKey together, in the order in which they run
+//   - ListReady: the most urgent [Priority] first, and within it in acceptance order
+//   - ListHeld: the longest held first
+//   - ListScheduled: due first
+//   - ListRetrying: in the order of their IDs
+//   - ListDead: dead the longest first, which are also the first to expire
+//   - ListBlocked: the records of each Entry.SerialKey together, in the order in which they run
 //
 // For the next page, set RecordQuery.After to RecordPage.Next. One call reads at most 1,024
 // records, and a page reserves at most a quarter of RuntimeConfig.Ordinary.Retained unless it has
@@ -245,7 +212,7 @@ func (l *recordList) start(after Cursor) error {
 // A list is not a snapshot. A record that changes between two pages can appear twice or not at all.
 // Every other one appears exactly once.
 //
-// ListRecords returns [ErrInvalidInput] for a query that no list fits, for a Cursor that is
+// ListRecords returns [ErrInvalidInput] for a query without a List, for a Cursor that is
 // damaged or belongs to another query, and if RuntimeConfig.Ordinary.Retained cannot hold even one
 // record with the largest codec, and for held records also the room to order the claims. It
 // returns [ErrStopped] once the session ends, and [ErrUnsupported] on sqlite-wal-v1. A separate
@@ -306,9 +273,9 @@ func (q *Queue) Records(ctx context.Context, query RecordQuery) iter.Seq2[Record
 func (q *Queue) readPage(ctx context.Context, list *recordList) (RecordPage, error) {
 	read := q.listStored
 	switch list.kind {
-	case readyList:
+	case ListReady:
 		read = q.listReady
-	case heldList:
+	case ListHeld:
 		read = q.listHeld
 	}
 	ended, err := read(ctx, list)
@@ -319,7 +286,7 @@ func (q *Queue) readPage(ctx context.Context, list *recordList) (RecordPage, err
 	if err != nil {
 		return RecordPage{}, err
 	}
-	if list.kind == readyList {
+	if list.kind == ListReady {
 		// A start that is not stored yet did not keep its record out of the list.
 		records = slices.DeleteFunc(records, func(record Record) bool { return record.Held })
 	}
