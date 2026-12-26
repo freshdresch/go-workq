@@ -82,7 +82,8 @@ func shownState(record durable.Record) string {
 
 type recordChange func(context.Context, durable.ID) (durable.CommitResult, error)
 
-// changeShown returns ErrConflict without a change if the record is not as it was shown anymore.
+// changeShown returns ErrConflict without a change if the record is not as it was shown anymore. It
+// checks this right before the change, so a change at the same moment can slip through.
 func changeShown(
 	ctx context.Context,
 	queue *durable.Queue,

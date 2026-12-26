@@ -464,14 +464,14 @@ func TestChanges(t *testing.T) {
 	fail(t, queue, "again", true)
 	for _, form := range []url.Values{shown("dead 1"), nil} {
 		for _, action := range []string{"/retry", "/drop"} {
-			assert.Contains(t, page.change(recordPath(1)+action, form), "had changed since")
+			assert.Contains(t, page.change(recordPath(1)+action, form), "no longer as the page showed it")
 			assert.Equal(t, durable.StatusDead, stateOf(t, queue, 1), action)
 		}
 	}
 	page.change(recordPath(1)+"/retry", shown("dead 2"))
 	held := receive(t, queue)
 	assert.NotContains(t, page.get(recordPath(1), http.StatusOK), "Drop…")
-	assert.Contains(t, page.change(recordPath(1)+"/drop", shown("ready 2")), "had changed since")
+	assert.Contains(t, page.change(recordPath(1)+"/drop", shown("ready 2")), "no longer as the page showed it")
 	_, err := queue.AckBatch(t.Context(), []durable.Token{held.Token})
 	require.NoError(t, err)
 
@@ -492,7 +492,7 @@ func TestChanges(t *testing.T) {
 	form["record"] = append(form["record"], selection("dead 1", 1, 3, 4)["record"]...)
 	body = page.change(retry, form)
 	assert.Contains(t, body, "2 records will run again.")
-	assert.Contains(t, body, "2 records had changed")
+	assert.Contains(t, body, "2 records are no longer as the page showed them")
 	assert.Contains(t, body, `value="a&amp;b"`, "the filter stays")
 	assert.Equal(t, durable.StatusDead, stateOf(t, queue, 5))
 
@@ -503,7 +503,7 @@ func TestChanges(t *testing.T) {
 	response, _ = page.do(post(t, retry, many))
 	assert.Equal(t, http.StatusRequestEntityTooLarge, response.StatusCode)
 	page.get(recordPath(5)+"/retry?shown=dead+1", http.StatusMethodNotAllowed)
-	assert.Contains(t, page.change(recordPath(5)+"/retry?shown=dead+1", nil), "had changed since")
+	assert.Contains(t, page.change(recordPath(5)+"/retry?shown=dead+1", nil), "no longer as the page showed it")
 	assert.Equal(t, durable.StatusDead, stateOf(t, queue, 5))
 }
 
@@ -679,7 +679,7 @@ func TestOutcomesShowOnlyWhereAChangeLeavesThem(t *testing.T) {
 	}
 	record := notice(recordPath(1), http.StatusOK)
 	assert.Contains(t, record, "will run again")
-	assert.Contains(t, record, "had changed")
+	assert.Contains(t, record, "no longer as")
 	for _, text := range []string{"dropped", "not tried", "selected", "Unknown"} {
 		assert.NotContains(t, record, text)
 	}
