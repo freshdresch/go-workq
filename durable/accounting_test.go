@@ -76,7 +76,7 @@ func TestCommandAllocationLayouts(t *testing.T) {
 	assert.LessOrEqual(t, unsafe.Sizeof(ackWork{}), uintptr(18))
 	assert.LessOrEqual(t, unsafe.Sizeof(scanPosition{}), uintptr(32))
 	assert.LessOrEqual(t, unsafe.Sizeof(promotedRecord{}), uintptr(40))
-	assert.LessOrEqual(t, Bytes(unsafe.Sizeof(deliveryGroup{})), deliveryGroupCharge)
+	assert.LessOrEqual(t, unsafe.Sizeof(deliveryGroup{}), uintptr(1024), "see PROFILE.md")
 	assert.Equal(t, uintptr(1), unsafe.Sizeof(false))
 	assert.Equal(t, uintptr(16), unsafe.Sizeof([16]byte{}))
 	assert.Less(t, unsafe.Sizeof(Queue{})+128*unsafe.Sizeof(command{}), uintptr(1<<20))

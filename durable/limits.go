@@ -109,9 +109,6 @@ func (l limitSettings) mostRoom(claims int) int {
 	return int(most)
 }
 
-// deliveryGroupCharge covers a deliveryGroup.
-const deliveryGroupCharge Bytes = 1024
-
 // deliveryGroup holds the ready records of one limit. The zero value is for those without one.
 type deliveryGroup struct {
 	limitSettings

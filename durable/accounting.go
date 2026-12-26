@@ -1,6 +1,9 @@
 package durable
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
 
 const (
 	commandBase Bytes = 256
@@ -8,11 +11,13 @@ const (
 	fixedCharge Bytes = 384
 )
 
+var errTooLarge = fmt.Errorf("size too large to account for: %w", ErrInvalidInput)
+
 // allocationCharge bounds allocator rounding on the supported Go builds. Recheck
 // this assumption when qualifying a toolchain. It is not an allocation length.
 func allocationCharge(size Bytes) (Bytes, error) {
 	if _, err := allocationLength(size); err != nil {
-		return 0, ErrInvalidInput
+		return 0, errTooLarge
 	}
 	rounded, err := checkedAdd(size, 7)
 	if err != nil {
@@ -20,21 +25,21 @@ func allocationCharge(size Bytes) (Bytes, error) {
 	}
 	rounded &^= 7
 	if rounded > math.MaxUint64/2 {
-		return 0, ErrInvalidInput
+		return 0, errTooLarge
 	}
 	return rounded * 2, nil
 }
 
 func checkedAdd(left, right Bytes) (Bytes, error) {
 	if left > math.MaxUint64-right {
-		return 0, ErrInvalidInput
+		return 0, errTooLarge
 	}
 	return left + right, nil
 }
 
 func checkedMultiply(left, right Bytes) (Bytes, error) {
 	if right != 0 && left > math.MaxUint64/right {
-		return 0, ErrInvalidInput
+		return 0, errTooLarge
 	}
 	return left * right, nil
 }
@@ -167,7 +172,7 @@ func maximumSubmitCharge(policy Policy, limits BatchLimits) (Bytes, error) {
 
 func allocationLength(size Bytes) (int, error) {
 	if size > Bytes(math.MaxInt) {
-		return 0, ErrInvalidInput
+		return 0, errTooLarge
 	}
 	return int(size), nil
 }

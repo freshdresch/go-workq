@@ -186,13 +186,13 @@ func validatePolicy(policy Policy) error {
 	}
 	if policy.MaxReceipts < policy.MaxPendingItems {
 		return fmt.Errorf(
-			"MaxReceipts of %d is below MaxPendingItems of %d: %w",
+			"Policy.MaxReceipts of %d is below the MaxPendingItems of %d: %w",
 			policy.MaxReceipts, policy.MaxPendingItems, ErrInvalidInput,
 		)
 	}
 	if policy.MaxPendingPayload < policy.MaxPayload {
 		return fmt.Errorf(
-			"MaxPendingPayload of %d is below MaxPayload of %d: %w",
+			"Policy.MaxPendingPayload of %d is below the MaxPayload of %d: %w",
 			policy.MaxPendingPayload, policy.MaxPayload, ErrInvalidInput,
 		)
 	}
@@ -200,13 +200,13 @@ func validatePolicy(policy Policy) error {
 		return validatePolicyV2(policy)
 	}
 	return checkPolicyRanges(policy, []policyRange{
-		{"MaxPayload", uint64(policy.MaxPayload), 1, uint64(maxPayload)},
-		{"MaxCodec", uint64(policy.MaxCodec), 0, uint64(maxCodec)},
-		{"MaxPendingItems", uint64(policy.MaxPendingItems), 1, 4096},
-		{"MaxPendingPayload", uint64(policy.MaxPendingPayload), 1, 16 << 20},
-		{"MaxReceipts", uint64(policy.MaxReceipts), 1, 16384},
-		{"MaxProducers", uint64(policy.MaxProducers), 1, 256},
-		{"DatabaseLimit", uint64(policy.DatabaseLimit), 1, 1 << 30},
+		{"Policy.MaxPayload", uint64(policy.MaxPayload), 1, uint64(maxPayload)},
+		{"Policy.MaxCodec", uint64(policy.MaxCodec), 0, uint64(maxCodec)},
+		{"Policy.MaxPendingItems", uint64(policy.MaxPendingItems), 1, 4096},
+		{"Policy.MaxPendingPayload", uint64(policy.MaxPendingPayload), 1, 16 << 20},
+		{"Policy.MaxReceipts", uint64(policy.MaxReceipts), 1, 16384},
+		{"Policy.MaxProducers", uint64(policy.MaxProducers), 1, 256},
+		{"Policy.DatabaseLimit", uint64(policy.DatabaseLimit), 1, 1 << 30},
 	})
 }
 
@@ -219,14 +219,14 @@ func checkPolicyRanges(policy Policy, ranges []policyRange) error {
 	for _, field := range ranges {
 		if field.value < field.least || field.value > field.most {
 			return fmt.Errorf(
-				"Config.Policy.%s of %d must be from %d to %d on %s: %w",
+				"%s of %d must be from %d to %d on %s: %w",
 				field.name, field.value, field.least, field.most, policy.Format, ErrInvalidInput,
 			)
 		}
 	}
 	if policy.DatabaseLimit%pageSize != 0 {
 		return fmt.Errorf(
-			"Config.Policy.DatabaseLimit of %d must be a multiple of %d: %w",
+			"Policy.DatabaseLimit of %d must be a multiple of %d: %w",
 			policy.DatabaseLimit, pageSize, ErrInvalidInput,
 		)
 	}
@@ -235,10 +235,11 @@ func checkPolicyRanges(policy Policy, ranges []policyRange) error {
 
 func validatePolicyV2(policy Policy) error {
 	err := checkPolicyRanges(policy, []policyRange{
-		{"MaxPayload", uint64(policy.MaxPayload), 1, uint64(sqliteMaxLength)},
-		{"MaxPendingItems", uint64(policy.MaxPendingItems), 1, math.MaxUint32},
-		{"MaxProducers", uint64(policy.MaxProducers), 1, math.MaxUint32},
-		{"DatabaseLimit", uint64(policy.DatabaseLimit), 1, uint64(sqliteMaxPages * pageSize)},
+		{"Policy.MaxPayload", uint64(policy.MaxPayload), 1, uint64(sqliteMaxLength)},
+		{"Policy.MaxCodec", uint64(policy.MaxCodec), 0, uint64(sqliteMaxLength)},
+		{"Policy.MaxPendingItems", uint64(policy.MaxPendingItems), 1, math.MaxUint32},
+		{"Policy.MaxProducers", uint64(policy.MaxProducers), 1, math.MaxUint32},
+		{"Policy.DatabaseLimit", uint64(policy.DatabaseLimit), 1, uint64(sqliteMaxPages * pageSize)},
 	})
 	if err != nil {
 		return err
@@ -466,7 +467,10 @@ const maxDeliveryItems = 1 << 30
 // Caller-owned results, diagnostics, and SQLite native memory remain separate.
 func runtimeWorkingCharge(runtime RuntimeConfig) (Bytes, error) {
 	if runtime.Delivery.Items > maxDeliveryItems {
-		return 0, ErrInvalidInput
+		return 0, fmt.Errorf(
+			"Config.Runtime.Delivery.Items of %d is above %d: %w",
+			runtime.Delivery.Items, maxDeliveryItems, ErrInvalidInput,
+		)
 	}
 	arrays := []struct{ count, size Bytes }{
 		{Bytes(runtime.Ordinary.Commands), Bytes(unsafe.Sizeof(command{}))},

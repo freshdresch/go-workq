@@ -135,10 +135,10 @@ func TestInvalidPolicyIsRefusedBeforeCreation(t *testing.T) {
 	// An existing store could hold the rest of these, but a new one has no fitting defaults.
 	for text, policy := range map[string]Policy{
 		"every field but MaxCodec": {Format: FormatV1, MaxPayload: 1},
-		"default MaxPendingItems: MaxReceipts of 1000 is below MaxPendingItems of 100000": {
+		"default MaxPendingItems: Policy.MaxReceipts of 1000 is below the MaxPendingItems of 100000": {
 			MaxReceipts: 1000,
 		},
-		"default MaxPayload: MaxPendingPayload of 9 is below MaxPayload of 65536": {
+		"default MaxPayload: Policy.MaxPendingPayload of 9 is below the MaxPayload of 65536": {
 			MaxPendingPayload: 9,
 		},
 	} {
