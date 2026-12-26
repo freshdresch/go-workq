@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Tea shop</title>
+</head>
+<body>
+<p>The shop does not know whether it has your order. Send it again. This is safe, because it has the same number, and the shop charges each number only once.</p>
+<form action="/orders" method="post">
+<input type="hidden" name="number" value="{{.Order.Number}}">
+<input type="hidden" name="customer" value="{{.Order.Customer}}">
+<input type="hidden" name="item" value="{{.Item}}">
+<input type="hidden" name="card" value="{{.Order.Card}}">
+<button>Send again</button>
+</form>
+</body>
+</html>

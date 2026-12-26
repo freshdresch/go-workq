@@ -6,10 +6,25 @@ CREATE TABLE IF NOT EXISTS orders(
     customer TEXT NOT NULL,
     card TEXT NOT NULL,
     cents INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'open',
-    receipt_sent INTEGER NOT NULL DEFAULT 0,
-    reminded INTEGER NOT NULL DEFAULT 0
+    job TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK(status IN ('open', 'paid', 'refused', 'needs attention')),
+    first_charge INTEGER,
+    receipt_sent INTEGER NOT NULL DEFAULT 0
 );
+
+-- The jobs that the queue does not have yet are those without settled_at. Before you delete old rows
+-- or restore a backup, read "Old rows and restores" in durable/README.md.
+CREATE TABLE IF NOT EXISTS outbox(
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT CHECK(sequence > 0),
+    producer BLOB NOT NULL CHECK(length(producer) = 16),
+    codec TEXT NOT NULL,
+    payload BLOB NOT NULL,
+    serial_key TEXT NOT NULL,
+    settled_at INTEGER,
+    refused TEXT CHECK(refused IS NULL OR settled_at IS NOT NULL)
+) STRICT;
+CREATE INDEX IF NOT EXISTS outbox_unsettled ON outbox(sequence) WHERE settled_at IS NULL;
 
 -- This table stands for the memory of the payment API.
 CREATE TABLE IF NOT EXISTS charges(
