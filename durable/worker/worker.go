@@ -68,8 +68,8 @@ type Failure struct {
 // returns nil after ctx is canceled, after StopDelivery, and when the queue is drained after
 // StopAdmission. After a nil, the queue is drained only if ctx.Err is nil and the channel from
 // DeliveryStopped is open. If the queue stops, Run cancels the handlers and returns the queue's
-// error. The error also holds a [*ResultError] for each result that the queue did not confirm. Its
-// text names all of them, and errors.As finds only the first.
+// error. The error also holds a [*ResultError] for each result that the queue did not confirm.
+// [ResultErrors] returns them.
 //
 // A canceled ctx only stops new work. Running handlers continue until Config.StopTimeout. A
 // drain waits for scheduled retries, which can take days.

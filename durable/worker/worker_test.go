@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -372,11 +373,15 @@ func TestConcurrentRunsShareQueue(t *testing.T) {
 
 func TestAbortCancelsHandler(t *testing.T) {
 	t.Parallel()
-	queue := openRetryQueue(t, 1)
+	queue := openRetryQueue(t, 2)
 	errAborted := errors.New("aborted")
+	var running sync.WaitGroup
+	running.Add(2)
 	config := worker.Config{
-		Workers: 1, Timeout: time.Hour,
+		Workers: 2, Timeout: time.Hour,
 		Handler: func(ctx context.Context, _ durable.Delivery) error {
+			running.Done()
+			running.Wait()
 			queue.Abort(errAborted)
 			<-ctx.Done()
 			assert.ErrorIs(t, context.Cause(ctx), errAborted)
@@ -385,12 +390,17 @@ func TestAbortCancelsHandler(t *testing.T) {
 	}
 	err := worker.Run(t.Context(), queue, config)
 	assert.ErrorIs(t, err, errAborted)
-	var result *worker.ResultError
-	require.ErrorAs(t, err, &result)
-	assert.Equal(t, recordID(1), result.ID)
-	assert.Equal(t, errRefused, result.HandlerErr)
-	assert.Equal(t, durable.NotApplied, result.Decision, "the queue refused the release")
-	assert.ErrorIs(t, worker.Run(t.Context(), queue, config), errAborted, "without a result")
+	results := worker.ResultErrors(fmt.Errorf("stop the service: %w", err))
+	var ids []durable.ID
+	for _, result := range results {
+		ids = append(ids, result.ID)
+		assert.Equal(t, errRefused, result.HandlerErr)
+		assert.Equal(t, durable.NotApplied, result.Decision, "the queue refused the release")
+	}
+	assert.ElementsMatch(t, []durable.ID{recordID(1), recordID(2)}, ids)
+	err = worker.Run(t.Context(), queue, config)
+	assert.ErrorIs(t, err, errAborted)
+	assert.Empty(t, worker.ResultErrors(err))
 }
 
 func TestMaintenanceReleasesSucceededRecord(t *testing.T) {

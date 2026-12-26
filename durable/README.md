@@ -487,7 +487,7 @@ To finish the remaining work instead, call `StopAdmission`. The queue then accep
 
 `Run` returns nil after a stop or a drain. The queue is drained only if `ctx.Err()` is nil and the channel from `DeliveryStopped` is still open.
 
-If the queue itself stops, because of `Close`, `Abort`, a fault, or [maintenance](#when-a-session-stops), `Run` cancels the handlers at once and returns the error of the queue. In maintenance, interrupted attempts are still released. The returned error also holds a `*worker.ResultError` for each handler whose result the queue did not confirm. The text of the error names all of them, and `errors.As` finds only the first. [Reconcile](#resolve-an-unknown) those records before you repeat their effects.
+If the queue itself stops, because of `Close`, `Abort`, a fault, or [maintenance](#when-a-session-stops), `Run` cancels the handlers at once and returns the error of the queue. In maintenance, interrupted attempts are still released. The returned error also holds a `*worker.ResultError` for each handler whose result the queue did not confirm. `worker.ResultErrors` returns all of them, while `errors.As` finds only the first. [Reconcile](#resolve-an-unknown) those records before you repeat their effects.
 
 ## Retry failed work
 
