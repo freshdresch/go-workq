@@ -54,6 +54,22 @@ func (s *store) lookup(ctx context.Context, format Format, ids []ID) ([]Status, 
 	return statuses, nil
 }
 
+// statusOf returns the status of a record with a receipt.
+func statusOf(state int) StatusKind {
+	switch state {
+	case receiptAcknowledged:
+		return StatusAcknowledged
+	case receiptDead:
+		return StatusDead
+	case receiptDropped:
+		return StatusDropped
+	case receiptExpired:
+		return StatusExpired
+	default:
+		return StatusPending
+	}
+}
+
 func (s *store) lookupID(ctx context.Context, format Format, id ID) (Status, error) {
 	status := Status{ID: id, Kind: StatusAbsent}
 	var hasRetirement int
@@ -90,18 +106,7 @@ func (s *store) lookupID(ctx context.Context, format Format, id ID) (Status, err
 	if err != nil {
 		return Status{}, err
 	}
-	switch state {
-	case receiptAcknowledged:
-		status.Kind = StatusAcknowledged
-	case receiptDead:
-		status.Kind = StatusDead
-	case receiptDropped:
-		status.Kind = StatusDropped
-	case receiptExpired:
-		status.Kind = StatusExpired
-	default:
-		status.Kind = StatusPending
-	}
+	status.Kind = statusOf(state)
 
 	status.AcceptedAt, err = decodeTime(acceptedAt)
 	if err != nil {

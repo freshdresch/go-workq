@@ -515,7 +515,14 @@ func TestKeysMakeSubmissionsRepeatable(t *testing.T) {
 	require.NoError(t, err)
 	again, err := queue.SubmitWith(t.Context(), note{"a"}, key)
 	require.NoError(t, err)
-	assert.Equal(t, first, again)
+	assert.Equal(t, durable.StatusPending, again.Existing.Status)
+	assert.Nil(t, first.Existing)
+	again.Existing = nil
+		assert.Equal(t, first, again)
+	batch, err := queue.SubmitBatch(t.Context(), []jobs.Request{{Args: list{}}, {note{"a"}, key}})
+	require.NoError(t, err)
+	assert.Nil(t, batch[0].Existing)
+	assert.Equal(t, first.ID, batch[1].Existing.ID)
 	other, err := queue.SubmitWith(t.Context(), note{"b"}, key)
 	assert.ErrorIs(t, err, durable.ErrConflict)
 	assert.ErrorContains(t, err, `job of kind "note" with key "order-123"`)
@@ -523,7 +530,8 @@ func TestKeysMakeSubmissionsRepeatable(t *testing.T) {
 	_, err = queue.SubmitBatch(t.Context(), []jobs.Request{{Args: list{}}, {note{"b"}, key}})
 	assert.ErrorContains(t, err, `job 1 of kind "note" with key "order-123"`)
 	require.NoError(t, queue.Run(t.Context()))
-	assert.Equal(t, int32(1+3), children.Load(), "one with a key, and one for each attempt without")
+	assert.Equal(t, int32(1+1+3), children.Load(), "one in the batch, one with a key, and one "+
+		"for each attempt without")
 
 	assert.Equal(t, first.ID, jobs.KeyID("order-123"))
 	statuses, err := queue.Durable().Lookup(t.Context(), []durable.ID{jobs.KeyID("order-123")})

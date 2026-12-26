@@ -76,18 +76,20 @@ func (e *capacityError) Unwrap() error { return e.kind }
 func (id ID) text() string { return id.String() }
 
 func retired(id ID) error {
-	return &recordError{id: id, err: fmt.Errorf("record %s: %w", id.text(), ErrRetired)}
+	return &RecordError{ID: id, Err: fmt.Errorf("record %s: %w", id.text(), ErrRetired)}
 }
 
-// recordError tells durable/jobs which record of a batch an error is about, through RecordID.
-type recordError struct {
-	id  ID
-	err error
+// RecordError says which entry of a batch an error is about. Find it with errors.As.
+type RecordError struct {
+	ID  ID
+	Err error
 }
 
-func (e *recordError) Error() string { return e.err.Error() }
-func (e *recordError) Unwrap() error { return e.err }
-func (e *recordError) RecordID() ID  { return e.id }
+// Error returns the text of Err, which names the ID.
+func (e *RecordError) Error() string { return e.Err.Error() }
+
+// Unwrap returns Err.
+func (e *RecordError) Unwrap() error { return e.Err }
 
 // MaintenanceError preserves bounded observations from an incomplete offline checkpoint.
 // It matches ErrMaintenanceRequired. WALBytes requires WALValid, and checkpoint

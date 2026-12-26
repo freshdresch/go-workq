@@ -48,11 +48,15 @@ func KeyID(key string) durable.ID {
 // and LeaveKeyWhenDead win over those of the kind, whose choice applies if they are zero. See
 // [KindOptions] for what a submission can therefore not do.
 type Options struct {
-	// Key makes a submission safe to repeat, because the ID is that of [KeyID]. While the queue
-	// has the job or its receipt, 7 days after its end by default, a second submission with the
-	// key and the same arguments changes nothing, and one with others returns
-	// [durable.ErrConflict]. Use the name of a request, such as "order-123". All kinds share the
-	// keys. Errors show the key, so do not put a secret into it.
+	// Key makes a submission safe to repeat, because the ID is that of [KeyID]. While the queue has
+	// the job or its receipt, a second submission of the kind with the key and the same arguments
+	// changes nothing, and one with others returns [durable.ErrConflict]. Submission.Existing then
+	// names the job. Use the name of a request, such as "order-123". Errors show the key, so do not
+	// put a secret into it.
+	//
+	// The key stays taken while the job is pending, also while it is dead, and for 7 days after its
+	// end by default. A repeated submission does not revive a dead job. RetryNow of [Queue.Durable]
+	// does.
 	//
 	// The other options keep the values of the first submission, except that another SerialKey
 	// returns ErrConflict while the job is pending.
@@ -90,13 +94,18 @@ type Request struct {
 type Submission struct {
 	ID durable.ID
 	// Decision is Applied if the queue has the job, from this submission or an earlier one with the
-	// key, or if it skipped the job. NotApplied means that this submission stored nothing.
+	// key, or if it skipped the job. It does not mean that the job will run, because the earlier one
+	// can be finished or dead, as Existing says. NotApplied means that this submission stored nothing.
 	//
 	// Unknown means that the queue may have the job, because it stopped or did not answer within 10
 	// seconds after the context ended. Submit Entry again with SubmitBatch of [Queue.Durable], after
 	// the next start if the queue stopped. That changes nothing while the queue has the job or its
 	// receipt.
 	Decision durable.Decision
+	// Existing is set if the queue had a job with the key already, so that this submission changed
+	// nothing. Its Status says whether that job is pending, finished, or dead. A dead one does not run
+	// again by itself, so call RetryNow of [Queue.Durable] for it.
+	Existing *durable.ExistingEntry
 	// Skipped is set if the queue skipped the job because of Options.SkipIfWaiting.
 	Skipped *durable.SkippedEntry
 	// Entry is what was submitted. It and ID are zero if an error came before that.
@@ -142,10 +151,14 @@ func (q *Queue) SubmitBatch(ctx context.Context, requests []Request) ([]Submissi
 
 	result, err := q.submit(ctx, entries)
 	setDecision(submissions, result.Decision)
-	skipped := result.Skipped
+	existing, skipped := result.Existing, result.Skipped
 	for index, entry := range entries {
 		submissions[index].ID, submissions[index].Entry = entry.ID, entry
-		// Skipped has the order of the batch.
+		// Both lists have the order of the batch.
+		if len(existing) > 0 && existing[0].ID == entry.ID {
+			submissions[index].Existing = &existing[0]
+			existing = existing[1:]
+		}
 		if len(skipped) > 0 && skipped[0].ID == entry.ID {
 			submissions[index].Skipped = &skipped[0]
 			skipped = skipped[1:]
@@ -157,12 +170,12 @@ func (q *Queue) SubmitBatch(ctx context.Context, requests []Request) ([]Submissi
 // nameJob adds the kind and the key to an error about a job with a key, because the ID in the
 // error is only a hash of the key.
 func nameJob(err error, requests []Request, entries []durable.Entry) error {
-	var about interface{ RecordID() durable.ID }
+	var about *durable.RecordError
 	if !errors.As(err, &about) {
 		return err
 	}
 	index := slices.IndexFunc(entries, func(entry durable.Entry) bool {
-		return entry.ID == about.RecordID()
+		return entry.ID == about.ID
 	})
 	if index < 0 || requests[index].Options.Key == "" {
 		return err

@@ -211,8 +211,8 @@ func (q *Queue) applyCommand(
 		}
 		slot.dueAt = earliestDue(slot.entries, plan.roles, now)
 		slot.readyLanes, slot.limitedLanes = readyLanes(slot, plan.roles, now)
-		if len(plan.skipped) > 0 {
-			*slot.skipped = plan.skipped
+		if len(plan.found.existing)+len(plan.found.skipped) > 0 {
+			*slot.found = plan.found
 		}
 		return plan.metadata, nil
 	}
@@ -355,8 +355,8 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 		if command.err != nil {
 			continue
 		}
-		if command.slot.skipped != nil {
-			skipped := uint64(len(*command.slot.skipped))
+		if command.slot.found != nil {
+			skipped := uint64(len(command.slot.found.skipped))
 			q.addCounterLocked(&q.snapshot.Outcomes.Skipped, skipped)
 		}
 		q.expectDueLocked(command.slot.dueAt)

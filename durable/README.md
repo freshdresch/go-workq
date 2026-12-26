@@ -165,7 +165,22 @@ To store a job in the transaction of a change in your own database, call `jobs.E
 
 ### Repeat a submission
 
-Without a `Key`, every call of `Submit` is a new job. With a `Key`, a second submission with the same arguments changes nothing while the queue has the job or its [receipt](#receipts-and-capacity), which it keeps for 7 days after the job has finished. A submission with the same key and other arguments returns `ErrConflict`. Use the name of the request, such as `order-123`. All kinds share the keys, and errors show them, so do not put a secret into a key.
+Without a `Key`, every call of `Submit` is a new job. With a `Key`, a second submission with the same arguments changes nothing while the queue has the job or its [receipt](#receipts-and-capacity), which it keeps for 7 days after the job has finished. A submission with the same key and other arguments returns `ErrConflict`. Use the name of the request, such as `order-123`. Errors show the key, so do not put a secret into it.
+
+**A dead job keeps its key, so a repeated submission returns `Applied` but does not run it again.** If the queue had the job already, `Existing` of the result is set, and its `Status` says whether that job is pending, finished, or dead. To run a dead one again, call [`RetryNow`](#handle-dead-records):
+
+```go
+submission, err := queue.SubmitWith(ctx, args, jobs.Options{Key: "order-123"})
+if err != nil {
+    return err
+}
+if submission.Existing != nil && submission.Existing.Status == durable.StatusDead {
+    _, err = queue.Durable().RetryNow(ctx, submission.ID)
+}
+return err
+```
+
+Without that, the key stays taken for 14 days by default: the dead job expires after 7 days, and its receipt goes 7 days later.
 
 `jobs.KeyID("order-123")` returns the ID of the job with that key, so you need not store the ID. Use it to [look the job up](#find-out-why-a-job-does-not-run) or to link to it on the [status page](#show-a-status-page).
 
@@ -394,7 +409,7 @@ bazelisk run //examples/durable -- -directory /path/on/local/disk/demo-queue
 
 | Result | Meaning |
 | --- | --- |
-| `Applied`, nil | The queue has every entry under the selected durability, from this call or an earlier one, except those in `Skipped`. Only an entry with [`SkipIfWaiting`](#skip-work-that-already-waits) can be there. A record can still be waiting, or already be finished or dead. `Lookup` tells you. |
+| `Applied`, nil | The queue has every entry under the selected durability, from this call or an earlier one, except those in `Skipped`. Only an entry with [`SkipIfWaiting`](#skip-work-that-already-waits) can be there. An entry from an earlier call changed nothing, and its record can still be waiting, or already be finished or dead. `Existing` names these entries with their `Status`. A dead one needs [`RetryNow`](#handle-dead-records) to run again. |
 | `NotApplied`, error | This call changed nothing. An earlier call can still have stored the records. |
 | `Unknown`, error | The call can still run, or it may have committed. Keep the IDs, and [find out](#resolve-an-unknown). |
 
@@ -414,6 +429,8 @@ If the queue is full, that is, if a submission would exceed `MaxPendingItems`, `
 - a payload above `MaxPayload` or a codec above `MaxCodec`
 - a batch of more than `Batches.SubmitItems` entries, 256 by default, or above `Batches.SubmitEncoded` bytes, at least 2 MiB by default
 - a batch that contains the same ID twice
+
+If an error is about one entry, such as `ErrConflict` or `ErrRetired`, `errors.As` finds a `*durable.RecordError` with its ID.
 
 Limit the number of concurrent callers, because no setting bounds the total memory. The profile lists [what the budgets leave out](PROFILE.md#memory-outside-the-budgets).
 

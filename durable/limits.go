@@ -326,13 +326,13 @@ func (q *Queue) acceptsLimit(number limitNumber) bool {
 
 // nameLimit adds the limit to an error of a submission, because the queue does not keep the names.
 func nameLimit(err error, entries []Entry) error {
-	var about *recordError
+	var about *RecordError
 	if !errors.Is(err, ErrUnknownLimit) || !errors.As(err, &about) {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.ID == about.id {
-			return &recordError{id: entry.ID, err: fmt.Errorf(
+		if entry.ID == about.ID {
+			return &RecordError{ID: entry.ID, Err: fmt.Errorf(
 				"record %s with limit %q, which Config.Limits does not have: %w",
 				entry.ID.text(), entry.LimitName, ErrUnknownLimit,
 			)}

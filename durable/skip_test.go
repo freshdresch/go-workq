@@ -225,8 +225,8 @@ func TestSkipSeesTheEarlierCommandsOfItsGroup(t *testing.T) {
 	for _, command := range group.commands {
 		require.NoError(t, command.err)
 	}
-	require.Len(t, *submission.skipped, 1)
-	assert.Equal(t, first[1].ID, (*submission.skipped)[0].WaitingID, "the retried record")
+	require.Len(t, submission.found.skipped, 1)
+	assert.Equal(t, first[1].ID, submission.found.skipped[0].WaitingID, "the retried record")
 }
 
 func TestSkipFitsIntoAFullQueue(t *testing.T) {

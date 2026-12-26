@@ -170,7 +170,7 @@ var receiptQueriesV1 = receiptQueries{
 	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state=1 LIMIT 1",
 	next: `SELECT accept_order,id FROM receipts
  WHERE state=0 AND (accept_order,id)>(?,?) ORDER BY accept_order,id LIMIT 1`,
-	stored: `SELECT p.has_retirement,p.retired_through,r.digest,0,NULL` + storedEntrySource,
+	stored: `SELECT p.has_retirement,p.retired_through,r.digest,coalesce(r.state,0),NULL` + storedEntrySource,
 	// v1 stores no times, and zero means unknown.
 	status: "SELECT state,zeroblob(8),zeroblob(8) FROM receipts WHERE id=?",
 }
@@ -195,8 +195,7 @@ var receiptQueriesV2 = receiptQueries{
 	next: `SELECT accept_order,id FROM receipts
  WHERE state=0 AND limit_number=?4 AND priority=?3 AND (accept_order,id)>(?1,?2)
  ORDER BY accept_order,id LIMIT 1`,
-	// Only a pending record has failed_attempts.
-	stored: `SELECT p.has_retirement,p.retired_through,r.digest,r.failed_attempts IS NOT NULL,
+	stored: `SELECT p.has_retirement,p.retired_through,r.digest,coalesce(r.state,0),
  r.serial_key` + storedEntrySource,
 	status: "SELECT state,accepted_at,state_at FROM receipts WHERE id=?",
 }
