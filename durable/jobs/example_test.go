@@ -1,6 +1,7 @@
 package jobs_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/freshdresch/go-workq/durable"
 	"github.com/freshdresch/go-workq/durable/jobs"
 )
 
@@ -48,6 +50,71 @@ func Example() {
 	// Output:
 	// applied <nil>
 	// welcome, user 42
+	// <nil> <nil>
+}
+
+type Order struct {
+	Number string `json:"number"`
+}
+
+func (Order) Kind() string { return "order" }
+
+type Invoice struct {
+	Order string `json:"order"`
+	// Currency is new in this release. With omitempty, a job without it has the same bytes as before.
+	Currency string `json:"currency,omitempty"`
+}
+
+func (Invoice) Kind() string { return "invoice" }
+
+// submitInvoice can run again after a deployment that changed what it puts into the invoice. The
+// queue then has the job of the earlier attempt with other arguments. That is as good as a success
+// here, because the key names the order, and the function for invoices handles both forms.
+func submitInvoice(ctx context.Context, queue *jobs.Queue, order jobs.Job[Order]) error {
+	invoice := Invoice{Order: order.Args.Number, Currency: "EUR"}
+	options := jobs.Options{Key: order.ID.String() + "/invoice"}
+	_, err := queue.SubmitWith(ctx, invoice, options)
+	if errors.Is(err, durable.ErrConflict) {
+		return nil
+	}
+	return err
+}
+
+// The function of a job submits another job, and an earlier release has already done so.
+func Example_submitFromAJob() {
+	directory, err := os.MkdirTemp("", "jobs-example-")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.RemoveAll(directory) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	queue, err := jobs.Open(ctx, filepath.Join(directory, "queue"), jobs.Config{
+		OnFailure: jobs.LogFailures(slog.Default()),
+	})
+	if err != nil {
+		panic(err)
+	}
+	jobs.Handle(queue, func(ctx context.Context, job jobs.Job[Order]) error {
+		return submitInvoice(ctx, queue, job)
+	})
+	jobs.Handle(queue, func(_ context.Context, job jobs.Job[Invoice]) error {
+		currency := cmp.Or(job.Args.Currency, "USD")
+		fmt.Println("invoice for order", job.Args.Order, "in", currency)
+		cancel()
+		return nil
+	})
+
+	order, err := queue.Submit(ctx, Order{Number: "123"})
+	if err != nil {
+		panic(err)
+	}
+	earlier := jobs.Options{Key: order.ID.String() + "/invoice"}
+	if _, err := queue.SubmitWith(ctx, Invoice{Order: "123"}, earlier); err != nil {
+		panic(err)
+	}
+	fmt.Println(queue.Run(ctx), queue.Close())
+	// Output:
+	// invoice for order 123 in USD
 	// <nil> <nil>
 }
 

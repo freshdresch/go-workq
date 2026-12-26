@@ -6,6 +6,8 @@
 
 ## Quick start
 
+The package needs cgo, a C compiler, and Linux or macOS on a [supported filesystem](#guarantees-and-requirements).
+
 This program sends a welcome email to one user, and runs until you stop it with Ctrl+C or SIGTERM. It keeps its store in the directory `welcome-queue` in your home directory. `send` stands for your own effect:
 
 ```go
@@ -21,6 +23,7 @@ import (
     "path/filepath"
     "syscall"
 
+    "github.com/freshdresch/go-workq/durable"
     "github.com/freshdresch/go-workq/durable/jobs"
 )
 
@@ -67,7 +70,9 @@ func run() (err error) {
 
     jobs.Handle(queue, sendWelcome)
     options := jobs.Options{Key: "welcome-42"}
-    if _, err := queue.SubmitWith(ctx, WelcomeEmail{UserID: 42}, options); err != nil {
+    _, err = queue.SubmitWith(ctx, WelcomeEmail{UserID: 42}, options)
+    // After a conflict, an older version of this program has submitted the job with other fields.
+    if err != nil && !errors.Is(err, durable.ErrConflict) {
         return err
     }
     return queue.Run(ctx)
@@ -182,7 +187,7 @@ return err
 
 Without that, the key stays taken for 14 days by default: the dead job expires after 7 days, and its receipt goes 7 days later.
 
-`jobs.KeyID("order-123")` returns the ID of the job with that key, so you need not store the ID. Use it to [look the job up](#find-out-why-a-job-does-not-run) or to link to it on the [status page](#show-a-status-page).
+Each kind has keys of its own. `jobs.KeyID("send_invoice", "order-123")` returns the ID of the job of that kind with that key, so you need not store the ID. Use it to [look the job up](#find-out-why-a-job-does-not-run) or to link to it on the [status page](#show-a-status-page).
 
 The other options keep the values of the first submission. Only another `SerialKey` returns `ErrConflict` while the job is pending.
 
@@ -192,7 +197,15 @@ The other options keep the values of the first submission. Only another `SerialK
 _, err := queue.SubmitWith(ctx, Invoice{Order: job.Args.Order}, jobs.Options{
     Key: job.ID.String() + "/invoice",
 })
+if errors.Is(err, durable.ErrConflict) {
+    return nil // An earlier attempt has submitted the invoice with other arguments.
+}
+return err
 ```
+
+Without the check for `ErrConflict`, this function would fail in every attempt if a new release changes the arguments of the invoice while the order waits for a retry. **Take `ErrConflict` as a success only if the key names the work completely, so that the earlier job does what this one would do.** Otherwise, return the error, because the queue does not have a job with the new arguments. The [tested example](jobs/example_test.go) shows both releases.
+
+**The ID of a job with a key is the same in every store.** If the queues of several services send the ID to the same destination as an idempotency key, put the name of the service into the key, such as `billing/order-123`. Otherwise, the destination takes the job of the second service for a repeat.
 
 ### Change the type of a job
 
@@ -201,7 +214,8 @@ Jobs are stored as JSON and can wait for days, so a new release of your program 
 - Add exported fields, because JSON leaves out the others. Do not rename a field, change its type, or use an old name for something else.
 - Keep the function of an old kind registered until its jobs and its unsettled [outbox rows](#relay-typed-jobs) are gone. A job of an unknown kind fails its attempts with `jobs.ErrUnknownKind` until it is dead, and a row of one stops its table.
 - An older release drops the fields that it does not know, so be careful when you go back to one.
-- A new field changes the bytes. `SkipIfWaiting` then does not match older jobs, and a repeated `Key` returns `ErrConflict`.
+- **Give each new field the option `omitzero`, or `omitempty` for a string, a slice, or a map.** A job that leaves the field at zero then has the same bytes as before. Leave it at zero for work that an older release can have submitted, and let the function treat zero as the old behavior.
+- A new field that is set changes the bytes. `SkipIfWaiting` then does not match older jobs, and a repeated `Key` returns `ErrConflict`. A function that submits other jobs [must expect that](#repeat-a-submission).
 - `encoding/json` replaces invalid UTF-8 in strings. Use a `[]byte` field for other data.
 
 ### Process more jobs
