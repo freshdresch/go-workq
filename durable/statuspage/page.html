@@ -1,0 +1,306 @@
+{{define "head" -}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{.Title}}{{with .Subject}} {{.}}{{end}} · Queue</title>
+<style>{{.Style}}</style>
+</head>
+<body>
+<header>
+<nav aria-label="Queue">
+<a class="home" href="{{.Base}}/"{{if eq .Title "Overview"}} aria-current="page"{{end}}>Queue</a>
+{{- $title := .Title}}
+{{- range .Lists}}
+<a href="{{$.ListPath .Name}}"{{if eq $title .Title}} aria-current="page"{{end}}>
+{{- .Title}}</a>
+{{- end}}
+</nav>
+</header>
+<main>
+{{- template "outcome" .}}
+<h1>{{.Title}}</h1>
+{{end}}
+
+{{define "foot"}}
+</main>
+<footer>As of {{(when .Now .Now).Exact}}. Reload the page for the current state.</footer>
+</body>
+</html>
+{{end}}
+
+{{define "outcome"}}
+{{- with .Outcome}}
+{{- if or .Retried .Dropped .Changed .Left .HasUnknown .Nothing}}
+<div class="notice" role="status">
+{{- if .Nothing}}<p>No record was selected.</p>{{end}}
+{{- if eq .Retried 1}}<p>1 record was made ready.</p>
+{{- else if .Retried}}<p>{{.Retried}} records were made ready.</p>{{end}}
+{{- if and .Dropped $.Problem}}<p>The queue confirmed the drop, but this page cannot show the record.</p>
+{{- else if .Dropped}}<p>The record was dropped.</p>{{end}}
+{{- if eq .Changed 1}}<p>1 record had changed since the page was shown, so nothing was done to it.</p>
+{{- else if .Changed}}<p>{{.Changed}} records had changed since the page was shown, so nothing was done to them.</p>{{end}}
+{{- if .HasUnknown}}<p><strong>Unknown result.</strong> The queue did not confirm the change to {{template "id" ($.Link .Unknown)}}. It may still happen. Look at the record before you try again.</p>{{end}}
+{{- if eq .Left 1}}<p>1 record was not tried, because the queue took no more changes at that moment.</p>
+{{- else if .Left}}<p>{{.Left}} records were not tried, because the queue took no more changes at that moment.</p>{{end}}
+</div>
+{{- end}}
+{{- end}}
+{{- end}}
+
+{{define "id"}}<a class="id" href="{{.Path}}"><span>{{.Producer}}/</span><wbr>{{.Sequence}}</a>{{end}}
+
+{{define "when"}}
+{{- if .Exact}}<time datetime="{{.Machine}}">{{.Exact}}</time> <span class="age">{{.Age}}</span>
+{{- else}}unknown{{end}}
+{{- end}}
+
+{{define "maintenance"}}<p class="quiet">Nothing can be retried or dropped, because the queue needs maintenance. The application must open it again.</p>{{end}}
+
+{{define "kind"}}{{if .}}<bdi>{{display .}}</bdi>{{else}}<span class="quiet">none</span>{{end}}{{end}}
+
+{{define "find"}}
+<form class="find" action="{{.Base}}/lookup" method="get">
+<label for="id">Look up a record by its ID</label>
+<div class="field"><input id="id" name="id" required spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="producer/sequence"{{with .Refused}} value="{{display .}}"{{end}}><button>Look up</button></div>
+<p class="quiet">An ID is 32 hexadecimal digits, a slash, and a number.</p>
+</form>
+{{end}}
+
+{{define "overview"}}{{template "head" .}}
+{{with .Body}}
+<section class="state{{if .Alert}} alert{{end}}">
+<p class="big">{{.State}}</p>
+{{- if .Cause.Detail}}<p>Cause: <bdi>{{display .Cause.Detail}}</bdi>{{if .Cause.Truncated}}…{{end}} <span class="quiet">(operation: {{.Cause.Operation}})</span></p>{{end}}
+{{- if .AdmissionStopped}}<p>This session accepts no more records.</p>{{end}}
+{{- if .NeedsMaintenance}}<p>The application must open the queue again. Until then, the queue refuses every change, also the results of records that finish now.</p>{{end}}
+{{- if .DeliveryStopped}}<p>No more records start until the application opens the queue again.</p>{{end}}
+{{- if .RetentionPaused}}<p>Retention is paused, so no receipt is removed and no dead record expires.</p>{{end}}
+</section>
+
+<h2>Records</h2>
+<ul class="tiles">
+<li><a href="{{$.ListPath "ready"}}"><span>Ready</span><strong>{{count .Ready}}</strong></a><small>wait for a worker</small></li>
+<li><a href="{{$.ListPath "held"}}"><span>Held</span><strong>{{count .Delivery.Held}}</strong></a><small>workers have them</small></li>
+<li><a href="{{$.ListPath "scheduled"}}"><span>Scheduled</span><strong>{{count .Scheduled}}</strong></a><small><a href="{{$.ListPath "retries"}}">Retries: {{count .Store.Retries.Scheduled}}</a></small></li>
+<li><a href="{{$.ListPath "blocked"}}"><span>Blocked</span><strong>{{count .Store.Blocked}}</strong></a><small>wait for their serial key</small></li>
+<li{{if .Store.Retries.Dead}} class="alert"{{end}}><a href="{{$.ListPath "dead"}}"><span>Dead</span><strong>{{count .Store.Retries.Dead}}</strong></a><small>{{if not .Store.Retries.Dead}}nothing to do{{else if $.Changes}}retry or drop them{{else}}run only if they are retried{{end}}</small></li>
+</ul>
+{{end}}
+{{template "find" $}}
+{{with .Body}}
+<div class="columns">
+<section>
+<h2>Backlog</h2>
+<p class="quiet">Records that are already loaded do not count.</p>
+<table>
+<thead><tr><th scope="col">Priority</th><th scope="col">The next record waits since</th></tr></thead>
+<tbody>
+{{- range .Backlog}}
+<tr><th scope="row">{{.Priority}}</th><td>{{if .Since.IsZero}}<span class="quiet">no backlog</span>{{else}}{{template "when" (when $.Now .Since)}}{{end}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+
+<h2>Workers</h2>
+<table>
+<tbody>
+<tr><th scope="row">Calls that wait for a record</th><td class="number">{{count .Delivery.Receivers}}</td></tr>
+<tr><th scope="row">Records held</th><td class="number">{{count .Delivery.Held}}</td></tr>
+<tr><th scope="row">Records loaded for the next call</th><td class="number">{{count .Delivery.Loaded}}</td></tr>
+<tr><th scope="row">Limit for held and loaded</th><td class="number">{{count .Delivery.ItemsLimit}}</td></tr>
+<tr><th scope="row">Their memory</th><td class="number">{{bytes .Delivery.Retained}} of {{bytes .Delivery.RetainedLimit}}</td></tr>
+</tbody>
+</table>
+</section>
+
+<section>
+<h2>This session</h2>
+<table>
+<tbody>
+<tr><th scope="row">Acknowledged</th><td class="number">{{total .Outcomes.Acks}}</td></tr>
+<tr><th scope="row">Failed attempts</th><td class="number">{{total .Outcomes.Failures}}</td></tr>
+<tr><th scope="row">Interrupted in an earlier session</th><td class="number">{{total .Outcomes.Interrupted}}</td></tr>
+<tr><th scope="row">Became dead</th><td class="number">{{total .Outcomes.Dead}}</td></tr>
+<tr><th scope="row">Expired</th><td class="number">{{total .Outcomes.Expired}}</td></tr>
+<tr><th scope="row">Skipped submissions</th><td class="number">{{total .Outcomes.Skipped}}</td></tr>
+<tr><th scope="row">Receipts removed</th><td class="number">{{total .Outcomes.ReceiptsRemoved}}</td></tr>
+<tr><th scope="row">Unknown results</th><td class="number">{{total .Outcomes.UnknownResponses}}</td></tr>
+<tr><th scope="row">Commits</th><td class="number">{{total .Outcomes.Commits}}</td></tr>
+{{- if .CommitLatency.Count}}
+<tr><th scope="row">Commit time, mean</th><td class="number">{{latency .MeanCommit}}</td></tr>
+<tr><th scope="row">Commit time, longest</th><td class="number">{{latency .CommitLatency.Max}}</td></tr>
+<tr><th scope="row">Commit time, last</th><td class="number">{{latency .CommitLatency.Last}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+</section>
+</div>
+
+<h2>Store</h2>
+<table class="usage">
+<thead><tr><th scope="col">Limit</th><th scope="col">Used</th><th scope="col" class="share">Share</th></tr></thead>
+<tbody>
+{{- range .Usage}}
+<tr{{if and .Known .Warning}} class="alert"{{end}}><th scope="row">{{.Name}}</th>
+{{- if .Known}}<td class="number">{{.Used}} of {{.Limit}}</td><td class="share"><svg class="bar" aria-hidden="true"><rect class="track" width="100%" height="100%" rx="4"/><rect width="{{.Percent}}%" height="100%" rx="4"/></svg> {{.Share}}{{with .Warning}} <strong>{{.}}</strong>{{end}}</td>
+{{- else}}<td class="number">unknown</td><td class="share"></td>{{end}}</tr>
+{{- end}}
+</tbody>
+</table>
+{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "list"}}{{template "head" .}}
+{{with .Body}}
+<p class="quiet">{{.Order}}</p>
+<form class="find" action="{{$.ListPath .Name}}" method="get">
+<label for="kind">Show only one kind</label>
+<div class="field"><input id="kind" name="kind" spellcheck="false" autocomplete="off" autocapitalize="off" value="{{display .Kind}}"><button>Filter</button>{{if .Kind}}<a href="{{$.ListPath .Name}}">Show all</a>{{end}}</div>
+</form>
+
+{{$select := and .MayRetry $.Changes}}
+{{if and .MayRetry $.Maintenance}}{{template "maintenance"}}{{end}}
+{{if $select}}
+<form action="{{$.PagePath "dead/retry" .Kind .After}}" method="post">
+<p class="actions"><button>Retry selected</button> <span class="quiet">They become ready at once.</span></p>
+{{end}}
+{{if .Rows}}
+<table class="records" role="table">
+<thead role="rowgroup"><tr role="row">
+{{- if $select}}<th scope="col" role="columnheader">Select</th>{{end -}}
+<th scope="col" role="columnheader">ID</th><th scope="col" role="columnheader">Kind</th><th scope="col" role="columnheader">Priority</th><th scope="col" role="columnheader">Failed attempts</th><th scope="col" role="columnheader">{{.TimeName}}</th></tr></thead>
+<tbody role="rowgroup">
+{{- $timeName := .TimeName}}
+{{- range .Rows}}
+<tr role="row">
+{{- if $select}}<td role="cell" data-label="Select"><label class="check"><input type="checkbox" name="record" value="{{.ID}} {{shown .Record}}" aria-label="Select record {{.ID}}"></label></td>{{end -}}
+<td role="cell" data-label="ID">{{template "id" ($.Link .ID)}}</td><td role="cell" data-label="Kind">{{template "kind" .Codec}}</td><td role="cell" data-label="Priority">{{.Priority}}</td><td role="cell" data-label="Failed attempts" class="number">{{.FailedAttempts}} of {{.MaxAttempts}}</td><td role="cell" data-label="{{$timeName}}">{{template "when" (when $.Now .Time)}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+{{else if not .Next}}<p class="empty">{{if .After}}No more records.{{else if .Kind}}No record of this kind.{{else}}No records.{{end}}</p>
+{{end}}
+{{if $select}}</form>{{end}}
+
+{{if and .Next .Short}}<p>{{if not .Rows}}No record found so far. {{end}}Not all records were searched yet. The next page continues the search.</p>{{end}}
+{{if or .After .Next}}
+<nav class="pages" aria-label="Pages">
+{{- if .After}}<a href="{{$.PagePath .Name .Kind ""}}">First page</a>{{end}}
+{{- if .Next}}<a href="{{$.PagePath .Name .Kind .Next}}">Next page</a>{{end -}}
+</nav>
+{{end}}
+{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "record"}}{{template "head" .}}
+{{with .Body}}
+<p class="id-line"><span class="id"><span>{{printf "%x" .Record.ID.Producer}}/</span><wbr>{{.Record.ID.Sequence}}</span></p>
+<section class="state{{if eq .Record.State.String "dead"}} alert{{end}}">
+<p class="big">{{.Sentence}}</p>
+{{- if .Blocked}}<p>The record that holds the serial key: {{template "id" ($.Link .Head.ID)}}</p>{{end}}
+{{- if .Record.Blocking}}<p>Other records with the same serial key wait for this one.</p>{{end}}
+</section>
+{{if $.Maintenance}}{{template "maintenance"}}{{end}}
+{{if and $.Changes (not .Record.Held)}}
+<div class="actions">
+{{- if .MayRetry}}
+<form action="{{$.RecordPath .Record.ID}}/retry" method="post">
+<input type="hidden" name="shown" value="{{shown .Record}}">
+<button aria-label="Retry now: record {{.Record.ID}}">Retry now</button>
+</form>
+{{- end}}
+<a class="button" href="{{$.RecordPath .Record.ID}}/drop" aria-label="Drop: record {{.Record.ID}}">Drop…</a>
+</div>
+{{end}}
+
+<h2>Details</h2>
+{{with .Record}}
+<dl>
+<div><dt>Kind</dt><dd>{{template "kind" .Codec}}</dd></div>
+<div><dt>State</dt><dd>{{if .Held}}held{{else}}{{.State}}{{end}}</dd></div>
+<div><dt>Priority</dt><dd>{{.Priority}}</dd></div>
+<div><dt>Failed attempts</dt><dd>{{.FailedAttempts}} of {{.MaxAttempts}}</dd></div>
+<div><dt>Accepted</dt><dd>{{template "when" (when $.Now .AcceptedAt)}}</dd></div>
+{{- if not .ReadyAt.IsZero}}<div><dt>Ready since</dt><dd>{{template "when" (when $.Now .ReadyAt)}}</dd></div>{{end}}
+{{- if .Held}}<div><dt>Held since</dt><dd>{{template "when" (when $.Now .HeldSince)}}</dd></div>{{end}}
+{{- if not .DueAt.IsZero}}<div><dt>Due</dt><dd>{{template "when" (when $.Now .DueAt)}}</dd></div>{{end}}
+{{- if not .FailedAt.IsZero}}<div><dt>Last failure</dt><dd>{{template "when" (when $.Now .FailedAt)}}</dd></div>{{end}}
+{{- if not .DeadAt.IsZero}}<div><dt>Dead since</dt><dd>{{template "when" (when $.Now .DeadAt)}}</dd></div>{{end}}
+{{- if not $.Body.ExpiresAt.IsZero}}<div><dt>Expires</dt><dd>{{template "when" (when $.Now $.Body.ExpiresAt)}}</dd></div>{{end}}
+</dl>
+{{if .LastError}}
+<h2>Last error</h2>
+<pre dir="auto">{{display .LastError}}</pre>
+{{end}}
+{{end}}
+
+<h2>Payload</h2>
+{{with .Payload}}
+{{- if .Hidden}}<p class="quiet">Payloads are hidden, because they can hold personal data. The application can set Config.FormatPayload.</p>
+{{- else if .Problem}}<p class="notice"><bdi>{{display .Problem}}</bdi></p>
+{{- else}}
+<p class="quiet">{{if lt .Read .Size}}The first {{bytes .Read}} of {{bytes .Size}}{{else}}{{bytes .Size}}{{end}}{{if .TextCut}}. Only the beginning of the text is shown{{end}}.</p>
+<pre dir="auto">{{display .Text}}</pre>
+{{- end}}
+{{end}}
+{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "status"}}{{template "head" .}}
+{{with .Body}}
+<p class="id-line"><span class="id"><span>{{printf "%x" .ID.Producer}}/</span><wbr>{{.ID.Sequence}}</span></p>
+{{$kind := .Kind.String}}
+<section class="state">
+{{- if eq $kind "acknowledged"}}<p class="big">Finished.</p><p>A worker acknowledged this record.</p>
+{{- else if eq $kind "dropped"}}<p class="big">Dropped.</p><p>Someone gave up on this record. Its payload is gone.</p>
+{{- else if eq $kind "expired"}}<p class="big">Expired.</p><p>This record was dead for too long, so the queue gave up on it. Its payload is gone.</p>
+{{- else if eq $kind "retired"}}<p class="big">Retired.</p><p>The queue accepts no ID of this producer up to {{.RetiredThrough}} again, and no longer knows what became of it.</p>
+{{- else if eq $kind "absent"}}<p class="big">Not known.</p><p>The queue has no record with this ID. It never accepted one, it skipped the submission, or it has removed the receipt.</p>
+{{- else}}<p class="big">Changed just now.</p><p>Reload the page to see the record.</p>
+{{- end}}
+</section>
+{{if or (eq $kind "acknowledged") (eq $kind "dropped") (eq $kind "expired")}}
+<dl>
+<div><dt>Accepted</dt><dd>{{template "when" (when $.Now .AcceptedAt)}}</dd></div>
+<div><dt>Ended</dt><dd>{{template "when" (when $.Now .FinishedAt)}}</dd></div>
+</dl>
+{{end}}
+{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "drop"}}{{template "head" .}}
+{{with .Body}}
+<p class="id-line"><span class="id"><span>{{printf "%x" .ID.Producer}}/</span><wbr>{{.ID.Sequence}}</span></p>
+<section class="state alert">
+<p class="big">This cannot be undone.</p>
+<p>The queue deletes the payload and the last error, and the record never runs again.
+{{- if .Blocking}} The next record with the same serial key can then run.{{end}} If submissions were skipped because this record was waiting, they are dropped too.</p>
+</section>
+<dl>
+<div><dt>Kind</dt><dd>{{template "kind" .Codec}}</dd></div>
+<div><dt>State</dt><dd>{{.State}}</dd></div>
+<div><dt>Failed attempts</dt><dd>{{.FailedAttempts}} of {{.MaxAttempts}}</dd></div>
+<div><dt>Accepted</dt><dd>{{template "when" (when $.Now .AcceptedAt)}}</dd></div>
+</dl>
+<div class="actions">
+<form action="{{$.RecordPath .ID}}/drop" method="post">
+<input type="hidden" name="shown" value="{{shown .}}">
+<button class="danger" aria-label="Drop this record: {{.ID}}">Drop this record</button>
+</form>
+<a class="button" href="{{$.RecordPath .ID}}">Keep it</a>
+</div>
+{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "lookup"}}{{template "head" .}}
+<div class="notice" role="alert"><p>This is not an ID.</p></div>
+{{template "find" .}}
+{{template "foot" .}}{{end}}
+
+{{define "problem"}}{{template "head" .}}
+<section class="state alert"><p>{{display .Body.Text}}</p></section>
+<p><a href="{{.Base}}/">Go to the overview</a></p>
+{{template "foot" .}}{{end}}

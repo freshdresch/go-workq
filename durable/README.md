@@ -150,6 +150,7 @@ To use your own bytes and IDs in place of types, read [use your own bytes and ID
 - [Skip work that already waits](#skip-work-that-already-waits), so that many changes of one thing need one record
 - [Submit jobs with a database transaction](#submit-jobs-with-a-database-transaction), so that a change in your database and its job both happen or neither does
 - [Find out why a job does not run](#find-out-why-a-job-does-not-run), and list what is in the queue
+- [Show a status page](#show-a-status-page) to the people who operate the queue
 - [Operate a store](#operate-a-store): monitoring, backup and restore, upgrades, and offline changes
 - [Write your own loop](#write-your-own-loop) in place of `worker.Run`
 
@@ -1041,6 +1042,42 @@ payload, err := queue.ReadPayload(ctx, record.ID, 64<<10)
 ```
 
 A payload can hold personal data, so do not log it or show it to everyone who can see the queue. After a record has finished, its payload is gone, and `ReadPayload` returns `ErrNotFound`.
+
+### Show a status page
+
+The package `durable/statuspage` has a web page for the people who operate the queue. It shows what this guide describes above: the state and the counts, the lists of pending records, and for each record why it does not run and its last error. It needs the format `sqlite-wal-v2`, and it uses no scripts and no external files.
+
+**The page has no sign-in. Put it behind the one of your application, also on localhost.** Without that, everyone who can reach the server can read it, and other programs on the same machine can too. The page refuses changes that a browser sends from another site, but that is no authentication.
+
+Mount the handler in the server of your application at a path that ends with a slash, and give the same path as `Prefix`. `requireOperator` stands for your own sign-in, and the [tested example](statuspage/example_test.go) has a simple one with a password:
+
+```go
+page, err := statuspage.NewHandler(queue, statuspage.Config{Prefix: "/admin/queue"})
+if err != nil {
+    return err
+}
+mux.Handle("/admin/queue/", requireOperator(password, page))
+```
+
+With typed jobs, pass `queue.Durable()`. The handler expects the full path of each request, so you do not need `http.StripPrefix`.
+
+| Field of `Config` | Effect |
+| --- | --- |
+| `Prefix` | The path of the page. Every link starts with it. Empty means the root of the server. |
+| `AllowChanges` | Adds buttons that retry and drop records. It is off by default, and the page then refuses every change. |
+| `TrustedOrigins` | Origins that can also send changes, such as `https://ops.example.com`. You need it only behind a proxy that changes the host name of the requests. |
+| `FormatPayload` | Shows the payloads. It gets a `durable.Payload` and returns the text for the page, which shows at most 256 KiB of it. `Data` has at most the first 64 KiB, and it was cut if it is shorter than `Size`. `statuspage.JSON` indents JSON and quotes everything else, so it suits typed jobs. |
+
+- **Payloads are hidden by default, because they can hold personal data.** With `FormatPayload`, everyone who can open the page can read them. Your function can leave out what they should not see.
+- **The page of a record always shows the text of its last error.** It holds whatever your handler put into it, which can be sensitive.
+- **`AllowChanges` has no roles.** Everyone who can open the page can then drop a record, which deletes its payload for good. To let some people only read, mount two handlers at two paths.
+- **Everyone who can open the page can slow the queue down**, because its reads run between the commands of your application. In a test on a laptop with `ProcessCrash`, one loop that reloaded a filtered list over 33,000 records cut the submissions of one caller from about 10,000 to 290 a second. The handler lets only one request at a time ask the queue, so 64 such loops were not much worse, with 220 a second. Each handler has a line of its own, so two of them can ask at the same time.
+- With `FormatPayload`, SQLite loads the whole payload for each view of a record, however large it is. This guide has the [times of `ReadPayload`](#list-the-records).
+- A change does nothing if the state or the number of failed attempts of the record has changed since the page was shown. The page checks this right before the change, so a retry at the same moment as a drop can slip through, and the drop then deletes work that was about to run again. If the page reports an unknown result, look at the record before you try again.
+- The overview comes from `Snapshot`, so it also works under load and after the queue has stopped. Each other request waits for at most 2.5 seconds for its turn, and then for at most 2.5 seconds for the queue. "Retry selected" stops after that time, and the page says how many records it did not try. If the queue is too busy or has stopped, the page has the status 503.
+- **The page cannot know whether a worker process is healthy, or whether a handler for a codec exists.** If many records are ready and no `Receive` call waits, all workers are busy, or none runs.
+- These limits do not include how long a client takes to send a form or to read a page. Set `ReadTimeout` and `WriteTimeout` in your `http.Server`.
+- It shows only the queue that its own process has open. For a closed store, call [`Inspect`](#offline-operations).
 
 ### When a session stops
 
