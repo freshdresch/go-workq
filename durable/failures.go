@@ -42,7 +42,7 @@ func (q *Queue) recordsCharge(count int) (Bytes, error) {
 }
 
 // readStore runs read on the coordinator, after every earlier command. After an error, read can
-// still run, so the caller must not touch what it writes.
+// still be running, so the caller must not touch what it writes.
 func (q *Queue) readStore(
 	ctx context.Context,
 	charge Bytes,
