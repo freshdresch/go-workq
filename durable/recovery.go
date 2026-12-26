@@ -10,11 +10,13 @@ import (
 
 const recoveryBatch = 256
 
-const recoverQuery = `SELECT priority,accept_order,id,failed_attempts,max_attempts FROM receipts
- WHERE state=0 AND started=1 AND (priority,accept_order,id)>(?,?,?)
- ORDER BY priority,accept_order,id LIMIT ?`
+const recoverQuery = `SELECT limit_number,priority,accept_order,id,failed_attempts,max_attempts
+ FROM receipts
+ WHERE state=0 AND started=1 AND (limit_number,priority,accept_order,id)>(?,?,?,?)
+ ORDER BY limit_number,priority,accept_order,id LIMIT ?`
 
 type interruptedRecord struct {
+	limit           limitNumber
 	priority        Priority
 	order, id       []byte
 	failed, maximum Count
@@ -77,6 +79,7 @@ func (s *store) findInterrupted(
 	rows, err := s.conn.QueryContext(
 		ctx,
 		recoverQuery,
+		after.limit,
 		after.priority,
 		after.order,
 		after.id,
@@ -90,7 +93,14 @@ func (s *store) findInterrupted(
 	for rows.Next() {
 		var record interruptedRecord
 		var failed, maximum []byte
-		err := rows.Scan(&record.priority, &record.order, &record.id, &failed, &maximum)
+		err := rows.Scan(
+			&record.limit,
+			&record.priority,
+			&record.order,
+			&record.id,
+			&failed,
+			&maximum,
+		)
 		if err != nil {
 			return nil, classifySQLError(err)
 		}
@@ -106,24 +116,25 @@ func (s *validatedStore) settleBatch(ctx context.Context, records []interruptedR
 	if err := s.storage.begin(ctx, Synchronized); err != nil {
 		return err
 	}
-	retries := s.metadata.retries
+	metadata := s.metadata
 	for _, record := range records {
 		dead, err := s.storage.settleRecord(ctx, record)
 		if err != nil {
 			return errors.Join(err, s.storage.rollbackBeforeCommit(ctx))
 		}
+		metadata = metadata.withoutWaiting(receiptReady, record.failed > 0, record.limit)
 		if dead {
-			retries.Dead++
+			metadata.retries.Dead++
 		} else {
-			retries.Scheduled++
+			metadata = metadata.withRetry(record.limit)
 		}
 	}
 	if _, err := s.storage.conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return errors.Join(ErrStorage, err)
 	}
-	s.dead += uint64(retries.Dead - s.metadata.retries.Dead)
+	s.dead += uint64(metadata.retries.Dead - s.metadata.retries.Dead)
 	s.interrupted += uint64(len(records))
-	s.metadata.retries = retries
+	s.metadata = metadata
 	return nil
 }
 

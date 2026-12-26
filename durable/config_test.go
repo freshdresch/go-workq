@@ -112,12 +112,12 @@ func TestRetainedBudgetBoundaries(t *testing.T) {
 		lookup     Count
 		wantSubmit Bytes
 	}{
-		{"defaults", 16384, 64, 256, 2 << 20, 256, 4256640},
-		{"single8193", 8193, 0, 1, 8281, 1, 16960},
-		{"noCodec", 16384, 0, 256, 2 << 20, 256, 4223744},
-		{"tinyPayload", 1, 0, 256, 22784, 1, 75008},
-		{"encodedLimited", 1, 0, 256, 89, 1, 576},
-		{"lookupMaximum", 1, 0, 1, 89, 256, 576},
+		{"defaults", 16384, 64, 256, 2 << 20, 256, 4265344},
+		{"single8193", 8193, 0, 1, 8281, 1, 17008},
+		{"noCodec", 16384, 0, 256, 2 << 20, 256, 4232448},
+		{"tinyPayload", 1, 0, 256, 22784, 1, 83712},
+		{"encodedLimited", 1, 0, 256, 89, 1, 624},
+		{"lookupMaximum", 1, 0, 1, 89, 256, 624},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,11 +180,11 @@ func TestConfigExactRelationBoundaries(t *testing.T) {
 			cfg.Runtime.Delivery.ReadScratch = 17664
 		}, func(cfg *Config) { cfg.Runtime.Delivery.ReadScratch-- }},
 		{"progress ack", func(cfg *Config) {
-			cfg.Runtime.Progress.Retained = 54016
+			cfg.Runtime.Progress.Retained = 58624
 		}, func(cfg *Config) { cfg.Runtime.Progress.Retained-- }},
 		{"progress single ack", func(cfg *Config) {
 			cfg.Runtime.Batches.AckItems = 1
-			cfg.Runtime.Progress.Retained = 480
+			cfg.Runtime.Progress.Retained = 496
 		}, func(cfg *Config) { cfg.Runtime.Progress.Retained-- }},
 		{"group ack bytes", func(cfg *Config) {
 			cfg.Policy.MaxPayload, cfg.Policy.MaxCodec = 1, 0

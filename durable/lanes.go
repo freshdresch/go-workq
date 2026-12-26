@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"iter"
 	"slices"
+	"time"
 )
 
-// lane holds the ready records of one priority. The most urgent lane is the first.
+// lane holds the ready records of one group and priority. The most urgent lane is the first.
 type lane uint8
 
 const (
@@ -42,6 +43,16 @@ func (t laneTurns) choose(waiting [laneCount]bool) (chosen lane, ok bool) {
 	return lowLane, waiting[lowLane]
 }
 
+// mostUrgent returns the low lane if none is marked.
+func mostUrgent(lanes [laneCount]bool) lane {
+	for each, marked := range lanes {
+		if marked {
+			return lane(each)
+		}
+	}
+	return lowLane
+}
+
 func (t *laneTurns) count(taken lane) {
 	switch taken {
 	case highLane:
@@ -56,7 +67,9 @@ func (t *laneTurns) count(taken lane) {
 // claimLink is the index of a claim plus one, so that zero ends a line.
 type claimLink int32
 
-// loadedLine links the claims of one lane that no caller has received.
+// loadedLine links the claims of one priority that no caller has received, whatever their group. A
+// limited record that has the turn of the lower lanes is in the line of the lane that gave way, so
+// a long line of other lower records cannot hold up the urgent ones of its limit.
 type loadedLine struct {
 	oldest, newest claimLink
 	count          int
@@ -64,7 +77,7 @@ type loadedLine struct {
 
 func (q *Queue) addLoadedLocked(index int) {
 	slot, link := &q.claims[index], claimLink(index+1)
-	line := &q.loaded[slot.lane]
+	line := &q.loaded[slot.line]
 	slot.older = line.newest
 	if line.newest == 0 {
 		line.oldest = link
@@ -73,11 +86,14 @@ func (q *Queue) addLoadedLocked(index int) {
 	}
 	line.newest = link
 	line.count++
+	group := q.groupOf(slot.limit)
+	group.loaded++
+	group.inLine[slot.line]++
 }
 
 func (q *Queue) removeLoadedLocked(index int) {
 	slot := &q.claims[index]
-	line := &q.loaded[slot.lane]
+	line := &q.loaded[slot.line]
 	if slot.older == 0 {
 		line.oldest = slot.newer
 	} else {
@@ -90,6 +106,9 @@ func (q *Queue) removeLoadedLocked(index int) {
 	}
 	slot.older, slot.newer = 0, 0
 	line.count--
+	group := q.groupOf(slot.limit)
+	group.loaded--
+	group.inLine[slot.line]--
 }
 
 // loadedLocked counts the records that Receive can take.
@@ -115,21 +134,33 @@ func (q *Queue) takeLoadedLocked() int {
 }
 
 // unloadableLocked yields the claims that a record of a lane may push out, in the order in which
-// they go. The last loaded record of each lane stays, and a tenth of all loaded records stays for
-// the lower lanes, because Receive could otherwise never give those lanes their turns.
-func (q *Queue) unloadableLocked(above lane) iter.Seq[int] {
+// they go. The last loaded record of each line stays, and a tenth of all loaded records stays for
+// the lower lanes, because Receive could otherwise never give those lanes their turns. It treats
+// the claim at without, unless that is negative, as gone.
+func (q *Queue) unloadableLocked(above lane, without int) iter.Seq[int] {
 	return func(yield func(int) bool) {
-		loaded, lower := q.loadedLocked(), 0
-		for _, line := range q.loaded[above+1:] {
-			lower += line.count
+		var counts [laneCount]int
+		loaded, lower := 0, 0
+		for each, line := range q.loaded {
+			counts[each] = line.count
+			if without >= 0 && q.claims[without].line == lane(each) {
+				counts[each]--
+			}
+			loaded += counts[each]
+			if lane(each) > above {
+				lower += counts[each]
+			}
 		}
 		for each := lowLane; each > above; each-- {
 			link := q.loaded[each].newest
-			for range q.loaded[each].count - 1 {
+			for range counts[each] - 1 {
 				if lower <= (loaded+9)/10 {
 					return
 				}
 				index := int(link - 1)
+				if index == without {
+					index = int(q.claims[index].older - 1)
+				}
 				link = q.claims[index].older
 				if !yield(index) {
 					return
@@ -142,10 +173,27 @@ func (q *Queue) unloadableLocked(above lane) iter.Seq[int] {
 }
 
 func (q *Queue) canUnloadLocked(above lane) bool {
-	for range q.unloadableLocked(above) {
+	for range q.unloadableLocked(above, -1) {
 		return true
 	}
 	return false
+}
+
+// replaceableLocked returns the newest loaded record of a group in a line below a lane, the lowest
+// line first, or -1. A record that has the turn of the lower lanes is in a higher line, so it
+// stays.
+func (q *Queue) replaceableLocked(group *deliveryGroup, above lane) int {
+	for each := lowLane; each > above; each-- {
+		if group.inLine[each] == 0 {
+			continue
+		}
+		for link := q.loaded[each].newest; link != 0; link = q.claims[link-1].older {
+			if q.claims[link-1].limit == group.number {
+				return int(link - 1)
+			}
+		}
+	}
+	return -1
 }
 
 func (q *Queue) freeClaimLocked() int {
@@ -158,117 +206,202 @@ func (q *Queue) freeClaimLocked() int {
 }
 
 // makeRoomLocked unloads records of lower lanes until a record of a lane fits, and returns a free
-// claim for it. It unloads none if that would not be enough. The index is then negative if there is
-// no claim, and otherwise the memory is too small.
-func (q *Queue) makeRoomLocked(above lane, charge Bytes) (index int, ok bool) {
+// claim for it. If its group has no room, it takes the place of a less urgent record of the group.
+// It unloads none if that would not be enough. The index is then negative if there is no claim, and
+// otherwise the memory is too small.
+func (q *Queue) makeRoomLocked(
+	group *deliveryGroup,
+	above lane,
+	charge Bytes,
+) (index int, ok bool) {
 	free := q.config.Runtime.Delivery.Retained - q.deliveryRetained
 	index = q.freeClaimLocked()
-	var needed [laneCount]int
-	for unloadable := range q.unloadableLocked(above) {
+	replaced := -1
+	if group.full {
+		replaced = q.replaceableLocked(group, above)
+		if replaced < 0 {
+			// A Receive took it after the choice of the lane.
+			return -1, false
+		}
+		free += q.claims[replaced].charge
+		index = replaced
+	}
+	others := 0
+	for unloadable := range q.unloadableLocked(above, replaced) {
 		if index >= 0 && charge <= free {
 			break
 		}
-		slot := &q.claims[unloadable]
-		free += slot.charge
-		needed[slot.lane]++
+		free += q.claims[unloadable].charge
+		others++
 		index = unloadable
 	}
 	if index < 0 || charge > free {
 		return index, false
 	}
-	if needed != [laneCount]int{} {
-		q.unloadLocked(needed)
+	if replaced >= 0 {
+		q.unloadLocked(replaced)
+	}
+	for range others {
+		for unloadable := range q.unloadableLocked(above, -1) {
+			q.unloadLocked(unloadable)
+			break
+		}
+	}
+	if replaced >= 0 || others > 0 {
+		q.cacheStateLocked()
 	}
 	return index, true
 }
 
-// unloadLocked gives the newest loaded records of each lane back to it. The lane loads them again
-// before later ones.
-func (q *Queue) unloadLocked(counts [laneCount]int) {
-	for each, count := range counts {
-		if count == 0 {
-			continue
-		}
-		unloaded := q.wakeLane(lane(each).priority()).addUnloaded(count, len(q.claims))
-		for place := range slices.Backward(unloaded) {
-			index := int(q.loaded[each].newest - 1)
-			slot := &q.claims[index]
-			unloaded[place] = scanPosition{order: slot.order, id: slot.delivery.ID}
-			q.removeLoadedLocked(index)
-			q.deliveryRetained -= slot.charge
-			*slot = claim{}
-		}
-	}
-	q.cacheStateLocked()
+// unloadLocked gives the newest loaded record of a lane back to it. The lane loads it again before
+// later ones.
+func (q *Queue) unloadLocked(index int) {
+	slot := &q.claims[index]
+	position := scanPosition{order: slot.order, id: slot.delivery.ID}
+	group := q.groupOf(slot.limit)
+	q.wakeLane(slot.limit, slot.lane.priority()).
+		addUnloaded(position, group.mostRoom(len(q.claims)))
+	q.removeLoadedLocked(index)
+	q.deliveryRetained -= slot.charge
+	*slot = claim{}
 }
 
 // wakeLane returns the lane of a record that became ready, and makes the coordinator read it. Every
 // path that makes a record ready goes through here. Only the coordinator may call it.
-func (q *Queue) wakeLane(priority Priority) *deliveryScan {
-	scan := &q.lanes[laneOf(priority)]
+func (q *Queue) wakeLane(limit limitNumber, priority Priority) *deliveryScan {
+	scan := &q.groupOf(limit).lanes[laneOf(priority)]
 	scan.active = true
 	return scan
 }
 
-// wakeLanes leaves out the priorities that sqlite-wal-v1 does not have.
-func (q *Queue) wakeLanes() {
-	if q.config.Policy.Format != FormatV2 {
-		q.wakeLane(PriorityNormal)
-		return
-	}
-	for each := range laneCount {
-		q.wakeLane(each.priority())
-	}
-}
-
-// unlistedLocked reports whether ready records are neither claimed, listed, nor released. The
-// cursor of an active lane reaches each of them.
-func (q *Queue) unlistedLocked() bool {
-	metadata := q.opened.metadata
-	known := int(q.snapshot.Delivery.Held + q.snapshot.Delivery.Loaded)
-	for index := range q.lanes {
-		known += len(q.lanes[index].listed) + q.lanes[index].released
-	}
-	return int(metadata.deliverableItems()-metadata.retries.Scheduled) > known
-}
-
-func (q *Queue) activeLanes() (active [laneCount]bool) {
-	for index := range q.lanes {
-		active[index] = q.lanes[index].active
-	}
-	return active
-}
-
-// wakeMissedLanesLocked makes the coordinator search all lanes again if they went idle by mistake.
-// It does so only once until a record loads, so a wrong count cannot repeat this forever.
-func (q *Queue) wakeMissedLanesLocked() {
-	allIdle := q.activeLanes() == [laneCount]bool{}
-	if allIdle && !q.searchedAgain && q.unlistedLocked() {
-		q.searchedAgain = true
-		q.wakeLanes()
-	}
-}
-
-// mostUrgentLane returns the most urgent active lane, or the low one without any. Whatever another
-// active lane can unload, this one can unload too.
-func (q *Queue) mostUrgentLane() lane {
-	for index := range q.lanes {
-		if q.lanes[index].active {
-			return lane(index)
+// unlistedLocked reports whether ready records of a group are neither claimed, listed, nor
+// released. The cursor of an active lane reaches each of them.
+func (q *Queue) unlistedLocked(group *deliveryGroup) bool {
+	metadata := &q.opened.metadata
+	ready, claimed := int(metadata.limited[group.number].ready), group.loaded+group.held
+	if group.number == 0 {
+		ready = int(metadata.deliverableItems() - metadata.retries.Scheduled)
+		claimed = int(q.snapshot.Delivery.Held + q.snapshot.Delivery.Loaded)
+		for _, limited := range q.limited {
+			ready -= int(metadata.limited[limited.number].ready)
+			claimed -= limited.loaded + limited.held
 		}
 	}
-	return lowLane
+	known := claimed
+	for index := range group.lanes {
+		known += len(group.lanes[index].listed) + group.lanes[index].released
+	}
+	return ready > known
 }
 
-// chooseLaneLocked returns the lane of the next load. If the lane whose turn it is gets no claim,
-// the most urgent one may still unload records, and the turn stays due for the next free claim.
-func (q *Queue) chooseLaneLocked() (chosen lane, ok bool) {
-	chosen, ok = q.loadTurns.choose(q.activeLanes())
-	if !ok || q.freeClaimLocked() >= 0 || q.canUnloadLocked(chosen) {
-		return chosen, ok
+// wakeMissedLanesLocked makes the coordinator search all lanes of a group again if they went idle
+// by mistake. It does so only once until a record loads, so a wrong count cannot repeat this
+// forever.
+func (q *Queue) wakeMissedLanesLocked() {
+	for group := range q.groups() {
+		allIdle := group.activeLanes() == [laneCount]bool{}
+		if allIdle && !group.searchedAgain && q.unlistedLocked(group) {
+			group.searchedAgain = true
+			group.wakeLanes(q.config.Policy.Format)
+		}
 	}
-	chosen = q.mostUrgentLane()
-	return chosen, q.canUnloadLocked(chosen)
+}
+
+// laneChoice is the lane that loads next.
+type laneChoice struct {
+	group *deliveryGroup
+	lane  lane
+	// urgent is the most urgent lane of the group that could load. It differs from lane if the turn
+	// of the lower lanes is due.
+	urgent lane
+}
+
+// line returns where the record waits for a Receive.
+func (c laneChoice) line() lane {
+	if c.group.limits() {
+		return c.urgent
+	}
+	return c.lane
+}
+
+// markLoadableLocked finds the active lanes for whose records the group has room or can make it.
+func (q *Queue) markLoadableLocked(group *deliveryGroup, now time.Time) {
+	group.loadable = group.activeLanes()
+	group.full = group.loaded >= group.room(now)
+	if !group.full {
+		return
+	}
+	replaceable := false
+	for each := lowLane; ; each-- {
+		group.loadable[each] = group.loadable[each] && replaceable
+		replaceable = replaceable || group.inLine[each] > 0
+		if each == highLane {
+			return
+		}
+	}
+}
+
+// hasClaimLocked reports whether a record of the lane can get a claim.
+func (q *Queue) hasClaimLocked(group *deliveryGroup, wanted lane) bool {
+	return group.full || q.freeClaimLocked() >= 0 || q.canUnloadLocked(wanted)
+}
+
+// groupsInTurn yields the groups whose most urgent loadable lane is urgent, first the one
+// whose turn it is.
+func (q *Queue) groupsInTurn(urgent lane) iter.Seq[*deliveryGroup] {
+	return func(yield func(*deliveryGroup) bool) {
+		count := len(q.limited) + 1
+		for step := range count {
+			group := q.groupAt((q.lastServed[urgent] + 1 + step) % count)
+			if !group.loadable[urgent] || mostUrgent(group.loadable) != urgent {
+				continue
+			}
+			if !yield(group) {
+				return
+			}
+		}
+	}
+}
+
+// chooseLaneLocked returns the lane of the next load. The groups take turns within the priority of
+// their most urgent record, and the group then gives its own lanes their turns. If the lane whose
+// turn it is gets no claim, the most urgent one may still unload records, and the turn stays due
+// for the next free claim.
+func (q *Queue) chooseLaneLocked(now time.Time) (chosen laneChoice, ok bool) {
+	var waiting [laneCount]bool
+	for group := range q.groups() {
+		q.markLoadableLocked(group, now)
+		if group.loadable != [laneCount]bool{} {
+			waiting[mostUrgent(group.loadable)] = true
+		}
+	}
+	// Whatever another lane can unload, the most urgent one can unload too.
+	q.pausedLane = mostUrgent(waiting)
+	urgent, ok := q.loadTurns.choose(waiting)
+	if !ok {
+		return laneChoice{}, false
+	}
+	for group := range q.groupsInTurn(urgent) {
+		wanted, _ := group.loadTurns.choose(group.loadable)
+		if q.hasClaimLocked(group, wanted) {
+			return laneChoice{group: group, lane: wanted, urgent: urgent}, true
+		}
+		break
+	}
+	for group := range q.groupsInTurn(q.pausedLane) {
+		if q.hasClaimLocked(group, q.pausedLane) {
+			return laneChoice{group: group, lane: q.pausedLane, urgent: q.pausedLane}, true
+		}
+	}
+	return laneChoice{}, false
+}
+
+// countLoad ends the turn of a lane after its record has loaded.
+func (q *Queue) countLoad(loaded laneChoice) {
+	loaded.group.loadTurns.count(loaded.lane)
+	loaded.group.searchedAgain = false
+	q.loadTurns.count(loaded.urgent)
+	q.lastServed[loaded.urgent] = loaded.group.place
 }
 
 // loadsPerRetry gives released records one load in ten while other records of their lane wait.
@@ -351,20 +484,18 @@ func (s *deliveryScan) addPromoted(position scanPosition, limit int) {
 	}
 }
 
-// addUnloaded makes room at the front of the list for records that were loaded, and returns it for
-// the caller to fill. The records at the end that no longer fit count as released instead.
-func (s *deliveryScan) addUnloaded(count, limit int) []scanPosition {
-	kept := min(len(s.listed), limit-count)
-	for range s.listed[kept:] {
+// addUnloaded puts a record that was loaded at the front of the list. The last record counts as
+// released instead if it no longer fits.
+func (s *deliveryScan) addUnloaded(position scanPosition, limit int) {
+	if len(s.listed) >= limit {
+		s.listed = s.listed[:limit-1]
 		s.addReleased()
 	}
-	s.listed = slices.Grow(s.listed[:kept], count)[:kept+count]
-	copy(s.listed[count:], s.listed[:kept])
-	// They were ahead of the record that main waits for.
+	s.listed = slices.Insert(s.listed, 0, position)
+	// It was ahead of the record that main waits for.
 	if s.side == mainSide {
 		s.side = noSide
 	}
-	return s.listed[:count]
 }
 
 func (s *deliveryScan) listedIndex(order []byte) int {

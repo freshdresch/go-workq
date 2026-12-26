@@ -7,17 +7,20 @@ import (
 	"errors"
 )
 
-// Each query returns the waiting record with the digest, the flag, and at least the priority of an
-// entry that is due first, and a zero due time for a ready or blocked one. SQLite takes id from the
-// row with the minimum, and uses equal_order only if the query repeats the condition of the index.
+// Each query returns the waiting record with the digest, the flag, the limit, and at least the
+// priority of an entry that is due first, and a zero due time for a ready or blocked one. SQLite
+// takes id from the row with the minimum, and uses equal_order only if the query repeats the
+// condition of the index.
 const (
 	soonestWaiting = `SELECT id,min(CASE state WHEN 2 THEN state_at ELSE zeroblob(8) END)`
 	equalWorkQuery = soonestWaiting + ` FROM receipts
  WHERE digest=?1 AND absorbs_equal=1 AND serial_key IS NULL AND started=0 AND priority>=?2
+ AND limit_number=?3
  HAVING count(*)>0`
 	equalLastOfKeyQuery = soonestWaiting + ` FROM (
- SELECT * FROM receipts WHERE serial_key=?3 ORDER BY accept_order DESC LIMIT 1)
+ SELECT * FROM receipts WHERE serial_key=?4 ORDER BY accept_order DESC LIMIT 1)
  WHERE digest=?1 AND absorbs_equal=1 AND started=0 AND priority>=?2
+ AND limit_number=?3
  HAVING count(*)>0`
 )
 
@@ -37,21 +40,27 @@ func (e Entry) absorbs(later Entry) bool {
 		e.Codec == later.Codec && bytes.Equal(e.Payload, later.Payload)
 }
 
+// equalWork is what two equal entries share besides a serial key.
+type equalWork struct {
+	digest [32]byte
+	limit  limitNumber
+}
+
 // batchWork finds the entries of a batch that are stored anew, by their indexes.
 type batchWork struct {
 	lastOfKey map[serialKey]int
-	// lastEqual has only entries with SkipIfWaiting and without a key. The last one of a digest is
+	// lastEqual has only entries with SkipIfWaiting and without a key. The last one of equal work is
 	// also the most urgent, because it would have been skipped otherwise.
-	lastEqual map[[32]byte]int
+	lastEqual map[equalWork]int
 }
 
-func (b batchWork) add(index int, entry Entry, key serialKey, digest [32]byte) {
+func (b batchWork) add(index int, entry Entry, key serialKey, work equalWork) {
 	if key != (serialKey{}) {
 		b.lastOfKey[key] = index
 		return
 	}
 	if entry.SkipIfWaiting {
-		b.lastEqual[digest] = index
+		b.lastEqual[work] = index
 	}
 }
 
@@ -60,17 +69,19 @@ func (b batchWork) add(index int, entry Entry, key serialKey, digest [32]byte) {
 func (q *Queue) findWaiting(
 	ctx context.Context,
 	entries []Entry,
+	limits []limitNumber,
 	index int,
 	key serialKey,
-	digest [32]byte,
+	work equalWork,
 	batch batchWork,
 ) (waiting SkippedEntry, found bool, err error) {
 	entry, hasKey := entries[index], key != (serialKey{})
-	earlier, inBatch := batch.lastEqual[digest]
+	earlier, inBatch := batch.lastEqual[work]
 	if hasKey {
 		earlier, inBatch = batch.lastOfKey[key]
 	}
-	if inBatch && entries[earlier].absorbs(entry) {
+	sameLimit := inBatch && limitAt(limits, earlier) == work.limit
+	if sameLimit && entries[earlier].absorbs(entry) {
 		return SkippedEntry{ID: entry.ID, WaitingID: entries[earlier].ID}, true, nil
 	}
 	if inBatch && hasKey {
@@ -78,7 +89,7 @@ func (q *Queue) findWaiting(
 		return SkippedEntry{}, false, nil
 	}
 
-	query, arguments := equalWorkQuery, []any{digest[:], entry.Priority}
+	query, arguments := equalWorkQuery, []any{work.digest[:], entry.Priority, work.limit}
 	if hasKey {
 		query, arguments = equalLastOfKeyQuery, append(arguments, key[:])
 	}

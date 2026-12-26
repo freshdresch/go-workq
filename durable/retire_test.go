@@ -306,7 +306,7 @@ func TestDroppedAndExpiredReceiptsAreCleanedUp(t *testing.T) {
 		t.Run(kind.String(), func(t *testing.T) {
 			directory, config := failedRecordFixture(t, statement+
 				"; INSERT INTO receipts SELECT zeroblob(24),digest,state,x'0000000000000002',"+
-				"NULL,NULL,NULL,NULL,state_at,NULL,accepted_at,NULL,0,0 FROM receipts"+
+				"NULL,NULL,NULL,NULL,state_at,NULL,accepted_at,NULL,0,0,0 FROM receipts"+
 				"; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)"+
 				"; UPDATE meta SET value=x'0000000000000002' WHERE key IN (9,12)")
 			config.Runtime.Maintenance.CleanupRows = 1

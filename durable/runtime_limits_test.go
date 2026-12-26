@@ -42,6 +42,7 @@ func TestSubmitCapacityBeforeAddition(t *testing.T) {
 				t.Context(),
 				entries[:1],
 				hashSerialKeys(entries[:1]),
+				nil,
 				time.Now(),
 				metadata,
 			)
@@ -52,6 +53,7 @@ func TestSubmitCapacityBeforeAddition(t *testing.T) {
 				t.Context(),
 				entries,
 				hashSerialKeys(entries),
+				nil,
 				time.Now(),
 				metadata,
 			)
@@ -306,7 +308,7 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 	producer := make([]byte, 16)
 	next := []any{make([]byte, 8), lower[:]}
 	if format == FormatV2 {
-		next = append(next, PriorityLow)
+		next = append(next, PriorityLow, 1)
 	}
 	cases := []queryPlanCase{
 		{"stored producer", queries.stored, "SEARCH p USING PRIMARY KEY (producer=?)",
@@ -317,7 +319,7 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 			FormatV1: "SEARCH receipts USING COVERING INDEX pending_order " +
 				"((accept_order,id)>(?,?))",
 			FormatV2: "SEARCH receipts USING COVERING INDEX pending_order " +
-				"(priority=? AND (accept_order,id)>(?,?))",
+				"(limit_number=? AND priority=? AND (accept_order,id)>(?,?))",
 		}[format], next},
 		{"producer", cleanupProducerQuery, "cleanup_producers", nil},
 		{"receipts", queries.findCleanup, "SEARCH receipts USING PRIMARY KEY",
@@ -330,7 +332,7 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 	if format == FormatV2 {
 		cases = append(cases, []queryPlanCase{
 			{"recovery", recoverQuery, "SEARCH receipts USING INDEX pending_order (",
-				[]any{PriorityLow, make([]byte, 8), lower[:], recoveryBatch}},
+				[]any{0, PriorityLow, make([]byte, 8), lower[:], recoveryBatch}},
 			{"earliest", earliestStateAtQuery,
 				"SEARCH receipts USING COVERING INDEX state_order (state=?)", []any{receiptDead}},
 			{"move due", moveDueQuery,
@@ -340,8 +342,8 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 				"SEARCH receipts USING INDEX state_order (state=? AND state_at<?)",
 				[]any{make([]byte, 8), expiryBatch}},
 			{"backlog", backlogQuery, "SEARCH receipts USING INDEX pending_order " +
-				"(priority=? AND (accept_order,id)>(?,?))",
-				[]any{PriorityLow, make([]byte, 8), lower[:]}},
+				"(limit_number=? AND priority=? AND (accept_order,id)>(?,?))",
+				[]any{1, PriorityLow, make([]byte, 8), lower[:]}},
 			{"order range", orderRangeQuery,
 				"SCAN receipts USING COVERING INDEX sqlite_autoindex_receipts_2", nil},
 			{"sweep start", sweepStartQuery,
@@ -366,16 +368,20 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 				"SEARCH receipts USING COVERING INDEX key_order (serial_key=?)",
 				[]any{producer, make([]byte, 8)}},
 			{"equal work", equalWorkQuery, "SEARCH receipts USING INDEX equal_order (digest=?)",
-				[]any{make([]byte, 32), PriorityLow}},
+				[]any{make([]byte, 32), PriorityLow, 1}},
 			{"equal work of a key", equalLastOfKeyQuery,
 				"SEARCH receipts USING INDEX key_order (serial_key=?)",
-				[]any{make([]byte, 32), PriorityLow, producer}},
+				[]any{make([]byte, 32), PriorityLow, 1, producer}},
 			{"key order", validationKeyOrderQuery, "SEARCH r USING INDEX key_order", nil},
 			{"key predecessor", validationKeyOrderQuery,
 				"SEARCH p USING COVERING INDEX key_order (serial_key=? AND accept_order<?)", nil},
-			{"list ready", listReadyQuery,
-				"SEARCH r USING INDEX pending_order (priority=? AND accept_order>?)",
+			{"list ready", listReadyQuery([]limitNumber{0}), "SEARCH r USING INDEX pending_order " +
+				"(limit_number=? AND priority=? AND accept_order>?)",
 				[]any{nil, 256, make([]byte, 8), PriorityLow}},
+			{"list ready with limits", listReadyQuery([]limitNumber{0, 1, 64}), "MERGE (UNION ALL)",
+				[]any{nil, 256, make([]byte, 8), PriorityLow}},
+			{"limit of a record", lookupRecordQuery,
+				"SEARCH l USING PRIMARY KEY (number=?)", []any{lower[:]}},
 			{"list scheduled", listScheduledQuery,
 				"SEARCH r USING COVERING INDEX state_order (state=? AND (state_at,id)>(?,?))",
 				[]any{nil, 256, make([]byte, 8), lower[:]}},

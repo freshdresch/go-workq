@@ -57,6 +57,11 @@
 // Entry.Priority puts urgent records before others. The others still get one delivery in ten, so no
 // priority starves another. It needs sqlite-wal-v2.
 //
+// Entry.LimitName names a [Limit] of Config.Limits, which bounds how often and how many records
+// with the name start, such as for the calls of one API. Other records do not wait for them.
+// Records whose limit is missing from the configuration are held back. [Queue.Limits] shows the
+// limits. They need sqlite-wal-v2.
+//
 // With Entry.SkipIfWaiting, the queue skips an entry if an equal record already waits, so that many
 // changes of one thing need one record. Read the comment of that field first, because its handlers
 // must read the current state in every attempt and must not use Delivery.ID as an idempotency key.
@@ -65,8 +70,9 @@
 // # Shutdown
 //
 // To drain the queue, stop the sources, call [Queue.StopAdmission], and process records until
-// Receive returns [ErrDrained]. A drain waits for scheduled retries, but not for dead records, for
-// scheduled records that never failed and are not due yet, or for records blocked behind one of
+// Receive returns [ErrDrained]. A drain waits for scheduled retries and for records whose limit
+// allows them to start later, but not for records whose limit is not configured, for dead records,
+// for scheduled records that never failed and are not due yet, or for records blocked behind one of
 // those, except behind a dead record whose period has ended. To stop at once, call
 // [Queue.StopDelivery], cancel and join the workers, and release their unfinished attempts. Give
 // Release a context that the stop does not cancel, because it releases nothing with an ended one.

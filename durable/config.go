@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 	"unsafe"
 )
@@ -252,6 +253,9 @@ func validateConfig(config Config) error {
 	if retention > 0 && retention < minimumRetention {
 		return fmt.Errorf("receipt retention %v: %w", retention, ErrInvalidInput)
 	}
+	if len(config.Limits) > 0 && config.Policy.Format != FormatV2 {
+		return fmt.Errorf("limits on %s: %w", config.Policy.Format, ErrInvalidInput)
+	}
 	runtime := config.Runtime
 	counts := []Count{
 		runtime.Ordinary.Commands, runtime.Progress.Commands,
@@ -342,7 +346,7 @@ func validateConfig(config Config) error {
 // forPolicy returns the valid configuration of a session whose store holds policy. It fills in the
 // runtime settings whose zero value means a default.
 func (c Config) forPolicy(policy Policy) (Config, error) {
-	c.Policy = policy
+	c.Policy, c.Limits = policy, slices.Clone(c.Limits)
 	if c.Runtime == (RuntimeConfig{}) {
 		runtime, err := defaultRuntime(policy)
 		if err != nil {
@@ -396,7 +400,8 @@ func runtimeWorkingCharge(runtime RuntimeConfig) (Bytes, error) {
 	// Check public-batch arrays even where their reservation has a separate formula.
 	batches := []struct{ count, size Bytes }{
 		{Bytes(runtime.Batches.SubmitItems), Bytes(unsafe.Sizeof(Entry{}))},
-		{Bytes(runtime.Batches.SubmitItems), 1},
+		{Bytes(runtime.Batches.SubmitItems), Bytes(unsafe.Sizeof(entryRole(0)))},
+		{Bytes(runtime.Batches.SubmitItems), Bytes(unsafe.Sizeof(limitNumber(0)))},
 		{Bytes(runtime.Batches.SubmitItems), 16},
 		{Bytes(runtime.Batches.SubmitItems), Bytes(unsafe.Sizeof(SkippedEntry{}))},
 		{Bytes(runtime.Batches.AckItems), Bytes(unsafe.Sizeof(Token{}))},

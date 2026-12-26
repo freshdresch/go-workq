@@ -139,15 +139,17 @@ func (q *Queue) executeRelease(ctx context.Context, token Token) (CommitResult, 
 }
 
 func (q *Queue) releaseClaimLocked(index int) {
-	released := q.claims[index].lane
+	limit, released := q.claims[index].limit, q.claims[index].lane
 	q.clearClaimLocked(index)
-	q.wakeLane(released.priority()).addReleased()
+	q.wakeLane(limit, released.priority()).addReleased()
 }
 
-// currentAttempt is an attempt that its caller has not resolved, and the key of its record.
+// currentAttempt is an attempt that its caller has not resolved, with the key and the limit of its
+// record.
 type currentAttempt struct {
 	Delivery
-	key serialKey
+	key   serialKey
+	limit limitNumber
 }
 
 // findAttempt finds the claim of a live token. SQL includes earlier commands in this
@@ -186,13 +188,15 @@ func (q *Queue) findAttempt(
 	if index < 0 || state != receiptReady || started != 1 {
 		return currentAttempt{}, false, ErrStaleToken
 	}
-	return currentAttempt{Delivery: q.claims[index].delivery, key: key}, false, nil
+	slot := &q.claims[index]
+	return currentAttempt{Delivery: slot.delivery, key: key, limit: slot.limit}, false, nil
 }
 
 // ackWork is what an Ack must do for one token.
 type ackWork struct {
-	kind ackKind
-	key  serialKey
+	kind  ackKind
+	limit limitNumber
+	key   serialKey
 }
 
 type ackKind uint8
@@ -223,7 +227,7 @@ func (q *Queue) validateAck(
 		if err != nil {
 			return StoreCounts{}, nil, err
 		}
-		work[index] = ackWork{kind: ackFirstAttempt, key: attempt.key}
+		work[index] = ackWork{kind: ackFirstAttempt, limit: attempt.limit, key: attempt.key}
 		if attempt.Attempt > 1 {
 			work[index].kind = ackRetry
 		}
@@ -290,6 +294,8 @@ func (q *Queue) applyAck(
 		if err != nil {
 			return storeMetadata{}, err
 		}
+		// Its other counts already went with countsWithout.
+		metadata = metadata.withoutWaiting(receiptReady, failedBefore, work[index].limit)
 		metadata, err = slot.promoted.promoteNext(ctx, q.opened.storage, work[index].key, metadata)
 		if err != nil {
 			return storeMetadata{}, err

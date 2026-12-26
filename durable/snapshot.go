@@ -291,8 +291,9 @@ type Snapshot struct {
 	// back to, because they were released, retried, or blocked, made room for a more urgent record, or
 	// came due after it had loaded later ones of their priority. With serial keys, the age can be too
 	// small, because the next record may have been unblocked a moment ago while records behind it have
-	// been ready for longer. BacklogSince can be about two CheckpointIntervals old, and it no longer
-	// changes after StopDelivery. It is always zero on sqlite-wal-v1.
+	// been ready for longer. Records with an Entry.LimitName do not count, because they wait by
+	// design. [Queue.Limits] shows their backlog. BacklogSince can be about two CheckpointIntervals
+	// old, and it no longer changes after StopDelivery. It is always zero on sqlite-wal-v1.
 	BacklogSince time.Time
 	// BacklogByPriority has the time of BacklogSince for each priority. A backlog of low records is
 	// normal, so watch the priorities that matter.
@@ -357,6 +358,9 @@ func (q *Queue) cacheCountsLocked() {
 	q.snapshot.Store.Retries = metadata.retries
 	q.snapshot.Store.Delayed = metadata.delayed
 	q.snapshot.Store.Blocked = metadata.blocked
+	for _, group := range q.limited {
+		group.ready = metadata.limited[group.number].ready
+	}
 }
 
 func poolStats(pool *admissionPool) AdmissionStats {

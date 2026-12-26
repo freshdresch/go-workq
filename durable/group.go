@@ -100,7 +100,11 @@ func (g *commandGroup) onlyStarts() bool {
 
 // collectGroupLocked holds references to admitted storage. It neither copies
 // public batches nor releases reservations while callers can abandon results.
-func (q *Queue) collectGroupLocked(pool *admissionPool, first *command) commandGroup {
+func (q *Queue) collectGroupLocked(
+	ctx context.Context,
+	pool *admissionPool,
+	first *command,
+) commandGroup {
 	started := time.Now()
 	limits := q.config.Runtime.Group
 	group := commandGroup{commands: make([]groupedCommand, limits.Commands)}
@@ -149,12 +153,20 @@ func (q *Queue) collectGroupLocked(pool *admissionPool, first *command) commandG
 		if delay == 0 || group.count >= expected || q.closing {
 			break
 		}
+		room := q.wakeForRoomLocked()
+		now := time.Now()
+		if now.Sub(started) < delay && q.rateLoadsLocked(now) {
+			// A long wait would otherwise keep limited records from starting in time.
+			q.dispatchLocked(ctx)
+			continue
+		}
 		changed := q.changed
 		q.mu.Unlock()
 		select {
 		case <-expired:
 			delay = 0
 		case <-changed:
+		case <-timerAt(room):
 		}
 		q.mu.Lock()
 	}
@@ -174,6 +186,7 @@ func (q *Queue) applyCommand(
 			ctx,
 			slot.entries,
 			slot.keys,
+			slot.limits,
 			now,
 			metadata,
 		)
@@ -184,7 +197,7 @@ func (q *Queue) applyCommand(
 			if err := storage.insertProducers(ctx, plan.producers); err != nil {
 				return err
 			}
-			return storage.insertFresh(ctx, slot.entries, slot.keys, plan.roles, now, plan.metadata)
+			return storage.insertFresh(ctx, slot, plan.roles, now, plan.metadata)
 		}
 		storesNew := plan.metadata.counts.Receipts > metadata.counts.Receipts
 		if nearLimit && storesNew {
@@ -197,7 +210,7 @@ func (q *Queue) applyCommand(
 			return storeMetadata{}, err
 		}
 		slot.dueAt = earliestDue(slot.entries, plan.roles, now)
-		slot.readyLanes = readyLanes(slot.entries, plan.roles, now)
+		slot.readyLanes, slot.limitedLanes = readyLanes(slot, plan.roles, now)
 		if len(plan.skipped) > 0 {
 			*slot.skipped = plan.skipped
 		}
@@ -349,8 +362,11 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 		q.expectDueLocked(command.slot.dueAt)
 		for each, ready := range command.slot.readyLanes {
 			if ready {
-				q.wakeLane(lane(each).priority())
+				q.wakeLane(0, lane(each).priority())
 			}
+		}
+		for _, ready := range command.slot.limitedLanes {
+			q.wakeLane(ready.limit, ready.lane.priority())
 		}
 		switch command.slot.kind {
 		case ackCommand:
@@ -370,11 +386,12 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			}
 		case retryNowCommand:
 			if command.slot.order != nil {
-				q.wakeLane(command.slot.priority).addReady(command.slot.order)
+				q.wakeLane(command.slot.limit, command.slot.priority).addReady(command.slot.order)
 			}
 		case dropCommand:
 			if command.slot.order != nil {
-				q.lanes[laneOf(command.slot.priority)].removeReady(command.slot.order)
+				group := q.groupOf(command.slot.limit)
+				group.lanes[laneOf(command.slot.priority)].removeReady(command.slot.order)
 			}
 		}
 		q.publishPromotionsLocked(command.slot.promoted)

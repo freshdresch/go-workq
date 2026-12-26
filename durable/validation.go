@@ -10,6 +10,7 @@ import (
 	"hash"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -23,6 +24,8 @@ type storeMetadata struct {
 	// Startup validation counts these, because the metadata table cannot store them.
 	retries          RetryCounts
 	delayed, blocked Count
+	// limited has the counts of each limit by its number, and none at zero.
+	limited [maxStoredLimits + 1]limitCounts
 	// Only v2 stores these, in a table of their own.
 	retention retentionPeriods
 }
@@ -82,8 +85,25 @@ type recordCounts struct {
 	StoreCounts
 	retries          RetryCounts
 	delayed, blocked Count
+	limits           []storedLimit
+	limited          [maxStoredLimits + 1]limitCounts
+	pendingOfLimit   [maxStoredLimits + 1]Count
 	// interrupted is set when a record has an unresolved attempt.
 	interrupted bool
+}
+
+// countLimit counts a pending record.
+func (c *recordCounts) countLimit(limit limitNumber, state int, failed bool) {
+	if limit == 0 {
+		return
+	}
+	c.pendingOfLimit[limit]++
+	switch {
+	case state == receiptReady:
+		c.limited[limit].ready++
+	case state == receiptScheduled && failed:
+		c.limited[limit].retrying++
+	}
 }
 
 func (s *store) validateLogicalState(
@@ -328,6 +348,11 @@ func (s *store) validateRecordsObserved(
 	if format == FormatV2 {
 		lastState = receiptBlocked
 	}
+	counts.limits, err = s.readLimits(ctx, format)
+	if err != nil {
+		return counts, records, err
+	}
+	records += uint64(len(counts.limits))
 	rows, err := s.conn.QueryContext(ctx, validationProducersQuery)
 	if err != nil {
 		return counts, records, err
@@ -379,7 +404,7 @@ func (s *store) validateRecordsObserved(
 		if format == FormatV2 {
 			columns = append(columns, &attempts.failed, &attempts.maximum, &attempts.failedAt,
 				&attempts.stateAt, &attempts.started, &attempts.acceptedAt, &attempts.key,
-				&attempts.priority, &attempts.absorbsEqual, &attempts.errorLength)
+				&attempts.priority, &attempts.absorbsEqual, &attempts.limit, &attempts.errorLength)
 		}
 		if err := rows.Scan(columns...); err != nil {
 			return counts, records, err
@@ -422,6 +447,12 @@ func (s *store) validateRecordsObserved(
 		if format == FormatV2 {
 			if err := attempts.validate(state, pending); err != nil {
 				return counts, records, err
+			}
+			hasLimit := slices.ContainsFunc(counts.limits, func(limit storedLimit) bool {
+				return int64(limit.number) == attempts.limit
+			})
+			if attempts.limit != 0 && !hasLimit {
+				return counts, records, corrupt("limit of a record")
 			}
 			if attempts.errorLength.Valid {
 				errorRows++
@@ -469,6 +500,7 @@ func (s *store) validateRecordsObserved(
 				return counts, records, corrupt("pending payload limit")
 			}
 			counts.PendingPayload += Bytes(length)
+			counts.countLimit(limitNumber(attempts.limit), state, format == FormatV2 && attempts.anyFailed())
 			switch {
 			case state == receiptBlocked:
 				counts.blocked++
@@ -554,7 +586,7 @@ func (m storeMetadata) validateStoredToken(key, stored []byte) error {
 type attemptColumns struct {
 	failed, maximum, failedAt, stateAt, acceptedAt, key []byte
 	started, errorLength                                sql.NullInt64
-	priority, absorbsEqual                              int64
+	priority, absorbsEqual, limit                       int64
 }
 
 func (a attemptColumns) scanDestinations() int {
@@ -585,7 +617,7 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	if !pending {
 		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil &&
 			!a.started.Valid && !a.errorLength.Valid && a.key == nil && a.priority == 0 &&
-			a.absorbsEqual == 0
+			a.absorbsEqual == 0 && a.limit == 0
 		if !empty {
 			return corrupt("attempts of a finished record")
 		}
@@ -807,5 +839,6 @@ const validationAttemptColumns = `
  WHEN typeof(serial_key)='blob' AND length(serial_key)=16 THEN serial_key ELSE x'00' END,
  CASE WHEN typeof(priority)='integer' THEN priority ELSE 8 END,
  CASE WHEN typeof(absorbs_equal)='integer' THEN absorbs_equal ELSE -1 END,
+ CASE WHEN typeof(limit_number)='integer' THEN limit_number ELSE -1 END,
  (SELECT CASE WHEN typeof(error)='blob' THEN length(error) ELSE -1 END
  FROM failures WHERE failures.id=receipts.id)`

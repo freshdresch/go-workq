@@ -19,9 +19,16 @@ func groupFixture(t *testing.T, config Config) *Queue {
 	opened, err := startStore(t.Context(), filepath.Join(t.TempDir(), "queue"), config)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, opened.close()) })
-	return &Queue{opened: opened, config: config, changed: make(chan struct{}),
+	queue := &Queue{opened: opened, config: config, changed: make(chan struct{}),
 		noDelivery: make(chan struct{}), snapshot: Snapshot{Store: opened.metadata.info()},
 		claims: make([]claim, config.Runtime.Delivery.Items)}
+	queue.openGroups(time.Now())
+	for group := range queue.groups() {
+		for each := range group.lanes {
+			group.lanes[each].active = false
+		}
+	}
+	return queue
 }
 
 func runGroup(t *testing.T, queue *Queue, commands ...*command) commandGroup {
@@ -180,7 +187,7 @@ func TestCollectionBoundsAndBarriers(t *testing.T) {
 			middle := &queue.ordinary.slots[1]
 			middle.used, middle.handed, middle.sequence = true, true, 2
 			queue.mu.Lock()
-			group := queue.collectGroupLocked(&queue.ordinary, &queue.ordinary.slots[0])
+			group := queue.collectGroupLocked(t.Context(), &queue.ordinary, &queue.ordinary.slots[0])
 			queue.mu.Unlock()
 			assert.Equal(t, tc.want, group.count)
 			// A group always accepts its first command, here one operation of 88 bytes.
@@ -231,7 +238,7 @@ func TestCollectionDelay(t *testing.T) {
 				defer timer.Stop()
 				started := time.Now()
 				queue.mu.Lock()
-				group := queue.collectGroupLocked(&queue.ordinary, &queue.ordinary.slots[0])
+				group := queue.collectGroupLocked(t.Context(), &queue.ordinary, &queue.ordinary.slots[0])
 				queue.mu.Unlock()
 				assert.Equal(t, test.count, group.count)
 				assert.Equal(t, test.want, time.Since(started))
@@ -380,7 +387,7 @@ func TestGroupWaitsForReleasedCallers(t *testing.T) {
 		})
 		started := time.Now()
 		queue.mu.Lock()
-		group := queue.collectGroupLocked(&queue.ordinary, &slots[3])
+		group := queue.collectGroupLocked(t.Context(), &queue.ordinary, &slots[3])
 		queue.mu.Unlock()
 		assert.Equal(t, 2, group.count)
 		assert.Equal(t, time.Millisecond/2, time.Since(started))

@@ -56,6 +56,8 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
  priority INTEGER NOT NULL CHECK(typeof(priority)='integer' AND priority BETWEEN -8 AND 7),
  absorbs_equal INTEGER NOT NULL
   CHECK(typeof(absorbs_equal)='integer' AND absorbs_equal IN (0,1)),
+ limit_number INTEGER NOT NULL
+  CHECK(typeof(limit_number)='integer' AND limit_number BETWEEN 0 AND 64),
  CHECK((state<>1 AND ack_token IS NULL) OR
   (state=1 AND typeof(ack_token)='blob' AND length(ack_token)=16)),
  CHECK((failed_attempts IS NULL AND max_attempts IS NULL AND
@@ -66,7 +68,8 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
    typeof(started)='integer' AND started IN (0,1))),
  CHECK(serial_key IS NULL OR (failed_attempts IS NOT NULL AND
   typeof(serial_key)='blob' AND length(serial_key)=16 AND serial_key<>zeroblob(16))),
- CHECK(absorbs_equal=0 OR (failed_attempts IS NOT NULL AND state<>3))
+ CHECK(absorbs_equal=0 OR (failed_attempts IS NOT NULL AND state<>3)),
+ CHECK(limit_number=0 OR failed_attempts IS NOT NULL)
 ) WITHOUT ROWID;
 `
 
@@ -80,6 +83,16 @@ const failuresDDL = `CREATE TABLE failures (
 const retentionDDL = `CREATE TABLE retention (
  key INTEGER NOT NULL PRIMARY KEY CHECK(typeof(key)='integer' AND key IN (1,2)),
  period BLOB NOT NULL CHECK(typeof(period)='blob' AND length(period)=8)
+) WITHOUT ROWID;
+`
+
+// next_free is a time in nanoseconds. Its fixed size lets Open and Receive change it in a full
+// database.
+const limitsDDL = `CREATE TABLE limits (
+ number INTEGER NOT NULL PRIMARY KEY
+  CHECK(typeof(number)='integer' AND number BETWEEN 1 AND 64),
+ name BLOB NOT NULL UNIQUE CHECK(typeof(name)='blob' AND length(name) BETWEEN 1 AND 64),
+ next_free BLOB NOT NULL CHECK(typeof(next_free)='blob' AND length(next_free)=8)
 ) WITHOUT ROWID;
 `
 
@@ -97,7 +110,7 @@ CREATE INDEX pending_producer ON receipts(id) WHERE state=0;
 `
 
 const receiptIndexDDLV2 = `CREATE INDEX pending_order
- ON receipts(priority,accept_order,id) WHERE state=0;
+ ON receipts(limit_number,priority,accept_order,id) WHERE state=0;
 CREATE INDEX state_order ON receipts(state,state_at,id) WHERE state IN (2,3);
 CREATE INDEX failure_order ON receipts(state,id)
  WHERE state IN (2,3) AND failed_attempts>zeroblob(4);
@@ -124,12 +137,13 @@ const payloadDDLV2 = `CREATE TABLE payloads (
 const schemaDDL = metadataDDL + producersDDL + receiptsDDLV1 + payloadDDLV1 +
 	receiptIndexDDLV1 + cleanupDDL
 const schemaDDLV2 = metadataDDL + producersDDL + receiptsDDLV2 + payloadDDLV2 + failuresDDL +
-	retentionDDL + receiptIndexDDLV2 + cleanupDDL
+	retentionDDL + limitsDDL + receiptIndexDDLV2 + cleanupDDL
 
 // receiptQueries holds every runtime statement whose text differs between the formats.
 type receiptQueries struct {
 	validate, insert, deliver, claimed, acknowledge, findPending, findCleanup, hasCleanup string
-	// next returns the first ready record after a position. On v2, it takes the priority last.
+	// next returns the first ready record after a position. On v2, it then takes the priority and the
+	// limit.
 	next string
 	// stored returns what storedEntry holds.
 	stored string
@@ -160,12 +174,12 @@ var receiptQueriesV2 = receiptQueries{
 	validate: `SELECT` + validationReceiptColumns + `,` + validationAttemptColumns +
 		` FROM receipts ORDER BY id`,
 	insert: `INSERT INTO receipts
- VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0,?7,?8,?9,?10)`,
+ VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0,?7,?8,?9,?10,?11)`,
 	deliver: `SELECT p.payload,p.codec,r.digest,r.failed_attempts,r.max_attempts
  FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`,
 	claimed: "SELECT state,ack_token,coalesce(started,0),serial_key FROM receipts WHERE id=?",
 	acknowledge: `UPDATE receipts SET state=1,ack_token=?1,failed_attempts=NULL,max_attempts=NULL,
- failed_at=NULL,state_at=?3,started=NULL,serial_key=NULL,priority=0,absorbs_equal=0
+ failed_at=NULL,state_at=?3,started=NULL,serial_key=NULL,priority=0,absorbs_equal=0,limit_number=0
  WHERE id=?2 AND state=0`,
 	// SQLite uses pending_producer only when the query repeats the index's own condition.
 	findPending: "SELECT 1 FROM receipts WHERE state IN (0,2,3,6) AND id>=? AND id<=? LIMIT 1",
@@ -173,7 +187,8 @@ var receiptQueriesV2 = receiptQueries{
  WHERE id>=? AND id<=? AND state IN (1,4,5) ORDER BY id LIMIT ?`,
 	hasCleanup: "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state IN (1,4,5) LIMIT 1",
 	next: `SELECT accept_order,id FROM receipts
- WHERE state=0 AND priority=?3 AND (accept_order,id)>(?1,?2) ORDER BY accept_order,id LIMIT 1`,
+ WHERE state=0 AND limit_number=?4 AND priority=?3 AND (accept_order,id)>(?1,?2)
+ ORDER BY accept_order,id LIMIT 1`,
 	// Only a pending record has failed_attempts.
 	stored: `SELECT p.has_retirement,p.retired_through,r.digest,r.failed_attempts IS NOT NULL,
  r.serial_key` + storedEntrySource,

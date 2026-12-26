@@ -61,8 +61,8 @@ func arraysCharge(count Bytes, elements ...Bytes) (Bytes, error) {
 
 // submitCharge covers count entries, of which flagged ones have SkipIfWaiting.
 func submitCharge(count, flagged, payload, codecs, largestCodec Bytes) (Bytes, error) {
-	// These are the entry, its role, its producer, and the hash of its serial key.
-	charge, err := arraysCharge(count, 112, 1, 16, 16)
+	// These are the entry, its role, its limit, its producer, and the hash of its serial key.
+	charge, err := arraysCharge(count, 128, 1, 1, 16, 16)
 	if err != nil {
 		return 0, err
 	}
@@ -92,9 +92,9 @@ func lookupCharge(count Bytes) (Bytes, error) {
 }
 
 func ackCharge(count Bytes) (Bytes, error) {
-	// These are the token, its ackWork, and the position of the record that it promotes. The room
+	// These are the token, its ackWork, and the record that it promotes. The room
 	// for allocator rounding also covers the spare capacity that append leaves in the last one.
-	return arraysCharge(count, 56, 17, 32)
+	return arraysCharge(count, 56, 18, 40)
 }
 
 func maximumSubmitCharge(policy Policy, limits BatchLimits) (Bytes, error) {

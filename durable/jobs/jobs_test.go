@@ -126,11 +126,13 @@ func TestCancelAtEveryMoment(t *testing.T) {
 		{jobs.Options{Priority: 1}, durable.Record{MaxAttempts: 25, Priority: 1}},
 		{jobs.Options{RunAt: due}, durable.Record{MaxAttempts: 25, DueAt: due}},
 		{jobs.Options{SerialKey: "a"}, durable.Record{MaxAttempts: 25, Blocking: true}},
+		{jobs.Options{LimitName: "api"}, durable.Record{MaxAttempts: 25, LimitName: "api"}},
 		{jobs.Options{SkipIfWaiting: true}, durable.Record{MaxAttempts: 25}},
 	} {
 		t.Run(fmt.Sprintf("%+v", tc.options), func(t *testing.T) {
 			t.Parallel()
-			queue := open(t, jobs.Config{})
+			limits := []durable.Limit{{Name: "api", MaxRunning: 1}}
+			queue := open(t, jobs.Config{Store: durable.Config{Limits: limits}})
 			ran := collect(queue)
 			var stored []jobs.Submission
 			cancelAtEveryMoment(t, func(ctx context.Context, moment int) {
@@ -164,7 +166,7 @@ func TestCancelAtEveryMoment(t *testing.T) {
 			assert.True(t, record.DueAt.Equal(tc.want.DueAt))
 			assert.Equal(t, tc.want, durable.Record{
 				MaxAttempts: record.MaxAttempts, Priority: record.Priority, Blocking: record.Blocking,
-				DueAt: tc.want.DueAt,
+				DueAt: tc.want.DueAt, LimitName: record.LimitName,
 			})
 			if tc.want.DueAt.IsZero() {
 				drain(t, queue)

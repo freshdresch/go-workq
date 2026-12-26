@@ -65,8 +65,9 @@ func (q *Queue) applySnooze(
 		return storeMetadata{}, err
 	}
 	slot.snooze.dueAt, slot.dueAt = dueAt, dueAt
+	metadata = metadata.withoutWaiting(receiptReady, attempt.Attempt > 1, attempt.limit)
 	if attempt.Attempt > 1 {
-		metadata.retries.Scheduled++
+		metadata = metadata.withRetry(attempt.limit)
 	} else {
 		metadata.delayed++
 	}

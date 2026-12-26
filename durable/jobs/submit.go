@@ -64,6 +64,9 @@ type Options struct {
 	// SerialKey makes the jobs with the same key run one at a time and in order, as in
 	// [durable.Entry].
 	SerialKey string
+	// LimitName names the entry of Config.Store.Limits that says how often and how many jobs with it
+	// start, as in [durable.Entry].
+	LimitName string
 	// SkipIfWaiting skips the job if an equal one waits, as in [durable.Entry]. Every attempt must
 	// read the current state, and Job.ID is not an idempotency key for its effect.
 	SkipIfWaiting bool
@@ -93,9 +96,9 @@ type Submission struct {
 }
 
 // Submit stores a job for the function of its kind. The errors are those of durable.SubmitBatch
-// for a full queue and for data that is too large, [ErrUnknownKind] for a kind without a function,
-// and [durable.ErrInvalidInput] for a type that differs from the registered one. args can be a
-// pointer to that type, but not nil.
+// for a full queue, for data that is too large, and for an unknown limit, [ErrUnknownKind] for a
+// kind without a function, and [durable.ErrInvalidInput] for a type that differs from the
+// registered one. args can be a pointer to that type, but not nil.
 //
 // If ctx has ended before the call, Submit stores nothing. If it ends later, Submit still waits
 // for the answer of the queue, and returns nil if the job is stored. This normally takes some
@@ -202,6 +205,7 @@ func (q *Queue) entry(request Request) (durable.Entry, error) {
 		SkipIfWaiting: options.SkipIfWaiting,
 		RunAt:         options.RunAt,
 		SerialKey:     options.SerialKey,
+		LimitName:     options.LimitName,
 	}, nil
 }
 

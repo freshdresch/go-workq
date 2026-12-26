@@ -188,9 +188,9 @@ func TestLaneIsChosenAgainAfterAReceive(t *testing.T) {
 	require.NoError(t, queue.dispatch(t.Context()))
 	runGroup(t, queue, submitCommand(entries[5:]...))
 	queue.deliveryDirty = true
-	queue.loadTurns.highs = higherPerLower
-	chosen, _ := queue.chooseLaneLocked()
-	require.Equal(t, normalLane, chosen, "it can unload a low record")
+	queue.unlimited.loadTurns.highs = higherPerLower
+	chosen, _ := queue.chooseLaneLocked(time.Now())
+	require.Equal(t, normalLane, chosen.lane, "it can unload a low record")
 	position, _, err := queue.nextDelivery(t.Context(), chosen)
 	require.NoError(t, err)
 
@@ -222,21 +222,21 @@ func TestMakeRoomUnloadsOnlyWhatItMust(t *testing.T) {
 			for each, count := range test.loaded {
 				for order := range uint64(count) {
 					queue.claims = append(queue.claims, claim{
-						used: true, lane: lane(each), order: encodeUint64(order), charge: 10,
+						used: true, lane: lane(each), line: lane(each), order: encodeUint64(order), charge: 10,
 					})
 					queue.addLoadedLocked(len(queue.claims) - 1)
 				}
-				queue.lanes[each].main.order = encodeUint64(uint64(count))
+				queue.unlimited.lanes[each].main.order = encodeUint64(uint64(count))
 			}
 			queue.deliveryRetained = Bytes(10 * len(queue.claims))
 			queue.config.Runtime.Delivery.Retained = queue.deliveryRetained
 
-			index, ok := queue.makeRoomLocked(highLane, test.charge)
+			index, ok := queue.makeRoomLocked(&queue.unlimited, highLane, test.charge)
 			require.Equal(t, test.ok, ok && !queue.claims[index].used)
 			for each, line := range queue.loaded {
 				assert.Equal(t, test.left[each], line.count, "%v", lane(each).priority())
-				require.Len(t, queue.lanes[each].listed, test.loaded[each]-line.count)
-				for index, position := range queue.lanes[each].listed {
+				require.Len(t, queue.unlimited.lanes[each].listed, test.loaded[each]-line.count)
+				for index, position := range queue.unlimited.lanes[each].listed {
 					assert.Equal(t, encodeUint64(uint64(line.count+index)), position.order)
 				}
 			}
@@ -340,7 +340,7 @@ func TestUnloadedRecordDisplacesTheLastListedOne(t *testing.T) {
 	scan := deliveryScan{main: position(9)}
 	scan.addPromoted(position(5), 2)
 	scan.addPromoted(position(4), 2)
-	scan.addUnloaded(1, 2)[0] = position(8)
+	scan.addUnloaded(position(8), 2)
 	assert.Equal(t, []scanPosition{position(8), position(5)}, scan.listed)
 	assert.Equal(t, 1, scan.released, "record 4 is only delayed")
 }
@@ -376,11 +376,13 @@ func TestEveryReadyRecordWakesItsLane(t *testing.T) {
 		}},
 		"unloading": {change: func(t *testing.T, queue *Queue, _ Token) {
 			low := Entry{ID: ID{Sequence: 2}, Priority: PriorityLow}
-			runGroup(t, queue, submitCommand(low, Entry{ID: ID{Sequence: 3}, Priority: PriorityLow}))
+			limit := queue.claims[0].limit
+			submission := submitCommand(low)
+			submission.limits = []limitNumber{limit}
+			runGroup(t, queue, submission)
 			require.NoError(t, queue.dispatch(t.Context()))
-			queue.lanes[lowLane].active = false
-			queue.unloadLocked([laneCount]int{lowLane: 1})
-			queue.clearClaimLocked(queue.takeLoadedLocked())
+			queue.groupOf(limit).lanes[lowLane].active = false
+			queue.unloadLocked(int(queue.loaded[lowLane].newest - 1))
 		}},
 		"Ack": {key: "a", change: func(t *testing.T, queue *Queue, token Token) {
 			runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token}})
@@ -399,35 +401,46 @@ func TestEveryReadyRecordWakesItsLane(t *testing.T) {
 			require.NoError(t, queue.expireDeadRecords(t.Context()))
 		}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			queue := groupFixture(t, claimsConfig(t, 3))
-			load := func() bool {
-				queue.searchedAgain = true
-				require.NoError(t, queue.dispatch(t.Context()))
-				return queue.loadedLocked() == 1
-			}
-			entries := []Entry{{ID: id, Priority: PriorityLow, SerialKey: test.key}}
-			if test.key != "" {
-				next := entries[0]
-				next.ID.Sequence++
-				entries = append(entries, next)
-			}
-			refused := submitCommand(Entry{ID: ID{Sequence: 9}}, Entry{ID: id, Codec: "other"})
-			group := runGroup(t, queue, submitCommand(entries...), refused)
-			require.ErrorIs(t, group.commands[1].err, ErrConflict)
-			assert.False(t, queue.lanes[normalLane].active, "a refused command wakes no lane")
-			require.True(t, load(), "a submission wakes its lane")
+		for _, limit := range []string{"", "api"} {
+			t.Run(name+limit, func(t *testing.T) {
+				config := claimsConfig(t, 3)
+				config.Limits = []Limit{{Name: "api", MaxRunning: 2}}
+				queue := groupFixture(t, config)
+				group := queue.limited[0]
+				if limit == "" {
+					group = &queue.unlimited
+				}
+				load := func() bool {
+					group.searchedAgain = true
+					require.NoError(t, queue.dispatch(t.Context()))
+					return queue.loadedLocked() == 1
+				}
+				entries := []Entry{{ID: id, Priority: PriorityLow, SerialKey: test.key, LimitName: limit}}
+				if test.key != "" {
+					next := entries[0]
+					next.ID.Sequence++
+					entries = append(entries, next)
+				}
+				refused := submitCommand(Entry{ID: ID{Sequence: 9}}, Entry{ID: id, Codec: "other"})
+				accepted := submitCommand(entries...)
+				accepted.limits = queue.limitNumbers(entries)
+				commands := runGroup(t, queue, accepted, refused).commands
+				require.ErrorIs(t, commands[1].err, ErrConflict)
+				assert.False(t, queue.unlimited.lanes[normalLane].active, "a refused command wakes no lane")
+				require.True(t, load(), "a submission wakes its lane")
 
-			index := queue.takeLoadedLocked()
-			queue.claims[index].acquired = true
-			startClaims(t, queue)
-			token := queue.claims[index].delivery.Token
-			for each := range queue.lanes {
-				queue.lanes[each].active = false
-			}
-			test.change(t, queue, token)
-			assert.True(t, load())
-		})
+				index := queue.takeLoadedLocked()
+				queue.claims[index].acquired = true
+				group.startLocked(time.Now())
+				startClaims(t, queue)
+				token := queue.claims[index].delivery.Token
+				for each := range group.lanes {
+					group.lanes[each].active = false
+				}
+				test.change(t, queue, token)
+				assert.True(t, load())
+			})
+		}
 	}
 }
 
@@ -435,7 +448,7 @@ func TestIdleLanesAreSearchedAgainOnlyOnce(t *testing.T) {
 	queue := groupFixture(t, claimsConfig(t, 3))
 	for sequence := range uint64(2) {
 		runGroup(t, queue, submitCommand(Entry{ID: ID{Sequence: sequence}, Priority: PriorityLow}))
-		queue.lanes[lowLane].active = false
+		queue.unlimited.lanes[lowLane].active = false
 		require.NoError(t, queue.dispatch(t.Context()))
 		assert.Equal(t, int(sequence)+1, queue.loadedLocked(), "a load allows the next search")
 	}
@@ -444,9 +457,9 @@ func TestIdleLanesAreSearchedAgainOnlyOnce(t *testing.T) {
 	queue.deliveryDirty = true
 	require.NoError(t, queue.dispatch(t.Context()))
 	assert.False(t, queue.deliveryDirty, "a wrong count ends the search")
-	assert.True(t, queue.searchedAgain)
+	assert.True(t, queue.unlimited.searchedAgain)
 	queue.wakeMissedLanesLocked()
-	assert.Zero(t, queue.activeLanes())
+	assert.Zero(t, queue.unlimited.activeLanes())
 }
 
 func TestPriorityOfARecord(t *testing.T) {
@@ -550,18 +563,24 @@ func TestValidationRefusesBrokenPriorityOrFlag(t *testing.T) {
 // checkLanes compares each ready record of the store with the groups of its lane.
 func checkLanes(t *testing.T, queue *Queue) {
 	t.Helper()
+	type place struct {
+		limit limitNumber
+		lane  lane
+	}
 	rows, err := queue.opened.storage.conn.QueryContext(t.Context(),
-		"SELECT priority,accept_order,id FROM receipts WHERE state=0")
+		"SELECT limit_number,priority,accept_order,id FROM receipts WHERE state=0")
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
-	var released, listed [laneCount]int
+	released, listed := map[place]int{}, map[place]int{}
 	for rows.Next() {
+		var at place
 		var priority Priority
 		var order, encoded []byte
-		require.NoError(t, rows.Scan(&priority, &order, &encoded))
+		require.NoError(t, rows.Scan(&at.limit, &priority, &order, &encoded))
+		at.lane = laneOf(priority)
 		position, err := decodePosition(order, encoded)
 		require.NoError(t, err)
-		scan := &queue.lanes[laneOf(priority)]
+		scan := &queue.groupOf(at.limit).lanes[at.lane]
 		claimed, onList := queue.claimLocked(position.id) >= 0, scan.listedIndex(order) >= 0
 		switch {
 		case !scan.passed(order):
@@ -569,17 +588,21 @@ func checkLanes(t *testing.T, queue *Queue) {
 			require.True(t, scan.active, "the cursor must still reach %v", position)
 		case onList:
 			require.False(t, claimed, "%v", position)
-			listed[laneOf(priority)]++
+			listed[at]++
 		case !claimed:
-			released[laneOf(priority)]++
+			released[at]++
 		}
 	}
 	require.NoError(t, rows.Err())
-	for each := range queue.lanes {
-		scan := &queue.lanes[each]
-		require.Equal(t, released[each], scan.released)
-		require.Len(t, scan.listed, listed[each])
-		require.True(t, scan.active || released[each]+listed[each] == 0)
+	for group := range queue.groups() {
+		require.GreaterOrEqual(t, group.room(time.Now()), group.loaded, "each loaded record can start")
+		for each := range group.lanes {
+			scan, at := &group.lanes[each], place{group.number, lane(each)}
+			require.Equal(t, released[at], scan.released)
+			require.Len(t, scan.listed, listed[at])
+			require.LessOrEqual(t, listed[at], group.mostRoom(len(queue.claims)))
+			require.True(t, scan.active || released[at]+listed[at] == 0)
+		}
 	}
 }
 
@@ -592,6 +615,10 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 			require.NoError(t, err)
 			config.Runtime.Delivery.Retained = 2 * largest
 			config.Runtime.Delivery.ScanRows = 3
+			limits := []string{"", "running", "rate"}
+			config.Limits = []Limit{
+				{Name: "running", MaxRunning: 2}, {Name: "rate", Starts: 1000, MaxRunning: 3},
+			}
 			queue := groupFixture(t, config)
 			total, held := uint64(0), []Token{}
 			submit := func() {
@@ -600,14 +627,16 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 					size := rand.IntN(2) * int(config.Policy.MaxPayload)
 					entries[index] = Entry{
 						ID: ID{Sequence: total}, Priority: lane(rand.IntN(int(laneCount))).priority(),
-						Payload: make([]byte, size),
+						Payload: make([]byte, size), LimitName: limits[rand.IntN(len(limits))],
 					}
 					if key := rand.IntN(6); key < 3 {
 						entries[index].SerialKey = fmt.Sprint(key)
 					}
 					total++
 				}
-				runGroup(t, queue, submitCommand(entries...))
+				submission := submitCommand(entries...)
+				submission.limits = queue.limitNumbers(entries)
+				runGroup(t, queue, submission)
 			}
 			for range 1500 {
 				choice := rand.IntN(10)
@@ -618,13 +647,14 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 				case choice < 4 && queue.loadedLocked() > 0:
 					slot := &queue.claims[queue.takeLoadedLocked()]
 					slot.acquired = true
+					queue.groupOf(slot.limit).startLocked(time.Now())
 					held = append(held, slot.delivery.Token)
 					start := &command{kind: startCommand, deliveries: []Delivery{slot.delivery}}
 					runGroup(t, queue, start)
 				case choice < 8 && len(held) > 0:
 					token := held[0]
 					held = held[1:]
-					switch rand.IntN(4) {
+					switch rand.IntN(5) {
 					case 0, 1:
 						runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token}})
 					case 2:
@@ -635,6 +665,8 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 							kind: failCommand, token: token,
 							failure: &failure{final: rand.IntN(2) == 0, text: []byte{}},
 						})
+					case 4:
+						runGroup(t, queue, &command{kind: snoozeCommand, token: token, snooze: &snooze{}})
 					}
 				case choice == 8:
 					require.NoError(t, queue.moveDueRecords(t.Context()))
@@ -648,6 +680,15 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 				require.NoError(t, queue.dispatch(t.Context()))
 				checkLanes(t, queue)
 				require.LessOrEqual(t, queue.deliveryRetained, config.Runtime.Delivery.Retained)
+			}
+			counts, _, err := queue.opened.storage.validateLogicalState(
+				t.Context(), queue.opened.metadata,
+			)
+			require.NoError(t, err)
+			assert.Equal(t, counts.limited, queue.opened.metadata.limited)
+			for index, limit := range queue.Limits() {
+				held := queue.limited[index].held
+				assert.Equal(t, int(counts.limited[index+1].ready), int(limit.Ready)+held)
 			}
 		})
 	}

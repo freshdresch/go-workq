@@ -24,18 +24,23 @@ var (
 	ErrRetired = errors.New("retired")
 	// ErrCapacity identifies a command that would exceed MaxPendingItems, MaxPendingPayload,
 	// MaxReceipts, or MaxProducers, new data that does not fit in the database, or a Resize whose
-	// requested limits cannot hold the stored records, pages, or file. The text names the limit,
-	// and [Queue.Snapshot] shows the counts and pages.
+	// requested limits cannot hold the stored records, pages, or file. Open returns it if the store
+	// has no room for another entry of Config.Limits. The text names the limit, and [Queue.Snapshot]
+	// shows the counts and pages.
 	//
 	// Finished work gives back MaxPendingItems, MaxPendingPayload, and pages of the database, but
 	// not MaxReceipts or MaxProducers. Receipts stay until [Queue.RetireThrough] or the end of
 	// Config.ReceiptRetention, 7 days by default on sqlite-wal-v2. Only that end removes producers,
 	// and only those without a retirement floor.
 	ErrCapacity = errors.New("capacity")
+	// ErrUnknownLimit identifies a new entry whose Entry.LimitName is not in Config.Limits. Add the
+	// limit to the configuration, and submit the entry again after the next Open.
+	ErrUnknownLimit = errors.New("unknown limit")
 	// ErrStopped identifies a session cutoff.
 	ErrStopped = errors.New("stopped")
 	// ErrDrained identifies a stopped admission stream whose remaining records are all dead,
-	// scheduled without a failed attempt and not due yet, or blocked behind such a record.
+	// scheduled without a failed attempt and not due yet, held back because Config.Limits does not
+	// have their limit, or blocked behind such a record.
 	ErrDrained = errors.New("drained")
 	// ErrStorage identifies a storage failure and preserves the underlying cause.
 	ErrStorage = errors.New("storage")

@@ -101,15 +101,18 @@ func cutText(text string, limit int) string {
 }
 
 // unresolvedAttempt refuses a token that is no longer current or that was acknowledged.
-func (q *Queue) unresolvedAttempt(ctx context.Context, token Token) (Delivery, error) {
+func (q *Queue) unresolvedAttempt(
+	ctx context.Context,
+	token Token,
+) (currentAttempt, error) {
 	attempt, acknowledged, err := q.findAttempt(ctx, token)
 	if err != nil {
-		return Delivery{}, err
+		return currentAttempt{}, err
 	}
 	if acknowledged {
-		return Delivery{}, ErrStaleToken
+		return currentAttempt{}, ErrStaleToken
 	}
-	return attempt.Delivery, nil
+	return attempt, nil
 }
 
 func (q *Queue) applyFail(
@@ -126,13 +129,14 @@ func (q *Queue) applyFail(
 	reported := slot.failure
 	now := time.Now()
 	result := FailResult{Attempt: attempt.Attempt}
+	metadata = metadata.withoutWaiting(receiptReady, attempt.Attempt > 1, attempt.limit)
 	if reported.final || attempt.Attempt >= attempt.MaxAttempts {
 		result.Dead = true
 		reported.deadAt = ceilMillis(now)
 		metadata.retries.Dead++
 	} else {
 		result.RetryAt = ceilMillis(now.Add(reported.delay))
-		metadata.retries.Scheduled++
+		metadata = metadata.withRetry(attempt.limit)
 	}
 	storage, id := q.opened.storage, slot.token.bytes[24:48]
 	err = storage.failAttempt(

@@ -78,9 +78,10 @@ const (
 	// ProblemSettling is an error of Source.Settle. Until it succeeds, Run reads and submits
 	// nothing. It tries again after Config.PollInterval.
 	ProblemSettling
-	// ProblemNoRoom is a row that does not fit in the queue, with [durable.ErrCapacity]. It and the
-	// rows behind it wait, and Run tries again after Config.PollInterval. Err names the limit. Some
-	// causes do not end by themselves, such as a payload that DatabaseLimit has no room for.
+	// ProblemNoRoom is a row that the queue cannot take now, with [durable.ErrCapacity] if it does not
+	// fit, or with [durable.ErrUnknownLimit] if Config.Limits of the queue does not have its limit. It
+	// and the rows behind it wait, and Run tries again after Config.PollInterval. Err names the limit.
+	// Some causes do not end by themselves, such as a payload that DatabaseLimit has no room for.
 	ProblemNoRoom
 	// ProblemRefused is a row that the queue refused. Run settles it with the reason and goes on.
 	ProblemRefused

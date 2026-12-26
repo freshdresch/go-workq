@@ -19,7 +19,7 @@ const migrationReceiptsQuery = `INSERT INTO receipts
  CAST(substr(ack_token,17,8)||substr(ack_token,49,8) AS BLOB),
  CASE state WHEN 0 THEN zeroblob(4) END,CASE state WHEN 0 THEN zeroblob(4) END,
  CASE state WHEN 0 THEN zeroblob(8) END,?,
- CASE state WHEN 0 THEN 0 END,zeroblob(8),NULL,0,0
+ CASE state WHEN 0 THEN 0 END,zeroblob(8),NULL,0,0,0
  FROM migration_receipts ORDER BY id`
 
 func (s *validatedStore) migrate(ctx context.Context, observer offlineObserver) error {
@@ -119,6 +119,7 @@ func (s *store) migrateReceipts(ctx context.Context) error {
 		{failuresDDL, nil},
 		{retentionDDL, nil},
 		{insertRetentionQuery, nil},
+		{limitsDDL, nil},
 		{receiptIndexDDLV2, nil},
 	} {
 		if _, err := s.conn.ExecContext(ctx, statement.text, statement.arguments...); err != nil {

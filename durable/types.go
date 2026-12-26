@@ -111,11 +111,12 @@ type Entry struct {
 	// keeps the first accepted value. It must be PriorityNormal on sqlite-wal-v1.
 	Priority Priority
 	// SkipIfWaiting skips the entry if equal work already waits, so that many changes of the same
-	// thing need one record. Equal work has the same Codec, Payload, and SerialKey, and was also
-	// submitted with SkipIfWaiting. The record must be pending, neither held nor dead, at least as
-	// urgent, and with a SerialKey the last pending one of it. After a failure that leaves a record
-	// one attempt, it no longer counts, whatever the maximum of a later session. SubmitResult.Skipped
-	// lists the skipped entries. They leave no receipt, so Lookup reports StatusAbsent for them.
+	// thing need one record. Equal work has the same Codec, Payload, SerialKey, and LimitName,
+	// and was also submitted with SkipIfWaiting. The record must be pending, neither held nor dead, at
+	// least as urgent, and with a SerialKey the last pending one of it. After a failure that leaves a
+	// record one attempt, it no longer counts, whatever the maximum of a later session.
+	// SubmitResult.Skipped lists the skipped entries. They leave no receipt, so Lookup reports
+	// StatusAbsent for them.
 	//
 	// Store the change before you submit, give each change a new ID, and name only the work in
 	// Payload. Every attempt must read the current state from the beginning. Do not use Delivery.ID
@@ -147,6 +148,40 @@ type Entry struct {
 	//
 	// Never wait for a record while you hold another one of its key, because that never ends.
 	SerialKey string
+	// LimitName names the entry of Config.Limits that says how often and how many records with it
+	// start. Empty means no limit. SubmitBatch returns ErrUnknownLimit for a new entry whose limit the
+	// session does not have. A repeated submission keeps the first accepted value. It must be empty on
+	// sqlite-wal-v1.
+	LimitName string
+}
+
+// Limit bounds how often and how many records with its name start. A record that waits for its
+// limit takes no worker and no memory, and it does not hold up others.
+//
+// In any span of time T, Receive takes at most Burst + Starts * T / Per records of a limit. Every
+// attempt counts, also a retry and one that is released. The callers get the records after a
+// commit, so the calls to an API can be closer together than the starts. Stay below the real limit
+// of the API. The store keeps the state of the rate, so a restart neither gives a new burst nor
+// takes a start away.
+type Limit struct {
+	// Name has 1 to 64 bytes.
+	Name string
+	// Starts is how many records start in each Per. Zero means no limit on starts.
+	Starts Count
+	// Per is one second by default. It must be zero without Starts.
+	Per time.Duration
+	// Burst is how many records can start at once after a pause. Zero means the starts of a tenth of a
+	// second, and at least two. With a Burst of one, two starts are never closer together than
+	// Per / Starts, but each delay of the queue lowers the rate a little. It must be zero without
+	// Starts. Burst times Per / Starts can be at most 64 years, also for the default Burst.
+	Burst Count
+	// MaxRunning is how many records callers can hold at once, until the Ack, Fail, Snooze, or Release
+	// of each one or the end of the session. Zero means no limit. A handler that still runs after its
+	// session has ended does not count.
+	MaxRunning Count
+	// Unlimited lifts the limit for this session, so that its records start like those without one.
+	// The other numbers must then be zero.
+	Unlimited bool
 }
 
 // Policy contains persistent logical limits and the main database cap.
@@ -225,6 +260,11 @@ type Config struct {
 	// still run, so the next session without a pause removes at once whatever came due. It must be
 	// false on sqlite-wal-v1.
 	PauseRetention bool
+	// Limits holds the limits that Entry.LimitName can name, at most 16. They belong to the session,
+	// so each Open can change them. Records whose limit the session does not have are held back, and a
+	// drain does not wait for them. [Queue.Limits] shows them. To let them run, configure their limit
+	// again, or with Limit.Unlimited. It must be empty on sqlite-wal-v1.
+	Limits []Limit
 }
 
 // RetryConfig controls retries on sqlite-wal-v2. It must be zero on sqlite-wal-v1.
@@ -495,8 +535,9 @@ type Record struct {
 	// Blocking is true if other records of the same Entry.SerialKey wait for this one, and it waits
 	// for none.
 	Blocking bool
-	// Priority is that of the first accepted submission.
+	// Priority and LimitName are those of the first accepted submission.
 	Priority       Priority
+	LimitName      string
 	FailedAttempts Count
 	// MaxAttempts is the effective maximum in this session. FailedAttempts can be larger.
 	MaxAttempts Count

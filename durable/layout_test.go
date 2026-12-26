@@ -117,7 +117,7 @@ func TestLayoutMaximumSubmitCopy(t *testing.T) {
 	}
 	maximum, err := maximumSubmitCharge(config.Policy, config.Runtime.Batches)
 	require.NoError(t, err)
-	assert.Equal(t, Bytes(4256640), maximum)
+	assert.Equal(t, Bytes(4265344), maximum)
 	assert.LessOrEqual(t, allocation.charge, maximum)
 	t.Logf("maximum encoded input copy=%d bytes reservation=%d format maximum=%d payload=%d",
 		actual, allocation.charge, maximum, allocation.payload)
@@ -147,10 +147,10 @@ func TestLayoutReservationCleanup(t *testing.T) {
 		queue.ordinary = admissionPool{slots: make([]command, 1),
 			budget: CommandBudget{Commands: 1, Retained: 33024}}
 		queue.progress = admissionPool{slots: make([]command, 1),
-			budget: CommandBudget{Commands: 1, Retained: 54016}}
+			budget: CommandBudget{Commands: 1, Retained: 58624}}
 		ordinary, err := queue.reserve(t.Context(), &queue.ordinary, 33024, false)
 		require.NoError(t, err)
-		progress, err := queue.reserve(t.Context(), &queue.progress, 54016, false)
+		progress, err := queue.reserve(t.Context(), &queue.progress, 58624, false)
 		require.NoError(t, err)
 		ordinary.ids = make([]ID, 256)
 		progress.tokens = make([]Token, 256)
@@ -281,7 +281,7 @@ func TestLayoutMaximumSubmitPublicOwnership(t *testing.T) {
 	}()
 	waitForHandoff(t, queue, 2)
 	queue.mu.Lock()
-	assert.Equal(t, Bytes(4223872+256), queue.ordinary.retained)
+	assert.Equal(t, Bytes(4232576+256), queue.ordinary.retained)
 	owned := &queue.ordinary.slots[1]
 	assert.Len(t, owned.entries, 256)
 	assert.Equal(t, 256, cap(owned.entries))
@@ -394,7 +394,7 @@ func TestLayoutStartupValidationScratch(t *testing.T) {
 		}
 		metadata += expectedAllocation(size)
 	}
-	assert.LessOrEqual(t, schema, Bytes(96<<10))
+	assert.LessOrEqual(t, schema, Bytes(104<<10))
 	assert.LessOrEqual(t, logical, Bytes(96<<10))
 	assert.LessOrEqual(t, metadata, Bytes(64<<10))
 	t.Logf("startup separate phase bounds: schema=%d metadata=%d logical=%d logical-budget=%d",
