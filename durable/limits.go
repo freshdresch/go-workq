@@ -148,8 +148,6 @@ type deliveryGroup struct {
 	// Only the coordinator uses the rest.
 	lanes     [laneCount]deliveryScan
 	loadTurns laneTurns
-	// searchedAgain lets wakeMissedLanesLocked search only once until a record loads.
-	searchedAgain bool
 	// loadable and full describe the last choice of a lane.
 	loadable [laneCount]bool
 	full     bool

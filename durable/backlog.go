@@ -24,8 +24,9 @@ func (b groupBacklog) oldest() time.Time {
 	return oldest
 }
 
-// updateBacklogLocked sets the backlog times after a dispatch. It clears them at once, but reads
-// the store without the mutex and at most once for each CheckpointInterval.
+// updateBacklogLocked sets the backlog times after a dispatch. If no record waits in a group, it
+// clears those of the group at once. Otherwise, it reads the store without the mutex and at most
+// once for each CheckpointInterval.
 func (q *Queue) updateBacklogLocked(ctx context.Context) {
 	if !q.backlogStale || q.deliveryStopped {
 		return

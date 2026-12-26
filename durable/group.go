@@ -361,11 +361,11 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 		q.expectDueLocked(command.slot.dueAt)
 		for each, ready := range command.slot.readyLanes {
 			if ready {
-				q.wakeLane(0, lane(each).priority())
+				q.wakeLane(0, lane(each))
 			}
 		}
 		for _, ready := range command.slot.limitedLanes {
-			q.wakeLane(ready.limit, ready.lane.priority())
+			q.wakeLane(ready.limit, ready.lane)
 		}
 		switch command.slot.kind {
 		case ackCommand:
@@ -385,7 +385,8 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			}
 		case retryNowCommand:
 			if command.slot.order != nil {
-				q.wakeLane(command.slot.limit, command.slot.priority).addReady(command.slot.order)
+				q.wakeLane(command.slot.limit, laneOf(command.slot.priority)).
+					addReady(command.slot.order)
 			}
 		case dropCommand:
 			if command.slot.order != nil {

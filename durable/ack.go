@@ -141,7 +141,7 @@ func (q *Queue) executeRelease(ctx context.Context, token Token) (CommitResult, 
 func (q *Queue) releaseClaimLocked(index int) {
 	limit, released := q.claims[index].limit, q.claims[index].lane
 	q.clearClaimLocked(index)
-	q.wakeLane(limit, released.priority()).addReleased()
+	q.wakeLane(limit, released).addReleased()
 }
 
 // currentAttempt is an attempt that its caller has not resolved, with the key and the limit of its

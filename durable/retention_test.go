@@ -72,6 +72,9 @@ func TestLaterSessionAppliesStoredPeriods(t *testing.T) {
 				assert.Equal(t, session.receipt, statuses[0].Kind)
 				assert.Equal(t, session.death, statuses[1].Kind)
 				require.NoError(t, queue.Close(t.Context()))
+				if test.name == "default runs" && !session.config.PauseRetention {
+					assert.Equal(t, time.Hour, queue.sweep.next.Sub(queue.sweep.ended))
+				}
 				checkPeriods(t, queue, directory, test.stored, test.stored)
 			}
 		})

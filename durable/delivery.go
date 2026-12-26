@@ -317,7 +317,6 @@ func (q *Queue) loadDeliveries(ctx context.Context) error {
 			q.mu.Unlock()
 			return nil
 		}
-		q.wakeMissedLanesLocked()
 		chosen, ok := q.chooseLaneLocked(time.Now())
 		if !ok {
 			q.pauseLoadingLocked()

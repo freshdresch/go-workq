@@ -411,7 +411,6 @@ func TestEveryReadyRecordWakesItsLane(t *testing.T) {
 					group = &queue.unlimited
 				}
 				load := func() bool {
-					group.searchedAgain = true
 					require.NoError(t, queue.dispatch(t.Context()))
 					return queue.loadedLocked() == 1
 				}
@@ -442,24 +441,6 @@ func TestEveryReadyRecordWakesItsLane(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestIdleLanesAreSearchedAgainOnlyOnce(t *testing.T) {
-	queue := groupFixture(t, claimsConfig(t, 3))
-	for sequence := range uint64(2) {
-		runGroup(t, queue, submitCommand(Entry{ID: ID{Sequence: sequence}, Priority: PriorityLow}))
-		queue.unlimited.lanes[lowLane].active = false
-		require.NoError(t, queue.dispatch(t.Context()))
-		assert.Equal(t, int(sequence)+1, queue.loadedLocked(), "a load allows the next search")
-	}
-
-	queue.opened.metadata.counts.PendingItems++
-	queue.deliveryDirty = true
-	require.NoError(t, queue.dispatch(t.Context()))
-	assert.False(t, queue.deliveryDirty, "a wrong count ends the search")
-	assert.True(t, queue.unlimited.searchedAgain)
-	queue.wakeMissedLanesLocked()
-	assert.Zero(t, queue.unlimited.activeLanes())
 }
 
 func TestPriorityOfARecord(t *testing.T) {
@@ -609,6 +590,9 @@ func checkLanes(t *testing.T, queue *Queue) {
 func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 	for _, claims := range []Count{1, 2, 7} {
 		t.Run(fmt.Sprint(claims), func(t *testing.T) {
+			seed := rand.Uint64()
+			t.Log("seed", seed)
+			random := rand.New(rand.NewPCG(seed, 0))
 			config := claimsConfig(t, claims)
 			config.Policy.MaxCodec = 0
 			largest, err := deliveryCharge(config.Policy.MaxPayload, 0)
@@ -622,16 +606,16 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 			queue := groupFixture(t, config)
 			total, held := uint64(0), []Token{}
 			submit := func() {
-				entries := make([]Entry, 1+rand.IntN(6))
+				entries := make([]Entry, 1+random.IntN(6))
 				for index := range entries {
-					size := rand.IntN(2) * int(config.Policy.MaxPayload)
+					size := random.IntN(2) * int(config.Policy.MaxPayload)
 					entries[index] = Entry{
-						ID: ID{Sequence: total}, Priority: lane(rand.IntN(int(laneCount))).priority(),
-						Payload: make([]byte, size), LimitName: limits[rand.IntN(len(limits))],
+						ID: ID{Sequence: total}, Priority: lane(random.IntN(int(laneCount))).priority(),
+						Payload: make([]byte, size), LimitName: limits[random.IntN(len(limits))],
 					}
-					if key := rand.IntN(6); key < 3 {
+					if key := random.IntN(6); key < 3 {
 						entries[index].SerialKey = fmt.Sprint(key)
-						entries[index].LeaveKeyWhenDead = rand.IntN(2) == 0
+						entries[index].LeaveKeyWhenDead = random.IntN(2) == 0
 					} else if key == 3 {
 						// Nothing then blocks a retry.
 						entries[index].SerialKey = fmt.Sprint("own", total)
@@ -644,7 +628,7 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 				runGroup(t, queue, submission)
 			}
 			for range 1500 {
-				choice := rand.IntN(10)
+				choice := random.IntN(10)
 				if pending := queue.opened.metadata.counts.PendingItems; pending < 40 {
 					submit()
 				}
@@ -659,7 +643,7 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 				case choice < 8 && len(held) > 0:
 					token := held[0]
 					held = held[1:]
-					switch rand.IntN(5) {
+					switch random.IntN(5) {
 					case 0, 1:
 						runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token}})
 					case 2:
@@ -668,7 +652,7 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 					case 3:
 						runGroup(t, queue, &command{
 							kind: failCommand, token: token,
-							failure: &failure{final: rand.IntN(2) == 0, text: []byte{}},
+							failure: &failure{final: random.IntN(2) == 0, text: []byte{}},
 						})
 					case 4:
 						runGroup(t, queue, &command{kind: snoozeCommand, token: token, snooze: &snooze{}})
@@ -676,14 +660,20 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 				case choice == 8:
 					require.NoError(t, queue.moveDueRecords(t.Context()))
 				default:
-					id := ID{Sequence: total - 1 - rand.Uint64N(min(total, 60))}
-					kind := []commandKind{dropCommand, retryNowCommand}[rand.IntN(2)]
+					id := ID{Sequence: total - 1 - random.Uint64N(min(total, 60))}
+					kind := []commandKind{dropCommand, retryNowCommand}[random.IntN(2)]
 					runGroup(t, queue, &command{kind: kind, id: id})
 				}
 				checkLanes(t, queue)
 				queue.deliveryDirty = true
 				require.NoError(t, queue.dispatch(t.Context()))
 				checkLanes(t, queue)
+				if !queue.deliveryDirty {
+					loaded := queue.loadedLocked()
+					queue.deliveryDirty = true
+					require.NoError(t, queue.dispatch(t.Context()))
+					require.Equal(t, loaded, queue.loadedLocked(), "loading paused too early")
+				}
 				require.LessOrEqual(t, queue.deliveryRetained, config.Runtime.Delivery.Retained)
 			}
 			counts, _, err := queue.opened.storage.validateLogicalState(
