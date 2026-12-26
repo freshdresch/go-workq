@@ -12,6 +12,7 @@ To run jobs, read the [quick start](#quick-start), [submit records](#submit-reco
 - [Run records in order](#run-records-in-order), one at a time for each key
 - [Set priorities](#set-priorities), so that urgent records do not wait for the others
 - [Skip work that already waits](#skip-work-that-already-waits), so that many changes of one thing need one record
+- [Submit jobs with a database transaction](#submit-jobs-with-a-database-transaction), so that a change in your database and its job both happen or neither does
 - [Operate a store](#operate-a-store): monitoring, backup and restore, upgrades, and offline changes
 - [Write your own loop](#write-your-own-loop) in place of `worker.Run`
 
@@ -178,7 +179,7 @@ bazelisk run //examples/durable -- -directory /path/on/local/disk/demo-queue
 | `NotApplied`, error | This call changed nothing. An earlier call can still have stored the records. |
 | `Unknown`, error | The call can still run, or it may have committed. Keep the IDs, and [find out](#resolve-an-unknown). |
 
-- Take each ID from a durable position in the source, or store it before you submit. A retry must use the same producer, sequence, codec, and payload. With other bytes, it returns `ErrConflict`, and so does another `SerialKey` while the record is pending. With a new ID, it is a new record, and the work runs again.
+- Take each ID from a durable position in the source, or store it before you submit. If the source is a database, use an [outbox table](#submit-jobs-with-a-database-transaction). A retry must use the same producer, sequence, codec, and payload. With other bytes, it returns `ErrConflict`, and so does another `SerialKey` while the record is pending. With a new ID, it is a new record, and the work runs again.
 - Every value of the producer and the sequence is valid. The codec and the payload can be empty.
 - **Do not copy a name longer than 16 bytes into the producer.** Two names with the same first 16 bytes are then the same producer. If both submit the same sequence, codec, and payload, the second submission looks like a repeat, so it returns `Applied` and its job never runs. Use `ProducerID`, which returns the first 16 bytes of the SHA-256 hash of the name. The result for a name never changes, so you can store it:
 
@@ -551,6 +552,222 @@ func submitChange(
 - With `Synchronized`, a skip survives a power loss like any submission, and so does the record that it relies on. With `ProcessCrash`, a power loss can undo that record, and `Lookup` cannot tell a source that a skipped entry lost it. A restored backup has the same effect with both settings.
 - A repeated submission with another value of `SkipIfWaiting` keeps the first one.
 
+## Submit jobs with a database transaction
+
+If a change in your own database needs a job, a crash between the commit and `SubmitBatch` loses the job. To prevent that, write the job into an outbox table in the transaction of the change. The package `durable/outbox` then copies the rows to the queue. If a crash makes it submit a row again, the queue recognizes the ID and keeps one job while it has the [receipt](#receipts-and-capacity). A row that the queue [skipped](#skip-work-that-already-waits) has no receipt, so the queue can accept it then, and its work runs once more. The relay needs the format `sqlite-wal-v2` and `Synchronized`.
+
+This table is for SQLite, and `orders` stands for your own table. The [tested example](outbox/example_test.go) has the complete source, also with the settings of the database:
+
+```sql
+CREATE TABLE IF NOT EXISTS outbox(
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT CHECK(sequence > 0),
+    producer BLOB NOT NULL CHECK(length(producer) = 16),
+    codec TEXT NOT NULL,
+    payload BLOB NOT NULL,
+    serial_key TEXT NOT NULL,
+    settled_at INTEGER,
+    refused TEXT CHECK(refused IS NULL OR settled_at IS NOT NULL)
+) STRICT;
+CREATE INDEX IF NOT EXISTS outbox_unsettled ON outbox(sequence) WHERE settled_at IS NULL;
+```
+
+If you use `Priority`, `RunAt`, `MaxAttempts`, or `SkipIfWaiting`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the job gets the default.
+
+**Set `synchronous=FULL`, or a power loss can keep the job and lose the change.** The driver `mattn/go-sqlite3` selects `NORMAL` by default. In its data source name, use `?_journal_mode=WAL&_synchronous=FULL&_txlock=immediate`. With `_txlock=immediate`, a transaction waits for the write lock at its start. Without it, one that reads first and then writes fails if the relay or another writer commits in between. On macOS, also run `PRAGMA fullfsync=1` on each connection, as the example does.
+
+Write the change and the row in one transaction. After the commit, wake the relay without blocking. `wake` is a channel with room for one value:
+
+```go
+func (s *orderStore) PlaceOrder(ctx context.Context, customer, item string) error {
+    tx, err := s.db.BeginTx(ctx, nil)
+    if err != nil {
+        return err
+    }
+    // After a Commit, this does nothing.
+    defer func() { _ = tx.Rollback() }()
+
+    _, err = tx.ExecContext(
+        ctx, "INSERT INTO orders(customer, item) VALUES(?, ?)", customer, item,
+    )
+    if err != nil {
+        return err
+    }
+    _, err = tx.ExecContext(
+        ctx, "INSERT INTO outbox(producer, codec, payload, serial_key) VALUES(?, ?, ?, ?)",
+        s.producer[:], "ship-v1", []byte(item), "customer-"+customer,
+    )
+    if err != nil {
+        return err
+    }
+    if err := tx.Commit(); err != nil {
+        return err
+    }
+
+    select {
+    case s.wake <- struct{}{}:
+    default:
+    }
+    return nil
+}
+```
+
+The source reads the rows that are not settled yet, and records what happened to them:
+
+```go
+func (s *orderStore) Unsettled(ctx context.Context, limit int) ([]durable.Entry, error) {
+    rows, err := s.db.QueryContext(ctx, `
+        SELECT producer, sequence, codec, payload, serial_key FROM outbox
+        WHERE settled_at IS NULL ORDER BY sequence LIMIT ?`, limit)
+    if err != nil {
+        return nil, err
+    }
+    defer func() { _ = rows.Close() }()
+
+    var entries []durable.Entry
+    for rows.Next() {
+        var entry durable.Entry
+        var producer []byte
+        err := rows.Scan(
+            &producer, &entry.ID.Sequence, &entry.Codec, &entry.Payload, &entry.SerialKey,
+        )
+        if err != nil {
+            return nil, err
+        }
+        // The schema allows only 16 bytes.
+        entry.ID.Producer = [16]byte(producer)
+        entries = append(entries, entry)
+    }
+    return entries, rows.Err()
+}
+
+func (s *orderStore) Settle(ctx context.Context, results []outbox.Result) error {
+    tx, err := s.db.BeginTx(ctx, nil)
+    if err != nil {
+        return err
+    }
+    defer func() { _ = tx.Rollback() }()
+
+    for _, result := range results {
+        var refused sql.NullString
+        if result.Refused != nil {
+            refused = sql.NullString{String: result.Refused.Error(), Valid: true}
+        }
+        // The last condition keeps the first result of a row that is settled again.
+        _, err := tx.ExecContext(ctx, `
+            UPDATE outbox SET settled_at = unixepoch(), refused = ?
+            WHERE producer = ? AND sequence = ? AND settled_at IS NULL`,
+            refused, result.ID.Producer[:], result.ID.Sequence)
+        if err != nil {
+            return err
+        }
+    }
+    return tx.Commit()
+}
+```
+
+Run one relay beside your workers. `logProblem` stands for your own function, which gets everything that delays or refuses rows:
+
+```go
+err := outbox.Run(ctx, queue, outbox.Config{
+    Source:    store,
+    OnProblem: logProblem,
+    Wake:      store.wake,
+})
+```
+
+`Run` returns nil after `ctx` is canceled and after `StopAdmission`, and otherwise the error of the queue or of the last `Settle`. A stop can take up to about 10 seconds for a call of the source and 10 more for one of `OnProblem`. **Close the queue and the database only after `Run` returns.**
+
+| Problem | What the relay does |
+| --- | --- |
+| `ProblemReading` | `Unsettled` failed, took longer than 10 seconds, or returned rows that it must not return. The relay submits none of them and reads again after `PollInterval`, 1 second by default. |
+| `ProblemSettling` | `Settle` failed. The relay repeats it with the same results after each `PollInterval`, and reads and submits nothing until it succeeds. |
+| `ProblemNoRoom` | The queue is full. The row and those behind it wait, and the relay tries again after `PollInterval`. If this goes on although the workers keep up, look at [what fills the store](#what-fills-the-store). Some causes do not end by themselves: dead records, receipts or producers at their limit, or a payload that `DatabaseLimit` has no room for. |
+| `ProblemRefused` | The queue refused the row with `ErrInvalidInput`, `ErrConflict`, or `ErrRetired`. The relay settles it with the [reason](#refused-rows) and goes on with the next one. |
+
+After each of these problems, the relay waits for `PollInterval` before the next pass. A table with a bad row in every batch therefore moves at most `BatchItems` rows, 64 by default, for each `PollInterval`.
+
+### Rules for the outbox table
+
+The relay cannot check these rules. Breaking one can lose, repeat, or reorder jobs:
+
+- **Never use an ID twice** for the life of the queue. The queue takes a second job with an old ID for a repeat and drops it. `AUTOINCREMENT` keeps SQLite from using the number of a deleted row again. **Give each table a producer of its own**, because two tables number their rows alike. After a restored backup, a recreated table, a reset sequence, or a failover to a replica that lagged, use a new producer for new rows.
+- **Never change a row after its commit**, except for its mark, and return the stored codec, payload, and serial key from `Unsettled`. If a new release encoded them differently, the queue would refuse a row whose job it already has.
+- **Relay each row to one queue only, with one relay at a time for each table.** Two queues would both run a job, because each has its own receipts, and two relays can reorder rows. Only one process can open a queue, so processes that share a table have different queues, and the table needs a column that names the queue. A lock in the database does not replace the column. A process that takes over the lock has another queue and would run the unsettled rows again.
+- **With a `SerialKey`, return the rows of each key in the right order.** In SQLite, the numbers follow the commits, because there is only one writer. [Postgres needs a lock](#use-postgres).
+- **Select the rows by their mark**, never by a number above the last one, because a row with a lower number can commit later.
+- **Keep refused rows, and raise an alert.** What to do depends on the [reason](#refused-rows). A refused row does not stop the later rows of its serial key. To stop there instead, return an error from `Settle` for it, which stops the whole relay.
+- **Keep settled rows until they are older than the oldest backup of the queue that you would restore**, because [a restore needs them](#old-rows-and-restores).
+- **Do not call [`RetireThrough`](#retire-ids) with a number at or above that of a row that is unsettled or that an open transaction can still commit**, because the queue then refuses the row.
+- **Set [`ReceiptRetention`](#remove-receipts-automatically) longer than your database can be away after a crash.** If a row is settled only after the receipt of its job is gone, the job runs again.
+- Put constraints into the schema. A row that `Unsettled` cannot decode stops the relay.
+- If urgent rows must not wait behind the backlog of the table, use a table and a `Run` for each priority. The tables can share a queue, but each needs its own producer, and the order of a `SerialKey` does not hold across tables.
+
+### Refused rows
+
+| `Refused` wraps | What to do |
+| --- | --- |
+| `ErrInvalidInput` | The queue does not have the job. Remove the cause, such as a low `MaxPayload`, and set `settled_at` and `refused` to NULL. |
+| `ErrConflict` | The queue has or had a job with this ID and other content. Find out why before you do anything else. With a new ID, the work can run twice. |
+| `ErrRetired` | The queue never accepts this ID again, and the work may have run. If it is still owed, add a row with a new ID whose payload [carries the original effect key](external-effects.md#keep-source-intent-in-an-outbox). |
+
+### Old rows and restores
+
+If the table has a column for the queue, restrict both statements to one queue.
+
+**Take both times earlier than the backup by more than the clocks can differ.** `settled_at` comes from the clock of the database, and the time of the backup can come from another machine. If a clock lags or was set back, a time that is too late leaves out rows, and their jobs are lost. An hour too early changes nothing while the queue has the receipts.
+
+This statement deletes old settled rows. `?` is a time in seconds before the oldest backup of the queue that you would restore. It keeps the refused rows. Delete each of those yourself once you have resolved it:
+
+```sql
+DELETE FROM outbox WHERE settled_at < ? AND refused IS NULL;
+```
+
+**After you restore a backup of the queue, make the rows unsettled again that were settled since the backup.** The restored queue does not have their jobs. Run this statement before you start the relay, where `?` is a time before the backup. A row too many changes nothing while the queue has its receipt, so run the relay in the session with `PauseRetention` until it has settled these rows:
+
+```sql
+UPDATE outbox SET settled_at = NULL WHERE settled_at >= ? AND refused IS NULL;
+```
+
+Also look again at the rows that were refused with `ErrConflict` since the backup, because the restored queue may not have their jobs anymore.
+
+If the queue is lost and has no backup, nothing shows which settled jobs had finished. Make those rows unsettled again whose work your own database does not show as done. Their jobs can run a second time, so the destination must [recognize the ID](external-effects.md).
+
+**After you restore a backup of your own database, jobs can repeat.** Rows that are unsettled in the backup are submitted again under their old IDs. Their jobs run again if the receipts are gone. The queue also keeps jobs whose change the restore removed. Use a new producer for new rows, because the database gives out the numbers since the backup again.
+
+### Use Postgres
+
+The statements in this section are not tested here. The table and the index are the same except for the types:
+
+```sql
+CREATE TABLE IF NOT EXISTS outbox(
+    sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    producer bytea NOT NULL CHECK(octet_length(producer) = 16),
+    codec text NOT NULL,
+    payload bytea NOT NULL,
+    serial_key text NOT NULL,
+    settled_at timestamptz,
+    refused text CHECK(refused IS NULL OR settled_at IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS outbox_unsettled ON outbox(sequence) WHERE settled_at IS NULL;
+```
+
+In the queries, write `$1`, `$2`, and so on for each `?`, and `now()` for `unixepoch()`. Pass times as `time.Time`. Leave `synchronous_commit` on. If it is `off`, a crash of the database can lose the change and keep the job.
+
+**With a `SerialKey`, lock before you insert.** Postgres gives out numbers before the commit, so a higher number can commit first. Start the transaction with a lock on what the key stands for, and hold it until the commit. The statement must return a row, because it locks nothing if the row does not exist. `FOR NO KEY UPDATE` is enough, and unlike `FOR UPDATE`, it does not block inserts of rows that refer to this one. Leave the cache of the sequence at 1, its default, because sessions that cache numbers use them out of order:
+
+```sql
+SELECT 1 FROM customers WHERE id = $1 FOR NO KEY UPDATE;
+```
+
+### Use another database
+
+Nothing here is tested with other databases. Check these points in the documentation of yours:
+
+- The database never gives out a number again, also not after you delete rows and restart it.
+- A commit is on the disk before it returns.
+- The order of the numbers within a `SerialKey` follows the commits, or a lock sees to that.
+- An index finds the unsettled rows without a walk over the settled ones.
+
 ## Operate a store
 
 ### Monitor the queue
@@ -611,7 +828,7 @@ To restore a backup:
 2. Use an empty directory, or remove all old files from it, including `LOCK`. If a WAL from another moment or another store stays beside the database, SQLite applies it and can replace the records in the database, and `Open` cannot notice this.
 3. Copy `queue.sqlite3` and, if the backup has one, `queue.sqlite3-wal` into the directory. Both must come from the same moment. The backup does not need `LOCK`.
 4. Open the store with `Config.PauseRetention`, and keep the rest of the configuration the same. For a `sqlite-wal-v1` store, leave it out, because that format removes nothing. Call `Open` before any offline operation, because those refuse a directory without `LOCK`. `Inspect` therefore cannot show the stored limits and durability, so take them from the code of the service.
-5. Retry or drop the dead records, and reconcile the source with the queue.
+5. Retry or drop the dead records, and reconcile the source with the queue. If you use an outbox table, [make the rows unsettled again](#old-rows-and-restores) that were settled since the backup, start the relay, and wait until it has settled them.
 6. Close the store, and reopen it without `PauseRetention`. **Everything whose period has ended goes then, so retry or drop the dead records that you need first.** The backup also holds the periods of its time, so set yours if they have changed since.
 
 ### Upgrade to a later release

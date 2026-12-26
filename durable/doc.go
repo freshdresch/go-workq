@@ -9,6 +9,7 @@
 // [Durability] are stored, and each later Open must pass the same values. The runtime settings have
 // defaults. To change some, start from [DefaultRuntime]. Submit records with [Queue.SubmitBatch],
 // and process them with the package durable/worker, or in a loop of your own with [Queue.Receive].
+// To submit a record in the transaction of a change in your own database, use durable/outbox.
 //
 // Keep the same [ID], codec, and payload when you submit a record again. After a result of
 // [Unknown], the change may still happen or may be stored. While the session runs, find out with

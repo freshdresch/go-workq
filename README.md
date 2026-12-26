@@ -8,12 +8,13 @@ Go queues and worker supervision for bounded in-memory work and persistent SQLit
 | [`runner`](runner/README.md) | Owned workers, retries, processing summaries, and shutdown |
 | [`durable`](durable/README.md) | Persistent delivery, acknowledgments, retries, recovery, and queue maintenance |
 | [`durable/worker`](durable/README.md#process-records) | A ready-made worker loop for a durable queue, with retries, time limits, and shutdown |
+| [`durable/outbox`](durable/README.md#submit-jobs-with-a-database-transaction) | A relay for jobs that your application stores in its own database, in the transaction of the change that they belong to |
 | [`workq/wait`](workq/wait) | Public wait strategy values for queue and runner configuration |
 | [`workq/diagnostics`](workq/diagnostics) | Public diagnostic settings and snapshot types |
 
 If work must survive a restart, use `durable` with `durable/worker`. Otherwise, use `runner`, or `workq` if you manage your own goroutines.
 
-Imports use `github.com/freshdresch/go-workq/workq`, `github.com/freshdresch/go-workq/runner`, `github.com/freshdresch/go-workq/durable`, or `github.com/freshdresch/go-workq/durable/worker`. The repository root contains documentation and build configuration and has no Go package. Runner callers can configure defaults with only the runner import. Explicit queue settings can use workq's aliases or its public wait and diagnostics packages.
+Imports use `github.com/freshdresch/go-workq/workq`, `github.com/freshdresch/go-workq/runner`, `github.com/freshdresch/go-workq/durable`, `github.com/freshdresch/go-workq/durable/worker`, or `github.com/freshdresch/go-workq/durable/outbox`. The repository root contains documentation and build configuration and has no Go package. Runner callers can configure defaults with only the runner import. Explicit queue settings can use workq's aliases or its public wait and diagnostics packages.
 
 If your application still imports `workq` from `github.com/freshdresch/go-data-structures`, update the import. The new package paths have different Go type identities, so old and new queue types are not interchangeable.
 
