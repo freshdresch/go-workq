@@ -82,11 +82,11 @@
 
 <h2>Records</h2>
 <ul class="tiles">
-<li><a href="{{$.ListPath "ready"}}"><span>Ready</span><strong>{{count .Ready}}</strong></a><small>wait for a worker{{if .Limits}} or a limit{{end}}</small></li>
-<li><a href="{{$.ListPath "held"}}"><span>Held</span><strong>{{count .Delivery.Held}}</strong></a><small>workers have them</small></li>
-<li><a href="{{$.ListPath "scheduled"}}"><span>Scheduled</span><strong>{{count .Scheduled}}</strong></a><small><a href="{{$.ListPath "retries"}}">Retries: {{count .Store.Retries.Scheduled}}</a></small></li>
-<li><a href="{{$.ListPath "blocked"}}"><span>Blocked</span><strong>{{count .Store.Blocked}}</strong></a><small>wait for their serial key</small></li>
-<li{{if .Store.Retries.Dead}} class="alert"{{end}}><a href="{{$.ListPath "dead"}}"><span>Dead</span><strong>{{count .Store.Retries.Dead}}</strong></a><small>{{if not .Store.Retries.Dead}}nothing to do{{else if $.Changes}}retry or drop them{{else}}run only if they are retried{{end}}{{if .Store.StoppedKeys}}. Stopped keys: {{count .Store.StoppedKeys}}{{end}}</small></li>
+<li><a href="{{$.ListPath names.Ready}}"><span>Ready</span><strong>{{count .Ready}}</strong></a><small>wait for a worker{{if .Limits}} or a limit{{end}}</small></li>
+<li><a href="{{$.ListPath names.Held}}"><span>Held</span><strong>{{count .Delivery.Held}}</strong></a><small>workers have them</small></li>
+<li><a href="{{$.ListPath names.Scheduled}}"><span>Scheduled</span><strong>{{count .Scheduled}}</strong></a><small><a href="{{$.ListPath names.Retries}}">Retries: {{count .Store.Retries.Scheduled}}</a></small></li>
+<li><a href="{{$.ListPath names.Blocked}}"><span>Blocked</span><strong>{{count .Store.Blocked}}</strong></a><small>wait for their serial key</small></li>
+<li{{if .Store.Retries.Dead}} class="alert"{{end}}><a href="{{$.ListPath names.Dead}}"><span>Dead</span><strong>{{count .Store.Retries.Dead}}</strong></a><small>{{if not .Store.Retries.Dead}}nothing to do{{else if $.Changes}}retry or drop them{{else}}run only if they are retried{{end}}{{if .Store.StoppedKeys}}. Stopped keys: {{count .Store.StoppedKeys}}{{end}}</small></li>
 </ul>
 {{end}}
 {{template "find" $}}
@@ -178,7 +178,7 @@
 {{$select := and .MayRetry $.Changes}}
 {{if and .MayRetry $.Maintenance}}{{template "maintenance"}}{{end}}
 {{if $select}}
-<form action="{{$.PagePath "dead/retry" .Kind .After}}" method="post">
+<form action="{{$.RetryPath .Kind .After}}" method="post">
 <p class="actions"><button>Retry selected</button> <button name="scope" value="page">Retry all on this page</button> <span class="quiet">They run again when their turn comes.</span></p>
 {{end}}
 {{if .Rows}}
@@ -212,7 +212,7 @@
 {{define "record"}}{{template "head" .}}
 {{with .Body}}
 <p class="id-line"><span class="id"><span>{{printf "%x" .Record.ID.Producer}}/</span><wbr>{{.Record.ID.Sequence}}</span></p>
-<section class="state{{if eq .Record.State.String "dead"}} alert{{end}}">
+<section class="state{{if .Dead}} alert{{end}}">
 <p class="big">{{.Sentence}}</p>
 {{- if .Blocked}}<p>The record that holds the serial key: {{template "id" ($.Link .Head.ID)}}</p>{{end}}
 {{- if .LongestHeld.State}}<p>The record of the limit that has been held the longest: {{template "id" ($.Link .LongestHeld.ID)}}</p>{{end}}
@@ -270,17 +270,16 @@
 {{define "status"}}{{template "head" .}}
 {{with .Body}}
 <p class="id-line"><span class="id"><span>{{printf "%x" .ID.Producer}}/</span><wbr>{{.ID.Sequence}}</span></p>
-{{$kind := .Kind.String}}
 <section class="state">
-{{- if eq $kind "acknowledged"}}<p class="big">Finished.</p><p>A worker acknowledged this record.</p>
-{{- else if eq $kind "dropped"}}<p class="big">Dropped.</p><p>Someone gave up on this record. Its payload is gone.</p>
-{{- else if eq $kind "expired"}}<p class="big">Expired.</p><p>This record was dead for too long, so the queue gave up on it. Its payload is gone.</p>
-{{- else if eq $kind "retired"}}<p class="big">Retired.</p><p>The queue accepts no ID of this producer up to {{.RetiredThrough}} again, and no longer knows what became of it.</p>
-{{- else if eq $kind "absent"}}<p class="big">Not known.</p><p>The queue has no record with this ID. It never accepted one, it skipped the submission, or it has removed the receipt.</p>
+{{- if .Finished}}<p class="big">Finished.</p><p>A worker acknowledged this record.</p>
+{{- else if .Dropped}}<p class="big">Dropped.</p><p>Someone gave up on this record. Its payload is gone.</p>
+{{- else if .Expired}}<p class="big">Expired.</p><p>This record was dead for too long, so the queue gave up on it. Its payload is gone.</p>
+{{- else if .Retired}}<p class="big">Retired.</p><p>The queue accepts no ID of this producer up to {{.RetiredThrough}} again, and no longer knows what became of it.</p>
+{{- else if .Absent}}<p class="big">Not known.</p><p>The queue has no record with this ID. It never accepted one, it skipped the submission, or it has removed the receipt.</p>
 {{- else}}<p class="big">Changed just now.</p><p>Reload the page to see the record.</p>
 {{- end}}
 </section>
-{{if or (eq $kind "acknowledged") (eq $kind "dropped") (eq $kind "expired")}}
+{{if or .Finished .Dropped .Expired}}
 <dl>
 <div><dt>Accepted</dt><dd>{{template "when" (when $.Now .AcceptedAt)}}</dd></div>
 <div><dt>Ended</dt><dd>{{template "when" (when $.Now .FinishedAt)}}</dd></div>

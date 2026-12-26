@@ -148,6 +148,14 @@ func linksOf(page string) (links []string) {
 	return links
 }
 
+var tagPattern = regexp.MustCompile(`(?s)<style>.*?</style>|<[^>]*>`)
+
+// textOf returns what a visitor reads, with one space between the parts.
+func textOf(page string) string {
+	text := html.UnescapeString(tagPattern.ReplaceAllString(page, " "))
+	return strings.Join(strings.Fields(text), " ")
+}
+
 func TestEveryLinkStaysUnderThePrefix(t *testing.T) {
 	t.Parallel()
 	queue := open(t, nil)
@@ -232,32 +240,28 @@ func TestViews(t *testing.T) {
 		submit(t, queue, 15, 1, durable.Entry{Codec: "ready", Priority: durable.PriorityLow})
 		time.Sleep(200 * time.Millisecond)
 
-		escaped := "&#34;&#39;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&amp;after=x#%00?\u202e"
-		const midnight = "2000-01-02 01:00:00 UTC</time> <span class=\"age\">now"
+		visible := strings.ToValidUTF8(hostile, "?")
+		const midnight = "2000-01-02 01:00:00 UTC now"
 		for target, wants := range map[string][]string{
 			"/": {
-				"Running", `<span>Ready</span><strong>1<`, `<span>Held</span><strong>1<`,
-				`<span>Scheduled</span><strong>2<`, "Retries: 1", `<span>Blocked</span><strong>1<`,
-				`<span>Dead</span><strong>1<`, "6 of 100,000", "under 1%",
-				"Expired</th><td class=\"number\">1<", "Commit time, mean",
+				"Running", "Ready 1 ", "Held 1 ", "Scheduled 2 Retries: 1", "Blocked 1 ", "Dead 1 ",
+				"6 of 100,000", "under 1%", "Expired 1 ", "Commit time, mean",
 			},
-			"/lists/ready": {"<bdi>ready</bdi>", ">low<", "0 of 3", "Ready since", midnight},
-			"/lists/held":  {"<bdi>held</bdi>", "Held since", midnight},
+			"/lists/ready": {" ready ", " low ", "0 of 3", "Ready since", midnight},
+			"/lists/held":  {" held ", "Held since", midnight},
 			"/lists/scheduled": {
-				"<bdi>failed</bdi>", "1 of 3", "<bdi>scheduled</bdi>", "2000-01-03 03:00:00 UTC", "in 1 d 1 h",
+				" failed ", "1 of 3", " scheduled ", "2000-01-03 03:00:00 UTC", "in 1 d 1 h",
 			},
-			"/lists/retries":         {"<bdi>failed</bdi>", "1 of 3"},
-			"/lists/blocked":         {"<bdi>blocked</bdi>", "Accepted", midnight},
-			"/lists/dead":            {"<bdi>" + escaped + "</bdi>", "Dead since", midnight},
+			"/lists/retries":         {" failed ", "1 of 3"},
+			"/lists/blocked":         {" blocked ", "Accepted", midnight},
+			"/lists/dead":            {visible, "Dead since", midnight},
 			"/lists/dead?kind=other": {"No record of this kind."},
 			recordPath(10): {
 				"Dead since 01:00 UTC after 1 attempt, and expires at 2000-01-03 01:00 UTC.",
-				"It stops its serial key.", "<bdi>" + escaped + "</bdi>",
-				`<pre dir="auto">` + escaped + "</pre>", "9 bytes", "{\n  &#34;a&#34;: [\n    1\n  ]\n}",
+				"It stops its serial key.", "Kind " + visible, "Last error " + visible,
+				"9 bytes", `{ "a": [ 1 ] }`,
 			},
-			recordPath(11): {
-				"Blocked by " + durable.ID{Sequence: 10}.String(), `href="` + recordPath(10) + `"`,
-			},
+			recordPath(11):                 {"Blocked by " + durable.ID{Sequence: 10}.String()},
 			recordPath(14):                 {"Held by a caller since 01:00 UTC."},
 			recordPath(15):                 {"Ready since 01:00 UTC and loaded, and waits for a Receive"},
 			recordPath(1):                  {"Expired.", "2000-01-02 00:00:00 UTC"},
@@ -266,18 +270,19 @@ func TestViews(t *testing.T) {
 		} {
 			body := page.get(target, http.StatusOK)
 			for _, want := range wants {
-				assert.Contains(t, body, want, target)
+				assert.Contains(t, textOf(body), want, target)
 			}
 			assert.NotContains(t, body, "<script", target)
 		}
+		assert.Contains(t, linksOf(page.get(recordPath(11), http.StatusOK)), recordPath(10))
 		assert.NotContains(t, page.get("/lists/dead", http.StatusOK), "<pre", "a list has no error texts")
 		for target, status := range map[string]int{
-			recordPath(99): http.StatusNotFound, "/records/x/1": http.StatusNotFound,
-			"/lists/other":                           http.StatusNotFound,
+			"/records/x/1": http.StatusNotFound, "/lists/other": http.StatusNotFound,
 			"/lookup?id=" + url.QueryEscape(hostile): http.StatusBadRequest,
 		} {
 			assert.NotContains(t, page.get(target, status), "<script", target)
 		}
+		assert.Contains(t, textOf(page.get(recordPath(99), http.StatusNotFound)), "Not known.")
 		for target, want := range map[string]string{
 			"/lists/dead?after=x":                         "This address is damaged",
 			"/lists/dead?kind=" + strings.Repeat("k", 65): "at most 64 bytes",
@@ -429,6 +434,14 @@ func TestJSON(t *testing.T) {
 	}
 	assert.Contains(t, format(nested(32)), "\n")
 
+	cut := func(data string) string {
+		payload := durable.Payload{Data: []byte(data), Size: 100}
+		return statuspage.JSON(t.Context(), payload)
+	}
+	assert.Equal(t, `{"a":"ü`, cut(`{"a":"ü`))
+	assert.Equal(t, `{"a":"`, cut("{\"a\":\"\xc3"), "the cut split a character")
+	assert.Equal(t, `"\xff{\"a\""`, cut("\xff{\"a\""))
+
 	largest := strings.Replace(nested(32), "[]", "["+strings.Repeat("1,", 32<<10)+"1]", 1)
 	assert.Less(t, len(format(largest)), 3<<20)
 	assert.Less(t, len(format(strings.Repeat("[", 64<<10))), 1<<20)
@@ -440,6 +453,11 @@ func TestNewHandlerRefuses(t *testing.T) {
 	for _, config := range []statuspage.Config{
 		{Prefix: "queue"}, {Prefix: "//evil.example"}, {Prefix: "/a/../b"}, {Prefix: "/a//"}, {Prefix: "//"},
 		{TrustedOrigins: []string{"ops.example.com"}},
+		{TrustedOrigins: []string{"https://Ops.example.com"}},
+		{TrustedOrigins: []string{"https://ops.example.com:443"}},
+		{TrustedOrigins: []string{"http://ops.example.com:80"}},
+		{TrustedOrigins: []string{"https://ops.example.com:"}},
+		{TrustedOrigins: []string{"https://öps.example.com"}},
 	} {
 		_, err := statuspage.NewHandler(queue, config)
 		assert.ErrorIs(t, err, durable.ErrInvalidInput, "%+v", config)

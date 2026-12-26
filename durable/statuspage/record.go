@@ -22,16 +22,26 @@ func (p recordPage) Sentence() string {
 	return string(unicode.ToUpper(first)) + text[size:] + "."
 }
 
+func (p recordPage) Dead() bool    { return p.Record.State == durable.RecordDead }
 func (p recordPage) Blocked() bool { return p.Reason == durable.ReasonBlocked }
 
 func (p recordPage) LeftKey() bool {
-	return p.Record.State == durable.RecordDead && p.Record.LeaveKeyWhenDead
+	return p.Dead() && p.Record.LeaveKeyWhenDead
 }
 
 // MayRetry leaves out the states in which RetryNow does nothing or is refused.
 func (p recordPage) MayRetry() bool {
-	return p.Record.State == durable.RecordScheduled || p.Record.State == durable.RecordDead
+	return p.Record.State == durable.RecordScheduled || p.Dead()
 }
+
+// statusPage has methods for the template.
+type statusPage struct{ durable.Status }
+
+func (p statusPage) Finished() bool { return p.Kind == durable.StatusAcknowledged }
+func (p statusPage) Dropped() bool  { return p.Kind == durable.StatusDropped }
+func (p statusPage) Expired() bool  { return p.Kind == durable.StatusExpired }
+func (p statusPage) Retired() bool  { return p.Kind == durable.StatusRetired }
+func (p statusPage) Absent() bool   { return p.Kind == durable.StatusAbsent }
 
 func pathID(r *http.Request) (durable.ID, error) {
 	return durable.ParseID(r.PathValue("producer") + "/" + r.PathValue("sequence"))
@@ -91,9 +101,10 @@ func readStatus(ctx context.Context, queue *durable.Queue, pages site, id durabl
 	if err != nil {
 		return pages.problem(problemOf(err))
 	}
+	page := statusPage{statuses[0]}
 	code := http.StatusOK
-	if statuses[0].Kind == durable.StatusAbsent {
+	if page.Absent() {
 		code = http.StatusNotFound
 	}
-	return pages.page(code, "status", "Record", statuses[0])
+	return pages.page(code, "status", "Record", page)
 }

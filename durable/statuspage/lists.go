@@ -18,6 +18,14 @@ const (
 	pageCalls = 32
 )
 
+// listNames are the names of the lists in the addresses of the page.
+type listNames struct{ Ready, Held, Scheduled, Retries, Blocked, Dead string }
+
+var names = listNames{
+	Ready: "ready", Held: "held", Scheduled: "scheduled",
+	Retries: "retries", Blocked: "blocked", Dead: "dead",
+}
+
 // list is one of the lists of the queue, with the time that matters for its state.
 type list struct {
 	Name, Title, Order string
@@ -28,39 +36,39 @@ type list struct {
 
 var lists = []list{
 	{
-		Name: "ready", Title: "Ready", Order: "The most urgent come first, then the oldest.",
+		Name: names.Ready, Title: "Ready", Order: "The most urgent come first, then the oldest.",
 		TimeName: "Ready since",
 		timeOf:   func(record durable.Record) time.Time { return record.ReadyAt },
 		query:    durable.RecordQuery{List: durable.ListReady},
 	},
 	{
-		Name: "held", Title: "Held", Order: "A worker holds these. The longest held come first.",
+		Name: names.Held, Title: "Held", Order: "A worker holds these. The longest held come first.",
 		TimeName: "Held since",
 		timeOf:   func(record durable.Record) time.Time { return record.HeldSince },
 		query:    durable.RecordQuery{List: durable.ListHeld},
 	},
 	{
-		Name: "scheduled", Title: "Scheduled", Order: "These wait for a time. The next due come first.",
+		Name: names.Scheduled, Title: "Scheduled", Order: "These wait for a time. The next due come first.",
 		TimeName: "Due",
 		timeOf:   func(record durable.Record) time.Time { return record.DueAt },
 		query:    durable.RecordQuery{List: durable.ListScheduled},
 	},
 	{
-		Name: "retries", Title: "Retries",
+		Name: names.Retries, Title: "Retries",
 		Order:    "These failed before and wait for a time. The order is that of the IDs.",
 		TimeName: "Due",
 		timeOf:   func(record durable.Record) time.Time { return record.DueAt },
 		query:    durable.RecordQuery{List: durable.ListRetrying},
 	},
 	{
-		Name: "blocked", Title: "Blocked",
+		Name: names.Blocked, Title: "Blocked",
 		Order:    "These wait for an earlier record of the same serial key. Each key is together.",
 		TimeName: "Accepted",
 		timeOf:   func(record durable.Record) time.Time { return record.AcceptedAt },
 		query:    durable.RecordQuery{List: durable.ListBlocked},
 	},
 	{
-		Name: "dead", Title: "Dead",
+		Name: names.Dead, Title: "Dead",
 		Order:    "These run only if you retry them. The longest dead come first, and expire first.",
 		TimeName: "Dead since",
 		timeOf:   func(record durable.Record) time.Time { return record.DeadAt },
@@ -82,11 +90,15 @@ type row struct {
 }
 
 func (p listPage) Short() bool    { return len(p.Rows) < pageRecords }
-func (p listPage) MayRetry() bool { return p.Name == "dead" && len(p.Rows) > 0 }
+func (p listPage) MayRetry() bool { return p.Name == names.Dead && len(p.Rows) > 0 }
 
 // PagePath is one value, because html/template escapes the = in a query that follows a path.
 func (v view) PagePath(name, kind string, after durable.Cursor) string {
 	return withQuery(v.site.listPath(name), listQuery(kind, after))
+}
+
+func (v view) RetryPath(kind string, after durable.Cursor) string {
+	return withQuery(v.site.retryPath(), listQuery(kind, after))
 }
 
 func listQuery(kind string, after durable.Cursor) url.Values {
