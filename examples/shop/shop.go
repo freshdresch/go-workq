@@ -63,10 +63,9 @@ func (report) Kind() string  { return "rebuild_report" }
 
 type salesReport struct{ Orders, Cents int64 }
 
-var numberPattern = regexp.MustCompile(`^[A-Z2-7]{16}$`)
+var numberPattern = regexp.MustCompile(`^[A-Z2-7]{10}$`)
 
-// newOrderNumber has 80 random bits, because the payment API must never see a number twice.
-func newOrderNumber() string { return rand.Text()[:16] }
+func newOrderNumber() string { return rand.Text()[:10] }
 
 func (o order) valid() bool {
 	return numberPattern.MatchString(o.Number) && strings.TrimSpace(o.Customer) != "" &&
@@ -124,8 +123,8 @@ func (s *teaShop) place(ctx context.Context, placed order) error {
 		return err
 	}
 	_, err = tx.ExecContext(
-		ctx, "INSERT INTO orders(number,customer,card,cents,job) VALUES(?,?,?,?,?)",
-		placed.Number, placed.Customer, placed.Card, placed.Cents, job.String(),
+		ctx, "INSERT INTO orders(number,customer,card,cents,job,payment_key) VALUES(?,?,?,?,?,?)",
+		placed.Number, placed.Customer, placed.Card, placed.Cents, job.String(), rand.Text(),
 	)
 	if err != nil {
 		return err
@@ -147,21 +146,21 @@ func (s *teaShop) commit(tx *sql.Tx) error {
 
 // charge can run again for the same order, such as after a crash, so each step is safe to repeat.
 func (s *teaShop) charge(ctx context.Context, job jobs.Job[order]) error {
-	status, keyAge, err := s.startCharge(ctx, job.Args.Number)
+	payment, err := s.startCharge(ctx, job.Args.Number)
 	if err != nil {
 		return err
 	}
-	if status == "paid" || status == "refused" {
+	if payment.status == "paid" || payment.status == "refused" {
 		return nil
 	}
-	if keyAge > keyLife {
+	if payment.keyAge > keyLife {
 		return jobs.Final(errKeyExpired)
 	}
 
-	// The API charges only once for a key, and the number is the same in every attempt. The ID of the
-	// job is no key here, because each new outbox table starts again at 1, such as that of a second
-	// shop with the same account at the API, which would then take a new order for a repeated one.
-	err = s.payments.charge(ctx, job.Args.Number, job.Args)
+	// The API charges only once for a key, so the key must be the same in every attempt and new for
+	// every order of every shop with this account. The ID of the job is not, because each new outbox
+	// table starts again at 1. The number is not either, because it comes from the customer.
+	err = s.payments.charge(ctx, payment.key, job.Args)
 	switch {
 	case errors.Is(err, errTooManyRequests):
 		return jobs.Snooze(2 * time.Second)
@@ -182,15 +181,21 @@ func (s *teaShop) charge(ctx context.Context, job jobs.Job[order]) error {
 	return nil
 }
 
-// startCharge returns the status of an order and the time since its first attempt, which can have
-// reached the payment API.
-func (s *teaShop) startCharge(ctx context.Context, number string) (string, time.Duration, error) {
-	var status string
+type payment struct {
+	status, key string
+	// keyAge is the time since the first attempt, which can have reached the payment API.
+	keyAge time.Duration
+}
+
+func (s *teaShop) startCharge(ctx context.Context, number string) (payment, error) {
+	var started payment
 	var seconds int64
 	err := s.database.QueryRowContext(ctx, `UPDATE orders
  SET first_charge=coalesce(first_charge,unixepoch()) WHERE number=?
- RETURNING status,unixepoch()-first_charge`, number).Scan(&status, &seconds)
-	return status, time.Duration(seconds) * time.Second, err
+ RETURNING status,payment_key,unixepoch()-first_charge`, number).
+		Scan(&started.status, &started.key, &seconds)
+	started.keyAge = time.Duration(seconds) * time.Second
+	return started, err
 }
 
 // markPaid also adds the job for the receipt, so that no paid order misses it.
@@ -211,7 +216,7 @@ func (s *teaShop) markPaid(ctx context.Context, number string) error {
 }
 
 // sendReceipt only stores that it ran. A real mail can go out twice, because the program can end
-// right after sending it, so give the mail service the number of the order as its idempotency key.
+// right after sending it, so store a random key for it too, like payment_key, and send it along.
 func (s *teaShop) sendReceipt(ctx context.Context, job jobs.Job[receipt]) error {
 	_, err := s.database.ExecContext(
 		ctx, "UPDATE orders SET receipt_sent=1 WHERE number=?", job.Args.Order,
@@ -257,7 +262,8 @@ func (s *teaShop) handleChange(ctx context.Context, change statuspage.Change) {
 		ctx, "operator", "action", change.Action, "job", change.ID,
 		"decision", change.Decision, "err", change.Err,
 	)
-	if change.Action == statuspage.ActionDrop && change.Decision == durable.Applied {
+	// An Unknown drop may still happen. If it does not, the charge sets the status again.
+	if change.Action == statuspage.ActionDrop && change.Decision != durable.NotApplied {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		s.flag(ctx, change.ID)
@@ -271,22 +277,23 @@ func (s *teaShop) flag(ctx context.Context, job durable.ID) {
 }
 
 // flagLostOrders finds the open orders whose job will not run anymore, because it is dead, dropped,
-// or expired. The shop missed that if it ended or if its database failed at that moment. The jobs
-// that are still in the outbox come later.
+// or expired. The shop missed that if it ended or if its database failed at that moment. A
+// job that the queue does not have yet is still in the outbox.
 func (s *teaShop) flagLostOrders(ctx context.Context) error {
-	waiting, err := s.openOrderJobs(ctx)
+	open, inOutbox, err := s.openOrderJobs(ctx)
 	if err != nil {
 		return err
 	}
 	const mostLookups = 256 // The default of Batches.LookupItems.
 	queue := s.queue.Durable()
-	for some := range slices.Chunk(waiting, mostLookups) {
+	for some := range slices.Chunk(open, mostLookups) {
 		statuses, err := queue.Lookup(ctx, some)
 		if err != nil {
 			return err
 		}
 		for _, status := range statuses {
-			if status.Kind == durable.StatusPending {
+			comesLater := status.Kind == durable.StatusAbsent && inOutbox[status.ID]
+			if status.Kind == durable.StatusPending || comesLater {
 				continue
 			}
 			s.logger.ErrorContext(ctx, "order without a job", "job", status.ID, "is", status.Kind)
@@ -298,27 +305,30 @@ func (s *teaShop) flagLostOrders(ctx context.Context) error {
 	return nil
 }
 
-func (s *teaShop) openOrderJobs(ctx context.Context) ([]durable.ID, error) {
-	rows, err := s.database.QueryContext(ctx, `SELECT job FROM orders WHERE status='open'
- AND job NOT IN (
- SELECT lower(hex(producer))||'/'||sequence FROM outbox WHERE settled_at IS NULL)`)
+func (s *teaShop) openOrderJobs(
+	ctx context.Context,
+) (open []durable.ID, inOutbox map[durable.ID]bool, err error) {
+	rows, err := s.database.QueryContext(ctx, `SELECT job,job IN (
+ SELECT lower(hex(producer))||'/'||sequence FROM outbox WHERE settled_at IS NULL)
+ FROM orders WHERE status='open'`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var ids []durable.ID
+	inOutbox = make(map[durable.ID]bool)
 	for rows.Next() {
 		var text string
-		if err := rows.Scan(&text); err != nil {
-			return nil, err
+		var unsettled bool
+		if err := rows.Scan(&text, &unsettled); err != nil {
+			return nil, nil, err
 		}
 		id, err := durable.ParseID(text)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		ids = append(ids, id)
+		open, inOutbox[id] = append(open, id), unsettled
 	}
-	return ids, rows.Err()
+	return open, inOutbox, rows.Err()
 }
 
 func (s *teaShop) logOutboxProblem(ctx context.Context, problem outbox.Problem) {

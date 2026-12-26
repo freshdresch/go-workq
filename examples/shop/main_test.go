@@ -239,7 +239,8 @@ func TestShopWithFailedCharges(t *testing.T) {
 	shop.waitFor(func(rows map[string]string) bool { return maps.Equal(rows, want) })
 	shop.stop()
 
-	change(t, directory, "DROP TRIGGER unflagged")
+	// As after a crash, the shop also did not learn that the queue has the jobs.
+	change(t, directory, "DROP TRIGGER unflagged; UPDATE outbox SET settled_at=NULL")
 	shop = openShop(t, directory)
 	assert.Equal(t, "barbara needs attention no –", shop.rows()[missed])
 	shop.stop()

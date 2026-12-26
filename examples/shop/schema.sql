@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS orders(
     job TEXT NOT NULL UNIQUE,
     status TEXT NOT NULL DEFAULT 'open'
         CHECK(status IN ('open', 'paid', 'refused', 'needs attention')),
+    payment_key TEXT NOT NULL UNIQUE,
     first_charge INTEGER,
     receipt_sent INTEGER NOT NULL DEFAULT 0
 );
