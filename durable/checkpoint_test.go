@@ -167,7 +167,7 @@ func TestPostCommitPressurePreservesApplied(t *testing.T) {
 	assert.Equal(t, Applied, result.Decision)
 	<-queue.Stopping()
 	assert.Equal(t, StateMaintenanceRequired, queue.Snapshot().State)
-	assert.Equal(t, WALEnvelopeExceeded, queue.Snapshot().Maintenance.Reason)
+	assert.Equal(t, MaintenanceWALRefusal, queue.Snapshot().Maintenance.Reason)
 	commits := queue.Snapshot().Outcomes.Commits
 	_, err = queue.Receive(t.Context(), 1)
 	assert.ErrorIs(t, err, ErrMaintenanceRequired)
@@ -192,7 +192,7 @@ func TestPostCommitPressurePreservesApplied(t *testing.T) {
 	assert.Equal(t, commits, queue.Snapshot().Outcomes.Commits)
 	require.ErrorIs(t, queue.Close(t.Context()), ErrMaintenanceRequired)
 	assert.Zero(t, queue.Snapshot().Store.WALBytes)
-	assert.Equal(t, WALEnvelopeExceeded, queue.Snapshot().Maintenance.Reason)
+	assert.Equal(t, MaintenanceWALRefusal, queue.Snapshot().Maintenance.Reason)
 }
 
 func TestPreWriteEnvelopeRefusesUnstartedGroup(t *testing.T) {
@@ -340,7 +340,7 @@ func TestStorageFaultSupersedesMaintenance(t *testing.T) {
 	_, err = queue.Lookup(t.Context(), nil)
 	require.NoError(t, err)
 	queue.mu.Lock()
-	_ = queue.enterMaintenanceLocked(WALEnvelopeExceeded)
+	_ = queue.enterMaintenanceLocked(MaintenanceWALRefusal)
 	queue.mu.Unlock()
 	require.NoError(t, queue.opened.storage.conn.Close())
 	statuses, err := queue.Lookup(t.Context(), []ID{{}})

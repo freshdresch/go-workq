@@ -176,7 +176,7 @@ func (s *validatedStore) offlineCheckpoint(ctx context.Context) error {
 	}
 	if blocked || stats.Busy != 0 || stats.Frames != stats.Completed || wal != 0 {
 		diagnostic := &MaintenanceError{
-			Operation: CheckpointOperation, Reason: CheckpointBlocked,
+			Operation: CheckpointOperation, Reason: MaintenanceCheckpointBlocked,
 			WALBytes: wal, WALValid: walErr == nil, Checkpoint: stats,
 		}
 		return errors.Join(diagnostic, checkpointErr, walErr)

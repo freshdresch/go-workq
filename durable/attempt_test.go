@@ -374,7 +374,7 @@ func TestCutoffWhileStartWaits(t *testing.T) {
 		{"maintenance", func(q *Queue) {
 			q.mu.Lock()
 			defer q.mu.Unlock()
-			_ = q.enterMaintenanceLocked(WALEnvelopeExceeded)
+			_ = q.enterMaintenanceLocked(MaintenanceWALRefusal)
 		}, true},
 		{"closing", func(q *Queue) {
 			q.mu.Lock()

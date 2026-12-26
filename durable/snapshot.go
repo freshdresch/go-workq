@@ -234,23 +234,23 @@ type CleanupStats struct {
 type MaintenanceReason uint8
 
 const (
-	// NoMaintenance means no pressure transition has occurred.
-	NoMaintenance MaintenanceReason = iota
-	// CheckpointBlocked means a checked checkpoint could not finish.
-	CheckpointBlocked
-	// WALEnvelopeExceeded means an observation exceeded SQLiteConfig.WALRefusal.
-	WALEnvelopeExceeded
+	// MaintenanceNone means no pressure transition has occurred.
+	MaintenanceNone MaintenanceReason = iota
+	// MaintenanceCheckpointBlocked means a checked checkpoint could not finish.
+	MaintenanceCheckpointBlocked
+	// MaintenanceWALRefusal means an observation exceeded SQLiteConfig.WALRefusal.
+	MaintenanceWALRefusal
 )
 
 // String returns the maintenance reason name.
 func (r MaintenanceReason) String() string {
 	switch r {
-	case NoMaintenance:
+	case MaintenanceNone:
 		return "none"
-	case CheckpointBlocked:
+	case MaintenanceCheckpointBlocked:
 		return "checkpoint-blocked"
-	case WALEnvelopeExceeded:
-		return "wal-envelope-exceeded"
+	case MaintenanceWALRefusal:
+		return "wal-refusal"
 	default:
 		return "unknown"
 	}

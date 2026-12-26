@@ -123,7 +123,7 @@ func TestExplainDeadRecordThatDoesNotExpire(t *testing.T) {
 			stop: func(queue *Queue) {
 				queue.mu.Lock()
 				defer queue.mu.Unlock()
-				_ = queue.enterMaintenanceLocked(WALEnvelopeExceeded)
+				_ = queue.enterMaintenanceLocked(MaintenanceWALRefusal)
 			},
 			sentence: kept +
 				", and this session delivers no more records, because it needs maintenance",

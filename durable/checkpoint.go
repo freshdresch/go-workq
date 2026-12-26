@@ -65,25 +65,25 @@ func (q *Queue) sampleOrFault(ctx context.Context) {
 
 func (q *Queue) checkEnvelopeLocked(wal Bytes) error {
 	if wal > q.config.Runtime.SQLite.WALRefusal {
-		return q.enterMaintenanceLocked(WALEnvelopeExceeded)
+		return q.enterMaintenanceLocked(MaintenanceWALRefusal)
 	}
 	return nil
 }
 
 func (q *Queue) enterMaintenanceLocked(reason MaintenanceReason) error {
 	if q.maintenance {
-		return ErrMaintenanceRequired
+		return q.maintenanceErrorLocked()
 	}
 	q.maintenance = true
-	if q.terminal == nil {
-		q.terminal = ErrMaintenanceRequired
-		q.snapshot.Cause.Detail = reason.String()
-		q.snapshot.Cause.Operation = CheckpointOperation
-	}
 	q.snapshot.Maintenance = MaintenanceDiagnostic{
 		Reason: reason, WALBytes: q.snapshot.Store.WALBytes, Checkpoint: q.snapshot.Checkpoint,
 		DatabaseBytes: q.snapshot.Store.DatabaseBytes, PageCount: q.snapshot.Store.PageCount,
 		FreePages: q.snapshot.Store.FreePages,
+	}
+	if q.terminal == nil {
+		q.terminal = q.maintenanceErrorLocked()
+		q.snapshot.Cause.Detail = reason.String()
+		q.snapshot.Cause.Operation = CheckpointOperation
 	}
 	// Whoever sees the end of delivery can then rely on Stopping.
 	q.publishStoppingLocked()
@@ -91,7 +91,11 @@ func (q *Queue) enterMaintenanceLocked(reason MaintenanceReason) error {
 	q.cacheCauseLocked()
 	q.cacheStateLocked()
 	q.signalLocked()
-	return ErrMaintenanceRequired
+	return q.maintenanceErrorLocked()
+}
+
+func (q *Queue) maintenanceErrorLocked() error {
+	return fmt.Errorf("%w (%s)", ErrMaintenanceRequired, q.snapshot.Maintenance.Reason)
 }
 
 func (q *Queue) beforeWrite(ctx context.Context) error {
@@ -128,7 +132,7 @@ func (q *Queue) writeRefusalLocked() error {
 		return ErrStopped
 	}
 	if q.maintenance {
-		return ErrMaintenanceRequired
+		return q.maintenanceErrorLocked()
 	}
 	return nil
 }
@@ -212,7 +216,7 @@ func (q *Queue) truncateWAL(ctx context.Context) error {
 	if err != nil {
 		if sqliteCheckpointBlocked(err) {
 			q.mu.Lock()
-			result := q.enterMaintenanceLocked(CheckpointBlocked)
+			result := q.enterMaintenanceLocked(MaintenanceCheckpointBlocked)
 			q.mu.Unlock()
 			return result
 		}
@@ -226,7 +230,7 @@ func (q *Queue) truncateWAL(ctx context.Context) error {
 	defer q.mu.Unlock()
 	q.snapshot.Store.WALBytes = wal
 	if stats.Busy != 0 || stats.Frames != stats.Completed || wal != 0 {
-		return q.enterMaintenanceLocked(CheckpointBlocked)
+		return q.enterMaintenanceLocked(MaintenanceCheckpointBlocked)
 	}
 	return nil
 }

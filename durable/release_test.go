@@ -94,7 +94,7 @@ func TestRecordHeldUntilItsResult(t *testing.T) {
 	require.NoError(t, err)
 	last = receiveOne(t, queue)
 	queue.mu.Lock()
-	_ = queue.enterMaintenanceLocked(WALEnvelopeExceeded)
+	_ = queue.enterMaintenanceLocked(MaintenanceWALRefusal)
 	queue.mu.Unlock()
 	checkHeld(1, RecordReady, true)
 	releaseHeld(t, queue, last.Token)
