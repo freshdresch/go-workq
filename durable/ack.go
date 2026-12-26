@@ -45,7 +45,9 @@ func (q *Queue) ackBatchObserved(
 			}
 		}
 	}
-	slot, err := q.reserve(ctx, &q.progress, 256+128*Bytes(len(tokens)), false)
+	// No command may need less room than a Start, or it could get in where a waiting Start cannot.
+	charge := max(fixedCharge, 256+128*Bytes(len(tokens)))
+	slot, err := q.reserve(ctx, &q.progress, charge, false)
 	if err != nil {
 		return refused, err
 	}

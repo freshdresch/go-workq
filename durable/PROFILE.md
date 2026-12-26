@@ -77,7 +77,7 @@ Commands for retries reserve these amounts before they run. The group columns co
 | LookupAttempts | Ordinary | 2,304 | none | none |
 | ListFailures | Ordinary | 256 + 2,048 for each record of the limit | none | none |
 
-If `Progress.Retained` cannot hold 900 bytes of error text, Fail keeps `(Progress.Retained - 384) / 2` bytes. A start that exceeds a group limit runs in a group of its own. LookupAttempts and ListFailures return ErrInvalidInput if their reservation exceeds `Ordinary.Retained`.
+If `Progress.Retained` cannot hold 900 bytes of error text, Fail keeps `(Progress.Retained - 384) / 2` bytes. Callers that find no room in a budget are served in the order in which they came, so a small command can wait behind a large one. The next Start has priority over that line in `Progress`. A start that exceeds a group limit runs in a group of its own. LookupAttempts and ListFailures return ErrInvalidInput if their reservation exceeds `Ordinary.Retained`.
 
 One transaction makes at most 256 due records ready, and recovery in Open changes at most 256 records in each transaction. Recovery covers the attempts that the last session left unresolved, at most its `Delivery.Items`, and any records that a lower maximum used up. It checkpoints when the WAL reaches `CheckpointTrigger`. If a reader blocks that checkpoint, the WAL can grow by the rest of the recovery, and a WAL above `WALRefusal` starts the session in maintenance.
 

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
@@ -243,21 +244,7 @@ func TestReservationClassesAndCutoff(t *testing.T) {
 			errorsReturned <- err
 		}()
 	}
-	for {
-		queue.mu.Lock()
-		waiting := queue.ordinary.waiters == 1 && queue.progress.waiters == 1
-		changed := queue.changed
-		queue.mu.Unlock()
-		if waiting {
-			break
-		}
-		// Reserve waiters notify test observers through the same shared change channel.
-		select {
-		case <-changed:
-		case <-t.Context().Done():
-			t.Fatal("reservation waiters did not arrive")
-		}
-	}
+	awaitWaiters(t, queue, 1, 1)
 	require.NoError(t, queue.Close(t.Context()))
 	assert.ErrorIs(t, <-errorsReturned, ErrStopped)
 	assert.ErrorIs(t, <-errorsReturned, ErrStopped)
@@ -265,6 +252,14 @@ func TestReservationClassesAndCutoff(t *testing.T) {
 	queue.clearLocked(&queue.ordinary, ordinary)
 	queue.clearLocked(&queue.progress, progress)
 	queue.mu.Unlock()
+}
+
+func awaitWaiters(t *testing.T, queue *Queue, ordinary, progress uint64) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		snapshot := queue.Snapshot()
+		return snapshot.Ordinary.Waiters == ordinary && snapshot.Progress.Waiters == progress
+	}, 10*time.Second, time.Millisecond)
 }
 
 func TestStorageFailureIsNotLogicalCapacity(t *testing.T) {
@@ -495,17 +490,8 @@ func TestTightRetainedBudgetWaitsForRelease(t *testing.T) {
 			Payload: make([]byte, 8193)}})
 		second <- err
 	}()
-	for {
-		queue.mu.Lock()
-		waiting := queue.ordinary.waiters == 1
-		changed := queue.changed
-		assert.Equal(t, Bytes(16896), queue.ordinary.retained)
-		queue.mu.Unlock()
-		if waiting {
-			break
-		}
-		<-changed
-	}
+	awaitWaiters(t, queue, 1, 0)
+	assert.Equal(t, Bytes(16896), queue.Snapshot().Ordinary.Retained)
 	close(release)
 	require.NoError(t, <-first)
 	require.NoError(t, <-second)

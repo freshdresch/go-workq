@@ -501,6 +501,7 @@ The example receives a batch, calls the handler, and reports the result before i
 
 - Only the caller that received a record may work on it. An attempt has no time limit, so the queue never takes a record back during a session.
 - Once `Receive` has taken a record, a canceled context does not stop it.
+- Call `Receive` from one goroutine or a few, and hand the records to your workers. Each change of the queue wakes every waiting `Receive`, so hundreds of them slow it down.
 - On v2, `Receive` commits the start of each attempt before it returns, and `Release` also writes, so a full disk can stop the session in either call. On v1, neither writes.
 
 Ready records load in the order in which they were accepted, and released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number.

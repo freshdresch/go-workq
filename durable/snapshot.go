@@ -112,7 +112,8 @@ func (o DiagnosticOperation) String() string {
 	}
 }
 
-// AdmissionStats counts queue-owned command reservations and scalar waiters.
+// AdmissionStats counts the commands that hold a slot, the bytes that they reserve, and the callers
+// in line for one. A Receive that waits for room to start its records is not in line.
 type AdmissionStats struct {
 	Commands Count
 	Retained Bytes
@@ -314,7 +315,7 @@ func (q *Queue) cacheCountsLocked() {
 }
 
 func poolStats(pool *admissionPool) AdmissionStats {
-	result := AdmissionStats{Retained: pool.retained, Waiters: pool.waiters}
+	result := AdmissionStats{Retained: pool.retained, Waiters: uint64(pool.waiting.Len())}
 	for index := range pool.slots {
 		if pool.slots[index].used {
 			result.Commands++

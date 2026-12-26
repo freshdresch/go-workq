@@ -65,6 +65,7 @@ func (q *Queue) StopAdmission() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.admissionStopped = true
+	q.refuseWaitersLocked()
 	q.signalLocked()
 }
 
@@ -78,6 +79,7 @@ func (q *Queue) cutoffLocked() {
 	q.cacheCauseLocked()
 	q.cacheStateLocked()
 	q.publishStoppingLocked()
+	q.refuseWaitersLocked()
 	q.signalLocked()
 }
 

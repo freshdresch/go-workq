@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"math"
@@ -14,7 +15,16 @@ type admissionPool struct {
 	slots    []command
 	budget   CommandBudget
 	retained Bytes
-	waiters  uint64
+	waiting  list.List
+}
+
+// admissionWaiter is a caller in line for a slot. Once ready closes, slot is its slot, or nil if
+// the queue stopped admitting it.
+type admissionWaiter struct {
+	charge Bytes
+	submit bool
+	slot   *command
+	ready  chan struct{}
 }
 
 type commandObserver interface {
@@ -100,6 +110,8 @@ type Queue struct {
 	deliveryRetained Bytes
 	lastAttempt      uint64
 	scan             deliveryScan
+	// blockedStarts counts the Receive calls that wait for room for their Start.
+	blockedStarts int
 	// nextDue is when the first scheduled record is due, or earlier if that record is no longer
 	// scheduled. It is zero without one. Only Open and the coordinator change it, with mu held.
 	nextDue time.Time
@@ -141,6 +153,8 @@ func (q *Queue) gateLocked(submit bool) error {
 	return nil
 }
 
+// reserve returns an unused slot. Callers that find none wait in line, and admitLocked gives each
+// freed slot to the first of them, so that a commit does not wake all of them.
 func (q *Queue) reserve(
 	ctx context.Context,
 	pool *admissionPool,
@@ -151,43 +165,107 @@ func (q *Queue) reserve(
 		return nil, ErrInvalidInput
 	}
 	q.mu.Lock()
-	waiting := false
-	defer func() {
-		if waiting {
-			pool.waiters--
-			q.signalLocked()
-		}
-		q.mu.Unlock()
-	}()
-	for {
-		if err := cancellation(ctx); err != nil {
-			return nil, err
-		}
-		if err := q.gateLocked(submit); err != nil {
-			return nil, err
-		}
-		if charge > pool.budget.Retained {
-			return nil, ErrInvalidInput
-		}
-		if slot := pool.freeSlot(charge); slot != nil {
-			*slot = command{used: true, charge: charge, submit: submit}
-			pool.retained += charge
+	defer q.mu.Unlock()
+	if err := q.refusalLocked(ctx, submit); err != nil {
+		return nil, err
+	}
+	if charge > pool.budget.Retained {
+		return nil, ErrInvalidInput
+	}
+	if pool.waiting.Len() == 0 {
+		if slot := q.takeLocked(pool, charge, submit); slot != nil {
 			q.cacheStateLocked()
 			return slot, nil
 		}
-		if !waiting {
-			waiting = true
-			pool.waiters++
-			q.signalLocked()
-		}
-		changed := q.changed
-		q.mu.Unlock()
-		select {
-		case <-ctx.Done():
-		case <-changed:
-		}
-		q.mu.Lock()
 	}
+
+	waiter := &admissionWaiter{charge: charge, submit: submit, ready: make(chan struct{})}
+	place := pool.waiting.PushBack(waiter)
+	q.cacheStateLocked()
+	q.mu.Unlock()
+	select {
+	case <-ctx.Done():
+	case <-waiter.ready:
+	}
+	q.mu.Lock()
+
+	err := q.refusalLocked(ctx, submit)
+	if err == nil {
+		return waiter.slot, nil
+	}
+	if waiter.slot != nil {
+		q.clearLocked(pool, waiter.slot)
+		return nil, err
+	}
+	pool.waiting.Remove(place)
+	q.admitLocked(pool)
+	q.cacheStateLocked()
+	return nil, err
+}
+
+func (q *Queue) refusalLocked(ctx context.Context, submit bool) error {
+	if err := cancellation(ctx); err != nil {
+		return err
+	}
+	return q.gateLocked(submit)
+}
+
+// admitLocked gives free slots to the first callers in line.
+func (q *Queue) admitLocked(pool *admissionPool) {
+	for front := pool.waiting.Front(); front != nil; front = pool.waiting.Front() {
+		waiter := front.Value.(*admissionWaiter)
+		slot := q.takeLocked(pool, waiter.charge, waiter.submit)
+		if slot == nil {
+			break
+		}
+		waiter.slot = slot
+		pool.waiting.Remove(front)
+		close(waiter.ready)
+	}
+}
+
+// refuseWaitersLocked wakes the callers in line whom the queue no longer admits. As they leave,
+// they let in the callers behind them.
+func (q *Queue) refuseWaitersLocked() {
+	for _, pool := range []*admissionPool{&q.ordinary, &q.progress} {
+		var next *list.Element
+		for place := pool.waiting.Front(); place != nil; place = next {
+			next = place.Next()
+			waiter := place.Value.(*admissionWaiter)
+			if q.gateLocked(waiter.submit) != nil {
+				pool.waiting.Remove(place)
+				close(waiter.ready)
+			}
+		}
+	}
+}
+
+func (p *admissionPool) unused() int {
+	unused := 0
+	for index := range p.slots {
+		if !p.slots[index].used {
+			unused++
+		}
+	}
+	return unused
+}
+
+// takeLocked reserves a free slot, or returns nil. It leaves room for the Start of a Receive that
+// waits for it, because a long line of Acks would otherwise hold up the next deliveries.
+func (q *Queue) takeLocked(pool *admissionPool, charge Bytes, submit bool) *command {
+	slot := pool.freeSlot(charge)
+	if slot == nil {
+		return nil
+	}
+	if pool == &q.progress && q.blockedStarts > 0 {
+		spare := pool.budget.Retained - pool.retained - charge
+		if spare < fixedCharge || pool.unused() < 2 {
+			return nil
+		}
+	}
+	*slot = command{used: true, charge: charge, submit: submit}
+	pool.retained += charge
+	return slot
 }
 
 // freeSlot returns nil while the pool has no unused slot or no room for charge.
@@ -221,6 +299,7 @@ func (q *Queue) callersLocked() int {
 func (q *Queue) clearLocked(pool *admissionPool, slot *command) {
 	pool.retained -= slot.charge
 	*slot = command{}
+	q.admitLocked(pool)
 	q.signalLocked()
 }
 
