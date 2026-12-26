@@ -82,7 +82,7 @@ func TestDelayedRecordIsNoFailureUntilItFails(t *testing.T) {
 		far := time.Now().Add(time.Hour)
 		submitAt(t, queue, 0, far)
 		submitAt(t, queue, 1, far)
-		query := RecordQuery{State: RecordScheduled, Failed: true, Limit: 9}
+		query := RecordQuery{List: ListRetrying, Limit: 9}
 		assert.Empty(t, listSequences(t, queue, query))
 
 		_, err := queue.RetryNow(t.Context(), ID{Sequence: 1})
@@ -200,7 +200,7 @@ func TestAcceptedAtNeverChanges(t *testing.T) {
 
 		snoozeOne(t, queue, time.Hour)
 		failOne(t, queue, FailRequest{Final: true})
-		failures, err := queue.ListRecords(t.Context(), RecordQuery{State: RecordDead, Limit: 1})
+		failures, err := queue.ListRecords(t.Context(), RecordQuery{List: ListDead, Limit: 1})
 		require.NoError(t, err)
 		require.Len(t, failures.Records, 1)
 		assert.Equal(t, accepted, failures.Records[0].AcceptedAt)

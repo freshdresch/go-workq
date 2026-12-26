@@ -124,10 +124,10 @@ LookupRecord, Explain, ListRecords, and ReadPayload read `sqlite-wal-v2` on the 
 | --- | --- |
 | LookupRecord | 256 + 2,048 + 2C |
 | Explain | 256 + 2 * (2,048 + C) + C |
-| ListRecords | 256 + n * (2,048 + C) + C for a page of n records, and with `Held` also `A(80 * min(256, Delivery.Items))` |
+| ListRecords | 256 + n * (2,048 + C) + C for a page of n records, and with `ListHeld` also `A(80 * min(256, Delivery.Items))` |
 | ReadPayload | 1,280 + A(p) + S(p) + C + S(MaxCodec) + 2 * MaxCodec, where p is the smaller of its limit and MaxPayload, and S(p) is the smaller of A(p) and p rounded up to a multiple of 8,192 |
 
-The 2,048 bytes hold one Record with 900 bytes of error text. A codec has no fixed limit on v2, so each record counts the largest one that the policy allows. The last C covers the codec of the query and the copy that the driver returns. With the smallest budget that DefaultRuntime returns, 8 MiB, a page can have 256 records if MaxCodec is at most 2 KiB. A page has at most as many records as its limit, and at most as many as have a reservation that fits in a quarter of `Ordinary.Retained`, but at least 1. ListRecords returns ErrInvalidInput for the budget only if the reservation for 1 record is more than the whole of it. With `Held`, that includes the room to order the claims.
+The 2,048 bytes hold one Record with 900 bytes of error text. A codec has no fixed limit on v2, so each record counts the largest one that the policy allows. The last C covers the codec of the query and the copy that the driver returns. With the smallest budget that DefaultRuntime returns, 8 MiB, a page can have 256 records if MaxCodec is at most 2 KiB. A page has at most as many records as its limit, and at most as many as have a reservation that fits in a quarter of `Ordinary.Retained`, but at least 1. ListRecords returns ErrInvalidInput for the budget only if the reservation for 1 record is more than the whole of it. With `ListHeld`, that includes the room to order the claims.
 
 Each list follows an index without a sort, and its cursor is the position of the last row read:
 
@@ -136,7 +136,7 @@ Each list follows an index without a sort, and its cursor is the position of the
 | ready | `pending_order`, one search for each priority and each limit with ready records, merged by acceptance order | records that callers hold |
 | held | none, because the claims in memory give the order | none |
 | scheduled, dead | `state_order` | none |
-| scheduled with `Failed` | `failure_order` | none |
+| retrying | `failure_order` | none |
 | blocked | `key_order` | the first record of each key |
 
 Records with another codec count too, and each one costs a search in the index of the payloads. The filter compares the lengths first, which loads no codec, and then loads each codec of the same length. One call ends after 1,024 rows. In one run on an Apple M3 Pro, the store had 100,000 records in each state with payloads of 256 bytes and codecs of 4 bytes, 5,000 more were held, and other programs used the machine heavily. The median time of a page of 256 records was 2.3 to 4.1 ms, and that of 50 records 0.6 to 1.1 ms, whatever the list and the place in it. LookupRecord, Explain, and ReadPayload took 0.1 to 0.2 ms in the median. A page of 256 dead records with error texts of 900 bytes kept 332 KB in memory, and its reservation was 557 KB.

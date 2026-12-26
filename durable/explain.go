@@ -75,7 +75,7 @@ const (
 	// LimitCauseMissing means that Config.Limits does not have the limit in this session.
 	LimitCauseMissing
 	// LimitCauseLoaded means that the limit allows a start, but that loaded records of it go first.
-	// They wait for a Receive call, so look at Explanation.Receivers.
+	// They wait for a Receive call, so look at Explanation.Delivery.
 	LimitCauseLoaded
 )
 
@@ -114,19 +114,9 @@ type Explanation struct {
 	// LongestHeld is the record of the limit that a caller has held the longest. It is zero unless
 	// LimitCause is LimitCauseRunning, and also if a caller received it only during Explain.
 	LongestHeld Record
-	// Receivers counts the Receive calls that wait, and not free workers, because worker.Run makes
-	// one call for all of its free workers. It is zero once delivery has stopped. If it is zero
-	// while the record is ready, all workers are busy, or none runs.
-	Receivers Count
-	// Held counts the records that callers hold, and Loaded those that the next Receive can take.
-	// ItemsLimit is DeliveryConfig.Items, the limit for both together.
-	Held       Count
-	Loaded     Count
-	ItemsLimit Count
-	// DeliveryRetained is the memory of the held and loaded records. DeliveryRetainedLimit is
-	// DeliveryConfig.Retained.
-	DeliveryRetained      Bytes
-	DeliveryRetainedLimit Bytes
+	// Delivery describes the whole queue. If its Receivers is zero while the record is ready, all
+	// workers are busy, or none runs.
+	Delivery DeliveryStats
 	// DeliveryStopped means that this session does not start the record anymore, whatever the Reason.
 	DeliveryStopped bool
 	// AdmissionStopped means that this session accepts no more records, such as during a drain.
@@ -205,12 +195,8 @@ func (q *Queue) explain(ctx context.Context, id ID) (Explanation, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.markHeldLocked(records)
-	delivery := q.deliveryStatsLocked()
 	explanation := Explanation{
-		Record:    records[0],
-		Receivers: delivery.Receivers,
-		Held:      delivery.Held, Loaded: delivery.Loaded, ItemsLimit: delivery.ItemsLimit,
-		DeliveryRetained: delivery.Retained, DeliveryRetainedLimit: delivery.RetainedLimit,
+		Record: records[0], Delivery: q.deliveryStatsLocked(),
 		DeliveryStopped: q.deliveryStopped, AdmissionStopped: q.admissionStopped,
 		at: time.Now(),
 	}
@@ -324,7 +310,7 @@ func (e Explanation) reasonText() string {
 		return e.stateText(e.Record)
 	case ReasonLoaded:
 		text := e.stateText(e.Record) + " and loaded, and waits for a Receive call"
-		if e.Receivers == 0 {
+		if e.Delivery.Receivers == 0 {
 			return text + ", but none is waiting"
 		}
 		return text
@@ -333,19 +319,19 @@ func (e Explanation) reasonText() string {
 			"%s, but not loaded yet, with %d held and %d loaded of at most %d records "+
 				"and %s of at most %s of memory",
 			e.stateText(e.Record),
-			e.Held,
-			e.Loaded,
-			e.ItemsLimit,
-			bytesText(e.DeliveryRetained),
-			bytesText(e.DeliveryRetainedLimit),
+			e.Delivery.Held,
+			e.Delivery.Loaded,
+			e.Delivery.ItemsLimit,
+			bytesText(e.Delivery.Retained),
+			bytesText(e.Delivery.RetainedLimit),
 		)
 	case ReasonMemory:
 		return fmt.Sprintf(
 			"%s, but nothing loads until the next record fits in the memory, "+
 				"of which %s of %s are in use",
 			e.stateText(e.Record),
-			bytesText(e.DeliveryRetained),
-			bytesText(e.DeliveryRetainedLimit),
+			bytesText(e.Delivery.Retained),
+			bytesText(e.Delivery.RetainedLimit),
 		)
 	case ReasonLimited:
 		return e.stateText(e.Record) + ", but " + e.limitText()
@@ -370,7 +356,7 @@ func (e Explanation) limitText() string {
 		return limit + "allows the next start in " + e.waitText(e.NextStart)
 	case e.LimitCause == LimitCauseLoaded:
 		text := "loaded records of " + limit + "go first and wait for a Receive call"
-		if e.Receivers == 0 {
+		if e.Delivery.Receivers == 0 {
 			return text + ", and none is waiting"
 		}
 		return text

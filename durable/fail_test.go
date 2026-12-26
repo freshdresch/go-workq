@@ -136,7 +136,7 @@ func TestFailRefusals(t *testing.T) {
 	assert.ErrorIs(t, err, ErrUnsupported)
 	_, err = queue.LookupRecord(t.Context(), ID{})
 	assert.ErrorIs(t, err, ErrUnsupported)
-	_, err = queue.ListRecords(t.Context(), RecordQuery{State: RecordDead})
+	_, err = queue.ListRecords(t.Context(), RecordQuery{List: ListDead})
 	assert.ErrorIs(t, err, ErrUnsupported)
 	_, err = queue.ReadPayload(t.Context(), ID{}, 1)
 	assert.ErrorIs(t, err, ErrUnsupported)

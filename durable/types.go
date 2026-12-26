@@ -578,16 +578,53 @@ type Record struct {
 	LastError string
 }
 
+// RecordList names one of the lists of pending records. [Queue.ListRecords] describes their order.
+type RecordList uint8
+
+// The hash of a cursor covers the number of its list, so a number must not get another meaning.
+const (
+	// ListUnknown is the zero value, which no query can use.
+	ListUnknown RecordList = iota
+	// ListReady has the ready records that no caller holds.
+	ListReady
+	// ListHeld has the records that callers hold.
+	ListHeld
+	// ListScheduled has all scheduled records.
+	ListScheduled
+	// ListRetrying has the scheduled records with a failed attempt.
+	ListRetrying
+	// ListDead has the records without attempts left.
+	ListDead
+	// ListBlocked has the records that wait for an earlier one of the same Entry.SerialKey.
+	ListBlocked
+)
+
+// String returns the list name, or RecordList(n) for an undeclared value n.
+func (l RecordList) String() string {
+	switch l {
+	case ListUnknown:
+		return "unknown"
+	case ListReady:
+		return "ready"
+	case ListHeld:
+		return "held"
+	case ListScheduled:
+		return "scheduled"
+	case ListRetrying:
+		return "retrying"
+	case ListDead:
+		return "dead"
+	case ListBlocked:
+		return "blocked"
+	default:
+		return "RecordList(" + strconv.Itoa(int(l)) + ")"
+	}
+}
+
 // RecordQuery selects the records of one list and a page of it.
 type RecordQuery struct {
-	// State must be set. It also decides the order, as [Queue.ListRecords] describes.
-	State RecordState
-	// Held selects the records that callers hold. It needs RecordReady, which otherwise leaves them
-	// out.
-	Held bool
-	// Failed selects only records with a failed attempt. It needs RecordScheduled or RecordDead. A
-	// dead record always has one, so it changes nothing for RecordDead.
-	Failed bool
+	// List must be set.
+	List RecordList
 	// Codec selects only records with this codec. Empty means all of them.
 	Codec string
 	// After is RecordPage.Next of the previous page. The zero Cursor starts the list.
@@ -606,7 +643,7 @@ type RecordPage struct {
 }
 
 // Cursor is a place in the list of one [RecordQuery]. It is opaque text that fits into a URL as it
-// is. It works only with the same State, Held, Failed, and Codec, but any Limit. It belongs to one
+// is. It works only with the same List and Codec, but any Limit. It belongs to one
 // store, and for held records to one session, which the queue does not check.
 type Cursor string
 

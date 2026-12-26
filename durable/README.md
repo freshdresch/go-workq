@@ -1199,10 +1199,10 @@ The sentence is for people and can change with each release. A program uses `Rea
 | `Reason` | Meaning | What to do |
 | --- | --- | --- |
 | `ReasonHeld` | A caller holds the record, since `Record.HeldSince`. | If that is too long ago, look at the handler. An attempt has no time limit of its own, so a loop without a timeout can hold a record until the session ends. |
-| `ReasonLoaded` | The record is ready and loaded, and waits for a `Receive`. | If `Receivers` is zero, all workers are busy, or none runs. |
-| `ReasonReady` | The record is ready, but the queue has not loaded it yet. | Compare `Held` and `Loaded` with `ItemsLimit`. If they reach it together, records must end first, or [raise `Delivery.Items`](#process-records). Otherwise, others go first, or the queue loads the record in a moment. |
+| `ReasonLoaded` | The record is ready and loaded, and waits for a `Receive`. | If `Delivery.Receivers` is zero, all workers are busy, or none runs. |
+| `ReasonReady` | The record is ready, but the queue has not loaded it yet. | Compare `Held` and `Loaded` with `ItemsLimit` in `Delivery`. If they reach it together, records must end first, or [raise `Delivery.Items`](#process-records). Otherwise, others go first, or the queue loads the record in a moment. |
 | `ReasonMemory` | The record is ready, but the next record to load does not fit in the free part of `Delivery.Retained`. The next one can be this record or another one, also of another priority or limit. Nothing else loads before it, even if it would fit. | Held and loaded records must end first, or [raise `Delivery.Retained`](#process-records). |
-| `ReasonLimited` | The record is ready, but its [limit](#limit-how-often-records-start) allows no further start now, or none beyond those of its loaded records, which go first. | Look at `LimitCause`. After `LimitCauseRate`, the next start is at `NextStart`. After `LimitCauseLoaded`, the limit has room, and its loaded records wait for a `Receive`. If `Receivers` is then zero, all workers are busy, or none runs. After `LimitCauseRunning`, `LongestHeld` is the record that has been held the longest. After `LimitCauseMissing`, add the limit to `Config.Limits`. |
+| `ReasonLimited` | The record is ready, but its [limit](#limit-how-often-records-start) allows no further start now, or none beyond those of its loaded records, which go first. | Look at `LimitCause`. After `LimitCauseRate`, the next start is at `NextStart`. After `LimitCauseLoaded`, the limit has room, and its loaded records wait for a `Receive`. If `Delivery.Receivers` is then zero, all workers are busy, or none runs. After `LimitCauseRunning`, `LongestHeld` is the record that has been held the longest. After `LimitCauseMissing`, add the limit to `Config.Limits`. |
 | `ReasonScheduled` | The record waits for `Record.DueAt`, for its `RunAt`, a retry, or a snooze. | To run it at once, call `RetryNow`. |
 | `ReasonBlocked` | An earlier record of the same `SerialKey` is not finished. `Head` is the one that holds the key. | Look at `Head`. If it is dead, it [stops its key](#run-records-in-order). |
 | `ReasonDead` | The record has no attempts left. `ExpiresAt` is when it expires, or zero if this session does not expire it. | [Retry or drop it](#handle-dead-records). |
@@ -1215,10 +1215,10 @@ The sentence is for people and can change with each release. A program uses `Rea
 
 ### List the records
 
-`Records` goes through all pending records of one state. Each record has its codec, attempts, times, and last error, but not its payload:
+`Records` goes through all pending records of one list. Each record has its codec, attempts, times, and last error, but not its payload:
 
 ```go
-for record, err := range queue.Records(ctx, durable.RecordQuery{State: durable.RecordDead}) {
+for record, err := range queue.Records(ctx, durable.RecordQuery{List: durable.ListDead}) {
     if err != nil {
         return err
     }
@@ -1226,14 +1226,14 @@ for record, err := range queue.Records(ctx, durable.RecordQuery{State: durable.R
 }
 ```
 
-| Query | Order |
+| `List` | Order |
 | --- | --- |
-| `RecordReady` | the most urgent [priority](#set-priorities) first, and within it as accepted, whatever the limit, without the records that callers hold |
-| `RecordReady` with `Held` | the longest held first |
-| `RecordScheduled` | due first |
-| `RecordScheduled` with `Failed` | only the records that failed before, by ID |
-| `RecordDead` | dead the longest first, which also expire first |
-| `RecordBlocked` | the records of each `SerialKey` together, in their order. The keys follow in the order of their hashes. |
+| `ListReady` | the most urgent [priority](#set-priorities) first, and within it as accepted, whatever the limit, without the records that callers hold |
+| `ListHeld` | the longest held first |
+| `ListScheduled` | due first |
+| `ListRetrying` | only the records that failed before, by ID |
+| `ListDead` | dead the longest first, which also expire first |
+| `ListBlocked` | the records of each `SerialKey` together, in their order. The keys follow in the order of their hashes. |
 
 `Codec` in the query keeps only the records with that codec. No list has the finished records, so look those up by ID.
 

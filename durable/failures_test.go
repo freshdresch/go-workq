@@ -334,7 +334,7 @@ func TestFailedReadStopsSession(t *testing.T) {
 			return err
 		},
 		"list": func(queue *Queue) error {
-			_, err := queue.ListRecords(t.Context(), RecordQuery{State: RecordDead})
+			_, err := queue.ListRecords(t.Context(), RecordQuery{List: ListDead})
 			return err
 		},
 	}

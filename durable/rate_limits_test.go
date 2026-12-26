@@ -695,7 +695,7 @@ func TestExplainLimitedRecords(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, LimitCauseLoaded, explanation.LimitCause)
 		assert.Zero(t, explanation.NextStart)
-		explanation.Receivers = 1
+		explanation.Delivery.Receivers = 1
 		assert.True(t, strings.HasSuffix(explanation.String(), "wait for a Receive call"))
 		started := time.Now()
 		receiveSequence(t, queue, 1)
@@ -751,7 +751,7 @@ func TestReadyListMergesTheLimits(t *testing.T) {
 	queue, err := Open(t.Context(), directory, config)
 	require.NoError(t, err)
 	for _, limit := range []int{1, 4, 0} {
-		query := RecordQuery{State: RecordReady, Limit: limit}
+		query := RecordQuery{List: ListReady, Limit: limit}
 		records, _ := walkList(t, queue, query, func(int) {})
 		assert.Equal(t, want, sequencesOf(records), "pages of %d", limit)
 		assert.Equal(t, []string{"b", "", "a"},
