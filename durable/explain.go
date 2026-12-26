@@ -119,7 +119,9 @@ type Explanation struct {
 	Delivery DeliveryStats
 	// DeliveryStopped means that this session does not start the record anymore, whatever the Reason.
 	DeliveryStopped bool
-	// AdmissionStopped means that this session accepts no more records, such as during a drain.
+	// AdmissionStopped means that this session accepts no more records, such as during a drain. A
+	// drain does not wait for a record that is scheduled without a failed attempt, nor for one that is
+	// blocked behind it, so a later session runs them.
 	AdmissionStopped bool
 
 	at time.Time
@@ -299,11 +301,25 @@ func (q *Queue) readyReasonLocked(id ID) Reason {
 // The wording can change with each release.
 func (e Explanation) String() string {
 	text := e.reasonText()
+	switch {
 	// A record that a caller holds still runs.
-	if e.DeliveryStopped && e.Reason != ReasonHeld {
-		text += ", and this session delivers no more records"
+	case e.DeliveryStopped && e.Reason != ReasonHeld:
+		return text + ", and this session delivers no more records"
+	case e.AdmissionStopped && e.leftByDrain():
+		return text + ", and a drain does not wait for it"
+	default:
+		return text
 	}
-	return text
+}
+
+// leftByDrain reports whether the record, or the one that holds its key, is scheduled for a later
+// time without a failed attempt.
+func (e Explanation) leftByDrain() bool {
+	first := e.Record
+	if e.Reason == ReasonBlocked {
+		first = e.Head
+	}
+	return first.State == RecordScheduled && first.FailedAttempts == 0 && e.at.Before(first.DueAt)
 }
 
 func (e Explanation) reasonText() string {

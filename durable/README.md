@@ -1208,6 +1208,7 @@ The sentence is for people and can change with each release. A program uses `Rea
 | `ReasonDead` | The record has no attempts left. `ExpiresAt` is when it expires, or zero if this session does not expire it. | [Retry or drop it](#handle-dead-records). |
 
 - **If `DeliveryStopped` is true, the record does not run in this session, whatever the reason says.** After `StopDelivery` or in [maintenance](#when-a-session-stops), only a new session delivers records.
+- If `AdmissionStopped` is true, a [drain](#stop-the-workers) does not wait for a scheduled record that never failed, nor for one that is blocked behind it. The sentence says so, and a later session runs them.
 - The answer describes one moment, and a ready record can start right after it. The queue does not promise a place in line, because the priorities, the released and retried records, and large records change the order all the time.
 - The queue cannot know whether a worker process is healthy, or whether a handler for a codec exists. A handler that hangs looks the same as one that is slow.
 
