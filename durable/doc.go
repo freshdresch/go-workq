@@ -1,100 +1,76 @@
-// Package durable stores bounded work in SQLite WAL for delivery across process restarts.
-// Applications own encoding, workers, and external effects. The queue supplies stable
-// occurrence IDs, atomic submission and acknowledgement batches, fenced attempts, and, on
-// sqlite-wal-v2, delayed work and retries. It does not provide exactly-once external effects.
-// The package durable/worker runs concurrent handlers on a queue and reports their results.
-// See the repository guide durable/external-effects.md for atomic destination
-// receipts, durable HTTP idempotency, source outboxes, and runnable examples.
+// Package durable is a job queue for one process that keeps its records in a SQLite database, so
+// they survive a restart. Delivery is at least once, so external effects must be safe to repeat.
+// The guide durable/README.md in the repository has a complete program, the terms, and the
+// operation of a store. The guide durable/external-effects.md shows how to make effects safe.
 //
-// Configure explicit [DurablePolicy] limits, then obtain runtime settings with
-// [DefaultRuntime]. The zero [Config] is invalid. [Synchronized], the default durability,
-// uses SQLite FULL. [ProcessCrash] uses NORMAL, which permits recent successful mutations to
-// roll back after OS crash or power loss.
-// Open requires matching persisted policy. Change durability only while offline with
-// [ChangeDurability]. Select sqlite-wal-v2 explicitly for expanded durable limits and retries.
-// Profile identifies storage format, policy defines persistent capacities, and runtime settings
-// define resources for one Open. Historical qualification covers only its measured configurations.
-// [Resize] changes complete policy offline and can migrate v1 to v2, with no downgrade.
-// It uses FULL and needs temporary disk headroom during migration. Shrink must fit physical
-// pages as well as logical usage. Acknowledged history prevents payload/codec limit reductions
-// until coordinated retirement and cleanup. Reconcile Unknown Resize through [Inspect] and
-// retry the identical request while quiescent. An error never establishes the new policy.
-// SQLiteConfig.WALRefusal defaults to 64 MiB, including its explicit zero value.
-// An observation above it irreversibly stops mutations and new delivery for that session.
-// A crossing commit keeps its Applied result. Healthy [Queue.Lookup], [Queue.LookupAttempts],
-// [Queue.ListFailures], and [Queue.Release] remain available.
-// The envelope is not a hard file-size cap. See PROFILE.md for measured resource evidence
-// and deployment qualification limits.
+// # Getting started
 //
-// Keep the same [ID], codec, and payload when retrying a source occurrence. Inputs remain
-// caller-owned and must stay unchanged during a call. The queue copies admitted input, so
-// callers may reuse it after return, including after [Unknown]. An Unknown mutation may
-// still execute or may have committed. Reconcile IDs through healthy ordered [Queue.Lookup],
-// or stop and join workers, close the queue, and use [Inspect]. An error never means Absent.
+// Choose a [DurablePolicy], get the runtime settings from [DefaultRuntime], and call [Open]. Use
+// the format sqlite-wal-v2 for a new store. The policy and the [Durability] are stored, and each
+// later Open must pass the same values. Submit records with [Queue.SubmitBatch], and process them
+// with the package durable/worker, or in a loop of your own with [Queue.Receive].
 //
-// [Queue.Receive] transfers detached bytes and one attempt per ID. Ack only established
-// external success. On an uncertain Ack, reconcile before repeating the effect. There are
-// no visibility leases. Stop using an attempt before [Queue.Fail], [Queue.Snooze], or
-// [Queue.Release] permits redelivery. Tokens fence queue operations, not external effects in
-// old workers.
+// Keep the same [ID], codec, and payload when you submit a record again. After a result of
+// [Unknown], the change may still happen or may be stored. Find out with [Queue.Lookup], or close
+// the queue and use [Inspect]. An error never means that a record is absent.
 //
-// On sqlite-wal-v2, [Queue.Fail] counts a failed attempt. The record then waits for the delay
-// that [RetryConfig] chooses, or becomes dead if no attempts remain. [Queue.Release] gives an
-// attempt back without counting it, and [Queue.Snooze] also makes the record wait. The next
-// [Open] counts an attempt that was still held when the session ended. Dead records keep using
-// capacity. Find them with [Queue.ListFailures], then call [Queue.RetryNow] or [Queue.Drop].
-// After 7 days, or RetryConfig.DeadRetention, a dead record becomes [Expired], and its payload
-// cannot be recovered. A negative period keeps dead records. Drop also withdraws a ready or
-// scheduled record that no caller holds. sqlite-wal-v1 counts no attempts and has no delays.
+// # Delivery and retries
 //
-// Stop sources and admission to drain. A drain waits for scheduled retries, but not for dead
-// records or for scheduled records that never failed and are not due yet. Keep Ack service alive
-// until workers and their terminal callbacks finish, then close the queue. For an interrupted
-// service, stop delivery, cancel and join workers, release their unfinished attempts, then
-// close. [Queue.Close] does not complete pending work. Its deadline requests abort and still
-// joins resources. Stuck kernel I/O can delay return.
-// Closure reports explicit synchronization failures and errors returned by owned resources.
-// SQLite suppresses some native destructor errors. Cancellation can also hide a concurrent
-// SQL failure inside the driver, so cancellation alone does not establish storage health.
+// Call [Queue.AckBatch] only for work whose effect succeeded. After a failed Ack, find out what
+// happened before you repeat the effect. An attempt has no time limit. Stop using it before
+// [Queue.Fail], [Queue.Snooze], or [Queue.Release], because another attempt can then start. A
+// [Token] protects the queue from an old worker, but not the destination.
 //
-// The receipts of acknowledged, dropped, and expired records consume capacity until
-// [Queue.RetireThrough] and bounded cleanup, or until Config.ReceiptRetention ends. That period
-// must exceed the longest outage plus the time after which a source can repeat a submission, or
-// finished work can run twice.
-// Retirement also retires holes and must be coordinated with source retries. Producers
-// with a floor consume lifetime capacity. [Maintain] reclaims available physical pages offline,
-// without removing logical obligations or promising future Ack capacity. Preserve the database and
-// surviving WAL together. Never delete WAL to recover from an error. Restore both from the same
-// moment, while no process uses the queue, and remove all old files first, including LOCK.
+// On sqlite-wal-v2, Fail counts a failed attempt. The record then waits for the delay that
+// [RetryConfig] chooses, or becomes dead if no attempts remain. Release gives an attempt back
+// without counting it, and Snooze also makes the record wait. The next Open counts an attempt that
+// was still held when the session ended. sqlite-wal-v1 counts no attempts and has no delays.
 //
-// The queue keeps part of DatabaseLimit in reserve to finish the work it has. New records and
-// producers that do not fit in the rest return [ErrCapacity], and the session continues.
+// A dead record keeps using capacity until [Queue.RetryNow] or [Queue.Drop], or until it expires
+// after 7 days or RetryConfig.DeadRetention. Its payload is then gone for good. Drop also withdraws
+// a ready or scheduled record that no caller holds.
 //
-// Bound concurrent callers separately from command and delivery budgets. Waiting calls can
-// retain old queue-created notification channels, plus caller stacks, contexts, and runtime
-// wait state. A caller waiting in [Queue.Fail] can also hold up to 900 bytes of error text.
-// Those live objects are outside the fixed queue-retained budgets. Queue counters
-// do not bound total process memory or caller-retained deliveries.
+// # Shutdown
 //
-// Caller-created input, configuration, and error graphs retained through references also need
-// application provision. Abort retains its full cause for Wait and errors.Is/errors.As.
-// Error-reporting graphs and formatting are outside working-storage budgets, including
-// queue-created diagnostic message copies. Fault/Abort reporting needs application headroom.
-// Snapshot retains at most 256 detail bytes, but preparing that detail can allocate more.
+// To drain the queue, stop the sources, call [Queue.StopAdmission], and process records until
+// Receive returns [ErrDrained]. A drain waits for scheduled retries, but not for dead records or
+// for scheduled records that never failed and are not due yet. To stop at once, call
+// [Queue.StopDelivery], cancel and join the workers, and release their unfinished attempts.
 //
-// Open and offline calls limit directory input and its absolute form to 4095 bytes each, and
-// its resolved form to 490 bytes, because SQLite limits the length of the database path.
-// Longer paths return [ErrInvalidInput]. Relative and symlink aliases
-// remain supported. Filesystem normalization and resolution temporaries, including those
-// allocated by queue-invoked library calls, need separate startup/backend memory provision.
-// This phase precedes logical validation and active pools. Symlink traversal scratch is
-// not bounded by the input limit. Retained canonical paths and DSNs count as fixed storage.
+// Call [Queue.Close] only after all workers have returned. Close does not complete pending work.
 //
-// The implementation requires cgo and a C compiler with pinned bundled SQLite. Its support
-// scope is Linux on local ext4 and macOS on local APFS, on amd64 or arm64, with private directory
-// ownership and storage that honors synchronization. Network filesystems and Windows-mounted WSL
-// paths are outside that scope. On other platforms, [Open] returns
-// [ErrUnsupported]. Without cgo, the package does not compile. Memory and
-// software qualification covered only Linux amd64, and no platform has physical power-loss
-// qualification. On macOS, [Synchronized] commits are slower because each flushes the drive cache.
+// # Capacity and receipts
+//
+// Each record keeps a receipt after it has finished, so that a repeated submission changes nothing.
+// Receipts count toward MaxReceipts until [Queue.RetireThrough] or Config.ReceiptRetention removes
+// them. The period of ReceiptRetention must exceed the longest outage plus the time after which a
+// source can repeat a submission, or finished work can run twice.
+//
+// Submissions that do not fit return [ErrCapacity], and the session continues. A WAL above
+// SQLiteConfig.WALRefusal or a blocked checkpoint stops delivery and all changes except Release, so
+// also Acks, until the queue is closed and opened again.
+//
+// # Durability
+//
+// With [Synchronized], the default, operations that returned [Applied] survive a power loss if the
+// storage honors sync. The start or the release of an attempt can still be undone. With
+// [ProcessCrash], an OS crash or a power loss can undo recent operations, without a limit on how
+// many.
+//
+// Never delete the WAL to recover from an error. For a backup, copy the database and its WAL only
+// while the queue is closed. To restore, stop every process that uses the queue, remove all old
+// files, including LOCK, and copy the database and, if the backup has one, its WAL, both from the
+// same moment. On sqlite-wal-v2, open the restored store first with a negative
+// RetryConfig.DeadRetention and a Config.ReceiptRetention of zero. Otherwise, dead records can
+// expire and receipts can disappear at once, and finished work can run twice.
+//
+// [Maintain], [Resize], and [ChangeDurability] change a store while the queue is closed.
+//
+// # Platforms
+//
+// The package needs cgo and a C compiler. It supports Linux on local ext4 and macOS on local APFS,
+// on amd64 or arm64, with a private directory and storage that honors sync. On other operating
+// systems and architectures, Open returns [ErrUnsupported], but it does not check the filesystem.
+// Tests qualified only Linux amd64, and no platform has been tested with a physical power loss.
+// See durable/PROFILE.md for the measurements.
 package durable

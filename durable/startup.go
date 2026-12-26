@@ -359,6 +359,13 @@ func (o *directoryOwner) checkContents() (bool, error) {
 		case walName, databaseName + "-shm":
 			sidecar = name
 		case databaseName + "-journal":
+			info, err := entry.Info()
+			if err != nil {
+				return false, err
+			}
+			if info.Size() == 0 {
+				continue // It holds nothing to undo.
+			}
 			return false, corrupt("queue.sqlite3-journal can hold an unfinished change, do not delete " +
 				"it, run sqlite3 queue.sqlite3 'PRAGMA journal_mode=WAL' in the directory")
 		case "LOCK", ".DS_Store": // The macOS Finder writes .DS_Store into any folder it shows.

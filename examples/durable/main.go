@@ -1,4 +1,13 @@
-// Durable submits fixed source records to a durable queue and processes them with a worker.
+// Durable submits three fixed source records to a durable queue, prints them with a worker, and
+// ends when no more work remains. A failed write is tried up to three times. If a record was not
+// acknowledged, the command returns an error that describes it.
+//
+// A repeated run uses the same IDs and bytes, so acknowledged records do not print again. A crash
+// between printing and the Ack can repeat output, because printing leaves no receipt.
+//
+// The command cannot retry or drop a dead record, which expires after 7 days. To start over, use a
+// new directory. A directory from the earlier v1 example returns ErrConfigMismatch. To keep its
+// history, migrate it with Resize to the policy in exampleConfig.
 package main
 
 import (
@@ -47,6 +56,8 @@ func run(
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
+	// After the first signal, a second one ends the program at once.
+	context.AfterFunc(ctx, stop)
 	config, err := exampleConfig()
 	if err != nil {
 		return err

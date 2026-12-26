@@ -11,7 +11,8 @@ type Bytes uint64
 // Count is a bounded logical item count.
 type Count uint32
 
-// ProfileID identifies a recognized storage and accounting format.
+// ProfileID identifies a storage and accounting format. The valid values are "sqlite-wal-v1" and
+// "sqlite-wal-v2". Use "sqlite-wal-v2" for a new store.
 type ProfileID string
 
 // Durability selects the persistence guarantee for ordinary transactions.
@@ -68,18 +69,24 @@ type Entry struct {
 // DurablePolicy contains persistent logical limits and the main database cap.
 // Profile selects storage format, not a resource preset or qualification claim.
 // Select sqlite-wal-v2 for expanded limits and retries. Open requires an exact stored-policy match.
+// The limits do not promise that the database, the disk, or the memory can hold that much.
 // Changes require exclusive offline ownership through [Resize].
 //
 //nolint:revive // DurablePolicy is the agreed public API name.
 type DurablePolicy struct {
-	Profile           ProfileID
-	MaxPayload        Bytes
-	MaxCodec          Bytes
-	MaxPendingItems   Count
+	Profile    ProfileID
+	MaxPayload Bytes
+	MaxCodec   Bytes
+	// MaxPendingItems counts ready, claimed, scheduled, and dead records.
+	MaxPendingItems Count
+	// MaxPendingPayload bounds the payloads of all pending records together.
 	MaxPendingPayload Bytes
-	MaxReceipts       Count
-	MaxProducers      Count
-	DatabaseLimit     Bytes
+	// MaxReceipts counts finished records too. When full, no new work until receipts are removed.
+	MaxReceipts Count
+	// MaxProducers counts each producer that has a receipt or a retirement floor.
+	MaxProducers Count
+	// DatabaseLimit bounds queue.sqlite3 without its WAL. It must be a multiple of 4096.
+	DatabaseLimit Bytes
 }
 
 // ResizeRequest identifies the store and complete expected and requested policies.
@@ -95,8 +102,9 @@ type ResizeRequest struct {
 }
 
 // Config separates persistent policy from per-session resources.
-// The zero Config is invalid. Runtime zero fields do not request defaults,
-// except SQLiteConfig.WALRefusal, whose zero selects 64 MiB.
+// The zero Config is invalid. Runtime zero fields do not request defaults, except
+// SQLiteConfig.WALRefusal and GroupConfig.MaxDelay. Policy and Durability must match the store. The
+// other fields can change with each Open.
 type Config struct {
 	Policy     DurablePolicy
 	Durability Durability
@@ -150,7 +158,8 @@ func (DefaultRetryPolicy) RetryDelay(attempt FailedAttempt) time.Duration {
 }
 
 // RuntimeConfig bounds independently reserved work and SQLite tuning for one Open.
-// It does not bound caller storage, native SQLite allocations, or total process memory.
+// It does not bound caller storage, native SQLite allocations, or total process memory. Limit the
+// number of concurrent callers, because each waiting call holds memory outside these budgets.
 type RuntimeConfig struct {
 	Ordinary    CommandBudget
 	Progress    CommandBudget
@@ -208,9 +217,11 @@ type MaintenanceConfig struct {
 // SQLiteConfig requests finite pager resources and checkpoint scheduling.
 // Mmap and BusyTimeout accept explicit zero values.
 // Cache rounds down to whole KiB and BusyTimeout to whole milliseconds in SQLite.
+// One group can grow the WAL past CheckpointTrigger.
 type SQLiteConfig struct {
-	// WALRefusal is the observed WAL length above which the session refuses new work.
-	// Zero selects the historical 64 MiB threshold. It never disables refusal.
+	// WALRefusal is the observed WAL length above which the session stops delivery
+	// and refuses every change except [Queue.Release].
+	// Zero selects 64 MiB. It never disables refusal. It must be greater than CheckpointTrigger.
 	WALRefusal         Bytes
 	Cache              Bytes
 	Mmap               Bytes

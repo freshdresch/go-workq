@@ -9,6 +9,7 @@ import (
 
 // Open validates and owns directory until the returned Queue joins. Its context
 // controls startup only. A failed publication returns nil and releases all handles.
+// It creates directory if needed, but not its parent. It does not check the filesystem.
 // It finishes the creation of a store that an earlier Open did not complete. It returns
 // [ErrStorage] if the database of a complete store is missing, or if it can tell that the WAL is.
 // On sqlite-wal-v2, it counts each attempt that the last session left unresolved as failed
@@ -16,7 +17,7 @@ import (
 // reserve for that. If a store has used them up, such as one that an earlier build filled, Open
 // returns [ErrStorage]. Call [Resize] with a larger DatabaseLimit, then open the store again.
 // Directory input and its absolute form must each fit 4095 bytes, and its resolved form 490.
-// Longer paths return [ErrInvalidInput]. See the package path-resolution memory boundary.
+// Longer paths return [ErrInvalidInput]. Relative paths and symlinks work.
 func Open(ctx context.Context, directory string, config Config) (*Queue, error) {
 	config = normalizeConfig(config)
 	opened, err := startStore(ctx, directory, config)
@@ -93,7 +94,7 @@ func (q *Queue) Done() <-chan struct{} { return q.done }
 
 // Abort requests terminal shutdown without a new explicit checkpoint. Executing
 // storage finishes at a safe boundary. Wait joins and returns the terminal cause.
-// Attempts still held count as failed, as for [Queue.Close].
+// Attempts still held count as failed, as for [Queue.Close]. The queue keeps cause in full.
 func (q *Queue) Abort(cause error) {
 	if cause == nil {
 		cause = ErrStopped
@@ -126,10 +127,17 @@ func (q *Queue) Wait() error {
 	return q.terminal
 }
 
-// Close cuts off handoffs, settles earlier commands, explicitly synchronizes the
-// store, and joins. Context cancellation requests Abort and still waits for join.
+// Close refuses new calls, finishes the ones that it already accepted, syncs all data to the
+// database file, and empties the WAL. If ctx ends first, it aborts the queue but still waits, so it
+// can return after the deadline, such as while the disk is slow. The directory is then released.
 // On sqlite-wal-v2, the next Open counts each attempt still held as failed, so call
 // [Queue.Release] for unfinished work first.
+//
+// The final sync is not guaranteed after an abort or a fault, or if another reader blocks the
+// checkpoint, for which Close returns [ErrMaintenanceRequired].
+//
+// Close returns every error that it can observe. SQLite hides some errors at close, and a canceled
+// ctx can hide an SQL error, so cancellation alone does not prove that the storage is healthy.
 func (q *Queue) Close(ctx context.Context) error {
 	if ctx == nil {
 		return ErrInvalidInput

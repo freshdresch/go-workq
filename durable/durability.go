@@ -5,13 +5,13 @@ import (
 	"errors"
 )
 
-// ChangeDurability changes the stored policy while no session owns the directory.
-// It synchronizes recovered state first. An already stored next policy is Applied
+// ChangeDurability changes the stored durability while no session owns the directory.
+// It synchronizes recovered state first. An already stored next durability is Applied
 // after that barrier, even if expected differs. Cancellation before mutation is
 // NotApplied. Once commit begins, it finishes safely and returns Applied or Unknown.
 // Observable closure errors after commit return Unknown and require Inspect.
 // Directory input and its absolute form must each fit 4095 bytes, and its resolved form 490.
-// Longer paths return [ErrInvalidInput]. See the package path-resolution memory boundary.
+// Longer paths return [ErrInvalidInput].
 func ChangeDurability(
 	ctx context.Context,
 	directory string,

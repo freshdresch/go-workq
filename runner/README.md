@@ -2,6 +2,62 @@
 
 `runner` owns a bounded `workq` queue, a fixed worker group, submission admission, optional retries, and terminal cleanup. `New` starts a single-use runner after validating its configuration. The owner must call `Shutdown`, `StopAdmission` followed by `Wait`, or `Abort` followed by `Wait`. Construct a new runner for another run.
 
+This program processes three jobs with two workers and then stops:
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/freshdresch/go-workq/runner"
+)
+
+type job struct{ id int }
+
+func main() {
+	if err := run(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context) error {
+	pool, err := runner.New(runner.Config[job]{
+		Capacity: 4,
+		Workers:  2,
+		Handler: runner.Items(func(_ context.Context, item job) error {
+			if item.id < 0 {
+				return errors.New("invalid job")
+			}
+			return nil
+		}),
+	})
+	if err != nil {
+		return err
+	}
+
+	jobs := []job{{id: 1}, {id: 2}, {id: 3}}
+	accepted, err := pool.SubmitBatch(ctx, jobs)
+	if err != nil {
+		// The runner owns jobs[:accepted], even after an error. The rest is still yours.
+		pool.Abort(fmt.Errorf("submit after %d jobs: %w", accepted, err))
+	}
+	if err := pool.Shutdown(ctx); err != nil {
+		return err
+	}
+
+	summary := pool.Summary()
+	fmt.Println(summary.Accepted, summary.Succeeded, summary.Failed, summary.Abandoned)
+	return nil
+}
+```
+
+It prints `3 3 0 0`. `Shutdown` stops admission and waits until the accepted jobs are finished.
+
 See [executable examples](example_test.go) for a finite job, service shutdown, external abort, native partial results, retries, resource release, and two-stage supervision.
 
 ## Submit and reconcile
@@ -16,7 +72,7 @@ The submission context controls publication only. Canceling it after acceptance 
 
 ## Results and retries
 
-A nil handler response means every position succeeded. A non-nil response must have one valid `Result` per input position. `ResultSucceeded` requires no error. `ResultFailed` requires an error. `ResultUnattempted` requires no error and runner abort. For an attempted operation interrupted by runner cancellation, call `PeerCanceled(ctx)` only after observing the supplied handler context cancel. Ordinary context errors remain failures. Invalid responses abort, establish no successes, and are never retried.
+A nil handler response means every position succeeded. A non-nil response must have one valid `Result` per input position. `ResultSucceeded` requires no error. `ResultFailed` requires an error. `ResultUnattempted` requires no error and runner abort. `PeerCanceled(ctx)` is valid only while the runner aborts. Return it for an attempted operation that the abort interrupted, and only after you observe that the handler's own context is canceled. If your own timeout or a context that you derived ends the operation, return `ResultFailed`. A `PeerCanceled` result without an abort makes the whole response invalid. Invalid responses abort, establish no successes, and are never retried.
 
 `Items` continues after ordinary item failures in the same batch. Failure policy applies when the whole batch returns. Use `Queue.MaxReceiveBatch: 1` for an item-sized failure boundary. `WholeBatch` maps an error to failure for every position. It cannot infer which external writes committed. Prefer native per-position results for partial progress. Failed and abandoned items can have external effects. Neither terminal callbacks nor `Wait` provide durable acknowledgment.
 

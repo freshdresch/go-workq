@@ -2,12 +2,16 @@
 
 `durable` can deliver an operation again after its destination already committed it. Make that retry safe by giving the destination a stable operation key and an atomic way to record both the effect and its receipt. A matching retry returns the original result. Acknowledge the queue only after establishing that destination success.
 
+Read this guide if a handler changes anything outside the queue, such as a database, another service, or an email. If you use `worker.Run`, returning nil from the handler acknowledges the record, and returning an error makes the queue retry it later, until its attempts run out or the error wraps `worker.Final`. The fragments below call the queue directly, because the examples use loops of their own.
+
 This gives at most one committed effect per key when every destination writer follows the protocol and storage preserves its records. Eventual completion also needs retained intent, retries, available capacity, and a destination that eventually resolves the operation. Only with both properties can an application call the operation exactly once. Handlers can execute repeatedly, and destination commit and queue acknowledgment remain separate transactions.
 
 Two examples show the same inventory adjustment across different destination boundaries:
 
 - [Transactional destination](../examples/transactional/README.md) commits the inventory change and receipt in one SQLite transaction.
 - [HTTP idempotency destination](../examples/idempotency/README.md) runs a loopback service that persists the same transaction before replying. The client validates a matching receipt.
+
+Both examples use the `sqlite-wal-v1` format and a retry loop of their own. For new code, use `sqlite-wal-v2` with [`worker.Run`](README.md#process-records), which retries failed work after a delay.
 
 Both start with quantity 10 and apply +3, -1, and +2. After completion, persistent quantity is 14 and the adjustment count is 3. Replay preserves those totals. Their READMEs give Go and Bazel commands, restart instructions, and a deliberate stop between destination commit and Ack.
 
@@ -76,13 +80,7 @@ The [complete worker](../examples/transactional/worker.go) adds bounded retries 
 
 An uncertain destination commit requires authoritative recovery with the same key and bytes. In this example, a commit or cleanup error marks the Store failed before releasing its connection. Waiting and later operations cannot reuse it. The owner stops, joins its workers, closes the Store, and opens a fresh Store on the next command invocation. A new immediate transaction can then recover a matching receipt or perform the still-owed atomic operation. A failed lookup proves neither success nor absence.
 
-If cancellation is already visible when `inventory.Open` starts with valid input, it returns before creating the destination. A healthy retry can initialize that fresh path. Cancellation that races after the initial check, initialization failure, or process death can leave the destination and any surviving WAL. `Open` never deletes or reinitializes an existing incomplete destination. Same-path restart requires a complete valid schema. An error alone does not prove that no business effect exists.
-
-Stop and preserve a failed destination and its WAL. Use a fresh destination path only when authoritative evidence establishes failed first initialization and no business effect ever ran there. File size or missing tables alone is not such evidence. The demo owner starts no business work before successful initialization, but operators must also exclude prior use and other writers. Otherwise, preserve the database and WAL and investigate or restore receipts and business state at one consistent recovery point. Do not erase a destination to make a restart error disappear. Preserve original source identities and bytes. A new namespace is not a recovery workaround. Existing complete destinations and normal commit-before-Ack recovery use their original paths.
-
-A busy begin on a healthy Store can retry the whole same-key operation. The worker checks `Store.Failed()` before retrying and permits at most three attempts. Identity conflicts, business rejections, capacity refusal, cancellation, and exhausted retries stop with unfinished work pending. The examples do not automatically acknowledge rejected operations or choose a dead-letter policy.
-
-Request deadlines do not bound native cleanup time. The owner retains operation ownership until Commit or Rollback returns, even after cancellation. It must not start a replacement Store while an old native operation still owns its resources.
+**Do not erase a destination to make a restart error disappear, and do not use a new namespace as a recovery workaround.** An error alone does not prove that no business effect exists. The README of the transactional example describes how [its destination](../examples/transactional/README.md#identity-and-recovery) handles a failed creation, a busy database, and slow native cleanup.
 
 ## Require durable idempotency from an HTTP destination
 

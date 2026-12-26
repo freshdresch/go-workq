@@ -16,7 +16,9 @@ import (
 // must remain unchanged until return. After return callers may reuse storage even
 // when cancellation returns Unknown. StopAdmission rejects empty batches too.
 // If the new records do not fit, it returns [ErrCapacity] and the session continues. Submit
-// again once work has finished. A batch too large for an empty store fails every time.
+// again once work has finished. A batch too large for an empty store fails every time. While
+// MaxReceipts is reached, finishing work is not enough, because receipts must be removed. A
+// payload, codec, or batch above its own limit returns [ErrInvalidInput].
 func (q *Queue) SubmitBatch(ctx context.Context, entries []Entry) (CommitResult, error) {
 	return q.submitBatchObserved(ctx, entries, nil)
 }
