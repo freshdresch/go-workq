@@ -198,7 +198,7 @@ type answer struct {
 func (p *pool) settle(ctx context.Context, delivery durable.Delivery, handled outcome) {
 	result := p.report(ctx, delivery.Token, handled)
 	if result.err != nil {
-		if result.decision == durable.NotApplied && !result.released {
+		if result.decision == durable.NotApplied {
 			// In maintenance, the queue still accepts a release, which keeps the attempt from
 			// counting. If it refuses one, it has stopped, and Run returns that error.
 			_, _ = p.queue.Release(ctx, delivery.Token)

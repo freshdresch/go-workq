@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -59,19 +60,18 @@ func (c *command) work() (Count, Bytes) {
 		}
 		return Count(len(c.entries)), encoded
 	}
-	if c.kind == ackCommand {
+	switch c.kind {
+	case ackCommand:
 		return Count(len(c.tokens)), 56 * Bytes(len(c.tokens))
-	}
-	if c.kind == startCommand {
+	case startCommand:
 		return Count(len(c.deliveries)), 24 * Bytes(len(c.deliveries))
-	}
-	if c.kind == failCommand {
+	case failCommand:
 		return 1, 56 + Bytes(len(c.failure.text))
-	}
-	if c.kind == snoozeCommand {
+	case snoozeCommand:
 		return 1, 56
+	default:
+		return 1, 24
 	}
-	return 1, 24
 }
 
 // committedGroup describes the last commit that was not only Starts. Its callers are those that
@@ -216,34 +216,33 @@ func (q *Queue) applyCommand(
 		}
 		return plan.metadata, nil
 	}
-	if slot.kind == retireCommand {
+	switch slot.kind {
+	case retireCommand:
 		return q.applyRetirement(ctx, slot.retirement, metadata, nearLimit)
-	}
-	if slot.kind == startCommand {
+	case startCommand:
 		return metadata, q.applyStart(ctx, slot.deliveries)
-	}
-	if slot.kind == failCommand {
+	case failCommand:
 		return q.applyFail(ctx, slot, metadata, nearLimit)
-	}
-	if slot.kind == snoozeCommand {
+	case snoozeCommand:
 		return q.applySnooze(ctx, slot, metadata)
-	}
-	if slot.kind == retryNowCommand {
+	case retryNowCommand:
 		return q.applyRetryNow(ctx, slot, metadata)
-	}
-	if slot.kind == dropCommand {
+	case dropCommand:
 		return q.applyDrop(ctx, slot, metadata)
+	case ackCommand:
+		counts, work, err := q.validateAck(ctx, slot.tokens, metadata.counts)
+		if err != nil {
+			return storeMetadata{}, err
+		}
+		metadata.counts = counts
+		metadata, err = q.applyAck(ctx, slot, work, metadata)
+		if err != nil {
+			return storeMetadata{}, errors.Join(ErrStorage, err)
+		}
+		return metadata, nil
+	default:
+		return storeMetadata{}, fmt.Errorf("command kind %d writes nothing: %w", slot.kind, ErrStorage)
 	}
-	counts, work, err := q.validateAck(ctx, slot.tokens, metadata.counts)
-	if err != nil {
-		return storeMetadata{}, err
-	}
-	metadata.counts = counts
-	metadata, err = q.applyAck(ctx, slot, work, metadata)
-	if err != nil {
-		return storeMetadata{}, errors.Join(ErrStorage, err)
-	}
-	return metadata, nil
 }
 
 func (g *commandGroup) fail(attempted int, result CommitResult, err error) {

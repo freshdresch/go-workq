@@ -50,6 +50,9 @@ func (s *validatedStore) recoverAttempts(ctx context.Context, config Config) err
 				return err
 			}
 		}
+		if len(records) < recoveryBatch {
+			return nil
+		}
 		after = records[len(records)-1]
 	}
 }

@@ -29,11 +29,16 @@ func TestCanceledRelease(t *testing.T) {
 			queue.mu.Lock()
 			target := queue.lastSequence + 1
 			queue.mu.Unlock()
+			var result ReleaseResult
+			var err error
+			released := make(chan struct{})
 			go func() {
-				waitForHandoff(t, queue, target)
-				cancel()
+				defer close(released)
+				result, err = queue.Release(ctx, held.Token)
 			}()
-			result, err := queue.Release(ctx, held.Token)
+			waitForHandoff(t, queue, target)
+			cancel()
+			<-released
 			assert.ErrorIs(t, err, context.Canceled)
 			assert.Equal(t, Unknown, result.Decision)
 			assert.Equal(t, uint64(1), queue.Snapshot().Outcomes.UnknownResponses)

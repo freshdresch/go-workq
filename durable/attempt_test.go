@@ -273,10 +273,12 @@ func TestCanceledRecoveryCountsNothingTwice(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, RetryCounts{Scheduled: recoveryBatch}, inspection.Store.Retries)
 
-	queue, err = Open(t.Context(), directory, config)
+	// No session runs until the edit, or it could make the records due after a second.
+	opened, err = openOffline(t.Context(), directory)
 	require.NoError(t, err)
-	assert.Equal(t, RetryCounts{Scheduled: total}, queue.Snapshot().Store.Retries)
-	require.NoError(t, queue.Close(t.Context()))
+	require.NoError(t, opened.recoverAttempts(t.Context(), config))
+	assert.Equal(t, RetryCounts{Scheduled: total}, opened.metadata.retries)
+	require.NoError(t, opened.close())
 
 	editStore(t, directory, "UPDATE receipts SET state_at=x'0000000000000001'")
 	queue, err = Open(t.Context(), directory, config)
