@@ -2,6 +2,7 @@ package statuspage
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -26,9 +27,12 @@ type payloadText struct {
 	Read, Size durable.Bytes
 }
 
+type formatFunc func(context.Context, durable.Payload) string
+
 func newPayloadText(
+	ctx context.Context,
 	payload durable.Payload,
-	format func(durable.Payload) string,
+	format formatFunc,
 ) (result payloadText) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -37,7 +41,7 @@ func newPayloadText(
 		}
 	}()
 	result.Read, result.Size = durable.Bytes(len(payload.Data)), payload.Size
-	text := format(payload)
+	text := format(ctx, payload)
 	result.TextCut = len(text) > shownBytes
 	result.Text = text[:min(len(text), shownBytes)]
 	return result
@@ -45,7 +49,7 @@ func newPayloadText(
 
 // JSON is a Config.FormatPayload that indents JSON. It returns anything else as a quoted Go string,
 // and also JSON that is nested more than 32 deep or cut off, so it can show any payload.
-func JSON(payload durable.Payload) string {
+func JSON(_ context.Context, payload durable.Payload) string {
 	if depth(payload.Data) > maxDepth {
 		return strconv.Quote(string(payload.Data))
 	}

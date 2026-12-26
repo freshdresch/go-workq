@@ -382,11 +382,11 @@ func TestPayloads(t *testing.T) {
 	assert.NotContains(t, hidden, "sss")
 
 	for name, test := range map[string]struct {
-		format func(durable.Payload) string
+		format func(context.Context, durable.Payload) string
 		want   string
 	}{
 		"cut": {
-			func(payload durable.Payload) string {
+			func(_ context.Context, payload durable.Payload) string {
 				assert.Equal(t, "large", payload.Codec)
 				assert.Len(t, payload.Data, 64<<10)
 				assert.Equal(t, durable.Bytes(100<<10), payload.Size)
@@ -395,7 +395,7 @@ func TestPayloads(t *testing.T) {
 			"The first 64 KiB of 100 KiB. Only the beginning of the text is shown.",
 		},
 		"panic": {
-			func(durable.Payload) string { panic(hostile) },
+			func(context.Context, durable.Payload) string { panic(hostile) },
 			"Config.FormatPayload panicked: &#34;&#39;&gt;&lt;script&gt;",
 		},
 	} {
@@ -411,7 +411,7 @@ func TestPayloads(t *testing.T) {
 func TestJSON(t *testing.T) {
 	t.Parallel()
 	format := func(data string) string {
-		return statuspage.JSON(durable.Payload{Data: []byte(data)})
+		return statuspage.JSON(t.Context(), durable.Payload{Data: []byte(data)})
 	}
 	nested := func(depth int) string {
 		return strings.Repeat("[", depth) + strings.Repeat("]", depth)
@@ -598,9 +598,22 @@ func TestBusyQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		queue := open(t, busyConfig(t))
 		kill(t, queue, 1, 3, durable.Entry{})
-		page := newClient(t, queue, statuspage.Config{AllowChanges: true})
+		var changes []statuspage.Change
+		page := newClient(t, queue, statuspage.Config{
+			AllowChanges: true,
+			OnChange: func(_ context.Context, change statuspage.Change) {
+				changes = append(changes, change)
+			},
+		})
 		started := time.Now()
-		response, _ := page.do(post(t, "/lists/dead/retry", selection("dead 1", 1, 2, 3)))
+		form := selection("dead 1", 1, 2, 3)
+		form["record"][0] = durable.ID{Sequence: 9}.String() + " dead 1"
+		response, _ := page.do(post(t, "/lists/dead/retry", form))
+		require.Len(t, changes, 2, "the last one was not tried")
+		assert.Equal(t, durable.NotApplied, changes[0].Decision)
+		assert.ErrorIs(t, changes[0].Err, durable.ErrNotFound)
+		assert.Equal(t, durable.Unknown, changes[1].Decision)
+		assert.ErrorIs(t, changes[1].Err, context.DeadlineExceeded)
 		assert.Equal(t, limit, time.Since(started))
 
 		for _, target := range []string{recordPath(1), recordPath(1) + "/drop", "/lists/dead"} {
@@ -611,14 +624,14 @@ func TestBusyQueue(t *testing.T) {
 		}
 		body := page.get(response.Header.Get("Location"), http.StatusServiceUnavailable)
 		assert.Contains(t, body, "Unknown result.")
-		assert.Contains(t, body, `href="`+recordPath(1)+`"`)
-		assert.Contains(t, body, "2 records were not tried")
+		assert.Contains(t, body, `href="`+recordPath(2)+`"`)
+		assert.Contains(t, body, "1 record was not tried")
 		started = time.Now()
 		page.get("/", http.StatusOK)
 		assert.Zero(t, time.Since(started))
 
 		time.Sleep(time.Minute)
-		response, _ = page.do(post(t, recordPath(2)+"/retry", shown("dead 1")))
+		response, _ = page.do(post(t, recordPath(3)+"/retry", shown("dead 1")))
 		time.Sleep(time.Minute)
 		assert.Contains(t, page.get(response.Header.Get("Location"), http.StatusOK), "Unknown result.")
 		require.NoError(t, queue.Close(t.Context()))
@@ -893,7 +906,14 @@ func TestHangingUpDoesNotCutChangesShort(t *testing.T) {
 			config.Runtime.Group.MaxDelay = 500 * time.Millisecond
 		})
 		kill(t, queue, 1, 3, durable.Entry{})
-		page := newClient(t, queue, statuspage.Config{AllowChanges: true})
+		var changes []statuspage.Change
+		page := newClient(t, queue, statuspage.Config{
+			AllowChanges: true,
+			OnChange: func(ctx context.Context, change statuspage.Change) {
+				assert.NoError(t, ctx.Err())
+				changes = append(changes, change)
+			},
+		})
 		ctx, hangUp := context.WithCancel(t.Context())
 		location := make(chan string, 1)
 		go func() {
@@ -904,6 +924,14 @@ func TestHangingUpDoesNotCutChangesShort(t *testing.T) {
 		synctest.Wait()
 		hangUp()
 		assert.Equal(t, "/lists/dead?retried=3", <-location)
+		for index, change := range changes {
+			assert.Equal(t, statuspage.Change{
+				Action:   statuspage.ActionRetry,
+				ID:       durable.ID{Sequence: uint64(index + 1)},
+				Decision: durable.Applied,
+			}, change)
+		}
+		assert.Len(t, changes, 3)
 		assert.Zero(t, queue.Snapshot().Outcomes.UnknownResponses)
 		require.NoError(t, queue.Close(t.Context()))
 	})
@@ -923,7 +951,7 @@ func TestSlowClientsAndFormatsTakeNoTurn(t *testing.T) {
 		kill(t, queue, 1, 1, durable.Entry{})
 		page := newClient(t, queue, statuspage.Config{
 			AllowChanges: true,
-			FormatPayload: func(durable.Payload) string {
+			FormatPayload: func(context.Context, durable.Payload) string {
 				time.Sleep(time.Minute)
 				return "formatted"
 			},

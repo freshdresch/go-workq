@@ -80,26 +80,82 @@ func shownState(record durable.Record) string {
 	return fmt.Sprintf("%s %d", record.State, record.FailedAttempts)
 }
 
-type recordChange func(context.Context, durable.ID) (durable.CommitResult, error)
+// Action is what someone asked the page to do with a record.
+type Action uint8
 
-// changeShown returns ErrConflict without a change if the record is not as it was shown anymore. It
+const (
+	// ActionUnknown is the zero value, which no Change has.
+	ActionUnknown Action = iota
+	// ActionRetry calls [durable.Queue.RetryNow].
+	ActionRetry
+	// ActionDrop calls [durable.Queue.Drop].
+	ActionDrop
+)
+
+// String returns the action name, or Action(n) for an undeclared value n.
+func (a Action) String() string {
+	switch a {
+	case ActionUnknown:
+		return "unknown"
+	case ActionRetry:
+		return "retry"
+	case ActionDrop:
+		return "drop"
+	default:
+		return "Action(" + strconv.Itoa(int(a)) + ")"
+	}
+}
+
+// Change is one change that someone asked for, and what came of it.
+type Change struct {
+	Action Action
+	ID     durable.ID
+	// Decision is Unknown if the queue did not confirm the change in time. It may still happen.
+	Decision durable.Decision
+	// Err says why Decision is not Applied. It is [durable.ErrConflict] if the record is no longer as
+	// the page showed it.
+	Err error
+}
+
+type changeFunc func(context.Context, Change)
+
+// changeShown reports ErrConflict without a change if the record is not as it was shown anymore. It
 // checks this right before the change, so a change at the same moment can slip through.
 func changeShown(
 	ctx context.Context,
 	queue *durable.Queue,
-	id durable.ID,
-	shown string,
-	change recordChange,
-) (durable.Decision, error) {
-	record, err := queue.LookupRecord(ctx, id)
+	action Action,
+	record selected,
+) Change {
+	change := Change{Action: action, ID: record.id, Decision: durable.NotApplied}
+	current, err := queue.LookupRecord(ctx, record.id)
 	if err != nil {
-		return durable.NotApplied, err
+		change.Err = err
+		return change
 	}
-	if shownState(record) != shown {
-		return durable.NotApplied, durable.ErrConflict
+	if shownState(current) != record.shown {
+		change.Err = durable.ErrConflict
+		return change
 	}
-	result, err := change(ctx, id)
-	return result.Decision, err
+
+	run := queue.RetryNow
+	if action == ActionDrop {
+		run = queue.Drop
+	}
+	result, err := run(ctx, record.id)
+	change.Decision, change.Err = result.Decision, err
+	return change
+}
+
+// reported calls report for each change and then answers. It runs after the turn, because report
+// can take long. A client that has left does not end the context, because the changes happened.
+func reported(report changeFunc, answer http.Handler, changes ...Change) http.Handler {
+	return answering(func(r *http.Request) http.Handler {
+		for _, change := range changes {
+			report(context.WithoutCancel(r.Context()), change)
+		}
+		return answer
+	})
 }
 
 // movedOn reports whether the queue refused a change because of the state of the record.
@@ -136,7 +192,7 @@ func refuseInMaintenance(line gate, next http.Handler) http.Handler {
 	})
 }
 
-func handleChange(line gate, change recordChange, applied outcome) http.Handler {
+func handleChange(line gate, action Action, report changeFunc) http.Handler {
 	return answering(func(r *http.Request) http.Handler {
 		pages := line.currentPages()
 		id, err := pathID(r)
@@ -144,19 +200,23 @@ func handleChange(line gate, change recordChange, applied outcome) http.Handler 
 			return pages.problem(noSuchPage)
 		}
 		return line.ask(r, pages, func(ctx context.Context) http.Handler {
-			decision, err := changeShown(ctx, line.queue, id, r.PostForm.Get("shown"), change)
+			record := selected{id: id, shown: r.PostForm.Get("shown")}
+			change := changeShown(ctx, line.queue, action, record)
 			var result outcome
 			switch {
-			case decision == durable.Applied:
-				result = applied
-			case decision == durable.Unknown:
-				result = outcome{Unknown: id, HasUnknown: true}
-			case movedOn(err):
-				result = outcome{Changed: 1}
+			case change.Decision == durable.Applied && action == ActionDrop:
+				result.Dropped = 1
+			case change.Decision == durable.Applied:
+				result.Retried = 1
+			case change.Decision == durable.Unknown:
+				result.Unknown, result.HasUnknown = id, true
+			case movedOn(change.Err):
+				result.Changed = 1
 			default:
-				return pages.problem(problemOf(err).withoutChange())
+				failed := pages.problem(problemOf(change.Err).withoutChange())
+				return reported(report, failed, change)
 			}
-			return redirect(pages.recordPath(id), result.query())
+			return reported(report, redirect(pages.recordPath(id), result.query()), change)
 		})
 	})
 }
@@ -203,7 +263,7 @@ func parseSelected(values []string) ([]selected, bool) {
 	return records, true
 }
 
-func handleRetrySelected(line gate) http.Handler {
+func handleRetrySelected(line gate, report changeFunc) http.Handler {
 	return answering(func(r *http.Request) http.Handler {
 		pages := line.currentPages()
 		records, ok := parseSelected(r.PostForm["record"])
@@ -214,37 +274,42 @@ func handleRetrySelected(line gate) http.Handler {
 			})
 		}
 		return line.ask(r, pages, func(ctx context.Context) http.Handler {
-			query := retrySelected(ctx, line.queue, records).query()
+			result, changes := retrySelected(ctx, line.queue, records)
+			query := result.query()
 			// A form would change a kind that is not valid UTF-8 or that has a line break.
 			for _, name := range []string{"kind", "after"} {
 				if given := r.URL.Query().Get(name); given != "" {
 					query.Set(name, given)
 				}
 			}
-			return redirect(pages.listPath("dead"), query)
+			return reported(report, redirect(pages.listPath("dead"), query), changes...)
 		})
 	})
 }
 
 // retrySelected stops at the first error that is not about its record, because the rest would fail
 // too. So at most one record is unknown.
-func retrySelected(ctx context.Context, queue *durable.Queue, records []selected) outcome {
-	var result outcome
+func retrySelected(
+	ctx context.Context,
+	queue *durable.Queue,
+	records []selected,
+) (result outcome, changes []Change) {
 	for index, record := range records {
-		decision, err := changeShown(ctx, queue, record.id, record.shown, queue.RetryNow)
+		change := changeShown(ctx, queue, ActionRetry, record)
+		changes = append(changes, change)
 		switch {
-		case decision == durable.Applied:
+		case change.Decision == durable.Applied:
 			result.Retried++
-		case decision == durable.Unknown:
+		case change.Decision == durable.Unknown:
 			result.Unknown, result.HasUnknown = record.id, true
 			result.Left = uint64(len(records) - index - 1)
-			return result
-		case movedOn(err):
+			return result, changes
+		case movedOn(change.Err):
 			result.Changed++
 		default:
 			result.Left = uint64(len(records) - index)
-			return result
+			return result, changes
 		}
 	}
-	return result
+	return result, changes
 }
