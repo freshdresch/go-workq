@@ -135,7 +135,15 @@ func (q *Queue) applyFail(
 		metadata.retries.Scheduled++
 	}
 	storage, id := q.opened.storage, slot.token.bytes[24:48]
-	if err := storage.failAttempt(ctx, id, attempt.Attempt, now, result.RetryAt); err != nil {
+	err = storage.failAttempt(
+		ctx,
+		id,
+		attempt.Attempt,
+		attempt.MaxAttempts,
+		now,
+		result.RetryAt,
+	)
+	if err != nil {
 		return storeMetadata{}, err
 	}
 	text := reported.text

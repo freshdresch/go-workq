@@ -34,7 +34,8 @@ func TestMaximumSubmitChargeEquivalence(t *testing.T) {
 
 func checkMaximumSubmitCharge(t *testing.T, payload, codec Bytes, count Count, encoded Bytes) {
 	t.Helper()
-	policy := Policy{MaxPayload: payload, MaxCodec: codec}
+	// Only v2 accepts entries with SkipIfWaiting.
+	policy := Policy{Format: FormatV2, MaxPayload: payload, MaxCodec: codec}
 	limits := BatchLimits{SubmitItems: count, SubmitEncoded: encoded}
 	want, err := exhaustiveMaximumSubmitCharge(policy, limits)
 	require.NoError(t, err)
@@ -74,9 +75,10 @@ func exhaustiveMaximumSubmitCharge(policy Policy, limits BatchLimits) (Bytes, er
 		if err != nil {
 			return 0, err
 		}
+		payload = min(payload, limits.SubmitEncoded-base)
 		// Payload and codec maxima compete for encoded space. Overestimating
 		// both ensures every legal command fits an accepted configuration.
-		charge, err := submitCharge(count, min(payload, limits.SubmitEncoded-base), codecs, codec)
+		charge, err := submitCharge(count, count, payload, codecs, codec)
 		if err != nil {
 			return 0, err
 		}

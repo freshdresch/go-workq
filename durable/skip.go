@@ -1,0 +1,103 @@
+package durable
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+)
+
+// Each query returns the waiting record with the digest, the flag, and at least the priority of an
+// entry that is due first, and a zero due time for a ready or blocked one. SQLite takes id from the
+// row with the minimum, and uses equal_order only if the query repeats the condition of the index.
+const (
+	soonestWaiting = `SELECT id,min(CASE state WHEN 2 THEN state_at ELSE zeroblob(8) END)`
+	equalWorkQuery = soonestWaiting + ` FROM receipts
+ WHERE digest=?1 AND absorbs_equal=1 AND serial_key IS NULL AND started=0 AND priority>=?2
+ HAVING count(*)>0`
+	equalLastOfKeyQuery = soonestWaiting + ` FROM (
+ SELECT * FROM receipts WHERE serial_key=?3 ORDER BY accept_order DESC LIMIT 1)
+ WHERE digest=?1 AND absorbs_equal=1 AND started=0 AND priority>=?2
+ HAVING count(*)>0`
+)
+
+func countFlagged(entries []Entry) int {
+	count := 0
+	for _, entry := range entries {
+		if entry.SkipIfWaiting {
+			count++
+		}
+	}
+	return count
+}
+
+// absorbs reports whether a later entry of the same batch and key is redundant once e is stored.
+func (e Entry) absorbs(later Entry) bool {
+	return e.SkipIfWaiting && e.Priority >= later.Priority &&
+		e.Codec == later.Codec && bytes.Equal(e.Payload, later.Payload)
+}
+
+// batchWork finds the entries of a batch that are stored anew, by their indexes.
+type batchWork struct {
+	lastOfKey map[serialKey]int
+	// lastEqual has only entries with SkipIfWaiting and without a key. The last one of a digest is
+	// also the most urgent, because it would have been skipped otherwise.
+	lastEqual map[[32]byte]int
+}
+
+func (b batchWork) add(index int, entry Entry, key serialKey, digest [32]byte) {
+	if key != (serialKey{}) {
+		b.lastOfKey[key] = index
+		return
+	}
+	if entry.SkipIfWaiting {
+		b.lastEqual[digest] = index
+	}
+}
+
+// findWaiting returns the record that makes an entry with SkipIfWaiting redundant, from the batch
+// or from the store.
+func (q *Queue) findWaiting(
+	ctx context.Context,
+	entries []Entry,
+	index int,
+	key serialKey,
+	digest [32]byte,
+	batch batchWork,
+) (waiting SkippedEntry, found bool, err error) {
+	entry, hasKey := entries[index], key != (serialKey{})
+	earlier, inBatch := batch.lastEqual[digest]
+	if hasKey {
+		earlier, inBatch = batch.lastOfKey[key]
+	}
+	if inBatch && entries[earlier].absorbs(entry) {
+		return SkippedEntry{ID: entry.ID, WaitingID: entries[earlier].ID}, true, nil
+	}
+	if inBatch && hasKey {
+		// No stored record is the last one of the key anymore.
+		return SkippedEntry{}, false, nil
+	}
+
+	query, arguments := equalWorkQuery, []any{digest[:], entry.Priority}
+	if hasKey {
+		query, arguments = equalLastOfKeyQuery, append(arguments, key[:])
+	}
+	var id, dueAt []byte
+	err = q.opened.storage.conn.QueryRowContext(ctx, query, arguments...).Scan(&id, &dueAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SkippedEntry{}, false, nil
+	}
+	if err != nil {
+		return SkippedEntry{}, false, err
+	}
+	waiting.ID = entry.ID
+	waiting.WaitingID, err = decodeID(id)
+	if err != nil {
+		return SkippedEntry{}, false, err
+	}
+	waiting.DueAt, err = decodeTime(dueAt)
+	if err != nil {
+		return SkippedEntry{}, false, err
+	}
+	return waiting, true, nil
+}

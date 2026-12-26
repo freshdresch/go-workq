@@ -229,7 +229,8 @@ func crashChildCommands(
 			switch request.Operation {
 			case "submit":
 				fresh := crashEntries(request.Seed + 1)
-				result, err = queue.submitBatchObserved(t.Context(), fresh[index*2:index*2+2], observer)
+				batch := fresh[index*2 : index*2+2]
+				result, err = decisionOf(queue.submitBatchObserved(t.Context(), batch, observer))
 			case "ack":
 				result, err = queue.ackBatchObserved(t.Context(), tokens[index*2:index*2+2], observer)
 			case "retire":

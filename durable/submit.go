@@ -15,21 +15,21 @@ import (
 // SubmitBatch atomically accepts all entries or identical retries. Caller inputs
 // must remain unchanged until return. After return callers may reuse storage even
 // when cancellation returns Unknown. StopAdmission rejects empty batches too.
+// It leaves out each entry that Entry.SkipIfWaiting makes redundant and lists it in the result.
 // If the new records do not fit, it returns [ErrCapacity] and the session continues. Submit
 // again once work has finished. A batch too large for an empty store fails every time. While
 // MaxReceipts is reached, finishing work is not enough, because receipts must be removed. A
 // payload, codec, or batch above its own limit returns [ErrInvalidInput].
 func (q *Queue) SubmitBatch(ctx context.Context, entries []Entry) (SubmitResult, error) {
-	result, err := q.submitBatchObserved(ctx, entries, nil)
-	return SubmitResult(result), err
+	return q.submitBatchObserved(ctx, entries, nil)
 }
 
 func (q *Queue) submitBatchObserved(
 	ctx context.Context,
 	entries []Entry,
 	observer commandObserver,
-) (CommitResult, error) {
-	refused := CommitResult{Decision: NotApplied}
+) (SubmitResult, error) {
+	refused := SubmitResult{Decision: NotApplied}
 	if ctx == nil {
 		return refused, ErrInvalidInput
 	}
@@ -47,6 +47,10 @@ func (q *Queue) submitBatchObserved(
 	}
 	slot.entries, slot.keys = copyEntries(entries, allocation.payload), hashSerialKeys(entries)
 	slot.observer = observer
+	var skipped []SkippedEntry
+	if allocation.flagged > 0 {
+		slot.skipped = &skipped
+	}
 	if err := q.handoff(ctx, slot); err != nil {
 		q.mu.Lock()
 		q.clearLocked(&q.ordinary, slot)
@@ -54,11 +58,17 @@ func (q *Queue) submitBatchObserved(
 		return refused, err
 	}
 	result, _, err := q.await(ctx, &q.ordinary, slot)
-	return result, err
+	if err != nil {
+		// After a cancellation, the coordinator can still write to skipped.
+		return SubmitResult{Decision: result.Decision}, err
+	}
+	return SubmitResult{Decision: result.Decision, Skipped: skipped}, nil
 }
 
 type submitAllocation struct {
 	payload int
+	// flagged counts the entries with SkipIfWaiting.
+	flagged int
 	charge  Bytes
 }
 
@@ -98,16 +108,21 @@ func (q *Queue) validateSubmit(
 			)
 		}
 		needsV2 := entry.MaxAttempts != 0 || !entry.RunAt.IsZero() || entry.SerialKey != "" ||
-			entry.Priority != PriorityNormal
+			entry.Priority != PriorityNormal || entry.SkipIfWaiting
 		if needsV2 && q.config.Policy.Format != FormatV2 {
 			return submitAllocation{}, fmt.Errorf(
-				"entry %d: MaxAttempts, RunAt, SerialKey, or Priority on %s: %w",
+				"entry %d: MaxAttempts, RunAt, SerialKey, Priority, or SkipIfWaiting on %s: %w",
 				index, q.config.Policy.Format, ErrInvalidInput,
 			)
 		}
 		if !storable(entry.RunAt) {
 			return submitAllocation{}, fmt.Errorf(
 				"entry %d: RunAt out of range: %w", index, ErrInvalidInput,
+			)
+		}
+		if entry.SkipIfWaiting && !entry.RunAt.IsZero() {
+			return submitAllocation{}, fmt.Errorf(
+				"entry %d: SkipIfWaiting with RunAt: %w", index, ErrInvalidInput,
 			)
 		}
 		work, err := checkedAdd(codecBytes, payloadBytes)
@@ -147,11 +162,18 @@ func (q *Queue) validateSubmit(
 			}
 		}
 	}
-	charge, err := submitCharge(Bytes(len(entries)), payload, codecs, largestCodec)
+	flagged := countFlagged(entries)
+	charge, err := submitCharge(
+		Bytes(len(entries)),
+		Bytes(flagged),
+		payload,
+		codecs,
+		largestCodec,
+	)
 	if err != nil {
 		return submitAllocation{}, err
 	}
-	return submitAllocation{payload: int(payload), charge: charge}, nil
+	return submitAllocation{payload: int(payload), flagged: flagged, charge: charge}, nil
 }
 
 // copyEntries leaves out the serial keys, because the queue keeps only their hashes.
@@ -166,12 +188,13 @@ func copyEntries(entries []Entry, payloadBytes int) []Entry {
 		end := offset + len(entry.Payload)
 		copy(arena[offset:end], entry.Payload)
 		copied[index] = Entry{
-			ID:          entry.ID,
-			Codec:       strings.Clone(entry.Codec),
-			Payload:     arena[offset:end:end],
-			MaxAttempts: entry.MaxAttempts,
-			Priority:    entry.Priority,
-			RunAt:       entry.RunAt,
+			ID:            entry.ID,
+			Codec:         strings.Clone(entry.Codec),
+			Payload:       arena[offset:end:end],
+			MaxAttempts:   entry.MaxAttempts,
+			Priority:      entry.Priority,
+			SkipIfWaiting: entry.SkipIfWaiting,
+			RunAt:         entry.RunAt,
 		}
 		offset = end
 	}
@@ -195,7 +218,13 @@ const (
 	entryFresh
 	// entryBlocked is fresh and waits for an earlier record with its serial key.
 	entryBlocked
+	// entrySkipped is redundant. It uses up a number of the acceptance order, because a commit that
+	// changes nothing would not sync the last changes of the record that it relies on.
+	entrySkipped
 )
+
+// storedAnew reports whether the submission adds a record for the entry.
+func (r entryRole) storedAnew() bool { return r == entryFresh || r == entryBlocked }
 
 // earliestDue is zero if no fresh entry becomes scheduled.
 func earliestDue(entries []Entry, roles []entryRole, now time.Time) time.Time {
@@ -222,7 +251,8 @@ func readyLanes(entries []Entry, roles []entryRole, now time.Time) (ready [laneC
 	return ready
 }
 
-func countFreshAfter(roles []entryRole, index int) int {
+// countOrderedAfter counts the later entries that have a number in the acceptance order.
+func countOrderedAfter(roles []entryRole, index int) int {
 	count := 0
 	for _, role := range roles[index+1:] {
 		if role != entryRepeated {
@@ -277,79 +307,105 @@ func (s *store) readEntry(ctx context.Context, format Format, id ID) (storedEntr
 // errPendingFull is an ErrCapacity that removing receipts cannot help.
 var errPendingFull = fmt.Errorf("pending work: %w", ErrCapacity)
 
-// validateStoredSubmit returns the metadata after the submission, the role of each entry, and the
-// unknown producers of the fresh ones.
+// submitPlan is what a submission does.
+type submitPlan struct {
+	// metadata has the state after the submission.
+	metadata storeMetadata
+	roles    []entryRole
+	// producers are the unknown producers of the entries that are stored anew.
+	producers [][16]byte
+	skipped   []SkippedEntry
+}
+
+// validateStoredSubmit decides about all entries before any is stored.
 func (q *Queue) validateStoredSubmit(
 	ctx context.Context,
 	entries []Entry,
 	keys []serialKey,
 	now time.Time,
 	metadata storeMetadata,
-) (_ storeMetadata, roles []entryRole, producers [][16]byte, err error) {
-	roles = make([]entryRole, len(entries))
-	producers = make([][16]byte, 0, len(entries))
-	usedKeys := make(map[serialKey]struct{})
+) (submitPlan, error) {
+	roles := make([]entryRole, len(entries))
+	producers := make([][16]byte, 0, len(entries))
+	var skipped []SkippedEntry
+	batch := batchWork{lastOfKey: make(map[serialKey]int), lastEqual: make(map[[32]byte]int)}
 	for index, entry := range entries {
 		stored, err := q.opened.storage.readEntry(ctx, metadata.policy.Format, entry.ID)
 		if err != nil {
-			return storeMetadata{}, nil, nil, errors.Join(ErrStorage, err)
+			return submitPlan{}, errors.Join(ErrStorage, err)
 		}
 		if stored.retired {
-			return storeMetadata{}, nil, nil, retired(entry.ID)
+			return submitPlan{}, retired(entry.ID)
 		}
 		if stored.digest != nil {
 			digest := entryDigest(entry.Codec, entry.Payload)
 			if !bytes.Equal(stored.digest, digest[:]) {
-				return storeMetadata{}, nil, nil, fmt.Errorf(
+				return submitPlan{}, fmt.Errorf(
 					"record %s is stored with another codec or payload: %w",
 					entry.ID.text(), ErrConflict,
 				)
 			}
 			if stored.pending && stored.key != keys[index] {
-				return storeMetadata{}, nil, nil, fmt.Errorf(
+				return submitPlan{}, fmt.Errorf(
 					"record %s is pending with another serial key: %w", entry.ID.text(), ErrConflict,
 				)
 			}
 			continue
 		}
-		roles[index] = entryFresh
 		metadata.lastOrder, err = nextIdentity(metadata.lastOrder)
 		if err != nil {
-			return storeMetadata{}, nil, nil, err
+			return submitPlan{}, err
 		}
+		key := keys[index]
+		var digest [32]byte
+		if entry.SkipIfWaiting {
+			digest = entryDigest(entry.Codec, entry.Payload)
+			waiting, found, err := q.findWaiting(ctx, entries, index, key, digest, batch)
+			if err != nil {
+				return submitPlan{}, errors.Join(ErrStorage, err)
+			}
+			if found {
+				if skipped == nil {
+					skipped = make([]SkippedEntry, 0, countFlagged(entries[index:]))
+				}
+				roles[index], skipped = entrySkipped, append(skipped, waiting)
+				continue
+			}
+		}
+		roles[index] = entryFresh
 		counts, policy := metadata.counts, metadata.policy
 		if counts.PendingItems >= policy.MaxPendingItems {
-			return storeMetadata{}, nil, nil, &capacityError{
+			return submitPlan{}, &capacityError{
 				limit: "MaxPendingItems", value: uint64(policy.MaxPendingItems), kind: errPendingFull,
 			}
 		}
 		if counts.PendingPayload > policy.MaxPendingPayload ||
 			Bytes(len(entry.Payload)) > policy.MaxPendingPayload-counts.PendingPayload {
-			return storeMetadata{}, nil, nil, &capacityError{
+			return submitPlan{}, &capacityError{
 				limit: "MaxPendingPayload", value: uint64(policy.MaxPendingPayload), kind: errPendingFull,
 			}
 		}
 		if counts.Receipts >= policy.MaxReceipts {
-			return storeMetadata{}, nil, nil, &capacityError{
+			return submitPlan{}, &capacityError{
 				limit: "MaxReceipts", value: uint64(policy.MaxReceipts), kind: ErrCapacity,
 			}
 		}
 		metadata.counts.PendingItems++
 		metadata.counts.PendingPayload += Bytes(len(entry.Payload))
 		metadata.counts.Receipts++
-		if key := keys[index]; key != (serialKey{}) {
-			_, used := usedKeys[key]
+		if key != (serialKey{}) {
+			_, used := batch.lastOfKey[key]
 			if !used {
 				used, err = q.opened.storage.keyInUse(ctx, key)
 				if err != nil {
-					return storeMetadata{}, nil, nil, errors.Join(ErrStorage, err)
+					return submitPlan{}, errors.Join(ErrStorage, err)
 				}
-				usedKeys[key] = struct{}{}
 			}
 			if used {
 				roles[index] = entryBlocked
 			}
 		}
+		batch.add(index, entry, key, digest)
 		switch {
 		case roles[index] == entryBlocked:
 			metadata.blocked++
@@ -360,14 +416,16 @@ func (q *Queue) validateStoredSubmit(
 			continue
 		}
 		if metadata.counts.Producers >= policy.MaxProducers {
-			return storeMetadata{}, nil, nil, &capacityError{
+			return submitPlan{}, &capacityError{
 				limit: "MaxProducers", value: uint64(policy.MaxProducers), kind: ErrCapacity,
 			}
 		}
 		producers = append(producers, entry.ID.Producer)
 		metadata.counts.Producers++
 	}
-	return metadata, roles, producers, nil
+	return submitPlan{
+		metadata: metadata, roles: roles, producers: producers, skipped: skipped,
+	}, nil
 }
 
 func (s *store) insertProducers(ctx context.Context, producers [][16]byte) error {
@@ -381,7 +439,8 @@ func (s *store) insertProducers(ctx context.Context, producers [][16]byte) error
 	return nil
 }
 
-// insertFresh stores the entries that are not repeated. metadata has the state after them.
+// insertFresh stores the entries that are neither repeated nor skipped. metadata has the state
+// after them.
 func (s *store) insertFresh(
 	ctx context.Context,
 	entries []Entry,
@@ -391,14 +450,14 @@ func (s *store) insertFresh(
 	metadata storeMetadata,
 ) error {
 	for index, entry := range entries {
-		if roles[index] == entryRepeated {
+		if !roles[index].storedAnew() {
 			continue
 		}
 		record := newRecord{
 			entry:      entry,
 			key:        keys[index],
 			blocked:    roles[index] == entryBlocked,
-			order:      metadata.lastOrder - uint64(countFreshAfter(roles, index)),
+			order:      metadata.lastOrder - uint64(countOrderedAfter(roles, index)),
 			acceptedAt: now,
 		}
 		if err := s.insertRecord(ctx, metadata.policy.Format, record); err != nil {
@@ -440,6 +499,7 @@ func (s *store) insertRecord(ctx context.Context, format Format, record newRecor
 			acceptedAt[:],
 			record.key.encoded(),
 			entry.Priority,
+			entry.SkipIfWaiting,
 		)
 	}
 	insert := receiptQueriesForFormat(format).insert

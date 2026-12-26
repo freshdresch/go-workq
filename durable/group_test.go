@@ -51,7 +51,14 @@ func startClaims(t *testing.T, queue *Queue) {
 }
 
 func submitCommand(entries ...Entry) *command {
-	return &command{submit: true, entries: entries, keys: hashSerialKeys(entries)}
+	return &command{
+		submit: true, entries: entries, keys: hashSerialKeys(entries), skipped: &[]SkippedEntry{},
+	}
+}
+
+// decisionOf lets a test treat a submission like the other changes.
+func decisionOf(result SubmitResult, err error) (CommitResult, error) {
+	return CommitResult{Decision: result.Decision}, err
 }
 
 func TestGroupOrderedCapacityAndExactAck(t *testing.T) {

@@ -127,11 +127,12 @@ func decodeTime(stored []byte) (time.Time, error) {
 	return time.UnixMilli(int64(millis)), nil
 }
 
-// failAttempt counts an attempt that started. A zero dueAt makes the record dead at failedAt.
+// failAttempt counts an attempt that started. A zero dueAt makes the record dead at failedAt. With
+// one attempt left, the record absorbs no equal entry anymore, because that one gets more attempts.
 func (s *store) failAttempt(
 	ctx context.Context,
 	id []byte,
-	failed Count,
+	failed, maximum Count,
 	failedAt, dueAt time.Time,
 ) error {
 	stored := storedMillis(failedAt)
@@ -139,14 +140,17 @@ func (s *store) failAttempt(
 	if !dueAt.IsZero() {
 		state, stateAt = receiptScheduled, storedMillis(dueAt)
 	}
+	absorbs := state != receiptDead && failed+1 < maximum
 	return s.changeOne(
 		ctx,
-		`UPDATE receipts SET state=?,failed_attempts=?,failed_at=?,state_at=?,started=0
- WHERE id=? AND state=0 AND started=1`,
+		`UPDATE receipts SET state=?1,failed_attempts=?2,failed_at=?3,state_at=?4,started=0,
+ absorbs_equal=absorbs_equal AND ?5
+ WHERE id=?6 AND state=0 AND started=1`,
 		state,
 		binary.BigEndian.AppendUint32(nil, uint32(failed)),
 		stored[:],
 		stateAt[:],
+		absorbs,
 		id,
 	)
 }

@@ -14,8 +14,9 @@
 // [Unknown], the change may still happen or may be stored. While the session runs, find out with
 // [Queue.Lookup] after a submission or an Ack, and with [Queue.LookupRecord] after [Queue.Fail] or
 // [Queue.RetryNow]. Repeat a Release, Snooze, Drop, or RetireThrough with a context that has not
-// ended. If the session has stopped, close the queue, and use [Inspect] or open it again. An error
-// never means that a record is absent.
+// ended, and also a submission with Entry.SkipIfWaiting, because Lookup does not know skipped
+// entries. If the session has stopped, close the queue, and use [Inspect] or open it again. An
+// error never means that a record is absent.
 //
 // Later releases can add fields to the exported structs, so name the fields in literals and do not
 // compare results with ==.
@@ -46,6 +47,11 @@
 //
 // Entry.Priority puts urgent records before others. The others still get one delivery in ten, so no
 // priority starves another. It needs sqlite-wal-v2.
+//
+// With Entry.SkipIfWaiting, the queue skips an entry if an equal record already waits, so that many
+// changes of one thing need one record. Read the comment of that field first, because its handlers
+// must read the current state in every attempt and must not use Delivery.ID as an idempotency key.
+// It needs sqlite-wal-v2.
 //
 // # Shutdown
 //

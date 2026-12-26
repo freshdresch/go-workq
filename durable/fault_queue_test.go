@@ -464,7 +464,8 @@ func queueImageGroup(t *testing.T, queue *Queue, operation string) [][56]byte {
 			var err error
 			switch operation {
 			case "submit":
-				result, err = queue.submitBatchObserved(t.Context(), entries[index*2:index*2+2], nil)
+				batch := entries[index*2 : index*2+2]
+				result, err = decisionOf(queue.submitBatchObserved(t.Context(), batch, nil))
 			case "ack":
 				result, err = queue.AckBatch(t.Context(), tokens[index*2:index*2+2])
 			case "retire":

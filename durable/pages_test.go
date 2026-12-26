@@ -264,8 +264,10 @@ func TestPageRequirements(t *testing.T) {
 	entries := []Entry{
 		{Codec: "c", Payload: make([]byte, 2*pageSize-2)},
 		{Payload: make([]byte, pageSize)},
+		{Payload: make([]byte, pageSize)},
 	}
-	assert.Equal(t, uint64(1), filledPages(entries, []entryRole{entryFresh, entryRepeated}))
+	roles := []entryRole{entryFresh, entryRepeated, entrySkipped}
+	assert.Equal(t, uint64(1), filledPages(entries, roles))
 }
 
 func TestErrorTextNeedsRoomAboveTheReserve(t *testing.T) {

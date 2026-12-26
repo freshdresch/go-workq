@@ -38,7 +38,7 @@ func TestSubmitCapacityBeforeAddition(t *testing.T) {
 				{ID: ID{Producer: [16]byte{3}}, Payload: []byte{3}},
 			}
 			before := metadata
-			next, roles, _, err := queue.validateStoredSubmit(
+			plan, err := queue.validateStoredSubmit(
 				t.Context(),
 				entries[:1],
 				hashSerialKeys(entries[:1]),
@@ -46,9 +46,9 @@ func TestSubmitCapacityBeforeAddition(t *testing.T) {
 				metadata,
 			)
 			require.NoError(t, err)
-			assert.Equal(t, []entryRole{entryFresh}, roles)
-			assert.Greater(t, next.lastOrder, before.lastOrder)
-			next, roles, _, err = queue.validateStoredSubmit(
+			assert.Equal(t, []entryRole{entryFresh}, plan.roles)
+			assert.Greater(t, plan.metadata.lastOrder, before.lastOrder)
+			plan, err = queue.validateStoredSubmit(
 				t.Context(),
 				entries,
 				hashSerialKeys(entries),
@@ -56,8 +56,7 @@ func TestSubmitCapacityBeforeAddition(t *testing.T) {
 				metadata,
 			)
 			require.ErrorIs(t, err, ErrCapacity)
-			assert.Equal(t, storeMetadata{}, next)
-			assert.Nil(t, roles)
+			assert.Equal(t, submitPlan{}, plan)
 			assert.Equal(t, before, metadata)
 			for _, table := range []string{"receipts", "payloads", "producers"} {
 				var count int
@@ -366,6 +365,11 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 			{"promotion", promoteQuery,
 				"SEARCH receipts USING COVERING INDEX key_order (serial_key=?)",
 				[]any{producer, make([]byte, 8)}},
+			{"equal work", equalWorkQuery, "SEARCH receipts USING INDEX equal_order (digest=?)",
+				[]any{make([]byte, 32), PriorityLow}},
+			{"equal work of a key", equalLastOfKeyQuery,
+				"SEARCH receipts USING INDEX key_order (serial_key=?)",
+				[]any{make([]byte, 32), PriorityLow, producer}},
 			{"key order", validationKeyOrderQuery, "SEARCH r USING INDEX key_order", nil},
 			{"key predecessor", validationKeyOrderQuery,
 				"SEARCH p USING COVERING INDEX key_order (serial_key=? AND accept_order<?)", nil},
@@ -377,7 +381,10 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.NotContains(t, strings.ToUpper(tc.query), "OFFSET")
-			assert.Contains(t, strings.ToUpper(tc.query), "LIMIT")
+			// This one reads every record with the digest, about as many as are held.
+			if tc.query != equalWorkQuery {
+				assert.Contains(t, strings.ToUpper(tc.query), "LIMIT")
+			}
 			rows, err := queue.opened.storage.conn.QueryContext(
 				t.Context(),
 				"EXPLAIN QUERY PLAN "+tc.query,

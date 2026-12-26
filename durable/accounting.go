@@ -59,7 +59,8 @@ func arraysCharge(count Bytes, elements ...Bytes) (Bytes, error) {
 	return charge, nil
 }
 
-func submitCharge(count, payload, codecs, largestCodec Bytes) (Bytes, error) {
+// submitCharge covers count entries, of which flagged ones have SkipIfWaiting.
+func submitCharge(count, flagged, payload, codecs, largestCodec Bytes) (Bytes, error) {
 	// These are the entry, its role, its producer, and the hash of its serial key.
 	charge, err := arraysCharge(count, 112, 1, 16, 16)
 	if err != nil {
@@ -69,7 +70,15 @@ func submitCharge(count, payload, codecs, largestCodec Bytes) (Bytes, error) {
 	if err != nil {
 		return 0, err
 	}
-	for _, allowance := range []Bytes{arena, codecs, largestCodec} {
+	skipped, err := checkedMultiply(flagged, 72)
+	if err != nil {
+		return 0, err
+	}
+	skipped, err = allocationCharge(skipped)
+	if err != nil {
+		return 0, err
+	}
+	for _, allowance := range []Bytes{arena, codecs, largestCodec, skipped} {
 		charge, err = checkedAdd(charge, allowance)
 		if err != nil {
 			return 0, err
@@ -134,8 +143,13 @@ func maximumSubmitCharge(policy Policy, limits BatchLimits) (Bytes, error) {
 				if err != nil {
 					return 0, err
 				}
+				flagged := Bytes(0)
+				if policy.Format == FormatV2 {
+					flagged = count
+				}
 				charge, err := submitCharge(
 					count,
+					flagged,
 					min(payload, limits.SubmitEncoded-base),
 					codecs,
 					codec,

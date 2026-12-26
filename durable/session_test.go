@@ -131,7 +131,7 @@ func TestCanceledHandoffCopiesAndOrderedEmptyLookup(t *testing.T) {
 			entries,
 			executionGate{entered: entered, release: release},
 		)
-		response <- answer{result: result, err: err}
+		response <- answer{result: CommitResult{Decision: result.Decision}, err: err}
 	}()
 	<-entered
 	cancel(cause)
@@ -537,7 +537,7 @@ func TestStorageFaultRejectsQueuedCommandsWithoutErrorGrowth(t *testing.T) {
 					gate:  executionGate{entered: entered, release: release},
 					limit: databaseLimitObserver{queue: queue, setup: setup},
 				})
-				first <- answer{result: result, err: err}
+				first <- answer{result: CommitResult{Decision: result.Decision}, err: err}
 			}()
 			<-entered
 			const queued = 16
@@ -548,7 +548,7 @@ func TestStorageFaultRejectsQueuedCommandsWithoutErrorGrowth(t *testing.T) {
 					result, err := queue.SubmitBatch(t.Context(), []Entry{
 						{ID: ID{Sequence: uint64(index + 1)}},
 					})
-					responses[index] <- answer{result: CommitResult(result), err: err}
+					responses[index] <- answer{result: CommitResult{Decision: result.Decision}, err: err}
 				}()
 				waitForHandoff(t, queue, uint64(index+2))
 			}

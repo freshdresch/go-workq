@@ -518,7 +518,7 @@ func TestBacklogOfEachPriority(t *testing.T) {
 	})
 }
 
-func TestValidationRefusesBrokenPriority(t *testing.T) {
+func TestValidationRefusesBrokenPriorityOrFlag(t *testing.T) {
 	config := v2Config(t, Synchronized)
 	queue, directory := openTestQueue(t, config)
 	submitPriority(t, queue, PriorityHigh, 0, 1)
@@ -528,16 +528,19 @@ func TestValidationRefusesBrokenPriority(t *testing.T) {
 	dropSequence(t, queue, 2)
 	require.NoError(t, queue.Close(t.Context()))
 	_, err := Inspect(t.Context(), directory, nil)
-	require.NoError(t, err, "finished records have no priority")
+	require.NoError(t, err, "finished records have neither")
 	files := readFiles(t, directory)
 	for _, assignment := range []string{
-		"-2 WHERE state=0", "7 WHERE state=0", "1 WHERE state=1", "x'01' WHERE state=0",
+		"priority=-2 WHERE state=0", "priority=7 WHERE state=0", "priority=1 WHERE state=1",
+		"priority=x'01' WHERE state=0", "absorbs_equal=2 WHERE state=0",
+		"absorbs_equal=x'01' WHERE state=0", "absorbs_equal=1 WHERE state=1",
+		"absorbs_equal=1,state=3,failed_attempts=x'00000001',failed_at=state_at WHERE state=0",
 	} {
 		t.Run(assignment, func(t *testing.T) {
 			damaged := t.TempDir()
 			writeFiles(t, damaged, files)
 			editStore(t, damaged,
-				"PRAGMA ignore_check_constraints=ON; UPDATE receipts SET priority="+assignment)
+				"PRAGMA ignore_check_constraints=ON; UPDATE receipts SET "+assignment)
 			_, err := Open(t.Context(), damaged, config)
 			assert.ErrorIs(t, err, ErrStorage)
 		})
