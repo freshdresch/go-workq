@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -142,76 +143,99 @@ func countFreshAfter(fresh []bool, index int) int {
 	return count
 }
 
+const storedEntryQuery = `SELECT p.has_retirement,p.retired_through,r.digest
+ FROM (SELECT 1) LEFT JOIN producers p ON p.producer=? LEFT JOIN receipts r ON r.id=? LIMIT 1`
+
+// storedEntry is what the store holds for an ID. The digest is nil without a receipt.
+type storedEntry struct {
+	knownProducer bool
+	retired       bool
+	digest        []byte
+}
+
+func (s *store) readEntry(ctx context.Context, id ID) (storedEntry, error) {
+	encoded := encodeID(id)
+	var hasRetirement sql.NullBool
+	var floor, digest []byte
+	err := s.conn.QueryRowContext(ctx, storedEntryQuery, id.Producer[:], encoded[:]).
+		Scan(&hasRetirement, &floor, &digest)
+	if err != nil {
+		return storedEntry{}, err
+	}
+	stored := storedEntry{knownProducer: hasRetirement.Valid, digest: digest}
+	if !stored.knownProducer {
+		return stored, nil
+	}
+	retiredThrough, err := decodeUint64(floor)
+	if err != nil {
+		return storedEntry{}, err
+	}
+	stored.retired = hasRetirement.Bool && id.Sequence <= retiredThrough
+	return stored, nil
+}
+
+// validateStoredSubmit returns the metadata after the submission, which entries are fresh, and
+// their unknown producers.
 func (q *Queue) validateStoredSubmit(
 	ctx context.Context,
 	entries []Entry,
 	metadata storeMetadata,
-) (storeMetadata, []bool, error) {
-	fresh := make([]bool, len(entries))
-	producers := make([][16]byte, 0, len(entries))
+) (_ storeMetadata, fresh []bool, producers [][16]byte, err error) {
+	fresh = make([]bool, len(entries))
+	producers = make([][16]byte, 0, len(entries))
 	for index, entry := range entries {
-		status, err := q.opened.storage.lookupID(ctx, entry.ID)
+		stored, err := q.opened.storage.readEntry(ctx, entry.ID)
 		if err != nil {
-			return storeMetadata{}, nil, errors.Join(ErrStorage, err)
+			return storeMetadata{}, nil, nil, errors.Join(ErrStorage, err)
 		}
-		if status.Kind == Retired {
-			return storeMetadata{}, nil, ErrRetired
+		if stored.retired {
+			return storeMetadata{}, nil, nil, ErrRetired
 		}
-		encoded := encodeID(entry.ID)
-		var storedDigest []byte
-		err = q.opened.storage.conn.QueryRowContext(ctx,
-			"SELECT digest FROM receipts WHERE id=?", encoded[:]).Scan(&storedDigest)
-		digest := entryDigest(entry.Codec, entry.Payload)
-		if err == nil {
-			if !bytes.Equal(storedDigest, digest[:]) {
-				return storeMetadata{}, nil, ErrConflict
+		if stored.digest != nil {
+			digest := entryDigest(entry.Codec, entry.Payload)
+			if !bytes.Equal(stored.digest, digest[:]) {
+				return storeMetadata{}, nil, nil, ErrConflict
 			}
 			continue
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return storeMetadata{}, nil, errors.Join(ErrStorage, err)
 		}
 		fresh[index] = true
 		metadata.lastOrder, err = nextIdentity(metadata.lastOrder)
 		if err != nil {
-			return storeMetadata{}, nil, err
+			return storeMetadata{}, nil, nil, err
 		}
 		counts, policy := metadata.counts, metadata.policy
 		if counts.PendingItems >= policy.MaxPendingItems ||
 			counts.Receipts >= policy.MaxReceipts ||
 			counts.PendingPayload > policy.MaxPendingPayload {
-			return storeMetadata{}, nil, ErrCapacity
+			return storeMetadata{}, nil, nil, ErrCapacity
 		}
 		if Bytes(len(entry.Payload)) > policy.MaxPendingPayload-counts.PendingPayload {
-			return storeMetadata{}, nil, ErrCapacity
+			return storeMetadata{}, nil, nil, ErrCapacity
 		}
 		metadata.counts.PendingItems++
 		metadata.counts.PendingPayload += Bytes(len(entry.Payload))
 		metadata.counts.Receipts++
-		var exists int
-		err = q.opened.storage.conn.QueryRowContext(ctx,
-			"SELECT 1 FROM producers WHERE producer=?", entry.ID.Producer[:]).Scan(&exists)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return storeMetadata{}, nil, errors.Join(ErrStorage, err)
+		if stored.knownProducer || slices.Contains(producers, entry.ID.Producer) {
+			continue
 		}
-		if errors.Is(err, sql.ErrNoRows) {
-			known := false
-			for _, producer := range producers {
-				if producer == entry.ID.Producer {
-					known = true
-					break
-				}
-			}
-			if !known {
-				if metadata.counts.Producers >= metadata.policy.MaxProducers {
-					return storeMetadata{}, nil, ErrCapacity
-				}
-				producers = append(producers, entry.ID.Producer)
-				metadata.counts.Producers++
-			}
+		if metadata.counts.Producers >= metadata.policy.MaxProducers {
+			return storeMetadata{}, nil, nil, ErrCapacity
+		}
+		producers = append(producers, entry.ID.Producer)
+		metadata.counts.Producers++
+	}
+	return metadata, fresh, producers, nil
+}
+
+func (s *store) insertProducers(ctx context.Context, producers [][16]byte) error {
+	zero := encodeUint64(0)
+	for _, producer := range producers {
+		_, err := s.conn.ExecContext(ctx, "INSERT INTO producers VALUES(?,0,?,0)", producer[:], zero[:])
+		if err != nil {
+			return errors.Join(ErrStorage, err)
 		}
 	}
-	return metadata, fresh, nil
+	return nil
 }
 
 // insertFresh stores the entries that fresh marks. metadata has the state after them.
@@ -239,11 +263,6 @@ func (s *store) insertEntry(
 	entry Entry,
 	order uint64,
 ) error {
-	zero := encodeUint64(0)
-	if _, err := s.conn.ExecContext(ctx,
-		"INSERT OR IGNORE INTO producers VALUES(?,0,?,0)", entry.ID.Producer[:], zero[:]); err != nil {
-		return err
-	}
 	encoded := encodeID(entry.ID)
 	digest := entryDigest(entry.Codec, entry.Payload)
 	encodedOrder := encodeUint64(order)

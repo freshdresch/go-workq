@@ -33,9 +33,7 @@ func DefaultRuntime(policy DurablePolicy) (RuntimeConfig, error) {
 		Batches: BatchLimits{
 			SubmitItems: 256, SubmitEncoded: 2 << 20, AckItems: 256, LookupItems: 256,
 		},
-		Group: GroupConfig{
-			Commands: 64, Operations: 256, Encoded: 2 << 20, MaxDelay: time.Millisecond,
-		},
+		Group: GroupConfig{Commands: 64, Operations: 256, Encoded: 2 << 20},
 		Delivery: DeliveryConfig{
 			Items: 256, Retained: 4 << 20, ReceiveItems: 32,
 			ScanRows: 256, ReadScratch: 32 << 10,

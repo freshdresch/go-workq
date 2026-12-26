@@ -352,7 +352,23 @@ func (s *deliveryScan) finishRange() (idle bool) {
 	return false
 }
 
+// dispatch reads in one transaction, because SQLite otherwise locks the WAL for each statement.
 func (q *Queue) dispatch(ctx context.Context) error {
+	storage := q.opened.storage
+	if _, err := storage.conn.ExecContext(ctx, "BEGIN"); err != nil {
+		return errors.Join(ErrStorage, err)
+	}
+	if err := q.loadDeliveries(ctx); err != nil {
+		return errors.Join(err, storage.rollbackBeforeCommit(ctx))
+	}
+	if _, err := storage.conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return errors.Join(ErrStorage, err)
+	}
+	return nil
+}
+
+// loadDeliveries loads records until the claims, the space, the records, or its turn runs out.
+func (q *Queue) loadDeliveries(ctx context.Context) error {
 	for range q.config.Runtime.Delivery.ScanRows {
 		q.mu.Lock()
 		if q.deliveryStopped {

@@ -38,11 +38,11 @@ func TestSubmitCapacityBeforeAddition(t *testing.T) {
 				{ID: ID{Producer: [16]byte{3}}, Payload: []byte{3}},
 			}
 			before := metadata
-			next, fresh, err := queue.validateStoredSubmit(t.Context(), entries[:1], metadata)
+			next, fresh, _, err := queue.validateStoredSubmit(t.Context(), entries[:1], metadata)
 			require.NoError(t, err)
 			assert.Equal(t, []bool{true}, fresh)
 			assert.Greater(t, next.lastOrder, before.lastOrder)
-			next, fresh, err = queue.validateStoredSubmit(t.Context(), entries, metadata)
+			next, fresh, _, err = queue.validateStoredSubmit(t.Context(), entries, metadata)
 			require.ErrorIs(t, err, ErrCapacity)
 			assert.Equal(t, storeMetadata{}, next)
 			assert.Nil(t, fresh)
@@ -301,7 +301,12 @@ func checkRuntimeQueryPlans(t *testing.T, profile ProfileID) {
 	queries := receiptQueriesForProfile(profile)
 	runGroup(t, queue, submitCommand(Entry{ID: ID{Producer: [16]byte{1}}}))
 	lower, upper := encodeID(ID{}), encodeID(ID{Sequence: 512})
+	producer := make([]byte, 16)
 	cases := []queryPlanCase{
+		{"stored producer", storedEntryQuery, "SEARCH p USING PRIMARY KEY (producer=?)",
+			[]any{producer, lower[:]}},
+		{"stored receipt", storedEntryQuery, "SEARCH r USING PRIMARY KEY (id=?)",
+			[]any{producer, lower[:]}},
 		{"delivery", deliveryKeyQuery, "SEARCH receipts USING COVERING INDEX pending_order",
 			[]any{make([]byte, 8), lower[:]}},
 		{"producer", cleanupProducerQuery, "cleanup_producers", nil},
