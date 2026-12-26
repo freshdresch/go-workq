@@ -391,16 +391,28 @@ func TestCursorOfAnotherStoreOrSession(t *testing.T) {
 
 func FuzzCursor(f *testing.F) {
 	for kind := ListReady; kind <= ListBlocked; kind++ {
-		list := recordList{kind: kind, position: make([]byte, kind.positionLength())}
-		f.Add(uint8(kind), string(list.cursor()))
+		position := make([]byte, kind.positionLength())
+		position[len(position)-1] = 7
+		f.Add(uint8(kind), position)
 	}
-	f.Fuzz(func(t *testing.T, kind uint8, text string) {
-		list := recordList{kind: ListReady + RecordList(kind)%ListBlocked}
-		if err := list.start(Cursor(text)); err != nil {
+	f.Fuzz(func(t *testing.T, number uint8, position []byte) {
+		kind := RecordList(number)
+		if kind < ListReady || kind > ListBlocked {
+			return
+		}
+		parsed := recordList{kind: kind}
+		assert.ErrorIs(t, parsed.start(Cursor(position)), ErrInvalidInput, "no hash")
+		if len(position) != kind.positionLength() {
+			return
+		}
+		written := recordList{kind: kind, position: position}
+		err := parsed.start(written.cursor())
+		if kind == ListReady && laneOf(Priority(position[0])) >= laneCount {
 			assert.ErrorIs(t, err, ErrInvalidInput)
 			return
 		}
-		assert.Equal(t, text, string(list.cursor()), "each place has one text")
+		require.NoError(t, err)
+		assert.Equal(t, position, parsed.position)
 	})
 }
 
