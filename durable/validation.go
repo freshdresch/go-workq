@@ -232,13 +232,17 @@ func (s *store) validateMetadataSchema(ctx context.Context) error {
 	if err != nil {
 		return classifySQLError(err)
 	}
+	unknown := fmt.Errorf(
+		"unknown layout of the table meta, which another release may have written: %w",
+		ErrUnsupported,
+	)
 	if !isTable || !statement.Valid {
-		return fmt.Errorf("unknown layout of the table meta: %w", ErrUnsupported)
+		return unknown
 	}
 	expected := strings.TrimSuffix(strings.TrimSpace(metadataDDL), ";")
 	if strings.Join(strings.Fields(statement.String), " ") !=
 		strings.Join(strings.Fields(expected), " ") {
-		return fmt.Errorf("unknown layout of the table meta: %w", ErrUnsupported)
+		return unknown
 	}
 	return nil
 }
@@ -339,6 +343,46 @@ func (s *store) readMetadata(ctx context.Context) (_ storeMetadata, err error) {
 	return metadata, nil
 }
 
+// validateProducers adds the producers to counts and returns their number.
+func (s *store) validateProducers(
+	ctx context.Context,
+	policy Policy,
+	counts *recordCounts,
+) (records uint64, err error) {
+	rows, err := s.conn.QueryContext(ctx, validationProducersQuery)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, classifySQLError(rows.Close())) }()
+	for rows.Next() {
+		var producer, floor []byte
+		var retired, cleanup int
+		if err := rows.Scan(&producer, &retired, &floor, &cleanup); err != nil {
+			return records, err
+		}
+		validFlags := retired >= 0 && retired <= 1 && cleanup >= 0 && cleanup <= 1
+		if len(producer) != 16 || len(floor) != 8 || !validFlags {
+			return records, corrupt("producer shape")
+		}
+		if retired == 0 {
+			if binary.BigEndian.Uint64(floor) != 0 || cleanup != 0 {
+				return records, corrupt("unretired producer")
+			}
+		}
+		counts.Producers, err = validationCount(counts.Producers, 1, policy.MaxProducers)
+		if err != nil {
+			return records, err
+		}
+		counts.RetiredProducers += Count(retired)
+		counts.CleanupMarkers += Count(cleanup)
+		records++
+		if err := ctx.Err(); err != nil {
+			return records, err
+		}
+	}
+	return records, rows.Err()
+}
+
 func (s *store) validateRecordsObserved(
 	ctx context.Context,
 	metadata storeMetadata,
@@ -355,44 +399,12 @@ func (s *store) validateRecordsObserved(
 		return counts, records, err
 	}
 	records += uint64(len(counts.limits))
-	rows, err := s.conn.QueryContext(ctx, validationProducersQuery)
+	producers, err := s.validateProducers(ctx, metadata.policy, &counts)
+	records += producers
 	if err != nil {
 		return counts, records, err
 	}
-	defer func(opened *sql.Rows) { err = errors.Join(err, classifySQLError(opened.Close())) }(rows)
-	for rows.Next() {
-		var producer, floor []byte
-		var retired, cleanup int
-		if err := rows.Scan(&producer, &retired, &floor, &cleanup); err != nil {
-			return counts, records, err
-		}
-		validFlags := retired >= 0 && retired <= 1 && cleanup >= 0 && cleanup <= 1
-		if len(producer) != 16 || len(floor) != 8 || !validFlags {
-			return counts, records, corrupt("producer shape")
-		}
-		if retired == 0 {
-			if binary.BigEndian.Uint64(floor) != 0 || cleanup != 0 {
-				return counts, records, corrupt("unretired producer")
-			}
-		}
-		counts.Producers, err = validationCount(counts.Producers, 1, metadata.policy.MaxProducers)
-		if err != nil {
-			return counts, records, err
-		}
-		counts.RetiredProducers += Count(retired)
-		counts.CleanupMarkers += Count(cleanup)
-		records++
-		if err := ctx.Err(); err != nil {
-			return counts, records, err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return counts, records, err
-	}
-	if err := rows.Close(); err != nil {
-		return counts, records, err
-	}
-	rows, err = s.conn.QueryContext(ctx, receiptQueriesForFormat(format).validate)
+	rows, err := s.conn.QueryContext(ctx, receiptQueriesForFormat(format).validate)
 	if err != nil {
 		return counts, records, err
 	}
@@ -420,32 +432,10 @@ func (s *store) validateRecordsObserved(
 		if accepted == 0 || accepted > metadata.lastOrder {
 			return counts, records, corrupt("acceptance order")
 		}
-		var retired, cleanup int
-		var floor []byte
-		err := s.conn.QueryRowContext(
-			ctx,
-			`SELECT CASE WHEN typeof(has_retirement)='integer' THEN has_retirement ELSE -1 END,
- CASE WHEN typeof(retired_through)='blob' AND length(retired_through)=8
- THEN retired_through END,
- CASE WHEN typeof(cleanup_needed)='integer' THEN cleanup_needed ELSE -1 END
- FROM producers WHERE producer=?`,
-			key[:16],
-		).Scan(&retired, &floor, &cleanup)
-		if errors.Is(err, sql.ErrNoRows) {
-			return counts, records, errors.Join(corrupt("receipt producer"), err)
-		}
+		pending := isPending(state)
+		floor, err := s.validateRetirement(ctx, key, pending)
 		if err != nil {
-			return counts, records, classifySQLError(err)
-		}
-		if len(floor) != 8 {
-			return counts, records, corrupt("producer floor")
-		}
-		pending := state == receiptReady || state == receiptScheduled || state == receiptDead ||
-			state == receiptBlocked
-		if retired == 1 && bytes.Compare(key[16:], floor) <= 0 {
-			if pending || cleanup == 0 {
-				return counts, records, corrupt("retirement relationship")
-			}
+			return counts, records, err
 		}
 		if format == FormatV2 {
 			if err := attempts.validate(state, pending); err != nil {
@@ -563,6 +553,35 @@ func (s *store) validateRecordsObserved(
 		return counts, records, corrupt("order of a serial key")
 	}
 	return counts, records, nil
+}
+
+// validateRetirement checks a receipt against its producer and returns the stored floor.
+func (s *store) validateRetirement(ctx context.Context, id []byte, pending bool) ([]byte, error) {
+	var retired, cleanup int
+	var floor []byte
+	err := s.conn.QueryRowContext(
+		ctx,
+		`SELECT CASE WHEN typeof(has_retirement)='integer' THEN has_retirement ELSE -1 END,
+ CASE WHEN typeof(retired_through)='blob' AND length(retired_through)=8
+ THEN retired_through END,
+ CASE WHEN typeof(cleanup_needed)='integer' THEN cleanup_needed ELSE -1 END
+ FROM producers WHERE producer=?`,
+		id[:16],
+	).Scan(&retired, &floor, &cleanup)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errors.Join(corrupt("receipt producer"), err)
+	}
+	if err != nil {
+		return nil, classifySQLError(err)
+	}
+	if len(floor) != 8 {
+		return nil, corrupt("producer floor")
+	}
+	covered := retired == 1 && bytes.Compare(id[16:], floor) <= 0
+	if covered && (pending || cleanup == 0) {
+		return nil, corrupt("retirement relationship")
+	}
+	return floor, nil
 }
 
 func (m storeMetadata) validateStoredToken(key, stored []byte) error {

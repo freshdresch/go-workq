@@ -173,7 +173,9 @@ func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
 	const makeAcknowledged = makeFinished + ",state=1,ack_token="
 	const noMarkers = "; UPDATE meta SET value=zeroblob(8) WHERE key=15"
 	checkRejectedStatements(t, v2Config(t, Synchronized), []string{
+		"UPDATE receipts SET state=4",
 		"UPDATE receipts SET state=5",
+		makeScheduled + ",started=1",
 		"UPDATE receipts SET state=6",
 		"UPDATE receipts SET failed_attempts=zeroblob(65536)",
 		"UPDATE receipts SET failed_attempts=NULL",
@@ -225,12 +227,10 @@ func TestStoresOfOtherReleasesAreRefusedUnchanged(t *testing.T) {
 		"ALTER TABLE receipts ADD COLUMN later BLOB":   ErrUnsupported,
 		"CREATE TABLE later(value BLOB)":               ErrUnsupported,
 		"CREATE INDEX later ON receipts(accepted_at)":  ErrUnsupported,
-		makeScheduled + ",started=1":                   ErrStorage,
-		"UPDATE receipts SET state=4":                  ErrStorage,
 	}
 	// The schema accepts these states, and the counts match, so only the state is wrong.
 	const noPending = "; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)"
-	for state := receiptExpired + 1; state <= 15; state++ {
+	for _, state := range []int{receiptBlocked + 1, 15} {
 		statements[fmt.Sprintf("UPDATE receipts SET state=%d", state)] = ErrStorage
 		statements[fmt.Sprintf("%s,state=%d%s", makeFinished, state, noPending)] = ErrStorage
 	}

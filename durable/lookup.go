@@ -100,6 +100,9 @@ func (s *store) lookupID(ctx context.Context, format Format, id ID) (Status, err
 	case receiptExpired:
 		status.Kind = StatusExpired
 	default:
+		if !isPending(state) {
+			return Status{}, corrupt("state of a record")
+		}
 		status.Kind = StatusPending
 	}
 
@@ -107,9 +110,8 @@ func (s *store) lookupID(ctx context.Context, format Format, id ID) (Status, err
 	if err != nil {
 		return Status{}, err
 	}
-	finished := state == receiptAcknowledged || state == receiptDropped || state == receiptExpired
 	// Without an acceptance time, state_at can be the time of the migration from v1.
-	if !finished || status.AcceptedAt.IsZero() {
+	if isPending(state) || status.AcceptedAt.IsZero() {
 		return status, nil
 	}
 	status.FinishedAt, err = decodeTime(stateAt)

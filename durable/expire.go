@@ -72,6 +72,7 @@ func (q *Queue) expireDeadRecords(ctx context.Context) error {
 	var promoted promotions
 	return q.commitMaintenance(
 		ctx,
+		q.config.Durability,
 		func() (storeMetadata, error) {
 			cutoff := now.Add(-q.opened.metadata.effectiveRetention().dead)
 			return q.expireThrough(ctx, cutoff, &promoted)

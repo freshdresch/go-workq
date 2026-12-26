@@ -266,6 +266,7 @@ func (q *Queue) maintainLocked(
 // from before the commit.
 func (q *Queue) commitMaintenance(
 	ctx context.Context,
+	durability Durability,
 	change func() (storeMetadata, error),
 	publishLocked func(previous storeMetadata),
 ) error {
@@ -274,7 +275,7 @@ func (q *Queue) commitMaintenance(
 	}
 	defer q.sampleOrFault(ctx)
 	storage := q.opened.storage
-	if err := storage.begin(ctx, q.config.Durability); err != nil {
+	if err := storage.begin(ctx, durability); err != nil {
 		return err
 	}
 	metadata, err := change()

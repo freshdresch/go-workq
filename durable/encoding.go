@@ -35,7 +35,6 @@ const (
 	receiptExpired      = 5
 	receiptBlocked      = 6
 
-	// The failures table repeats this limit in its CHECK.
 	maxErrorBytes = 900
 
 	schemaVersion     uint64 = 1
@@ -45,6 +44,16 @@ const (
 	// would make every existing record fail validation.
 	digestDomain = "workq/durable/sqlite-wal-v1/entry\x00"
 )
+
+// isPending reports whether a record in state still has its payload.
+func isPending(state int) bool {
+	switch state {
+	case receiptReady, receiptScheduled, receiptDead, receiptBlocked:
+		return true
+	default:
+		return false
+	}
+}
 
 func encodeUint64(value uint64) [8]byte {
 	var encoded [8]byte

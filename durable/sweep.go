@@ -200,8 +200,10 @@ func (s *store) findOldReceipts(
 }
 
 func (q *Queue) removeReceipts(ctx context.Context, ids [][]byte) error {
+	// A power loss brings only old receipts back, and the next pass removes them again.
 	return q.commitMaintenance(
 		ctx,
+		ProcessCrash,
 		func() (storeMetadata, error) {
 			return q.opened.storage.deleteReceipts(ctx, ids, q.opened.metadata)
 		},

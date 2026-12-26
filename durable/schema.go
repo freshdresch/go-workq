@@ -39,10 +39,12 @@ const receiptsDDLV1 = `CREATE TABLE receipts (
 // A state above receiptBlocked is for a later release, and validation refuses it until then.
 // Every extension, even a new state, must raise the schema version in the same transaction, before
 // it writes anything new. Otherwise an older release reports ErrStorage, not ErrUnsupported.
+// The constraints have names, so that a later release can replace one with ALTER TABLE.
 const receiptsDDLV2 = `CREATE TABLE receipts (
  id BLOB NOT NULL PRIMARY KEY CHECK(typeof(id)='blob' AND length(id)=24),
  digest BLOB NOT NULL CHECK(typeof(digest)='blob' AND length(digest)=32),
- state INTEGER NOT NULL CHECK(typeof(state)='integer' AND state BETWEEN 0 AND 15),
+ state INTEGER NOT NULL
+  CONSTRAINT state_range CHECK(typeof(state)='integer' AND state BETWEEN 0 AND 15),
  accept_order BLOB NOT NULL UNIQUE CHECK(typeof(accept_order)='blob' AND length(accept_order)=8),
  ack_token BLOB,
  failed_attempts BLOB,
@@ -53,31 +55,34 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
  started INTEGER,
  accepted_at BLOB NOT NULL CHECK(typeof(accepted_at)='blob' AND length(accepted_at)=8),
  serial_key BLOB,
- priority INTEGER NOT NULL CHECK(typeof(priority)='integer' AND priority BETWEEN -8 AND 7),
+ priority INTEGER NOT NULL
+  CONSTRAINT priority_range CHECK(typeof(priority)='integer' AND priority BETWEEN -128 AND 127),
  absorbs_equal INTEGER NOT NULL
-  CHECK(typeof(absorbs_equal)='integer' AND absorbs_equal IN (0,1)),
+  CONSTRAINT absorbs_equal_flag CHECK(typeof(absorbs_equal)='integer' AND absorbs_equal IN (0,1)),
  limit_number INTEGER NOT NULL
-  CHECK(typeof(limit_number)='integer' AND limit_number BETWEEN 0 AND 64),
- leaves_key INTEGER NOT NULL CHECK(typeof(leaves_key)='integer' AND leaves_key IN (0,1)),
- CHECK((state<>1 AND ack_token IS NULL) OR
-  (state=1 AND typeof(ack_token)='blob' AND length(ack_token)=16)),
- CHECK((failed_attempts IS NULL AND max_attempts IS NULL AND
+  CONSTRAINT limit_range CHECK(typeof(limit_number)='integer' AND limit_number BETWEEN 0 AND 255),
+ leaves_key INTEGER NOT NULL
+  CONSTRAINT leaves_key_flag CHECK(typeof(leaves_key)='integer' AND leaves_key IN (0,1)),
+ CONSTRAINT token_shape
+  CHECK(ack_token IS NULL OR (typeof(ack_token)='blob' AND length(ack_token)=16)),
+ CONSTRAINT token_of_ack CHECK(state<>1 OR ack_token IS NOT NULL),
+ CONSTRAINT attempt_columns CHECK((failed_attempts IS NULL AND max_attempts IS NULL AND
    failed_at IS NULL AND started IS NULL) OR
   (typeof(failed_attempts)='blob' AND length(failed_attempts)=4 AND
    typeof(max_attempts)='blob' AND length(max_attempts)=4 AND
    typeof(failed_at)='blob' AND length(failed_at)=8 AND
    typeof(started)='integer' AND started IN (0,1))),
- CHECK(serial_key IS NULL OR (failed_attempts IS NOT NULL AND
+ CONSTRAINT serial_key_shape CHECK(serial_key IS NULL OR (failed_attempts IS NOT NULL AND
   typeof(serial_key)='blob' AND length(serial_key)=16 AND serial_key<>zeroblob(16))),
- CHECK(absorbs_equal=0 OR (failed_attempts IS NOT NULL AND state<>3)),
- CHECK(limit_number=0 OR failed_attempts IS NOT NULL),
- CHECK(leaves_key=0 OR serial_key IS NOT NULL)
+ CONSTRAINT absorbs_equal_use CHECK(absorbs_equal=0 OR (failed_attempts IS NOT NULL AND state<>3)),
+ CONSTRAINT limit_use CHECK(limit_number=0 OR failed_attempts IS NOT NULL),
+ CONSTRAINT leaves_key_use CHECK(leaves_key=0 OR serial_key IS NOT NULL)
 ) WITHOUT ROWID;
 `
 
 const failuresDDL = `CREATE TABLE failures (
  id BLOB NOT NULL PRIMARY KEY CHECK(typeof(id)='blob' AND length(id)=24),
- error BLOB NOT NULL CHECK(typeof(error)='blob' AND length(error)<=900)
+ error BLOB NOT NULL CHECK(typeof(error)='blob')
 ) WITHOUT ROWID;
 `
 
@@ -92,7 +97,7 @@ const retentionDDL = `CREATE TABLE retention (
 // database.
 const limitsDDL = `CREATE TABLE limits (
  number INTEGER NOT NULL PRIMARY KEY
-  CHECK(typeof(number)='integer' AND number BETWEEN 1 AND 64),
+  CONSTRAINT number_range CHECK(typeof(number)='integer' AND number BETWEEN 1 AND 255),
  name BLOB NOT NULL UNIQUE CHECK(typeof(name)='blob' AND length(name) BETWEEN 1 AND 64),
  next_free BLOB NOT NULL CHECK(typeof(next_free)='blob' AND length(next_free)=8)
 ) WITHOUT ROWID;
