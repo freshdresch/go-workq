@@ -59,7 +59,7 @@ def expected_config(policy, batch):
             },
         },
         "Retry": {"MaxAttempts": 0, "Policy": None, "DeadRetention": 0},
-        "ReceiptRetention": 0, "PauseRetention": False, "Limits": None,
+        "ReceiptRetention": 0, "PauseRetention": False, "Limits": None, "Deliveries": 0,
     }
 
 

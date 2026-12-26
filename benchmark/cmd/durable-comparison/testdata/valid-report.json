@@ -69,7 +69,8 @@
     },
     "ReceiptRetention": 0,
     "PauseRetention": false,
-    "Limits": null
+    "Limits": null,
+    "Deliveries": 0
   },
   "go_version": "go1.27.3",
   "build": {
