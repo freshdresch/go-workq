@@ -1277,9 +1277,9 @@ Your application can link to a record. Its address is `Prefix + "/records/" + ID
 | --- | --- |
 | `Prefix` | The path of the page. Every link starts with it. Empty means the root of the server. |
 | `AllowChanges` | Adds buttons that retry and drop records. It is off by default, and the page then refuses every change. |
-| `TrustedOrigins` | Origins that can also send changes, such as `https://ops.example.com`. You need it only behind a proxy that changes the host name of the requests. |
+| `TrustedOrigins` | Origins that can also send changes, such as `https://ops.example.com`, in lower case and without a default port, as browsers send them. You need it only behind a proxy that changes the host name of the requests. |
 | `OnChange` | Gets each change that someone asked for: the action, the ID, the decision, and the error. Use it to log who did what. |
-| `FormatPayload` | Shows the payloads. It gets the context of the request and a `durable.Payload`, and returns the text for the page, which shows at most 256 KiB of it. `Data` has at most the first 64 KiB, and it was cut if it is shorter than `Size`. `statuspage.JSON` indents JSON and quotes everything else, so it suits typed jobs. |
+| `FormatPayload` | Shows the payloads. It gets the context of the request and a `durable.Payload`, and returns the text for the page, which shows at most 256 KiB of it. `Data` has at most the first 64 KiB, and it was cut if it is shorter than `Size`. `statuspage.JSON` indents JSON and quotes everything else, so it suits typed jobs. It shows the beginning of a cut payload as it is. |
 
 - **Payloads are hidden by default, because they can hold personal data.** With `FormatPayload`, everyone who can open the page can read them. Your function can leave out what they should not see.
 - **The page of a record always shows the text of its last error.** It holds whatever your handler put into it, which can be sensitive.

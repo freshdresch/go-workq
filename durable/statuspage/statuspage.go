@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/freshdresch/go-workq/durable"
 )
@@ -28,7 +29,8 @@ type Config struct {
 	// AllowChanges lets everyone who can open the page retry and drop records.
 	AllowChanges bool
 	// TrustedOrigins are other origins that may send changes, such as "https://ops.example.com". They
-	// are only for a proxy that changes the host name of the requests.
+	// are only for a proxy that changes the host name of the requests. Write them as browsers send
+	// them, in lower case and without a default port.
 	TrustedOrigins []string
 	// FormatPayload returns the text that the page shows for a payload, such as [JSON]. It gets the
 	// context of the request. Data has at most the first 64 KiB, and it was cut if it is shorter than
@@ -62,6 +64,9 @@ func NewHandler(queue *durable.Queue, config Config) (http.Handler, error) {
 	pages := site{base: (&url.URL{Path: prefix}).EscapedPath(), changes: config.AllowChanges}
 	protection := http.NewCrossOriginProtection()
 	for _, origin := range config.TrustedOrigins {
+		if err := checkOrigin(origin); err != nil {
+			return nil, err
+		}
 		if err := protection.AddTrustedOrigin(origin); err != nil {
 			return nil, fmt.Errorf("trusted origin %q: %w: %w", origin, durable.ErrInvalidInput, err)
 		}
@@ -86,6 +91,31 @@ func parsePrefix(prefix string) (string, error) {
 		)
 	}
 	return trimmed, nil
+}
+
+// checkOrigin refuses what no browser sends, because such an origin would never match.
+func checkOrigin(origin string) error {
+	refused := func(reason string) error {
+		return fmt.Errorf("trusted origin %q %s: %w", origin, reason, durable.ErrInvalidInput)
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return refused("is not a URL")
+	}
+	isASCII := !strings.ContainsFunc(origin, func(char rune) bool { return char > unicode.MaxASCII })
+	defaultPorts := map[string]string{"http": "80", "https": "443"}
+	switch port := parsed.Port(); {
+	case origin != strings.ToLower(origin):
+		return refused("has upper case letters, but browsers send lower case")
+	case !isASCII:
+		return refused("has other letters than ASCII, but browsers send them as xn--")
+	case strings.HasSuffix(parsed.Host, ":"):
+		return refused("has an empty port")
+	case port != "" && port == defaultPorts[parsed.Scheme]:
+		return refused("names the default port, which browsers leave out")
+	default:
+		return nil
+	}
 }
 
 func addRoutes(
@@ -118,7 +148,7 @@ func addRoutes(
 	}
 	change(http.MethodPost, record+"/drop", handleChange(line, ActionDrop, report))
 	change(http.MethodPost, record+"/retry", handleChange(line, ActionRetry, report))
-	change(http.MethodPost, pages.base+"/lists/dead/retry", handleRetrySelected(line, report))
+	change(http.MethodPost, pages.retryPath(), handleRetrySelected(line, report))
 }
 
 // answering returns a handler that chooses the answer of each request.

@@ -46,7 +46,7 @@ func (o outcome) query() url.Values {
 // Each page reads only the outcomes that a change can leave there, because anyone can write a link.
 
 func listOutcome(r *http.Request) outcome {
-	if r.PathValue("list") != "dead" {
+	if r.PathValue("list") != names.Dead {
 		return outcome{}
 	}
 	query := r.URL.Query()
@@ -287,7 +287,7 @@ func handleRetrySelected(line gate, report changeFunc) http.Handler {
 					query.Set(name, given)
 				}
 			}
-			return reported(report, redirect(pages.listPath("dead"), query), changes...)
+			return reported(report, redirect(pages.listPath(names.Dead), query), changes...)
 		})
 	})
 }
