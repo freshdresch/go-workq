@@ -82,7 +82,7 @@
 
 <h2>Records</h2>
 <ul class="tiles">
-<li><a href="{{$.ListPath "ready"}}"><span>Ready</span><strong>{{count .Ready}}</strong></a><small>wait for a worker</small></li>
+<li><a href="{{$.ListPath "ready"}}"><span>Ready</span><strong>{{count .Ready}}</strong></a><small>wait for a worker{{if .Limits}} or a limit{{end}}</small></li>
 <li><a href="{{$.ListPath "held"}}"><span>Held</span><strong>{{count .Delivery.Held}}</strong></a><small>workers have them</small></li>
 <li><a href="{{$.ListPath "scheduled"}}"><span>Scheduled</span><strong>{{count .Scheduled}}</strong></a><small><a href="{{$.ListPath "retries"}}">Retries: {{count .Store.Retries.Scheduled}}</a></small></li>
 <li><a href="{{$.ListPath "blocked"}}"><span>Blocked</span><strong>{{count .Store.Blocked}}</strong></a><small>wait for their serial key</small></li>
@@ -94,7 +94,7 @@
 <div class="columns">
 <section>
 <h2>Backlog</h2>
-<p class="quiet">Records that are already loaded do not count.</p>
+<p class="quiet">Records that are already loaded do not count{{if .Limits}}, and neither do those with a limit{{end}}.</p>
 <table>
 <thead><tr><th scope="col">Priority</th><th scope="col">The next record waits since</th></tr></thead>
 <tbody>
@@ -138,6 +138,20 @@
 </table>
 </section>
 </div>
+
+{{if .Limits}}
+<h2>Limits</h2>
+<table class="records" role="table">
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Limit</th><th scope="col" role="columnheader">Ready</th><th scope="col" role="columnheader">Held</th><th scope="col" role="columnheader">Next by rate</th><th scope="col" role="columnheader">Oldest held since</th><th scope="col" role="columnheader">Backlog since</th></tr></thead>
+<tbody role="rowgroup">
+{{- $stopped := .DeliveryStopped}}
+{{- range .Limits}}
+<tr role="row"{{if .Alert}} class="alert"{{end}}><th scope="row" role="rowheader" data-label="Limit"><span><bdi>{{display .Limit.Name}}</bdi> {{if .Alert}}<strong>not configured, so its records do not start</strong>{{else if not .Configured}}<small>not configured</small>{{else}}<small>{{.Settings}}</small>{{end}}</span></th>
+<td role="cell" data-label="Ready" class="number">{{count .Ready}}</td><td role="cell" data-label="Held" class="number">{{.HeldText}}</td><td role="cell" data-label="Next by rate">{{if or $stopped (not .Configured)}}not in this session{{else if .NextStart.IsZero}}now{{else}}{{template "when" (when $.Now .NextStart)}}{{end}}</td><td role="cell" data-label="Oldest held since">{{if .HeldSince.IsZero}}<span class="quiet">none held</span>{{else}}{{template "when" (when $.Now .HeldSince)}}{{end}}</td><td role="cell" data-label="Backlog since">{{if .BacklogSince.IsZero}}<span class="quiet">no backlog</span>{{else}}{{template "when" (when $.Now .BacklogSince)}}{{end}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+{{end}}
 
 <h2>Store</h2>
 <table class="usage">
@@ -201,6 +215,7 @@
 <section class="state{{if eq .Record.State.String "dead"}} alert{{end}}">
 <p class="big">{{.Sentence}}</p>
 {{- if .Blocked}}<p>The record that holds the serial key: {{template "id" ($.Link .Head.ID)}}</p>{{end}}
+{{- if .LongestHeld.State}}<p>The record of the limit that has been held the longest: {{template "id" ($.Link .LongestHeld.ID)}}</p>{{end}}
 {{- if .LeftKey}}<p>It has left its serial key, so the other records with the key can run. A retry puts it at the end of their line.</p>
 {{- else if .Record.StopsKey}}<p>It stops its serial key. No other record with the key runs until this one is retried and acknowledged, is dropped, or expires.</p>
 {{- else if .Record.Blocking}}<p>Other records with the same serial key wait for this one.</p>{{end}}
@@ -224,6 +239,7 @@
 <div><dt>Kind</dt><dd>{{template "kind" .Codec}}</dd></div>
 <div><dt>State</dt><dd>{{if .Held}}held{{else}}{{.State}}{{end}}</dd></div>
 <div><dt>Priority</dt><dd>{{.Priority}}</dd></div>
+{{- if .LimitName}}<div><dt>Limit</dt><dd><bdi>{{display .LimitName}}</bdi></dd></div>{{end}}
 <div><dt>Failed attempts</dt><dd>{{.FailedAttempts}} of {{.MaxAttempts}}</dd></div>
 <div><dt>Accepted</dt><dd>{{template "when" (when $.Now .AcceptedAt)}}</dd></div>
 {{- if not .ReadyAt.IsZero}}<div><dt>Ready since</dt><dd>{{template "when" (when $.Now .ReadyAt)}}</dd></div>{{end}}

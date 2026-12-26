@@ -124,11 +124,11 @@ pre {
   .records, .records tbody { display: block; }
   .records tr { display: block; padding: .6rem .9rem; }
   .records tbody tr + tr { border-top: 1px solid var(--line); }
-  .records td {
+  .records td, .records tbody th {
     display: grid; grid-template-columns: 7.5rem 1fr; padding: .15rem 0; border: 0;
   }
   .records td .age { grid-column: 2; }
-  .records td::before { content: attr(data-label); color: var(--quiet); font-size: .875rem; }
+  .records td::before, .records tbody th::before { content: attr(data-label); color: var(--quiet); font-size: .875rem; }
 }
 @media (forced-colors: active) {
   .bar rect { fill: CanvasText; }

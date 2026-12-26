@@ -1,0 +1,242 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const testPassword = "correct horse"
+
+// visitor uses one run of the program through its pages.
+type visitor struct {
+	t       *testing.T
+	address string
+	started time.Time
+	stop    func()
+}
+
+func openShop(t *testing.T, directory string) visitor {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	reader, writer := io.Pipe()
+	finished := make(chan error, 1)
+	started := time.Now()
+	args := []string{
+		"shop", "-directory", directory, "-address", "127.0.0.1:0", "-password", testPassword,
+	}
+	go func() {
+		err := run(ctx, args, writer, io.Discard)
+		// This ends the read below if the program fails early.
+		_ = writer.Close()
+		finished <- err
+	}()
+	line, _ := bufio.NewReader(reader).ReadString('\n')
+	go func() { _, _ = io.Copy(io.Discard, reader) }()
+	address := strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(line, "shop:")), "/")
+	stop := func() {
+		cancel()
+		require.NoError(t, <-finished)
+	}
+	require.NotEmpty(t, address)
+	return visitor{t: t, address: address, started: started, stop: stop}
+}
+
+func (v visitor) request(method, path string, form url.Values, status int) string {
+	v.t.Helper()
+	request, err := http.NewRequestWithContext(
+		v.t.Context(), method, v.address+path, strings.NewReader(form.Encode()),
+	)
+	require.NoError(v.t, err)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if strings.HasPrefix(path, "/queue/") {
+		request.SetBasicAuth("operator", testPassword)
+	}
+	client := &http.Client{Timeout: time.Minute}
+	defer client.CloseIdleConnections()
+	response, err := client.Do(request)
+	require.NoError(v.t, err)
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	require.NoError(v.t, err)
+	require.Equal(v.t, status, response.StatusCode, "%s", body)
+	return string(body)
+}
+
+// order returns the page that answers it. After a success, that is the shop with the order.
+func (v visitor) order(number, customer, card string, status int) string {
+	v.t.Helper()
+	form := url.Values{
+		"number": {number}, "customer": {customer}, "card": {card}, "item": {"mug"},
+	}
+	return v.request(http.MethodPost, "/orders", form, status)
+}
+
+var (
+	rowPattern   = regexp.MustCompile(`<tr>(<td><code>.*)</tr>`)
+	tagPattern   = regexp.MustCompile(`(<[^>]*>)+`)
+	callsPattern = regexp.MustCompile(`Calls since the start</span><strong>(\d+)<`)
+	mostPattern  = regexp.MustCompile(`Calls at the same time.*at most (\d+) so far`)
+)
+
+// rows returns the customer, payment, charges, receipt, and reminder of each order by its number.
+func (v visitor) rows() map[string]string {
+	v.t.Helper()
+	rows := map[string]string{}
+	for _, match := range rowPattern.FindAllStringSubmatch(v.request("GET", "/", nil, 200), -1) {
+		cells := strings.Split(tagPattern.ReplaceAllString(match[1], "|"), "|")
+		require.Len(v.t, cells, 9, "%q", cells)
+		require.NotContains(v.t, rows, cells[1], "an order is there twice")
+		rows[cells[1]] = strings.Join([]string{cells[2], cells[4], cells[5], cells[6], cells[7]}, " ")
+	}
+	return rows
+}
+
+func (v visitor) waitFor(condition func(rows map[string]string) bool) {
+	v.t.Helper()
+	var rows map[string]string
+	require.Eventually(v.t, func() bool {
+		rows = v.rows()
+		return condition(rows)
+	}, 2*time.Minute, 20*time.Millisecond, "%v", &rows)
+}
+
+// checkCalls holds however slow the machine is, because it uses the whole time of the run.
+func (v visitor) checkCalls() {
+	v.t.Helper()
+	page := v.request("GET", "/", nil, 200)
+	number := func(pattern *regexp.Regexp) float64 {
+		match := pattern.FindStringSubmatch(page)
+		require.NotNil(v.t, match, "%v", pattern)
+		value, err := strconv.ParseFloat(match[1], 64)
+		require.NoError(v.t, err)
+		return value
+	}
+	const burst = 2
+	assert.LessOrEqual(
+		v.t, number(callsPattern), burst+startsPerSecond*time.Since(v.started).Seconds(),
+	)
+	assert.LessOrEqual(v.t, number(mostPattern), float64(maxRunning))
+}
+
+func TestShop(t *testing.T) {
+	t.Parallel()
+	directory := filepath.Join(t.TempDir(), "shop?")
+	shop := openShop(t, directory)
+	refused, later, repeated := newOrderNumber(), newOrderNumber(), newOrderNumber()
+	shop.order(refused, "mallory", refusedCard, http.StatusOK)
+	want := map[string]string{
+		refused: "mallory refused no – sent", later: "mallory paid 1× sent sent",
+		repeated: "ada paid 1× sent sent",
+	}
+	for index := range 11 {
+		number, customer := newOrderNumber(), fmt.Sprintf("customer-%d", index)
+		assert.Contains(t, shop.order(number, customer, "card_good", http.StatusOK), number)
+		want[number] = customer + " paid 1× sent sent"
+	}
+	shop.order(later, "mallory", "card_good", http.StatusOK)
+	shop.order(repeated, "ada", "card_good", http.StatusOK)
+	shop.order(repeated, "ada", "card_good", http.StatusOK) // The visitor clicked twice.
+	shop.order(repeated, "ada", refusedCard, http.StatusConflict)
+	shop.waitFor(func(rows map[string]string) bool {
+		return strings.Contains(fmt.Sprint(rows), "paid 1× sent")
+	})
+	shop.checkCalls()
+	shop.stop()
+
+	shop = openShop(t, directory)
+	shop.order(repeated, "ada", "card_good", http.StatusOK) // Also after a restart, it is the same.
+	shop.waitFor(func(rows map[string]string) bool { return maps.Equal(rows, want) })
+	require.Eventually(t, func() bool {
+		page := shop.request("GET", "/", nil, 200)
+		return strings.Contains(page, "€156.00</strong><span class=\"quiet\">from 13 paid orders")
+	}, time.Minute, 20*time.Millisecond)
+	info, err := os.Stat(filepath.Join(directory, "shop.sqlite3"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode())
+	assert.Positive(t, info.Size(), "the data is in another file")
+
+	assert.Contains(t, shop.request("GET", shop.job(repeated), nil, 200), "Finished.")
+	assert.Contains(t, shop.request("GET", "/queue/lists/dead", nil, 200), shop.job(refused))
+	record := shop.request("GET", shop.job(refused), nil, 200)
+	assert.Contains(t, record, "the card was refused")
+	assert.Contains(t, record, "<dt>Limit</dt><dd><bdi>"+paymentLimit)
+	shop.checkCalls()
+	shop.stop()
+}
+
+func (v visitor) job(number string) string {
+	v.t.Helper()
+	link := regexp.MustCompile("<code>" + number + `</code>.*?href="(/queue/records/[^"]+)"`)
+	match := link.FindStringSubmatch(v.request("GET", "/", nil, 200))
+	require.NotNil(v.t, match, number)
+	return match[1]
+}
+
+func TestShopWhoseDatabaseFails(t *testing.T) {
+	t.Parallel()
+	directory := filepath.Join(t.TempDir(), "shop")
+	shop := openShop(t, directory)
+	database, err := openDatabase(t.Context(), directory)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, database.Close()) }()
+	_, err = database.Exec(`CREATE TRIGGER broken BEFORE INSERT ON orders WHEN NEW.status<>'paid'
+ BEGIN SELECT RAISE(ABORT,'broken'); END`)
+	require.NoError(t, err)
+
+	paid, refused := order{Number: newOrderNumber()}, order{Number: newOrderNumber()}
+	shop.order(refused.Number, "mallory", refusedCard, http.StatusOK)
+	shop.order(paid.Number, "ada", "card_good", http.StatusOK)
+	require.Eventually(t, func() bool {
+		return strings.Contains(shop.request("GET", refused.JobPath(), nil, 200), "broken")
+	}, time.Minute, 20*time.Millisecond)
+	_, err = database.Exec("DROP TRIGGER broken")
+	require.NoError(t, err)
+	shop.waitFor(func(rows map[string]string) bool {
+		return strings.HasPrefix(rows[paid.Number], "ada paid 1×") &&
+			strings.HasPrefix(rows[refused.Number], "mallory refused no")
+	})
+	shop.stop()
+}
+
+func TestShopRefusesBadRequests(t *testing.T) {
+	t.Parallel()
+	shop := openShop(t, filepath.Join(t.TempDir(), "shop"))
+	defer shop.stop()
+	shop.order("A/reminder", "ada", "card_good", http.StatusBadRequest)
+	shop.order(newOrderNumber(), "\xff", "card_good", http.StatusBadRequest)
+	shop.order(newOrderNumber(), " ", "card_good", http.StatusBadRequest)
+	shop.order(newOrderNumber(), "ada", "\xff", http.StatusBadRequest)
+	shop.order(newOrderNumber(), strings.Repeat("é", 41), "card_good", http.StatusBadRequest)
+	shop.order(newOrderNumber(), strings.Repeat("a", 5000), "card_good", 413)
+	for _, test := range []struct {
+		method, path, site string
+		status             int
+	}{
+		{"POST", "/orders", "cross-site", http.StatusForbidden},
+		{"GET", "/queue/", "same-origin", http.StatusUnauthorized},
+	} {
+		request, err := http.NewRequest(test.method, shop.address+test.path, nil)
+		require.NoError(t, err)
+		request.Header.Set("Sec-Fetch-Site", test.site)
+		request.SetBasicAuth("other", testPassword)
+		response, err := http.DefaultClient.Do(request)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+		assert.Equal(t, test.status, response.StatusCode)
+	}
+}

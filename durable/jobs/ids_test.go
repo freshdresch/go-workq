@@ -37,5 +37,5 @@ func TestDefaultsAndLargestSequence(t *testing.T) {
 		assert.Equal(t, want, submission.ID.Sequence)
 	}
 	want := "ad8d7dd80e38255c61862bec5671b447/4281262495308984103"
-	assert.Equal(t, want, keyID("order-123").String())
+	assert.Equal(t, want, KeyID("order-123").String())
 }

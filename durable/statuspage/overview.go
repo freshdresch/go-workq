@@ -24,6 +24,7 @@ type overview struct {
 	Ready     durable.Count
 	Scheduled durable.Count
 	Backlog   []backlog
+	Limits    []limitRow
 	Usage     []usage
 }
 
@@ -50,16 +51,61 @@ func (u usage) Share() string {
 	return fmt.Sprintf("%d%%", u.Percent)
 }
 
-// handleOverview reads only the Snapshot, which never waits for the queue.
+// limitRow has methods for the template.
+type limitRow struct{ durable.LimitStats }
+
+// Settings is empty for a limit that the session does not have.
+func (l limitRow) Settings() string {
+	var parts []string
+	if l.Limit.Unlimited {
+		parts = append(parts, "unlimited")
+	}
+	if l.Limit.Starts > 0 {
+		parts = append(
+			parts,
+			countText(l.Limit.Starts)+" per "+shortDuration(l.Limit.Per),
+			"burst "+countText(l.Limit.Burst),
+		)
+	}
+	if l.Limit.MaxRunning > 0 {
+		parts = append(parts, "at most "+countText(l.Limit.MaxRunning)+" held")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (l limitRow) HeldText() string {
+	if l.Limit.MaxRunning == 0 {
+		return countText(l.Held)
+	}
+	return countText(l.Held) + " of " + countText(l.Limit.MaxRunning)
+}
+
+// Alert leaves out a limit that the store keeps only for its rate.
+func (l limitRow) Alert() bool { return !l.Configured && l.Ready > 0 }
+
+// shortDuration leaves out the zeros at the end of a text such as 24h0m0s.
+func shortDuration(duration time.Duration) string {
+	text := duration.String()
+	if strings.HasSuffix(text, "m0s") {
+		text = strings.TrimSuffix(text, "0s")
+	}
+	if strings.HasSuffix(text, "h0m") {
+		text = strings.TrimSuffix(text, "0m")
+	}
+	return text
+}
+
+// handleOverview reads only cached values, which never wait for the queue.
 func handleOverview(queue *durable.Queue, pages site) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		snapshot := queue.Snapshot()
 		page := pages.inState(snapshot.State)
-		page.page(http.StatusOK, "overview", "Overview", newOverview(snapshot)).ServeHTTP(w, r)
+		page.page(http.StatusOK, "overview", "Overview", newOverview(snapshot, queue.Limits())).
+			ServeHTTP(w, r)
 	})
 }
 
-func newOverview(snapshot durable.Snapshot) overview {
+func newOverview(snapshot durable.Snapshot, limits []durable.LimitStats) overview {
 	store, since := snapshot.Store, snapshot.BacklogByPriority
 	counts, policy := store.Counts, store.Policy
 	scheduled := store.Delayed + store.Retries.Scheduled
@@ -72,6 +118,10 @@ func newOverview(snapshot durable.Snapshot) overview {
 	if policy.MaxProducers < leastProducers {
 		producers.Warning = ""
 	}
+	limitRows := make([]limitRow, len(limits))
+	for index, limit := range limits {
+		limitRows[index] = limitRow{limit}
+	}
 	database.Known, log.Known = snapshot.Disk.Valid, snapshot.Disk.Valid
 	return overview{
 		Snapshot: snapshot,
@@ -79,6 +129,7 @@ func newOverview(snapshot durable.Snapshot) overview {
 		// The number of held records can be a moment older than the others.
 		Ready:     counts.PendingItems - min(others, counts.PendingItems),
 		Scheduled: scheduled,
+		Limits:    limitRows,
 		Backlog: []backlog{
 			{durable.PriorityHigh, since.High},
 			{durable.PriorityNormal, since.Normal},

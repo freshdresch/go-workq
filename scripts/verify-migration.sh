@@ -103,7 +103,7 @@ case "${1:-}" in
             //durable/statuspage:statuspage_test \
             //examples/batches:batches_test \
             //examples/durable:durable_test //examples/idempotency:idempotency_test \
-            //examples/jobs:jobs_test \
+            //examples/jobs:jobs_test //examples/shop:shop_test \
             //examples/transactional:transactional_test //examples/lifecycle:lifecycle_test \
             //examples/observability:observability_test //examples/overload:overload_test \
             //examples/internal/inventory:inventory_test

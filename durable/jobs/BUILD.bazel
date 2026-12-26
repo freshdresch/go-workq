@@ -24,6 +24,7 @@ go_test(
         "example_test.go",
         "ids_test.go",
         "jobs_test.go",
+        "skip_test.go",
     ],
     embed = [":jobs"],
     deps = [

@@ -524,6 +524,11 @@ func TestKeysMakeSubmissionsRepeatable(t *testing.T) {
 	assert.ErrorContains(t, err, `job 1 of kind "note" with key "order-123"`)
 	require.NoError(t, queue.Run(t.Context()))
 	assert.Equal(t, int32(1+3), children.Load(), "one with a key, and one for each attempt without")
+
+	assert.Equal(t, first.ID, jobs.KeyID("order-123"))
+	statuses, err := queue.Durable().Lookup(t.Context(), []durable.ID{jobs.KeyID("order-123")})
+	require.NoError(t, err)
+	assert.Equal(t, durable.StatusAcknowledged, statuses[0].Kind)
 }
 
 func TestCloseDuringRunAndSubmit(t *testing.T) {

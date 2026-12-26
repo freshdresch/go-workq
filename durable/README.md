@@ -82,6 +82,8 @@ A second start within 7 days prints nothing, because the [`Key`](#repeat-a-submi
 
 By default, 16 functions run at the same time, and the context of each attempt ends after 1 minute. A stop waits 20 seconds before it cancels the functions that still run. An attempt that a stop canceled does not count, and the next start runs the job again. `Workers`, `Timeout`, and `StopTimeout` in `jobs.Config` change this. **If you raise `Timeout`, raise `StopTimeout` too**, or a long job is canceled at every restart and never finishes. If you raise `Workers` above about 30 or submit payloads above 64 KiB, also raise `Delivery.Retained`, as [process records](#process-records) explains.
 
+**You need few of the options at first.** `jobs.Config` needs only `OnFailure`, and its defaults suit most services. Give a job a [`Key`](#repeat-a-submission) if its submission can be repeated, such as after a restart or from another job. Then add only what your work needs: [a limit for the kind](#set-the-limit-of-a-kind) if the jobs call an API that allows a certain rate, and a [`SerialKey`](#run-records-in-order) if two jobs for the same thing must not run at once. Leave all other options at zero until you have a reason to set them.
+
 The [runnable example](../examples/jobs/main.go) is a similar program that takes the users as arguments:
 
 ```sh
@@ -89,7 +91,56 @@ go run ./examples/jobs -directory /path/on/local/disk/welcome-queue 42 43
 bazelisk run //examples/jobs -- -directory /path/on/local/disk/welcome-queue 42 43
 ```
 
+The [shop](../examples/shop/main.go) shows how the features work together. It is a small web server that charges cards through a payment API with a [limit](#limit-how-often-records-start), sends receipts and reminders, and has the [status page](#show-a-status-page). A refused card makes its job dead, and the later orders of the customer [still run](#let-later-records-run). With `-every`, it places orders by itself, so there is something to see at once. It prints its address and the password of the status page:
+
+```sh
+go run ./examples/shop -directory /path/on/local/disk/shop -every 400ms
+bazelisk run //examples/shop -- -directory /path/on/local/disk/shop -every 400ms
+```
+
 `queue.Durable()` returns the `*durable.Queue` below, so everything in this guide also works with typed jobs. The other sections use its terms: a job is a [record](#terms), its kind is the codec, and its JSON is the payload.
+
+### Run the queue in a server
+
+In a web server, give `Run` a context that the signal does not end. Otherwise, the jobs stop while the server still answers requests, and a request that waits for its job waits in vain. Stop the HTTP server first and close the queue last, because a closed queue refuses the jobs of the requests that still run. `Close` stops `Run` and waits for the running jobs:
+
+```go
+// serve runs the jobs and the HTTP server until ctx ends, and then stops them in the right order.
+func serve(
+    ctx context.Context,
+    queue *jobs.Queue,
+    server *http.Server,
+    listener net.Listener,
+) error {
+    ctx, stop := context.WithCancel(ctx)
+    var running sync.WaitGroup
+    var runErr, serveErr error
+    running.Go(func() {
+        defer stop()
+        // After an early stop, Run would only report that the queue is closed.
+        if ctx.Err() == nil {
+            runErr = queue.Run(context.WithoutCancel(ctx))
+        }
+    })
+    running.Go(func() {
+        defer stop()
+        serveErr = server.Serve(listener)
+    })
+
+    <-ctx.Done()
+    closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+    defer cancel()
+    shutdownErr := server.Shutdown(closing)
+    closeErr := queue.Close()
+    running.Wait()
+    if errors.Is(serveErr, http.ErrServerClosed) {
+        serveErr = nil
+    }
+    return errors.Join(runErr, serveErr, shutdownErr, closeErr)
+}
+```
+
+Here `ctx` is the one from `signal.NotifyContext`. Where you create it, also call `context.AfterFunc(ctx, stop)`, as the [quick start](#quick-start) does, so that a second signal ends the program at once. If `Run` or the server fails, `serve` stops the other one too. `Shutdown` waits at most 10 seconds for the requests, and `Close` then waits for the jobs as described above, so give the process enough time to stop. If you use [`RelayOutbox`](#relay-typed-jobs), start it like `Run`. `Close` stops both, so close your own database after the queue. The [tested example](jobs/example_test.go) sends a request that submits a job after the signal, and the [shop](../examples/shop/main.go) stops in the same order.
 
 ## Submit typed jobs
 
@@ -115,6 +166,8 @@ To store a job in the transaction of a change in your own database, call `jobs.E
 ### Repeat a submission
 
 Without a `Key`, every call of `Submit` is a new job. With a `Key`, a second submission with the same arguments changes nothing while the queue has the job or its [receipt](#receipts-and-capacity), which it keeps for 7 days after the job has finished. A submission with the same key and other arguments returns `ErrConflict`. Use the name of the request, such as `order-123`. All kinds share the keys, and errors show them, so do not put a secret into a key.
+
+`jobs.KeyID("order-123")` returns the ID of the job with that key, so you need not store the ID. Use it to [look the job up](#find-out-why-a-job-does-not-run) or to link to it on the [status page](#show-a-status-page).
 
 The other options keep the values of the first submission. Only another `SerialKey` returns `ErrConflict` while the job is pending.
 
@@ -753,7 +806,7 @@ jobs.HandleWith(queue, sendWelcome, jobs.KindOptions{LimitName: "mail-api"})
 
 ## Skip work that already waits
 
-A source can submit the same piece of work many times, such as "rebuild the index of customer 42" after every change. Set `SkipIfWaiting`, and the queue keeps one record that has not started yet instead of hundreds. It needs the format `sqlite-wal-v2`, and it cannot be combined with `RunAt`:
+A source can submit the same piece of work many times, such as "rebuild the index of customer 42" after every change. Set `SkipIfWaiting`, and the queue keeps one record that has not started yet instead of hundreds. This helps when the workers are busy. [When workers are free](#skip-more-when-workers-are-free), combine it with a `SerialKey` or a limit. It needs the format `sqlite-wal-v2`, and it cannot be combined with `RunAt`:
 
 ```go
 entry := durable.Entry{
@@ -819,6 +872,35 @@ func submitChange(
 - Without a serial key, about one more equal record waits than handlers have held at the same time, because a held record that is released, snoozed, or failed waits beside a newer one. Each higher priority, each record with one attempt left, and each dead record that you retried can add one.
 - With `Synchronized`, a skip survives a power loss like any submission, and so does the record that it relies on. With `ProcessCrash`, a power loss can undo that record, and `Lookup` cannot tell a source that a skipped entry lost it. A restored backup has the same effect with both settings.
 - A repeated submission with another value of `SkipIfWaiting` keeps the first one.
+
+### Skip more when workers are free
+
+**`SkipIfWaiting` alone skips little while workers are free.** The waiting record starts at once, so the next equal entry finds none, and several run side by side. A `SerialKey` allows one to run and one to wait, but a dead record stops it unless you also set [`LeaveKeyWhenDead`](#let-later-records-run). A limit with a `Burst` of one also sets how often the work starts. This [test](jobs/skip_test.go) submits the same job 300 times, one every 100 milliseconds, to 16 free workers, and each run takes 450 milliseconds:
+
+| Used with `SkipIfWaiting` | Runs | At the same time |
+| --- | --- | --- |
+| Nothing else | 300 | 5 |
+| A `SerialKey` | 68 | 1 |
+| A limit with `Starts: 1`, `Per: 10 * time.Second`, and `Burst: 1` | 4 | 1 |
+
+For "at most once in ten seconds", use the [limit](#limit-how-often-records-start):
+
+```go
+config := durable.Config{Limits: []durable.Limit{
+    {Name: "report", Starts: 1, Per: 10 * time.Second, Burst: 1},
+}}
+```
+
+```go
+entry := durable.Entry{
+    ID:            durable.ID{Producer: source, Sequence: change},
+    Payload:       []byte("report"),
+    LimitName:     "report",
+    SkipIfWaiting: true,
+}
+```
+
+The first record starts at once. The others are skipped while one waits for its turn, and that one reads the state of the last change. Without `Burst: 1`, two can start at once after a pause. If a run can take longer than ten seconds, also set `MaxRunning: 1`, or two can run side by side. A limit counts all records with its name, so give each piece of work that needs its own ten seconds a limit of its own. With typed jobs, you can [name the limit for the kind](#set-the-limit-of-a-kind).
 
 ## Submit jobs with a database transaction
 
@@ -1171,7 +1253,7 @@ A payload can hold personal data, so do not log it or show it to everyone who ca
 
 ### Show a status page
 
-The package `durable/statuspage` has a web page for the people who operate the queue. It shows what this guide describes above: the state and the counts, the lists of pending records, and for each record why it does not run and its last error. It needs the format `sqlite-wal-v2`, and it uses no scripts and no external files.
+The package `durable/statuspage` has a web page for the people who operate the queue. It shows what this guide describes above: the state and the counts, the [limits](#limit-how-often-records-start), the lists of pending records, and for each record why it does not run and its last error. It needs the format `sqlite-wal-v2`, and it uses no scripts and no external files.
 
 **The page has no sign-in. Put it behind the one of your application, also on localhost.** Without that, everyone who can reach the server can read it, and other programs on the same machine can too. The page refuses changes that a browser sends from another site, but that is no authentication.
 
@@ -1187,6 +1269,8 @@ mux.Handle("/admin/queue/", requireOperator(password, page))
 
 With typed jobs, pass `queue.Durable()`. The handler expects the full path of each request, so you do not need `http.StripPrefix`.
 
+Your application can link to a record. Its address is `Prefix + "/records/" + ID.String()`, and [`jobs.KeyID`](#repeat-a-submission) returns the ID of a job with a key. The [shop](../examples/shop/shop.go) links each order to its job this way. After the record has finished, its page says so while the queue has the [receipt](#receipts-and-capacity). Once the receipt is gone, the address has the status 404.
+
 | Field of `Config` | Effect |
 | --- | --- |
 | `Prefix` | The path of the page. Every link starts with it. Empty means the root of the server. |
@@ -1200,7 +1284,7 @@ With typed jobs, pass `queue.Durable()`. The handler expects the full path of ea
 - **Everyone who can open the page can slow the queue down**, because its reads run between the commands of your application. In a test on a laptop with `ProcessCrash`, one loop that reloaded a filtered list over 33,000 records cut the submissions of one caller from about 10,000 to 290 a second. The handler lets only one request at a time ask the queue, so 64 such loops were not much worse, with 220 a second. Each handler has a line of its own, so two of them can ask at the same time.
 - With `FormatPayload`, SQLite loads the whole payload for each view of a record, however large it is. This guide has the [times of `ReadPayload`](#list-the-records).
 - A change does nothing if the state or the number of failed attempts of the record has changed since the page was shown. The page checks this right before the change, so a retry at the same moment as a drop can slip through, and the drop then deletes work that was about to run again. If the page reports an unknown result, look at the record before you try again.
-- The overview comes from `Snapshot`, so it also works under load and after the queue has stopped. Each other request waits for at most 2.5 seconds for its turn, and then for at most 2.5 seconds for the queue. "Retry selected" stops after that time, and the page says how many records it did not try. If the queue is too busy or has stopped, the page has the status 503.
+- The overview comes from `Snapshot` and `Limits`, so it also works under load and after the queue has stopped. Each other request waits for at most 2.5 seconds for its turn, and then for at most 2.5 seconds for the queue. "Retry selected" stops after that time, and the page says how many records it did not try. If the queue is too busy or has stopped, the page has the status 503.
 - **The page cannot know whether a worker process is healthy, or whether a handler for a codec exists.** If many records are ready and no `Receive` call waits, all workers are busy, or none runs.
 - These limits do not include how long a client takes to send a form or to read a page. Set `ReadTimeout` and `WriteTimeout` in your `http.Server`.
 - It shows only the queue that its own process has open. For a closed store, call [`Inspect`](#offline-operations).
