@@ -56,11 +56,11 @@ func KeyID(kind, key string) durable.ID {
 type Options struct {
 	// Key makes a submission safe to repeat, because the ID is that of [KeyID]. While the queue has
 	// the job or its receipt, a second submission of the kind with the key and the same arguments
-	// changes nothing, and one with others returns [durable.ErrConflict]. Submission.Existing then
-	// names the job. Use the name of a request, such as "order-123". Errors show the key, so do not
-	// put a secret into it.
+	// changes nothing, and Submission.Existing names the job. One with other arguments returns
+	// [durable.ErrConflict]. Use the name of a request, such as "order-123". Errors show the key, so
+	// do not put a secret into it.
 	//
-	// Each kind has keys of its own. In one batch, two jobs of a kind with the same key are
+	// Each kind has keys of its own. A batch with two jobs of a kind and the same key returns
 	// [durable.ErrInvalidInput]. The ID is the same in every store, so add the name of the service if
 	// the queues of several services share a destination.
 	//

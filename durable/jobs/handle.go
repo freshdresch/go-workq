@@ -29,7 +29,9 @@ type Args interface {
 // Job is one attempt to run a job.
 type Job[T Args] struct {
 	// ID is the same in every attempt, so ID.String is an idempotency key for the effect. The
-	// exception is a job with Options.SkipIfWaiting, whose attempts can serve different changes.
+	// exception is a job with Options.SkipIfWaiting, whose attempts can serve different changes. With
+	// an Options.Key, the ID is the same in every store, so services that share a destination need
+	// different keys.
 	ID durable.ID
 	// Attempt starts at 1.
 	Attempt     durable.Count

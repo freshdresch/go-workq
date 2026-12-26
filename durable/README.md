@@ -1085,7 +1085,7 @@ err := queue.RelayOutbox(ctx, outbox.Config{
 })
 ```
 
-Register all kinds before you call it, because `Handle` and `HandleWith` panic afterward. Several calls can run at once, each with a table of its own. `queue.Close` stops `RelayOutbox`, which then returns nil or the error of the last `Settle`, and waits for it. Close your database after the queue. **A source or an `OnProblem` that ignores its canceled context blocks `Close`.** **Do not call `queue.Close` from the source or from `OnProblem`**, because it would wait for itself.
+Register all kinds before you call it, because `Handle` and `HandleWith` panic afterward. Several calls can run at once, each with a table of its own. `queue.Close` stops `RelayOutbox`, which then returns nil or the error of the last `Settle`, and waits for it. Close your database after the queue. A source or an `OnProblem` that ignores its canceled context blocks `Close`. **Do not call `queue.Close` from the source or from `OnProblem`**, because it would wait for itself.
 
 A row of an unknown kind, such as after a rollback to an older program, waits together with the rows behind it. The relay reports `ProblemNoRoom` with `jobs.ErrUnknownKind` and the ID of the row, until a program that knows the kind starts. In two cases, a row of an unknown kind does not wait. If the queue already has the job of the row, the relay settles it as usual. If the queue would refuse the row for another reason, such as its size, the relay [refuses it](#refused-rows).
 

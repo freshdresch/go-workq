@@ -9,6 +9,8 @@ import (
 
 // String returns the producer as 32 hexadecimal digits, a slash, and the sequence. The text of an
 // ID never changes, so it can be an idempotency key, except for records with Entry.SkipIfWaiting.
+// It does not name the store, so queues with the same producers need a destination each, or keys
+// with a prefix.
 func (id ID) String() string { return fmt.Sprintf("%x/%d", id.Producer, id.Sequence) }
 
 // ParseID accepts exactly the texts that [ID.String] returns. Any other text returns
