@@ -12,7 +12,8 @@ import (
 	"github.com/freshdresch/go-workq/durable"
 )
 
-// maxFormBytes holds a full page of selected records, each of which takes less than 100 bytes.
+// maxFormBytes holds a full page of records, all of them selected. Each one is there twice, and each
+// time takes less than 100 bytes.
 const maxFormBytes = 16 << 10
 
 // outcome is what changes did. It travels in the query of the redirect after them.
@@ -266,7 +267,11 @@ func parseSelected(values []string) ([]selected, bool) {
 func handleRetrySelected(line gate, report changeFunc) http.Handler {
 	return answering(func(r *http.Request) http.Handler {
 		pages := line.currentPages()
-		records, ok := parseSelected(r.PostForm["record"])
+		chosen := r.PostForm["record"]
+		if r.PostForm.Get("scope") == "page" {
+			chosen = r.PostForm["listed"]
+		}
+		records, ok := parseSelected(chosen)
 		if !ok {
 			return pages.problem(problem{
 				http.StatusBadRequest, "The form cannot be read",

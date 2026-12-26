@@ -677,6 +677,32 @@ func TestRetryOfAScheduledRecord(t *testing.T) {
 	assert.Equal(t, uint64(1), receive(t, queue).ID.Sequence)
 }
 
+var fieldPattern = regexp.MustCompile(`name="(listed|scope)" value="([^"]*)"`)
+
+func TestRetryAllOnThisPage(t *testing.T) {
+	t.Parallel()
+	queue := open(t, nil)
+	kill(t, queue, 1, 60, durable.Entry{Codec: "a"})
+	page := newClient(t, queue, statuspage.Config{AllowChanges: true})
+	formOf := func(target string) url.Values {
+		form := url.Values{}
+		for _, field := range fieldPattern.FindAllStringSubmatch(page.get(target, 200), -1) {
+			form.Add(field[1], html.UnescapeString(field[2]))
+		}
+		return form
+	}
+	form := formOf("/lists/dead")
+	form["record"] = form["listed"]
+	body := page.change("/lists/dead/retry", form)
+	assert.Contains(t, body, "50 records will run again.")
+	assert.Equal(t, durable.Count(10), queue.Snapshot().Store.Retries.Dead)
+	assert.Contains(t, page.change("/lists/dead/retry", form), "50 records are no longer as")
+
+	form = formOf("/lists/dead")
+	form.Del("scope")
+	assert.Contains(t, page.change("/lists/dead/retry", form), "No record was selected.")
+}
+
 func TestRetrySelectedKeepsAnyKind(t *testing.T) {
 	t.Parallel()
 	queue := open(t, nil)
