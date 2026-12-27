@@ -15,7 +15,7 @@ The example receives a batch, calls the handler, and reports the result before i
 
 Records of a higher [priority](README.md#set-priorities) come first, but the others keep a share. Within a priority, ready records load in the order in which they were accepted. A record that was blocked usually loads before those that were accepted later, once the one before it ends. Released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number.
 
-**Report the records that you hold without waiting to receive more.** If the next record does not fit in the free part of `Delivery.Retained`, the queue makes room with loaded records of lower priorities. If that is not enough, nothing else loads until an Ack, `Fail`, `Snooze`, `Release`, or `Drop` frees enough space for it, or until a further `Receive` lets more records of lower priorities make room. To hold more large records at once, set [`Deliveries`](README.md#process-records).
+**Report the records that you hold without waiting to receive more.** If the next record does not fit in the free part of `Delivery.Retained`, the queue makes room with loaded records of lower priorities. If that is not enough, nothing else loads until an Ack, `Fail`, `Snooze`, `Release`, `Drop`, or `Cancel` frees enough space for it, or until a further `Receive` lets more records of lower priorities make room. To hold more large records at once, set [`Deliveries`](README.md#process-records).
 
 ## Resolve each attempt
 
@@ -61,6 +61,31 @@ _, err := queue.Snooze(ctx, durable.SnoozeRequest{Token: delivery.Token, Delay: 
 ```
 
 On v1, `Fail` and `Snooze` are unsupported, so a loop has two choices for a failed record. It can call `Release`, which delivers the record again without a delay and without a limit on attempts. Or it can stop and report the error, and the record stays pending for the next session.
+
+## Stop work that is canceled
+
+[`Cancel`](README.md#cancel-a-record) tells the holder of a record through the channel from `delivery.Canceled()`, which then closes. Watch it beside the work of each record, and end the context of the work:
+
+```go
+func process(
+    ctx context.Context,
+    delivery durable.Delivery,
+    work func(context.Context, durable.Delivery) error,
+) error {
+    ctx, cancel := context.WithCancelCause(ctx)
+    defer cancel(nil)
+    go func() {
+        select {
+        case <-delivery.Canceled():
+            cancel(worker.ErrCanceled)
+        case <-ctx.Done():
+        }
+    }()
+    return work(ctx, delivery)
+}
+```
+
+Then resolve the attempt as usual. `AckBatch` acknowledges the record if its work is done. `Fail`, `Snooze`, and `Release` drop it, and `Dropped` in their results is true. **A loop that ignores the channel still has to resolve the attempt**, because the record keeps its `SerialKey` and its place in `MaxRunning` until then. For a batch, stop only the canceled records, because the others are still wanted. On v1, the channel is nil, so the `select` waits only for the context.
 
 ## Stop your loop
 

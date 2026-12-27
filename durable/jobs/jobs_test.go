@@ -289,6 +289,10 @@ func TestLogFailures(t *testing.T) {
 			return jobs.Snooze(time.Hour)
 		case "panic":
 			panic(jobs.Final(errRefused))
+		case "cancel":
+			_, err := queue.Durable().Cancel(ctx, job.ID)
+			assert.NoError(t, err)
+			return errRefused
 		}
 		if job.Attempt == 2 {
 			cancel()
@@ -297,7 +301,7 @@ func TestLogFailures(t *testing.T) {
 		return errRefused
 	})
 	ids := make(map[string]durable.ID)
-	for _, text := range []string{"final", "snooze", "panic", "retry"} {
+	for _, text := range []string{"final", "snooze", "panic", "cancel", "retry"} {
 		options := jobs.Options{MaxAttempts: 2}
 		if text == "panic" {
 			options.MaxAttempts = 1
@@ -308,10 +312,11 @@ func TestLogFailures(t *testing.T) {
 	}
 	require.NoError(t, queue.Run(ctx))
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
-	require.Len(t, lines, 4)
+	require.Len(t, lines, 5)
 	for index, want := range []string{
 		fmt.Sprintf("kind=note id=%s attempt=1 err=refused dead=true", ids["final"]),
 		fmt.Sprintf("kind=note id=%s attempt=1 err=\"panic: refused\" stack=", ids["panic"]),
+		fmt.Sprintf("canceled\" kind=note id=%s attempt=1 err=refused", ids["cancel"]),
 		fmt.Sprintf("kind=note id=%s attempt=1 err=refused retry_at=", ids["retry"]),
 		fmt.Sprintf("a stop\" kind=note id=%s attempt=2 err=refused", ids["retry"]),
 	} {

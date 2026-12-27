@@ -68,10 +68,14 @@ type command struct {
 	// read is what a readCommand runs on the coordinator. It keeps its results where the caller finds
 	// them after a success.
 	read func(context.Context) error
-	// id is the record that RetryNow or Drop changes.
+	// cancel is nil for a Drop.
+	cancel *cancelRequest
+	// released is what Release returns.
+	released *ReleaseResult
+	// id is the record that RetryNow, Drop, or Cancel changes.
 	id ID
-	// order is the acceptance order of a record that RetryNow made ready or that Drop ended while
-	// it was ready and not loaded, or nil.
+	// order is the acceptance order of a record that RetryNow made ready, or that Drop or Cancel ended
+	// while it was ready and not loaded, or nil.
 	order      []byte
 	retirement ID
 	entries    []Entry
@@ -84,7 +88,7 @@ type command struct {
 	// found is where the coordinator leaves what a submission did not store. The caller reads it only
 	// after a success.
 	found *foundWork
-	// promoted is what the coordinator publishes after the commit of an Ack or a Drop.
+	// promoted is what the coordinator publishes after the commit that ended a record.
 	promoted promotions
 	// dueAt is the earliest due time of the records that a submission or Snooze scheduled, or zero.
 	dueAt    time.Time

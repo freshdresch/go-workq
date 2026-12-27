@@ -12,6 +12,15 @@ import (
 
 const defaultMaxAttempts Count = 25
 
+// The column started has one of these values while a record is pending.
+const (
+	startNone = iota
+	startStored
+	// startCanceled means that the attempt has started or is about to, and that the record is dropped
+	// when the attempt ends. Only a ready record can have it.
+	startCanceled
+)
+
 func (c RetryConfig) maximum() Count {
 	return cmp.Or(c.MaxAttempts, defaultMaxAttempts)
 }
@@ -47,7 +56,7 @@ func (q *Queue) applyStart(ctx context.Context, deliveries []Delivery) error {
 		id := encodeID(delivery.ID)
 		err := q.opened.storage.changeOne(
 			ctx,
-			"UPDATE receipts SET started=1 WHERE id=? AND state=0 AND started=0",
+			"UPDATE receipts SET started=max(started,1) WHERE id=? AND state=0 AND started IN (0,2)",
 			id[:],
 		)
 		if err != nil {

@@ -33,13 +33,15 @@
 
 {{define "outcome"}}
 {{- with .Outcome}}
-{{- if or .Retried .Dropped .Changed .Left .HasUnknown .Nothing}}
+{{- if or .Retried .Dropped .Canceled .Changed .Left .HasUnknown .Nothing}}
 <div class="notice" role="status">
 {{- if .Nothing}}<p>No record was selected.</p>{{end}}
 {{- if eq .Retried 1}}<p>1 record will run again.</p>
 {{- else if .Retried}}<p>{{.Retried}} records will run again.</p>{{end}}
 {{- if and .Dropped $.Problem}}<p>The queue confirmed the drop, but this page cannot show the record.</p>
 {{- else if .Dropped}}<p>The record was dropped.</p>{{end}}
+{{- if and .Canceled $.Problem}}<p>The queue confirmed that the job is canceled, but this page cannot show the record.</p>
+{{- else if .Canceled}}<p>The job was canceled.</p>{{end}}
 {{- if eq .Changed 1}}<p>1 record is no longer as the page showed it, so this request did nothing to it. An earlier click or someone else may have changed it.</p>
 {{- else if .Changed}}<p>{{.Changed}} records are no longer as the page showed them, so this request did nothing to them. An earlier click or someone else may have changed them.</p>{{end}}
 {{- if .HasUnknown}}<p><strong>Unknown result.</strong> The queue did not confirm the change to {{template "id" ($.Link .Unknown)}}. It may still happen. Look at the record before you try again.</p>{{end}}
@@ -57,9 +59,11 @@
 {{- else}}unknown{{end}}
 {{- end}}
 
-{{define "maintenance"}}<p class="quiet">Nothing can be retried or dropped, because the queue needs maintenance. The application must open it again.</p>{{end}}
+{{define "maintenance"}}<p class="quiet">Nothing can be retried, dropped, or canceled, because the queue needs maintenance. The application must open it again.</p>{{end}}
 
 {{define "kind"}}{{if .}}<bdi>{{display .}}</bdi>{{else}}<span class="quiet">none</span>{{end}}{{end}}
+
+{{define "canceled"}}canceled, ends when {{if .}}its function returns{{else}}the application opens the queue again{{end}}{{end}}
 
 {{define "find"}}
 <form class="find" action="{{.Base}}/lookup" method="get">
@@ -124,6 +128,7 @@
 <tr><th scope="row">Failed attempts</th><td class="number">{{total .Outcomes.Failures}}</td></tr>
 <tr><th scope="row">Interrupted in an earlier session</th><td class="number">{{total .Outcomes.Interrupted}}</td></tr>
 <tr><th scope="row">Became dead</th><td class="number">{{total .Outcomes.Dead}}</td></tr>
+<tr><th scope="row">Canceled while held</th><td class="number">{{total .Outcomes.Canceled}}</td></tr>
 <tr><th scope="row">Expired</th><td class="number">{{total .Outcomes.Expired}}</td></tr>
 <tr><th scope="row">Skipped submissions</th><td class="number">{{total .Outcomes.Skipped}}</td></tr>
 <tr><th scope="row">Receipts removed</th><td class="number">{{total .Outcomes.ReceiptsRemoved}}</td></tr>
@@ -191,7 +196,7 @@
 {{- range .Rows}}
 <tr role="row">
 {{- if $select}}<td role="cell" data-label="Select"><label class="check"><input type="checkbox" name="record" value="{{.ID}} {{shown .Record}}" aria-label="Select record {{.ID}}"></label><input type="hidden" name="listed" value="{{.ID}} {{shown .Record}}"></td>{{end -}}
-<td role="cell" data-label="ID">{{template "id" ($.Link .ID)}}</td><td role="cell" data-label="Kind"><span>{{template "kind" .Codec}}{{if .StopsKey}}, <strong>stops its serial key</strong>{{end}}</span></td><td role="cell" data-label="Priority">{{.Priority}}</td><td role="cell" data-label="Failed attempts" class="number">{{.FailedAttempts}} of {{.MaxAttempts}}</td><td role="cell" data-label="{{$timeName}}">{{template "when" (when $.Now .Time)}}</td></tr>
+<td role="cell" data-label="ID">{{template "id" ($.Link .ID)}}</td><td role="cell" data-label="Kind"><span>{{template "kind" .Codec}}{{if .StopsKey}}, <strong>stops its serial key</strong>{{end}}{{if .Canceled}}, <strong>{{template "canceled" (and .Held (not $.Maintenance))}}</strong>{{end}}</span></td><td role="cell" data-label="Priority">{{.Priority}}</td><td role="cell" data-label="Failed attempts" class="number">{{.FailedAttempts}} of {{.MaxAttempts}}</td><td role="cell" data-label="{{$timeName}}">{{template "when" (when $.Now .Time)}}</td></tr>
 {{- end}}
 </tbody>
 </table>
@@ -221,8 +226,11 @@
 {{- else if .Record.Blocking}}<p>Other records with the same serial key wait for this one.</p>{{end}}
 </section>
 {{if $.Maintenance}}{{template "maintenance"}}{{end}}
-{{if and $.Changes (not .Record.Held)}}
+{{if and $.Changes (not .Record.Canceled)}}
 <div class="actions">
+{{- if .Record.Held}}
+<a class="button" href="{{$.RecordPath .Record.ID}}/cancel" aria-label="Cancel this job: record {{.Record.ID}}">Cancel this job…</a>
+{{- else}}
 {{- if .MayRetry}}
 <form action="{{$.RecordPath .Record.ID}}/retry" method="post">
 <input type="hidden" name="shown" value="{{shown .Record}}">
@@ -230,6 +238,7 @@
 </form>
 {{- end}}
 <a class="button" href="{{$.RecordPath .Record.ID}}/drop" aria-label="Drop: record {{.Record.ID}}">Drop…</a>
+{{- end}}
 </div>
 {{end}}
 
@@ -237,7 +246,7 @@
 {{with .Record}}
 <dl>
 <div><dt>Kind</dt><dd>{{template "kind" .Codec}}</dd></div>
-<div><dt>State</dt><dd>{{if .Held}}held{{else}}{{.State}}{{end}}</dd></div>
+<div><dt>State</dt><dd>{{if .Canceled}}{{template "canceled" (and .Held (not $.Maintenance))}}{{else if .Held}}held{{else}}{{.State}}{{end}}</dd></div>
 <div><dt>Priority</dt><dd>{{.Priority}}</dd></div>
 {{- if .LimitName}}<div><dt>Limit</dt><dd><bdi>{{display .LimitName}}</bdi></dd></div>{{end}}
 <div><dt>Failed attempts</dt><dd>{{.FailedAttempts}} of {{.MaxAttempts}}</dd></div>
@@ -308,6 +317,30 @@
 <button class="danger" aria-label="Drop this record: {{.ID}}">Drop this record</button>
 </form>
 <a class="button" href="{{$.RecordPath .ID}}">Keep it</a>
+</div>
+{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "cancel"}}{{template "head" .}}
+{{with .Body}}
+<p class="id-line"><span class="id"><span>{{printf "%x" .ID.Producer}}/</span><wbr>{{.ID.Sequence}}</span></p>
+<section class="state alert">
+<p class="big">This cannot be undone.</p>
+<p>The queue asks the function of this job to stop. The function can still finish its work, and then the job counts as finished. In any other case, the queue deletes the payload and the last error once the function returns. The job does not run again.
+{{- if .Blocking}} The next record with the same serial key can run after that.{{end}} If submissions were skipped because this record was waiting, they are canceled too.</p>
+</section>
+<dl>
+<div><dt>Kind</dt><dd>{{template "kind" .Codec}}</dd></div>
+<div><dt>Held since</dt><dd>{{template "when" (when $.Now .HeldSince)}}</dd></div>
+<div><dt>Failed attempts</dt><dd>{{.FailedAttempts}} of {{.MaxAttempts}}</dd></div>
+<div><dt>Accepted</dt><dd>{{template "when" (when $.Now .AcceptedAt)}}</dd></div>
+</dl>
+<div class="actions">
+<form action="{{$.RecordPath .ID}}/cancel" method="post">
+<input type="hidden" name="shown" value="{{shown .}}">
+<button class="danger" aria-label="Cancel this job: {{.ID}}">Cancel this job</button>
+</form>
+<a class="button" href="{{$.RecordPath .ID}}">Let it run</a>
 </div>
 {{end}}
 {{template "foot" .}}{{end}}

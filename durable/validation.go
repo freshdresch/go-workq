@@ -449,7 +449,7 @@ func (s *store) validateRecordsObserved(
 			if attempts.errorLength.Valid {
 				errorRows++
 			}
-			if attempts.started.Int64 == 1 {
+			if attempts.started.Int64 != startNone {
 				counts.interrupted = true
 			}
 		}
@@ -648,7 +648,8 @@ func (a attemptColumns) validate(state int, pending bool) error {
 		return nil
 	}
 
-	validStarted := a.started.Valid && (a.started.Int64 == 0 || a.started.Int64 == 1)
+	validStarted := a.started.Valid && a.started.Int64 >= startNone &&
+		a.started.Int64 <= startCanceled
 	if len(a.failed) != 4 || len(a.maximum) != 4 || len(a.failedAt) != 8 || !validStarted {
 		return corrupt("attempt shape")
 	}
@@ -666,7 +667,7 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	if state != receiptDead && failed == math.MaxUint32 {
 		return corrupt("attempt count of a live record")
 	}
-	if a.started.Int64 == 1 && state != receiptReady {
+	if a.started.Int64 != startNone && state != receiptReady {
 		return corrupt("started attempt")
 	}
 	if _, err := decodeSerialKey(a.key); err != nil {

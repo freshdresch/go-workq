@@ -228,9 +228,9 @@ def validate_report(report, options):
         exact(snapshot["Overflow"], False, "counter overflow")
         outcomes = snapshot["Outcomes"]
         for key in ("Commits", "Rollbacks", "UnknownResponses", "Acks", "CleanupTurns",
-                    "Checkpoints", "CheckpointFailures"):
+                    "Checkpoints", "CheckpointFailures", "Canceled"):
             integer(outcomes[key], "outcomes." + key)
-        for key in ("Rollbacks", "UnknownResponses", "CheckpointFailures"):
+        for key in ("Rollbacks", "UnknownResponses", "CheckpointFailures", "Canceled"):
             exact(outcomes[key], 0, "outcomes." + key)
     for key, value in before["Outcomes"].items():
         require(final["Outcomes"][key] >= value, "queue counter decreased: " + key)

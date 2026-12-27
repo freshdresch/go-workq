@@ -11,8 +11,8 @@ import (
 const recoveryBatch = 256
 
 const recoverQuery = `SELECT limit_number,priority,accept_order,id,failed_attempts,max_attempts,
- serial_key,leaves_key FROM receipts
- WHERE state=0 AND started=1 AND (limit_number,priority,accept_order,id)>(?,?,?,?)
+ serial_key,leaves_key,started=2 FROM receipts
+ WHERE state=0 AND started IN (1,2) AND (limit_number,priority,accept_order,id)>(?,?,?,?)
  ORDER BY limit_number,priority,accept_order,id LIMIT ?`
 
 type interruptedRecord struct {
@@ -21,10 +21,12 @@ type interruptedRecord struct {
 	priority        Priority
 	order, id       []byte
 	failed, maximum Count
+	canceled        bool
 }
 
-// recoverAttempts counts the attempts that earlier sessions left unresolved. Each batch is
-// complete on its own, so an interrupted recovery counts nothing twice.
+// recoverAttempts counts the attempts that earlier sessions left unresolved, and drops the records
+// among them that were canceled. Each batch is complete on its own, so an interrupted recovery
+// counts nothing twice.
 func (s *validatedStore) recoverAttempts(ctx context.Context, config Config) error {
 	checkpointBlocked := false
 	// Empty BLOBs precede every key.
@@ -106,6 +108,7 @@ func (s *store) findInterrupted(
 			&maximum,
 			&key,
 			&record.leaves,
+			&record.canceled,
 		)
 		if err != nil {
 			return nil, classifySQLError(err)
@@ -129,7 +132,21 @@ func (s *validatedStore) settleBatch(ctx context.Context, records []interruptedR
 	metadata := s.metadata
 	// Open searches all ready and scheduled records later, so nothing needs these.
 	var promoted promotions
+	var canceled uint64
 	for _, record := range records {
+		if record.canceled {
+			ending := waitingRecord{
+				keyChoice: record.keyChoice, id: record.id, state: receiptReady,
+				failed: record.failed > 0, limit: record.limit,
+			}
+			var err error
+			metadata, err = s.storage.endRecord(ctx, ending, receiptDropped, metadata, &promoted)
+			if err != nil {
+				return errors.Join(err, s.storage.rollbackBeforeCommit(ctx))
+			}
+			canceled++
+			continue
+		}
 		dead, err := s.storage.settleRecord(ctx, record)
 		if err != nil {
 			return errors.Join(err, s.storage.rollbackBeforeCommit(ctx))
@@ -145,9 +162,15 @@ func (s *validatedStore) settleBatch(ctx context.Context, records []interruptedR
 			metadata = metadata.withRetry(record.limit)
 		}
 	}
+	if canceled > 0 {
+		if err := s.storage.writeSubmitMetadata(ctx, metadata); err != nil {
+			return errors.Join(ErrStorage, err, s.storage.rollbackBeforeCommit(ctx))
+		}
+	}
 	if _, err := s.storage.conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return errors.Join(ErrStorage, err)
 	}
+	s.canceled += canceled
 	s.dead += uint64(metadata.retries.Dead - s.metadata.retries.Dead)
 	s.interrupted += uint64(len(records))
 	s.metadata = metadata

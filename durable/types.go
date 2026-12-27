@@ -481,8 +481,20 @@ type SkippedEntry struct {
 	DueAt time.Time
 }
 
-// ReleaseResult says whether this call gave the attempt back.
-type ReleaseResult struct{ Decision Decision }
+// ReleaseResult says whether this call gave the attempt back. With an error, only Decision is set.
+type ReleaseResult struct {
+	Decision Decision
+	// Dropped means that the record was canceled, so it does not run again.
+	Dropped bool
+}
+
+// CancelResult says what one Cancel did. With an error, only Decision is set.
+type CancelResult struct {
+	Decision Decision
+	// Held is true if a caller holds the record, so that it ends only when that caller reports the
+	// attempt or the session ends.
+	Held bool
+}
 
 // FailRequest reports the failure of one current attempt.
 type FailRequest struct {
@@ -498,8 +510,10 @@ type FailResult struct {
 	Decision Decision
 	Attempt  Count
 	Dead     bool
-	// RetryAt is zero when Dead is set.
+	// RetryAt is zero when Dead or Dropped is set.
 	RetryAt time.Time
+	// Dropped means that the record was canceled, so it does not run again. Dead is then false.
+	Dropped bool
 }
 
 // SnoozeRequest puts off one current attempt.
@@ -512,7 +526,10 @@ type SnoozeRequest struct {
 // SnoozeResult describes a snooze that the store recorded. With an error, only Decision is set.
 type SnoozeResult struct {
 	Decision Decision
-	DueAt    time.Time
+	// DueAt is zero when Dropped is set.
+	DueAt time.Time
+	// Dropped means that the record was canceled, so it does not run again.
+	Dropped bool
 }
 
 // RecordState describes a pending record.
@@ -565,6 +582,10 @@ type Record struct {
 	Held bool
 	// HeldSince is that moment, or zero unless the record is held.
 	HeldSince time.Time
+	// Canceled is true once Cancel has stored a request for a held record. The record ends when its
+	// holder reports the attempt. In a session that needs maintenance, it ends at the next Open
+	// instead, also if its holder has reported.
+	Canceled bool
 	// Blocking is true if other records of the same Entry.SerialKey wait for this one, and it waits
 	// for none.
 	Blocking bool
@@ -695,7 +716,8 @@ const (
 	// StatusDead is failed work that is not delivered again unless RetryNow makes it ready. It stays
 	// pending until the caller acts or RetryConfig.DeadRetention ends.
 	StatusDead
-	// StatusDropped is work that the caller gave up on while nobody held it. Its payload is gone.
+	// StatusDropped is work that someone gave up on with Drop or Cancel. Its payload is gone. After a
+	// Cancel, a caller can have held it, so its effect can have happened.
 	StatusDropped
 	// StatusExpired is dead work that the queue gave up on after RetryConfig.DeadRetention. Its
 	// payload is gone.
@@ -754,4 +776,12 @@ type Delivery struct {
 	// MaxAttempts is the effective maximum in this session. Attempt can be larger after RetryNow or
 	// a lowered maximum, and the record is then dead if this attempt fails.
 	MaxAttempts Count
+
+	// canceled is not exported, because encoding/json and slog cannot encode a channel.
+	canceled chan struct{}
 }
+
+// Canceled returns a channel that closes once [Queue.Cancel] has stored its request for the record.
+// Stop the work then, and report the attempt as usual. It stays open if the attempt ends in any
+// other way. It is nil for a zero Delivery and on sqlite-wal-v1, which cannot cancel.
+func (d Delivery) Canceled() <-chan struct{} { return d.canceled }

@@ -51,8 +51,11 @@ func arrangeRecord(t *testing.T, queue *Queue, name string) {
 	case "retried":
 		failOne(t, queue, FailRequest{})
 		_, err = queue.RetryNow(t.Context(), ID{})
-	case "claimed":
+	case "claimed", "canceled":
 		receiveOne(t, queue)
+		if name == "canceled" {
+			_, err = queue.Cancel(t.Context(), ID{})
+		}
 	case "acknowledged", "retired":
 		_, err = queue.AckBatch(t.Context(), []Token{receiveOne(t, queue).Token})
 	}
@@ -63,7 +66,13 @@ func arrangeRecord(t *testing.T, queue *Queue, name string) {
 	}
 }
 
-func TestRetryNowAndDropByState(t *testing.T) {
+//nolint:revive // It has the parameters of a method expression.
+func cancelRecord(queue *Queue, ctx context.Context, id ID) (CommitResult, error) {
+	result, err := queue.Cancel(ctx, id)
+	return CommitResult{Decision: result.Decision}, err
+}
+
+func TestRetryNowDropAndCancelByState(t *testing.T) {
 	type outcome struct {
 		err   error
 		state RecordState // RecordUnknown means that LookupRecord finds nothing.
@@ -86,6 +95,8 @@ func TestRetryNowAndDropByState(t *testing.T) {
 			outcome{nil, RecordUnknown, StatusDropped}},
 		{"claimed", ID{}, outcome{nil, RecordReady, StatusPending},
 			outcome{ErrConflict, RecordReady, StatusPending}},
+		{"canceled", ID{}, outcome{ErrConflict, RecordReady, StatusPending},
+			outcome{ErrConflict, RecordReady, StatusPending}},
 		{"dropped", ID{}, outcome{ErrConflict, RecordUnknown, StatusDropped},
 			outcome{nil, RecordUnknown, StatusDropped}},
 		{"expired", ID{}, outcome{ErrConflict, RecordUnknown, StatusExpired},
@@ -97,7 +108,14 @@ func TestRetryNowAndDropByState(t *testing.T) {
 		{"absent", ID{Sequence: 9}, outcome{ErrNotFound, RecordUnknown, StatusAbsent},
 			outcome{ErrNotFound, RecordUnknown, StatusAbsent}},
 	} {
-		for command, want := range map[string]outcome{"retry": test.retry, "drop": test.drop} {
+		held := test.name == "claimed" || test.name == "canceled"
+		cancel := test.drop
+		if held {
+			cancel = outcome{nil, RecordReady, StatusPending}
+		}
+		for command, want := range map[string]outcome{
+			"retry": test.retry, "drop": test.drop, "cancel": cancel,
+		} {
 			t.Run(test.name+"/"+command, func(t *testing.T) {
 				config := retryConfig(t, 0, time.Hour)
 				if test.name == "expired" {
@@ -113,11 +131,10 @@ func TestRetryNowAndDropByState(t *testing.T) {
 				require.NoError(t, err)
 				arrangeRecord(t, queue, test.name)
 
-				change := queue.RetryNow
-				if command == "drop" {
-					change = queue.Drop
-				}
-				result, err := change(t.Context(), test.id)
+				change := map[string]func(*Queue, context.Context, ID) (CommitResult, error){
+					"retry": (*Queue).RetryNow, "drop": (*Queue).Drop, "cancel": cancelRecord,
+				}[command]
+				result, err := change(queue, t.Context(), test.id)
 				decision := Applied
 				if want.err != nil {
 					decision = NotApplied
@@ -131,6 +148,8 @@ func TestRetryNowAndDropByState(t *testing.T) {
 					assert.Equal(t, Count(25), record.MaxAttempts, "attempts remain, so none is added")
 				}
 				assert.Equal(t, want.state, record.State)
+				canceled := test.name == "canceled" || (held && command == "cancel")
+				assert.Equal(t, canceled, record.Canceled)
 				statuses, err := queue.Lookup(t.Context(), []ID{test.id})
 				require.NoError(t, err)
 				assert.Equal(t, want.kind, statuses[0].Kind)
@@ -219,6 +238,7 @@ func TestDrainWaitsForHandedOffRetryNowAndDrop(t *testing.T) {
 	}{
 		{"RetryNow", (*Queue).RetryNow, Delivery{Attempt: 2}},
 		{"Drop", (*Queue).Drop, Delivery{ID: ID{Sequence: 1}, Attempt: 1}},
+		{"Cancel", cancelRecord, Delivery{ID: ID{Sequence: 1}, Attempt: 1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			queue, _ := openTestQueue(t, retryConfig(t, 0, time.Hour))
@@ -278,27 +298,6 @@ func TestDrainBesideNewCommands(t *testing.T) {
 			_, _ = queue.Receive(t.Context(), 1)
 		}
 	}
-}
-
-func TestFailRetryNowAndDropInOneGroup(t *testing.T) {
-	queue := groupFixture(t, v2Config(t, Synchronized))
-	runGroup(t, queue, submitCommand(Entry{}))
-	token := encodeToken(queue.opened.metadata.uuid, 1, ID{}, 1)
-	delivery := Delivery{Token: token, Attempt: 1, MaxAttempts: 2}
-	queue.claims[0] = claim{used: true, acquired: true, delivery: delivery}
-	startClaims(t, queue)
-	group := runGroup(t, queue,
-		&command{kind: failCommand, token: token, failure: &failure{text: []byte{}}},
-		&command{kind: retryNowCommand},
-		&command{kind: dropCommand},
-		&command{kind: ackCommand, tokens: []Token{token}},
-	)
-	for index, want := range []error{nil, nil, ErrConflict, ErrStaleToken} {
-		assert.ErrorIs(t, group.commands[index].err, want)
-	}
-	assert.False(t, queue.claims[0].used)
-	assert.Equal(t, RetryCounts{}, queue.Snapshot().Store.Retries)
-	assert.Equal(t, Count(1), queue.Snapshot().Store.Counts.PendingItems)
 }
 
 func TestRetryNowKeepsRecordMaximum(t *testing.T) {

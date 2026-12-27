@@ -11,6 +11,10 @@ import (
 // ErrStopping is the cause of a handler's canceled context when a stop ended it.
 var ErrStopping = errors.New("worker is stopping")
 
+// ErrCanceled is the cause of a handler's canceled context when durable.Queue.Cancel canceled the
+// record.
+var ErrCanceled = errors.New("record is canceled")
+
 var errGoexit = errors.New("goroutine ended by runtime.Goexit")
 
 // PanicError is the error of an attempt whose handler panicked. The queue stores its text, which

@@ -17,6 +17,7 @@ These calls show the state of the queue. `Snapshot` returns cached counts for th
 | `Store.ReceiptRetention`, `Store.DeadRetention` | [The stored periods](README.md#how-the-store-keeps-the-periods), negative for forever |
 | `RetentionPaused` | The session applies neither period. A service should not run this way for long. |
 | `Outcomes.Expired`, `Outcomes.ReceiptsRemoved` | Expired records and removed receipts in this session |
+| `Outcomes.Canceled` | Records that were [canceled](README.md#cancel-a-record) while a caller held them, and that then ended without an Ack |
 | `Outcomes.Skipped` | Entries in this session that were [skipped](README.md#skip-work-that-already-waits), because equal work already waited |
 | `Delivery.Receivers` | `Receive` calls that wait. This is not the number of free workers, because `worker.Run` makes one call for all of its free workers. If it stays zero while `BacklogSince` gets older, all workers are busy, or none runs. Once delivery has stopped, it is always zero. |
 | `Delivery.Held`, `Delivery.Loaded` | Records that callers hold, and records that the next `Receive` can take. `Delivery.ItemsLimit` limits both together, and `Delivery.RetainedLimit` limits their memory in `Delivery.Retained`. |
@@ -54,9 +55,9 @@ The sentence is for people and can change with each release. A program uses `Rea
 
 | `Reason` | Meaning | What to do |
 | --- | --- | --- |
-| `ReasonHeld` | A caller holds the record, since `Record.HeldSince`. | If that is too long ago, look at the handler. An attempt has no time limit of its own, so a loop without a timeout can hold a record until the session ends. |
+| `ReasonHeld` | A caller holds the record, since `Record.HeldSince`. | If that is too long ago, look at the handler. An attempt has no time limit of its own, so a loop without a timeout can hold a record until the session ends. To stop it, [cancel the record](README.md#cancel-a-record). If `Record.Canceled` is true, that has happened, and the record ends when its handler returns, or at the next `Open` if the session needs maintenance. |
 | `ReasonLoaded` | The record is ready and loaded, and waits for a `Receive`. | If `Delivery.Receivers` is zero, all workers are busy, or none runs. If a `Receive` waits for room to store the start, the sentence says so. More of `RuntimeConfig.Progress` helps then. |
-| `ReasonReady` | The record is ready, but the queue has not loaded it yet. | Compare `Held` and `Loaded` with `ItemsLimit` in `Delivery`. If they reach it together, records must end first, or [raise `Delivery.Items`](README.md#process-records). Otherwise, others go first, or the queue loads the record in a moment. |
+| `ReasonReady` | The record is ready, but the queue has not loaded it yet. | Compare `Held` and `Loaded` with `ItemsLimit` in `Delivery`. If they reach it together, records must end first, or [raise `Delivery.Items`](README.md#process-records). Otherwise, others go first, or the queue loads the record in a moment. If `Record.Canceled` is true, it does not run, and the next `Open` drops it. |
 | `ReasonMemory` | The record is ready, but the next record to load does not fit in the free part of `Delivery.Retained`. The next one can be this record or another one, also of another priority or limit. Nothing else loads before it, even if it would fit. | Held and loaded records must end first, or [raise `Delivery.Retained`](README.md#process-records). |
 | `ReasonLimited` | The record is ready, but its [limit](README.md#limit-how-often-records-start) allows no further start now, or none beyond those of its loaded records, which go first. | Look at `LimitCause`. After `LimitCauseRate`, the next start is at `NextStart`. After `LimitCauseLoaded`, the limit has room, and its loaded records wait for a `Receive`. If `Delivery.Receivers` is then zero, all workers are busy, or none runs. After `LimitCauseRunning`, `LongestHeld` is the record that has been held the longest. After `LimitCauseMissing`, add the limit to `Config.Limits`. |
 | `ReasonScheduled` | The record waits for `Record.DueAt`, for its `RunAt`, a retry, or a snooze. | To run it at once, call `RetryNow`. |
@@ -132,7 +133,7 @@ Your application can link to a record. Its address is `Prefix + "/records/" + ID
 | Field of `Config` | Effect |
 | --- | --- |
 | `Prefix` | The path of the page. Every link starts with it. Empty means the root of the server. |
-| `AllowChanges` | Adds buttons that retry and drop records, also one that retries all dead records of a page. It is off by default, and the page then refuses every change. |
+| `AllowChanges` | Adds buttons that retry, drop, and [cancel](README.md#cancel-a-record) records, also one that retries all dead records of a page. It is off by default, and the page then refuses every change. |
 | `TrustedOrigins` | Origins that can also send changes, such as `https://ops.example.com`, in lower case and without a default port, as browsers send them. You need it only behind a proxy that changes the host name of the requests. |
 | `OnChange` | Gets each change that the page tried: the action, the ID, the decision, and the error. Use it to log who did what. |
 | `FormatPayload` | Shows the payloads. It gets the context of the request and a `durable.Payload`, and returns the text for the page, which shows at most 256 KiB of it. `Data` has at most the first 64 KiB, and it was cut if it is shorter than `Size`. `statuspage.JSON` indents JSON and quotes everything else, so it suits typed jobs. It shows the beginning of a cut payload as it is. |
@@ -140,7 +141,7 @@ Your application can link to a record. Its address is `Prefix + "/records/" + ID
 - **Payloads are hidden by default, because they can hold personal data.** With `FormatPayload`, everyone who can open the page can read them. Your function can leave out what they should not see.
 - **The page of a record always shows the text of its last error.** It holds whatever your handler put into it, which can be sensitive.
 - **To log who changed what, set `OnChange` and let your sign-in put the user into the context of the request.** The [tested example](statuspage/example_test.go) shows both. `OnChange` runs after the change and before the answer, also for a change that the queue refused, but not for a request that the page refused before it asked the queue, such as one from another site or one that found the queue too busy. Its context has the values of the request, but it does not end if the browser leaves and has no deadline, so give slow work a time limit of its own. If the process dies right after a change, `OnChange` does not see it.
-- **`AllowChanges` has no roles.** Everyone who can open the page can then drop a record, which deletes its payload for good. To let some people only read, mount two handlers at two paths.
+- **`AllowChanges` has no roles.** Everyone who can open the page can then drop a record or cancel a running job, which deletes its payload for good. To let some people only read, mount two handlers at two paths.
 - **Everyone who can open the page can slow the queue down**, because its reads run between the commands of your application. In a test on a busy laptop with `ProcessCrash`, one caller made about 600 submissions a second in the median. Beside one loop that reloaded a filtered list over 33,000 records, it made about 250. The handler lets only one request at a time ask the queue, so 64 such loops were not much worse, with about 240 a second. Each handler has a line of its own, so two of them can ask at the same time.
 - With `FormatPayload`, SQLite loads the whole payload for each view of a record, however large it is. This guide has the [times of `ReadPayload`](#list-the-records).
 - A change does nothing if the state or the number of failed attempts of the record has changed since the page was shown. The page checks this right before the change, so a retry at the same moment as a drop can slip through, and the drop then deletes work that was about to run again. If the page reports an unknown result, look at the record before you try again.
@@ -151,7 +152,7 @@ Your application can link to a record. Its address is `Prefix + "/records/" + ID
 
 ## When a session stops
 
-If the WAL grows above `WALRefusal`, 64 MiB by default, or a checkpoint is blocked, the session needs maintenance. Until you open the queue again, it accepts and delivers no records, and it refuses every other change, including `AckBatch`, `Fail`, `Snooze`, `RetryNow`, `Drop`, and `RetireThrough`. **Work that finishes now cannot be acknowledged, so it can run again after you reopen the queue.** A commit that crosses the threshold still counts. `Lookup`, `LookupRecord`, `Explain`, `ReadPayload`, `ListRecords`, and `Release` still work. A storage error also ends the session. In both cases, the channel from `Stopping` closes:
+If the WAL grows above `WALRefusal`, 64 MiB by default, or a checkpoint is blocked, the session needs maintenance. Until you open the queue again, it accepts and delivers no records, and it refuses every other change, including `AckBatch`, `Fail`, `Snooze`, `RetryNow`, `Drop`, `Cancel`, and `RetireThrough`. **Work that finishes now cannot be acknowledged, so it can run again after you reopen the queue.** Only a [canceled](README.md#cancel-a-record) record does not. The next `Open` drops it, even if its work finished. A commit that crosses the threshold still counts. `Lookup`, `LookupRecord`, `Explain`, `ReadPayload`, `ListRecords`, and `Release` still work. A storage error also ends the session. In both cases, the channel from `Stopping` closes:
 
 1. Stop the sources and the workers. Keep a note of the effects that you know succeeded, by ID.
 2. After the workers have returned, release the attempts that a loop of your own still holds, and close the queue. `worker.Run` releases its own.
@@ -243,9 +244,9 @@ While the session runs, take the next step in the table. `Lookup`, `LookupRecord
 | `Fail`, session stopped | Reopen the queue. The attempt counts either way. `LookupRecord` shows whether the store kept `Final` and the error text. |
 | `Snooze`, session still running | Repeat it. `Applied` means that the first one changed nothing, and `ErrStaleToken` that it was applied. |
 | `Snooze`, session stopped | Reopen the queue. If the snooze was not stored, `Open` counted the attempt as failed. |
-| `Release`, session still running | Repeat it. `Applied` means that the first one changed nothing, and `ErrStaleToken` that the attempt has ended. This also works while the session needs maintenance. |
+| `Release`, session still running | Repeat it. `Applied` means that the first one changed nothing, and `ErrStaleToken` that the attempt has ended. This also works while the session needs maintenance. `ErrStaleToken` does not say whether the record was [canceled](README.md#cancel-a-record), but `Lookup` does. |
 | `Release`, session stopped | Reopen the queue. If the release was not stored, `Open` counted the attempt as failed on `sqlite-wal-v2`. |
 | `RetryNow` | Call `LookupRecord` before you repeat it, because a repeat can grant another attempt. |
-| `Drop`, `RetireThrough` | Repeat it. |
+| `Drop`, `Cancel`, `RetireThrough` | Repeat it. |
 
 **A failed Ack does not allow you to repeat the effect.** The effect already succeeded. Do not repeat `Fail` to find out either, because a second call returns `ErrStaleToken` even if the first one was applied.

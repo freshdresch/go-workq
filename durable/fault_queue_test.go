@@ -45,6 +45,7 @@ func TestFaultQueueImages(t *testing.T) {
 		"normal/retry", "normal/drop", "full/retry", "full/drop",
 		"normal/discard", "full/discard",
 		"normal/expire", "full/expire",
+		"normal/cancel", "full/cancel",
 	} {
 		t.Run(mode, func(t *testing.T) { runQueueImage(t, mode) })
 	}

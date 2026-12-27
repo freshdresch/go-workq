@@ -15,11 +15,13 @@ go_library(
 go_test(
     name = "worker_test",
     srcs = [
+        "cancel_test.go",
         "example_test.go",
+        "pool_test.go",
         "worker_test.go",
     ],
+    embed = [":worker"],
     deps = [
-        ":worker",
         "//durable",
         "@com_github_stretchr_testify//assert:assert",
         "@com_github_stretchr_testify//require:require",

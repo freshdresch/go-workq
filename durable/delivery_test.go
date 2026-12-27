@@ -352,7 +352,7 @@ func TestStopAndCancellationBeforeAcquisition(t *testing.T) {
 	queue, _ := openTestQueue(t, testConfig(t))
 	_, err := queue.SubmitBatch(t.Context(), []Entry{{}, {ID: ID{Sequence: 1}}})
 	require.NoError(t, err)
-	waitDeliveryState(t, queue, func(q *Queue) bool { return q.deliveryRetained == 512 })
+	waitDeliveryState(t, queue, func(q *Queue) bool { return q.deliveryRetained == 2*deliveryBase })
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	deliveries, err := queue.Receive(ctx, 1)
@@ -376,7 +376,7 @@ func TestStopAndCancellationBeforeAcquisition(t *testing.T) {
 }
 
 func TestDeliveryScratchAndDescriptors(t *testing.T) {
-	assert.Equal(t, uintptr(128), unsafe.Sizeof(Delivery{}))
+	assert.Equal(t, uintptr(136), unsafe.Sizeof(Delivery{}))
 	source, err := sourceBufferCharge(16384)
 	require.NoError(t, err)
 	assert.LessOrEqual(t, source, Bytes(16384))

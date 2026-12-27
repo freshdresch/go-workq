@@ -18,10 +18,10 @@
 // Keep the same [ID], codec, and payload when you submit a record again. After a result of
 // [Unknown], the change may still happen or may be stored. While the session runs, find out with
 // [Queue.Lookup] after a submission or an Ack, and with [Queue.LookupRecord] after [Queue.Fail] or
-// [Queue.RetryNow]. Repeat a Release, Snooze, Drop, or RetireThrough with a context that has not
-// ended, and also a submission with Entry.SkipIfWaiting, because Lookup does not know skipped
-// entries. If the session has stopped, close the queue, and use [Inspect] or open it again. An
-// error never means that a record is absent.
+// [Queue.RetryNow]. Repeat a Release, Snooze, Drop, Cancel, or RetireThrough with a context that
+// has not ended, and also a submission with Entry.SkipIfWaiting, because Lookup does not know
+// skipped entries. If the session has stopped, close the queue, and use [Inspect] or open it again.
+// An error never means that a record is absent.
 //
 // Later releases can add fields to the exported structs, so name the fields in literals and do not
 // compare results with ==.
@@ -40,7 +40,9 @@
 //
 // A dead record keeps using capacity until [Queue.RetryNow] or [Queue.Drop], or until it expires
 // after RetryConfig.DeadRetention, 7 days by default. Its payload is then gone for good. Drop also
-// withdraws any other pending record that no caller holds.
+// withdraws any other pending record that no caller holds. [Queue.Cancel] does the same, and it
+// also stops a record that a caller holds. The holder learns of it from [Delivery.Canceled], and
+// the record does not run again.
 //
 // To find out why a record does not run, call [Queue.Explain]. [Queue.Records] lists the pending
 // records of one state, and [Queue.ReadPayload] returns the payload of one. They need

@@ -13,11 +13,12 @@ var (
 	// codec, or batch above its limit.
 	ErrInvalidInput = errors.New("invalid input")
 	// ErrConflict identifies a conflicting retry, a retirement over pending work, or a
-	// RetryNow or Drop that the state of the record does not allow, such as a Drop while a
-	// caller holds the record or a RetryNow of a blocked record that has not failed.
+	// RetryNow, Drop, or Cancel that the state of the record does not allow, such as a Drop while a
+	// caller holds the record, or a RetryNow of a canceled record or of a blocked one that has not
+	// failed.
 	ErrConflict = errors.New("conflict")
-	// ErrNotFound identifies an ID that RetryNow or Drop does not know, or that has no pending
-	// record for LookupRecord, Explain, or ReadPayload.
+	// ErrNotFound identifies an ID that RetryNow, Drop, or Cancel does not know, or that has no
+	// pending record for LookupRecord, Explain, or ReadPayload.
 	ErrNotFound = errors.New("not found")
 	// ErrStaleToken identifies a token that no longer owns its attempt.
 	ErrStaleToken = errors.New("stale token")

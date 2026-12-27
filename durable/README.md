@@ -450,9 +450,29 @@ Limit the number of concurrent callers, because no setting bounds the total memo
 
 A record larger than about 64 MiB can commit and then [stop the session](operations.md#when-a-session-stops). If you submit such records, raise `SQLite.WALRefusal` in the [runtime settings](#use-your-own-bytes-and-ids) first.
 
-### Withdraw a record
+### Cancel a record
 
-`Drop` withdraws a pending record that no caller holds, such as an order that was canceled before its processing began. If it returns `Applied`, no later `Receive` or handler gets the record. If a handler already holds the record, `Drop` returns `ErrConflict`, and only the holder can stop the work. Once that attempt is released, snoozed, or failed, `Drop` works again. If submissions were [skipped](#skip-work-that-already-waits) because of the record, `Drop` withdraws them too.
+`Cancel` gives up on a pending record, also while a handler works on it, such as a job that hangs. With typed jobs, call it on the durable queue:
+
+```go
+result, err := queue.Durable().Cancel(ctx, submission.ID)
+```
+
+If nobody holds the record, it is dropped at once, and no handler gets it. If a handler holds it, `Cancel` stores the request, ends the context of the handler with the cause `worker.ErrCanceled`, and returns with `Held` set to true. What the handler returns then decides:
+
+- After nil, the record is acknowledged, because its work is done.
+- After any other end, the record is dropped, whatever attempts remain. This also covers a panic, a snooze, and a stop.
+- If the session ends first, such as in a crash, the next `Open` drops the record.
+
+**After `Applied`, the record does not start again, also not after a restart.** But a handler that ignores its context runs on, because nothing can stop it from outside. `Cancel` does not wait for it. Until it returns, the record keeps its worker, its [`SerialKey`](#run-records-in-order), and its place in [`MaxRunning`](#limit-how-often-records-start). `Record.Canceled` shows that the request is stored, and `Lookup` says what became of the record. If the program restarts, the record is dropped and holds nothing anymore.
+
+`Drop` does the same for a record that nobody holds, such as an order that was canceled before its processing began. It never disturbs a running handler, and returns `ErrConflict` for a record that one holds. Once that attempt is released, snoozed, or failed, `Drop` works again.
+
+- Both keep the receipt, so submitting the same entry again changes nothing.
+- If submissions were [skipped](#skip-work-that-already-waits) because of the record, both withdraw them too. An equal entry that you submit while the record runs is stored.
+- You can repeat both, such as after `Unknown`. For a record that is already dropped, they change nothing and return `Applied`. For an acknowledged one, they return `ErrConflict`.
+- After a `Cancel`, the work can have had its effect, or a part of it. Check the destination if that matters.
+- `RetryNow` of a canceled record returns `ErrConflict`.
 
 ## Process records
 
@@ -470,7 +490,7 @@ func handle(ctx context.Context, delivery durable.Delivery) error {
 
 **The handler can run again after its effect succeeded, such as after a crash before the Ack.** Pass the ID to the destination as an idempotency key, as `send` does here, unless the record was submitted with [`SkipIfWaiting`](#skip-work-that-already-waits). `Run` settles the record, so the delivery that a handler gets has no `Token`.
 
-The first row that applies decides what happens to the record:
+The first row that applies decides what happens to the record. If it was [canceled](#cancel-a-record), every row but the first one drops it:
 
 | The handler | The record |
 | --- | --- |
@@ -482,13 +502,13 @@ The first row that applies decides what happens to the record:
 | returned an error after a stop had canceled its context | is [released](#stop-the-workers), so it is ready again and the attempt does not count |
 | returned any other error | failed this attempt, and [waits for a retry or is dead](#retry-failed-work) |
 
-The context of a handler ends after `Timeout`. If the handler then returns an ordinary error, the attempt failed, so a record that always takes too long becomes dead. The context also ends when the handler returns. Work that must outlive the handler needs a context of its own.
+The context of a handler ends after `Timeout`, and when someone [cancels](#cancel-a-record) the record. If the handler returns an ordinary error after `Timeout`, the attempt failed, so a record that always takes too long becomes dead. The context also ends when the handler returns. Work that must outlive the handler needs a context of its own.
 
 Return `worker.Snooze(retryAfter)` when the work cannot run yet, such as when a service asks you to wait. The record keeps its number of failed attempts and its last error, and nothing limits how often you can snooze it.
 
 After a panic, the process continues, so data that handlers share can be damaged. To stop instead, cancel `ctx` from `OnFailure`, let `Run` return, and exit. The queue stores the text of an error or a panic value, which can hold sensitive data. If a method of the error or the retry policy panics, the record is dead at once, and `HandlerErr` in the `*worker.PanicError` holds the original error.
 
-`OnFailure` does not see attempts that the end of a session interrupted. `ListRecords` finds those.
+`OnFailure` is also called when an attempt ended a canceled record. `Failure.Dropped` is then true, so check it before the other fields. `OnFailure` does not see attempts that the end of a session interrupted. `ListRecords` finds the records of those, except canceled ones, which `Open` has dropped. `Snapshot().Outcomes.Canceled` counts the records that this session dropped in this way, also at its `Open`.
 
 Several calls to `Run` can share a queue. Each gets any of its records, so every handler must accept every kind of record. If your handlers work on batches, [write your own loop](own-loop.md).
 
@@ -549,9 +569,9 @@ List, retry, and drop records from the service itself, such as in an admin endpo
 Before you act on a dead record, check the destination, because a dead record does not prove that its work had no effect. The session can end after the work succeeds but before its Ack commits. Then choose:
 
 - `RetryNow` makes a scheduled or dead record ready at once. A record with no attempts left runs once more, and is dead again if that attempt fails. A dead record that has [left its key](#let-later-records-run) counts as newly accepted instead. It goes behind the ready records of its priority. While other records of its key wait or run, it is blocked, and otherwise it is ready at once.
-- `Drop` gives up on a scheduled or dead record. It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing.
+- `Drop` gives up on a scheduled or dead record, and so does [`Cancel`](#cancel-a-record). It deletes the payload and keeps the receipt, so submitting the same entry again changes nothing.
 
-An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `StatusExpired`, and a record that you dropped as `StatusDropped`. No method lists expired records, so look them up by ID. `Snapshot().Outcomes.Expired` counts the records that have expired in this session, and the list of dead records no longer has their error text. If you need them, save the count before the session ends and the text while the record is dead.
+An expired record leaves the same kind of receipt and can no longer be retried. `Lookup` reports it as `StatusExpired`, and a record that you dropped or canceled as `StatusDropped`. No method lists expired records, so look them up by ID. `Snapshot().Outcomes.Expired` counts the records that have expired in this session, and the list of dead records no longer has their error text. If you need them, save the count before the session ends and the text while the record is dead.
 
 Expiry runs between commands or at the next `CheckpointInterval`, so it can come slightly late. It continues after `StopAdmission` and `StopDelivery`, and stops when the session needs maintenance. After `StopDelivery`, scheduled records stay scheduled even when they are due.
 
@@ -850,7 +870,7 @@ A record that waits for its limit takes no worker and no memory of the queue, an
 
 - **With a `Burst` of one, two starts are never closer together than `Per / Starts`,** but the rate stays a little below the limit, because each delay of the queue is lost. A larger burst makes up for delays.
 - **A restart gives no new burst and takes no start away.** The store keeps the state of each rate, so a limit of one start a day also works in a service that restarts every hour. If the wall clock jumps forward between two sessions, one more burst can start. If it jumps back, the limit waits for at most `Burst` times `Per / Starts`. After a machine has slept, a limit can wait longer than it must, by the time of the sleep, until the next restart.
-- **`MaxRunning` counts records and not handlers.** It counts from `Receive` until the Ack, `Fail`, `Snooze`, or `Release`. A handler that hangs therefore keeps its place, and one that still runs after its session has ended does not count. `worker.Run` cancels each attempt after its `Timeout`.
+- **`MaxRunning` counts records and not handlers.** It counts from `Receive` until the Ack, `Fail`, `Snooze`, or `Release`. A handler that hangs therefore keeps its place, also after a [`Cancel`](#cancel-a-record), and one that still runs after its session has ended does not count. `worker.Run` cancels each attempt after its `Timeout`.
 - Each queue counts on its own. If two queues call one API, give each a share.
 - The records that wait count toward `MaxPendingItems`, so a long line for one API can fill the queue for all others. A [drain](#stop-the-workers) waits for them too, until the last one has started.
 
@@ -902,7 +922,7 @@ entry := durable.Entry{
 }
 ```
 
-The queue skips the entry if an equal record waits. After the last submission that is not a repeat, an attempt of an equal record starts from the beginning, unless you drop the waiting record or it expires. An attempt can count although no handler ran, if the process ends right after its start. A waiting record counts as equal if all of these are true:
+The queue skips the entry if an equal record waits. After the last submission that is not a repeat, an attempt of an equal record starts from the beginning, unless you drop or [cancel](#cancel-a-record) the record that caused the skip, or it expires. An attempt can count although no handler ran, if the process ends right after its start. A waiting record counts as equal if all of these are true:
 
 - It has the same codec, payload, `SerialKey`, `LeaveKeyWhenDead`, `LimitName`, and `MaxAttempts`, and it was also submitted with `SkipIfWaiting`. Its ID differs. Entries with other bytes are different work, so the payload must name the work and nothing else, such as the customer without a time or a trace ID.
 - It is ready, scheduled, or blocked. A record that a handler holds does not count, because the handler may already have read the old state. A dead record does not count either, not even after `RetryNow`.
@@ -953,10 +973,10 @@ func submitChange(
 }
 ```
 
-`ErrConflict` means that an attempt has started and finished meanwhile, which serves the change, or that someone dropped the record, which withdraws the change too. `ErrRetired` and `ErrNotFound` mean the same for a record whose ID was retired or whose receipt is gone.
+`ErrConflict` means that an attempt has started and finished meanwhile, which serves the change, or that someone dropped or [canceled](#cancel-a-record) the record, which withdraws the change too. `Lookup` tells them apart once the record has ended. `ErrRetired` and `ErrNotFound` mean the same for a record whose ID was retired or whose receipt is gone.
 
 - **Two equal records can run at the same time**, one that is held and one that was accepted after it started. To prevent that, set a `SerialKey`, and [`LeaveKeyWhenDead`](#let-later-records-run) too, because a dead record otherwise stops the key.
-- **`Drop` of a waiting record also withdraws the submissions that were skipped because of it.** The same holds for a dead record that is dropped or expires. To keep the work, first submit it again under a new ID, which the queue accepts because a dead record does not count, and then drop the dead one.
+- **`Drop` or `Cancel` of a record also withdraws the submissions that were skipped because of it.** This includes a `Cancel` while a handler already works on the record. The same holds for a dead record that is dropped or expires. To keep the work, first submit it again under a new ID, which the queue accepts because a dead record does not count, and then drop the dead one.
 - Without a serial key, about one more equal record waits than handlers have held at the same time, because a held record that is released, snoozed, or failed waits beside a newer one. Each higher priority, each record with one attempt left, and each dead record that you retried can add one.
 - With `Synchronized`, a skip survives a power loss like any submission, and so does the record that it relies on. With `ProcessCrash`, a power loss can undo that record, and `Lookup` cannot tell a source that a skipped entry lost it. A restored backup has the same effect with both settings.
 - A repeated submission with another value of `SkipIfWaiting` keeps the first one.

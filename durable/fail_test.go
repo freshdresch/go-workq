@@ -399,7 +399,16 @@ var attemptOperations = map[string]struct{ before, after string }{
 	"discard": {"state=0 failed=0 started=0 errors=0", "state=4 failed=0 started=0 errors=0"},
 	"expire":  {"state=3 failed=1 started=0 errors=1", "state=5 failed=0 started=0 errors=0"},
 	"recover": {"state=0 failed=0 started=1 errors=0", "state=2 failed=1 started=0 errors=0"},
+
+	"cancel":           {"state=0 failed=0 started=1 errors=0", canceledRow},
+	"canceled/fail":    {canceledRow, "state=4 failed=0 started=0 errors=0"},
+	"canceled/snooze":  {canceledRow, "state=4 failed=0 started=0 errors=0"},
+	"canceled/release": {canceledRow, "state=4 failed=0 started=0 errors=0"},
+	"canceled/ack":     {canceledRow, "state=1 failed=0 started=0 errors=0"},
+	"canceled/recover": {canceledRow, "state=4 failed=0 started=0 errors=0"},
 }
+
+const canceledRow = "state=0 failed=0 started=2 errors=0"
 
 func attemptRow(t *testing.T, directory string) string {
 	t.Helper()
@@ -432,8 +441,12 @@ func seedAttempt(t *testing.T, directory, operation string, durability Durabilit
 	queue, err := Open(t.Context(), directory, attemptConfig(t, operation, durability))
 	require.NoError(t, err)
 	submitSequences(t, queue, 1)
-	if operation == "recover" {
+	if strings.HasSuffix(operation, "recover") {
 		receiveOne(t, queue)
+	}
+	if operation == "canceled/recover" {
+		_, err := queue.Cancel(t.Context(), ID{})
+		require.NoError(t, err)
 	}
 	require.NoError(t, queue.Close(t.Context()))
 }
@@ -446,7 +459,7 @@ func runAttempt(
 	hook func() int,
 ) (finish func(), err error) {
 	t.Helper()
-	if operation == "recover" {
+	if strings.HasSuffix(operation, "recover") {
 		opened, err := openOffline(t.Context(), directory)
 		require.NoError(t, err)
 		require.NoError(t, hookCommits(opened, hook))
@@ -467,7 +480,8 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 	// The command that installs the hook commits first, and each step below commits once.
 	target := map[string]int{
 		"start": 2, "release": 3, "snooze": 3, "fail": 3, "due": 4, "retry": 4, "drop": 4,
-		"expire": 4, "discard": 2,
+		"expire": 4, "discard": 2, "cancel": 3, "canceled/fail": 4, "canceled/snooze": 4,
+		"canceled/release": 4, "canceled/ack": 4,
 	}[operation]
 	var setupErr error
 	_, err := queue.submitBatchObserved(t.Context(), nil, beforeExecute(func() {
@@ -491,6 +505,17 @@ func applyAttempt(t *testing.T, queue *Queue, operation string, hook func() int)
 		return err
 	}
 	token := deliveries[0].Token
+	ending, canceled := strings.CutPrefix(operation, "canceled/")
+	if canceled || operation == "cancel" {
+		if _, err := queue.Cancel(t.Context(), ID{}); err != nil || !canceled {
+			return err
+		}
+		operation = ending
+	}
+	if operation == "ack" {
+		_, err := queue.AckBatch(t.Context(), []Token{token})
+		return err
+	}
 	if operation == "release" {
 		_, err := queue.Release(t.Context(), token)
 		return err

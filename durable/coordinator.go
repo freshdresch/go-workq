@@ -152,7 +152,7 @@ func (q *Queue) coordinate() {
 			}
 			switch slot.kind {
 			case releaseCommand:
-				result, err = q.executeRelease(ctx, slot.token)
+				result, err = q.executeRelease(ctx, slot)
 			case readCommand:
 				err = q.opened.storage.readTogether(ctx, slot.read)
 			default:
@@ -264,33 +264,44 @@ func (q *Queue) maintainLocked(
 	return true
 }
 
-// commitMaintenance commits the metadata that change returns. publishLocked gets the metadata
-// from before the commit.
 func (q *Queue) commitMaintenance(
 	ctx context.Context,
 	durability Durability,
 	change func() (storeMetadata, error),
 	publishLocked func(previous storeMetadata),
 ) error {
+	_, err := q.commitChange(ctx, durability, change, publishLocked)
+	return err
+}
+
+// commitChange commits the metadata that change returns in a transaction of its own. publishLocked
+// gets the metadata from before the commit. An error without ErrStorage means that nothing was
+// written, because the session needs maintenance or has ended.
+func (q *Queue) commitChange(
+	ctx context.Context,
+	durability Durability,
+	change func() (storeMetadata, error),
+	publishLocked func(previous storeMetadata),
+) (CommitResult, error) {
+	refused := CommitResult{Decision: NotApplied}
 	if err := q.beforeWrite(ctx); err != nil {
-		return err
+		return refused, err
 	}
 	defer q.sampleOrFault(ctx)
 	storage := q.opened.storage
 	if err := storage.begin(ctx, durability); err != nil {
-		return err
+		return refused, err
 	}
 	metadata, err := change()
 	if err == nil {
 		err = storage.writeSubmitMetadata(ctx, metadata)
 	}
 	if err != nil {
-		_, failure := q.rollbackSubmit(ctx, errors.Join(ErrStorage, err))
-		return failure
+		return q.rollbackSubmit(ctx, errors.Join(ErrStorage, err))
 	}
 	commitStarted := time.Now()
 	if _, err := storage.conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return errors.Join(ErrStorage, err)
+		return CommitResult{Decision: Unknown}, errors.Join(ErrStorage, err)
 	}
 
 	previous := q.opened.metadata
@@ -301,7 +312,7 @@ func (q *Queue) commitMaintenance(
 	q.addCounterLocked(&q.snapshot.Outcomes.Commits, 1)
 	q.addLatencyLocked(&q.snapshot.CommitLatency, time.Since(commitStarted))
 	publishLocked(previous)
-	return nil
+	return CommitResult{Decision: Applied}, nil
 }
 
 func (q *Queue) rollbackSubmit(ctx context.Context, cause error) (CommitResult, error) {
@@ -344,6 +355,7 @@ func (q *Queue) finishLocked(
 	if slot.kind == startCommand && err != nil {
 		q.releaseStartLocked(slot.deliveries)
 	}
+	cancel := slot.cancel
 	unknown := result.Decision == Unknown && slot.reportsDecision()
 	if unknown && !slot.abandoned {
 		q.addCounterLocked(&q.snapshot.Outcomes.UnknownResponses, 1)
@@ -358,8 +370,13 @@ func (q *Queue) finishLocked(
 	slot.deliveries, slot.failure, slot.read, slot.order = nil, nil, nil, nil
 	slot.snooze, slot.keys, slot.found, slot.promoted = nil, nil, nil, promotions{}
 	slot.limits, slot.limitedLanes = nil, nil
+	slot.cancel, slot.released = nil, nil
 	slot.result, slot.statuses, slot.err = result, statuses, err
 	slot.finished = true
+	if cancel != nil && cancel.closing != nil {
+		// A handler can cancel its own record with its own context, so the answer comes first.
+		close(cancel.closing)
+	}
 	if slot.abandoned {
 		q.clearLocked(pool, slot)
 	} else {

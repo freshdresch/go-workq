@@ -256,14 +256,15 @@ func (s *teaShop) handleFailure(ctx context.Context, failure worker.Failure) {
 	s.flag(ctx, failure.Delivery.ID)
 }
 
-// handleChange is called after an operator retried or dropped a job on the status page.
+// handleChange is called after an operator retried, dropped, or canceled a job on the status page.
 func (s *teaShop) handleChange(ctx context.Context, change statuspage.Change) {
 	s.logger.InfoContext(
 		ctx, "operator", "action", change.Action, "job", change.ID,
 		"decision", change.Decision, "err", change.Err,
 	)
-	// An Unknown drop may still happen. If it does not, the charge sets the status again.
-	if change.Action == statuspage.ActionDrop && change.Decision != durable.NotApplied {
+	// A canceled charge can still succeed, and an Unknown change may not happen. The charge then sets
+	// the status again.
+	if change.Action != statuspage.ActionRetry && change.Decision != durable.NotApplied {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		s.flag(ctx, change.ID)

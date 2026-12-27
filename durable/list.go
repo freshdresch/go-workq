@@ -34,8 +34,8 @@ const (
  ELSE EXISTS(SELECT 1 FROM payloads p WHERE p.id=r.id
  AND CASE WHEN length(p.codec)=length(?1) THEN p.codec=?1 END) END,r.id,`
 
-	// The caller also leaves out records whose start is not stored yet. listReadyQuery joins one part
-	// for each limit.
+	// The caller also leaves out held records whose start is not stored yet or that are canceled. A
+	// canceled one that nobody holds is listed. listReadyQuery joins one part for each limit.
 	listReadyPart = `SELECT CASE WHEN r.started=1 THEN 0` + listCodecMatch + `r.accept_order AS place,
  NULL FROM receipts r WHERE r.state=0 AND r.limit_number=%d AND r.priority=?4 AND r.accept_order>?3`
 
@@ -305,7 +305,7 @@ func (q *Queue) readPage(ctx context.Context, list *recordList) (RecordPage, err
 		return RecordPage{}, err
 	}
 	if list.kind == ListReady {
-		// A start that is not stored yet did not keep its record out of the list.
+		// The query lists held records whose start is not stored yet or that are canceled.
 		records = slices.DeleteFunc(records, func(record Record) bool { return record.Held })
 	}
 	page := RecordPage{Records: records}

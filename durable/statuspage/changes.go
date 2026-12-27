@@ -18,7 +18,7 @@ const maxFormBytes = 16 << 10
 
 // outcome is what changes did. It travels in the query of the redirect after them.
 type outcome struct {
-	Retried, Dropped, Changed, Left uint64
+	Retried, Dropped, Canceled, Changed, Left uint64
 	// Unknown is the only record whose change may still happen, or a zero ID without HasUnknown.
 	Unknown    durable.ID
 	HasUnknown bool
@@ -28,7 +28,8 @@ type outcome struct {
 func (o outcome) query() url.Values {
 	query := url.Values{}
 	for name, count := range map[string]uint64{
-		"retried": o.Retried, "dropped": o.Dropped, "changed": o.Changed, "left": o.Left,
+		"retried": o.Retried, "dropped": o.Dropped, "canceled": o.Canceled,
+		"changed": o.Changed, "left": o.Left,
 	} {
 		if count > 0 {
 			query.Set(name, strconv.FormatUint(count, 10))
@@ -62,7 +63,7 @@ func recordOutcome(r *http.Request, id durable.ID) outcome {
 	query := r.URL.Query()
 	return outcome{
 		Retried: countOf(query, "retried", 1), Dropped: countOf(query, "dropped", 1),
-		Changed: countOf(query, "changed", 1),
+		Canceled: countOf(query, "canceled", 1), Changed: countOf(query, "changed", 1),
 		Unknown: id, HasUnknown: query.Get("unknown") == id.String(),
 	}
 }
@@ -91,6 +92,9 @@ const (
 	ActionRetry
 	// ActionDrop calls [durable.Queue.Drop].
 	ActionDrop
+	// ActionCancel calls [durable.Queue.Cancel]. The record can still be pending after an Applied,
+	// until its function returns.
+	ActionCancel
 )
 
 // String returns the action name, or Action(n) for an undeclared value n.
@@ -102,6 +106,8 @@ func (a Action) String() string {
 		return "retry"
 	case ActionDrop:
 		return "drop"
+	case ActionCancel:
+		return "cancel"
 	default:
 		return "Action(" + strconv.Itoa(int(a)) + ")"
 	}
@@ -139,13 +145,27 @@ func changeShown(
 		return change
 	}
 
-	run := queue.RetryNow
-	if action == ActionDrop {
-		run = queue.Drop
-	}
-	result, err := run(ctx, record.id)
-	change.Decision, change.Err = result.Decision, asConflict(err)
+	change.Decision, err = action.run(ctx, queue, record.id)
+	change.Err = asConflict(err)
 	return change
+}
+
+func (a Action) run(
+	ctx context.Context,
+	queue *durable.Queue,
+	id durable.ID,
+) (durable.Decision, error) {
+	switch a {
+	case ActionCancel:
+		result, err := queue.Cancel(ctx, id)
+		return result.Decision, err
+	case ActionDrop:
+		result, err := queue.Drop(ctx, id)
+		return result.Decision, err
+	default:
+		result, err := queue.RetryNow(ctx, id)
+		return result.Decision, err
+	}
 }
 
 func asConflict(err error) error {
@@ -214,6 +234,8 @@ func handleChange(line gate, action Action, report changeFunc) http.Handler {
 			switch {
 			case change.Decision == durable.Applied && action == ActionDrop:
 				result.Dropped = 1
+			case change.Decision == durable.Applied && action == ActionCancel:
+				result.Canceled = 1
 			case change.Decision == durable.Applied:
 				result.Retried = 1
 			case change.Decision == durable.Unknown:
@@ -229,8 +251,9 @@ func handleChange(line gate, action Action, report changeFunc) http.Handler {
 	})
 }
 
-// handleDropQuestion asks for a confirmation, because the queue cannot undo a Drop.
-func handleDropQuestion(line gate) http.Handler {
+// handleQuestion asks for a confirmation, because the queue cannot undo a Drop or a Cancel. The
+// page offers a Cancel only for a held record, and a Drop only for any other.
+func handleQuestion(line gate, action Action, title string) http.Handler {
 	return answering(func(r *http.Request) http.Handler {
 		pages := line.currentPages()
 		id, err := pathID(r)
@@ -239,13 +262,14 @@ func handleDropQuestion(line gate) http.Handler {
 		}
 		return line.ask(r, pages, func(ctx context.Context) http.Handler {
 			record, err := line.queue.LookupRecord(ctx, id)
-			if record.Held || movedOn(err) {
+			offered := record.Held == (action == ActionCancel) && !record.Canceled
+			if movedOn(err) || (err == nil && !offered) {
 				return redirect(pages.recordPath(id), outcome{Changed: 1}.query())
 			}
 			if err != nil {
 				return pages.problem(problemOf(err))
 			}
-			return pages.page(http.StatusOK, "drop", "Drop this record?", record)
+			return pages.page(http.StatusOK, action.String(), title, record)
 		})
 	})
 }

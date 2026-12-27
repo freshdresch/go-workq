@@ -20,7 +20,8 @@ type failure struct {
 }
 
 // Fail reports that a current attempt failed. The record waits for the delay that
-// [RetryConfig] chooses, or becomes dead if request.Final is set or no attempts remain.
+// [RetryConfig] chooses, or becomes dead if request.Final is set or no attempts remain. A record
+// that [Queue.Cancel] canceled is dropped instead.
 // If the database is almost full, the text of request.Err is replaced by a short note.
 // A repeated Fail returns [ErrStaleToken] even if the first one was applied. Cancellation
 // after handoff can return Unknown. It returns [ErrUnsupported] on sqlite-wal-v1.
@@ -131,6 +132,10 @@ func (q *Queue) applyFail(
 	}
 
 	reported := slot.failure
+	if attempt.canceled {
+		reported.result = FailResult{Attempt: attempt.Attempt, Dropped: true}
+		return q.dropCanceled(ctx, slot, attempt, metadata)
+	}
 	now := time.Now()
 	result := FailResult{Attempt: attempt.Attempt}
 	metadata = metadata.withoutWaiting(receiptReady, attempt.Attempt > 1, attempt.limit)

@@ -25,9 +25,10 @@ const (
 
 // Config configures [Open].
 type Config struct {
-	// OnFailure is called after a job failed and the queue stored the result. It is required, so that
-	// failures cannot go unnoticed. [LogFailures] returns one that logs. Calls can overlap, and
-	// Queue.Run waits for them. See worker.Config.OnFailure for the failures that it misses.
+	// OnFailure is called after a job failed or was canceled while its function ran, and the queue
+	// stored the result. It is required, so that failures cannot go unnoticed. [LogFailures] returns
+	// one that logs. Calls can overlap, and Queue.Run waits for them. See worker.Config.OnFailure for
+	// the failures that it misses.
 	OnFailure func(ctx context.Context, failure worker.Failure)
 	// OnScheduleProblem is called when a schedule does not do what it should, such as after a time was
 	// skipped. It is required for [Queue.Schedule]. Calls can overlap, and Queue.Run waits for them.
@@ -289,9 +290,9 @@ func (q *Queue) Close() error {
 	return q.durable.Close(context.Background())
 }
 
-// LogFailures returns a function for Config.OnFailure. It logs a dead job as an error, one that
-// is retried as a warning, and one that a stop interrupted as information. After a panic, it also
-// logs the stack. LogFailures panics if logger is nil.
+// LogFailures returns a function for Config.OnFailure. It logs a dead job as an error, one that is
+// retried as a warning, and one that was canceled or that a stop interrupted as information. After
+// a panic, it also logs the stack. LogFailures panics if logger is nil.
 func LogFailures(logger *slog.Logger) func(context.Context, worker.Failure) {
 	if logger == nil {
 		panic("jobs: LogFailures with a nil logger")
@@ -308,6 +309,8 @@ func LogFailures(logger *slog.Logger) func(context.Context, worker.Failure) {
 			attributes = append(attributes, "stack", string(panicked.Stack))
 		}
 		switch {
+		case failure.Dropped:
+			logger.InfoContext(ctx, "job canceled", attributes...)
 		case failure.Released:
 			logger.InfoContext(ctx, "job interrupted by a stop", attributes...)
 		case failure.Result.Dead:

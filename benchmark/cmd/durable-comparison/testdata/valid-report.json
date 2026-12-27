@@ -1575,7 +1575,8 @@
       "Acks": 12,
       "CleanupTurns": 4,
       "Checkpoints": 0,
-      "CheckpointFailures": 0
+      "CheckpointFailures": 0,
+      "Canceled": 0
     },
     "CommitLatency": {
       "Count": 21,
@@ -1724,7 +1725,8 @@
       "Acks": 36,
       "CleanupTurns": 8,
       "Checkpoints": 1,
-      "CheckpointFailures": 0
+      "CheckpointFailures": 0,
+      "Canceled": 0
     },
     "CommitLatency": {
       "Count": 54,
