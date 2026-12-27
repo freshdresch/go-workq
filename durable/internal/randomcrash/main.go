@@ -1,0 +1,99 @@
+//go:build unix
+
+// Randomcrash runs random operations on a durable queue in child processes, kills them, and
+// compares every record with a model of the queue's rules. The README next to it says more.
+//
+// Usage:
+//
+//	randomcrash [-seed number] [-for duration]
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"maps"
+	"math/rand/v2"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"syscall"
+	"time"
+)
+
+// roundTime is long enough for about 25 sessions on one store.
+const roundTime = 14 * time.Second
+
+func main() {
+	if err := run(context.Background(), os.Args, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	seed := flags.Uint64("seed", 1, "chooses the rounds and sessions, but not their timing")
+	length := flags.Duration("for", time.Minute, "how long to start new rounds")
+	child := flags.String("child", "", "internal, the session that this process runs")
+	if err := flags.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if *child != "" {
+		return runChild(*child)
+	}
+
+	// The jobs on GitHub upload the files of a failed test by this prefix.
+	dir, err := os.MkdirTemp("", "durable-crash-random-")
+	if err != nil {
+		return err
+	}
+	logger := log.New(stdout, "", log.Ltime)
+	logger.Printf("seed %d, files in %s", *seed, dir)
+	covered := map[string]int{}
+	for number, start := uint64(1), time.Now(); time.Since(start) < *length; number++ {
+		roundDir := filepath.Join(dir, fmt.Sprintf("round-%d", number))
+		current, err := newRound(roundDir, rand.New(rand.NewPCG(*seed, number)))
+		if err != nil {
+			return errors.Join(err, os.RemoveAll(dir))
+		}
+		current.run(ctx)
+		if ctx.Err() != nil {
+			logger.Print("interrupted")
+			break
+		}
+
+		logger.Printf("round %d: %s", number, current.summary())
+		for what, count := range current.covered {
+			covered[what] += count
+		}
+		if violations := current.model.violations; len(violations) > 0 {
+			// The first violation often causes the later ones.
+			for _, violation := range violations[:min(3, len(violations))] {
+				logger.Print(violation)
+			}
+			return fmt.Errorf("violation in session %d, files kept in %s", current.sessions, roundDir)
+		}
+		if err := os.RemoveAll(roundDir); err != nil {
+			return err
+		}
+	}
+
+	report := "no violation, and this is what happened:"
+	for _, what := range slices.Sorted(maps.Keys(covered)) {
+		report += fmt.Sprintf("\n%8d %s", covered[what], what)
+	}
+	logger.Print(report)
+	return os.RemoveAll(dir)
+}

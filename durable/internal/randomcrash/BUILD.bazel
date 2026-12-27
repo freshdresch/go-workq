@@ -1,0 +1,41 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "randomcrash_lib",
+    srcs = [
+        "checks.go",
+        "child.go",
+        "child_cancels.go",
+        "child_commands.go",
+        "child_consumers.go",
+        "child_stage.go",
+        "event.go",
+        "launch.go",
+        "main.go",
+        "model.go",
+        "model_cancels.go",
+        "model_commands.go",
+        "model_events.go",
+        "model_keys.go",
+        "model_limits.go",
+        "model_lists.go",
+        "model_skips.go",
+        "model_store.go",
+        "round.go",
+        "store.go",
+        "work.go",
+    ],
+    importpath = "github.com/freshdresch/go-workq/durable/internal/randomcrash",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//durable",
+        "//durable/worker",
+        "@com_github_mattn_go_sqlite3//:go-sqlite3",
+    ],
+)
+
+go_binary(
+    name = "randomcrash",
+    embed = [":randomcrash_lib"],
+    visibility = ["//durable:__subpackages__"],
+)

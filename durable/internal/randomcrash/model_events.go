@@ -1,0 +1,421 @@
+//go:build unix
+
+package main
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/freshdresch/go-workq/durable"
+)
+
+// event learns from one line of the log, and requires that the model can explain it.
+func (m *model) event(event Event) {
+	switch event.Kind {
+	case "recv":
+		m.inflight++
+		m.receiving[event.Serial] = event.Began
+	case "recvd":
+		m.receiveReturned(event)
+	case "got":
+		m.delivered(event)
+	case "op":
+		m.called(event)
+	case "res":
+		m.returned(event)
+	case "onfail":
+		m.failureReported(event)
+	case "ran":
+		m.poolReturned(event)
+	case "stage":
+		m.staged = true
+	case "since":
+		m.noteSince(event)
+	case "limits":
+		m.checkLimitStats(event)
+	case "listed":
+		m.checkListed(event)
+	case "keys":
+		m.checkKeyCounts(event)
+	case "explain":
+		m.checkExplain(event)
+	case "channels":
+		m.checkChannels(event, event.Tokens)
+	case "wrong":
+		m.fail("%v: %s%s", event.Records[0], event.Text, m.history(event.Records[0]))
+	}
+}
+
+func (m *model) receiveReturned(event Event) {
+	m.inflight--
+	delete(m.receiving, event.Serial)
+	switch event.Code {
+	case "stopped", "maint", "other":
+		m.receiveStop = true
+	}
+	if m.inflight > 0 || m.receiveStop {
+		return
+	}
+	isTaken := func(state recordState) bool { return state.kind == taken }
+	for ref, rec := range m.records {
+		if some(rec.states, isTaken) {
+			m.closure(ref, rec, event.Time)
+			m.keep(ref, rec, "no Receive returned the record", func(state *recordState) bool {
+				return !isTaken(*state)
+			})
+		}
+	}
+}
+
+func (m *model) delivered(event Event) {
+	m.round.deliveries++
+	ref := event.Records[0]
+	m.checkSerial(ref, event.Time)
+	rec := m.rec(ref)
+	m.closure(ref, rec, event.Time)
+	rec.note(event)
+	why := fmt.Sprintf("delivered as attempt %d of %d", event.Attempt, event.Maximums[0])
+	m.keep(ref, rec, why, func(state *recordState) bool {
+		fits := (state.kind == ready || state.kind == taken) &&
+			int(state.variant) == event.Variants[0] && m.session.starts(state.limit) &&
+			state.failed+1 == event.Attempt && m.maximum(*state) == event.Maximums[0]
+		state.kind, state.token = held, event.Serial
+		return fits && state.channelFits(event.Closed[0])
+	})
+	if event.Closed[0] {
+		m.round.saw("deliveries that arrived with a closed channel")
+	}
+	m.noteStart(event, rec)
+	if len(event.Versions) > 0 {
+		work := m.session.job(ref, max(event.Variants[0], 0))
+		m.attempted(ref, work.name(), event.Versions[0])
+	}
+	// The reports about earlier attempts must be over.
+	rec.remove(func(_ int, run *command) bool { return run.unordered })
+}
+
+// targets returns the records that a command is about.
+func (m *model) targets(event Event) []recordRef {
+	if event.Command != "retire" {
+		return event.Records
+	}
+	var refs []recordRef
+	through := event.Records[0]
+	for ref := range m.records {
+		if ref.Producer == through.Producer && ref.Sequence <= through.Sequence {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
+}
+
+func (m *model) called(event Event) {
+	m.round.calls++
+	m.round.saw("calls of " + event.Command)
+	m.noteEnd(event)
+	targets := m.targets(event)
+	// The store must show such a batch completely or not at all, also after a kill.
+	whole := len(targets) > 1 && (event.Command == "submit" || event.Command == "ack")
+	isNew := func(state recordState) bool { return state.kind == absent }
+	var fresh []bool // The entry was certainly not stored before.
+	for i, ref := range targets {
+		rec := m.rec(ref)
+		m.closure(ref, rec, event.Time)
+		rec.note(event)
+		switch event.Command {
+		case "submit":
+			whole = whole && every(rec.states, isNew) && len(rec.commands) == 0
+			m.track(ref)
+			fresh = append(fresh, len(rec.commands) == 0 && every(
+				rec.states,
+				func(state recordState) bool { return isNew(state) || state.kind == retired },
+			))
+		case "ack":
+			whole = whole && every(rec.states, func(state recordState) bool {
+				return state.kind == held && state.token == event.Tokens[i]
+			})
+		case "retrynow":
+			m.startMove(event, rec)
+		}
+		rec.forgetOld()
+		run := &command{
+			Event: event, index: i, batch: len(targets) > 1 || event.Command == "retire",
+			unordered: event.Command == "handled",
+		}
+		if event.Command == "cancel" {
+			m.startCancel(run, rec)
+		}
+		rec.commands = append(rec.commands, run)
+		m.running[event.Serial] = run
+	}
+
+	m.checkChannels(event, event.Tokens)
+	if whole {
+		m.batches = append(m.batches, event)
+	}
+	switch event.Command {
+	case "submit":
+		m.startWatch(event, fresh)
+	case "handled":
+		m.noteHandled(event)
+	case "retire":
+		m.running[event.Serial] = &command{Event: event}
+		through := event.Records[0]
+		m.round.maybeFloor[through.Producer] = append(
+			m.round.maybeFloor[through.Producer], int64(through.Sequence),
+		)
+	}
+}
+
+// forgetOld bounds the Unknown commands, because each one can double the number of states. A state
+// keeps what a forgotten command did to it.
+func (rec *recordModel) forgetOld() {
+	if len(rec.commands) >= 14 {
+		rec.remove(func(i int, _ *command) bool { return i < 6 })
+	}
+}
+
+func (m *model) failureReported(event Event) {
+	ref := event.Records[0]
+	rec := m.rec(ref)
+	m.closure(ref, rec, event.Time)
+	rec.note(event)
+	m.checkFailure(event)
+	index := slices.IndexFunc(rec.commands, func(run *command) bool {
+		return run.Serial == event.Serial
+	})
+	if index < 0 {
+		return // A later delivery already proved it.
+	}
+	m.keep(ref, rec, "OnFailure reports a stored failure", func(state *recordState) bool {
+		return state.done&(1<<index) != 0
+	})
+	rec.remove(func(i int, _ *command) bool { return i == index })
+}
+
+// poolReturned requires that worker.Run has reported the result of every handler.
+func (m *model) poolReturned(event Event) {
+	if event.Code != "" {
+		m.cancels.partial = true
+		return
+	}
+	if m.inflight != 1 {
+		return // Another Run can own the open reports.
+	}
+	for ref, rec := range m.records {
+		reports := uint32(0)
+		for i, run := range rec.commands {
+			if run.unordered {
+				reports |= 1 << i
+			}
+		}
+		if reports == 0 {
+			continue
+		}
+		m.closure(ref, rec, event.Time)
+		m.keep(ref, rec, "worker.Run returned nil", func(state *recordState) bool {
+			return state.done&reports == reports
+		})
+		rec.remove(func(_ int, run *command) bool { return run.unordered })
+	}
+}
+
+func (m *model) returned(event Event) {
+	started := m.running[event.Serial]
+	call := started.Event
+	switch call.Command {
+	case "submit":
+		m.checkSubmit(event)
+	case "cancel":
+		m.checkCancel(started, event)
+	}
+	m.refusedEnd(call, event)
+	m.finishMove(event)
+	delete(m.running, event.Serial)
+
+	why := fmt.Sprintf("%s returned decision=%d code=%q", call.Command, event.Decision, event.Code)
+	switch event.Code {
+	case "storage", "other", "invalid", "unsupported":
+		m.fail("%v: %s: %s", call.Records, why, event.Text)
+	}
+	if call.Command == "retire" {
+		m.retireReturned(call.Records[0], event.Decision)
+	}
+
+	targets := m.targets(call)
+	refusal, refused := refusals[event.Code]
+	explained := refusal == refusedCapacity ||
+		call.Command == "retire" && refusal != refusedConflict
+	for _, ref := range targets {
+		if m.settle(ref, call, event, why) {
+			explained = true
+		}
+	}
+	for _, ref := range targets {
+		m.rec(ref).forgetOutcomes()
+	}
+	if refused && event.Decision == durable.NotApplied && !explained {
+		m.fail("%v: %s, but no record explains it", call.Records, why)
+	}
+
+	m.noteEnding(call, event)
+	if call.Command == "cancel" {
+		seen := event
+		seen.Records = call.Records
+		m.checkChannels(seen, event.Tokens)
+	}
+	isProbe := call.Command == "submit" && call.Final
+	if isProbe && event.Code == "capacity" && m.round.roomy {
+		m.fail("%v: a small submission did not fit, although the store has room: %s",
+			call.Records, m.round.room)
+	}
+}
+
+func (m *model) retireReturned(through recordRef, decision durable.Decision) {
+	producer, floor := through.Producer, int64(through.Sequence)
+	if decision == durable.Applied {
+		m.floors[producer] = max(m.floors[producer], floor)
+	}
+	possible := m.round.maybeFloor[producer]
+	if i := slices.Index(possible, floor); decision != durable.Unknown && i >= 0 {
+		m.round.maybeFloor[producer] = slices.Delete(possible, i, i+1)
+	}
+}
+
+// settle keeps the states of one record in which its command has this result. It reports whether
+// the record can be the reason of a refusal.
+func (m *model) settle(ref recordRef, call, result Event, why string) (explains bool) {
+	rec := m.rec(ref)
+	m.closure(ref, rec, result.Time)
+	noted := result
+	noted.Command = call.Command
+	rec.note(noted)
+	index := slices.IndexFunc(rec.commands, func(run *command) bool {
+		return run.Serial == result.Serial
+	})
+	if index < 0 {
+		return false // A retirement of a record that appeared later.
+	}
+	bit := uint32(1) << index
+	only := func(i int, _ *command) bool { return i == index }
+	upTo := func(i int, run *command) bool { return i <= index && !run.unordered }
+	refusal, refused := refusals[result.Code]
+	switch {
+	case result.Decision == durable.Unknown: // The command stays open, unless it changes nothing.
+		if call.Command == "lookup" || call.Command == "record" {
+			rec.remove(only)
+		}
+	case result.Decision == durable.Applied:
+		skipped := slices.ContainsFunc(result.Skips, func(skip Skip) bool { return skip.Record == ref })
+		m.keep(ref, rec, why, func(state *recordState) bool {
+			if state.done&bit == 0 {
+				return false
+			}
+			if skipped {
+				return state.outcome == absorbed
+			}
+			return state.outcome.succeeded() && m.confirms(call, result, state)
+		})
+		rec.remove(upTo)
+		switch call.Command {
+		case "ack":
+			m.acknowledged(ref)
+		case "record":
+			m.checkBlocking(ref, rec, result.Blocking)
+		}
+	case refused:
+		m.keep(ref, rec, why, func(state *recordState) bool {
+			if state.done&bit == 0 {
+				return false
+			}
+			explains = explains || state.outcome == refusal
+			return state.outcome == refusal || state.outcome == refusedByOther
+		})
+		rec.remove(upTo)
+	default: // The command never ran.
+		m.keep(ref, rec, why, func(state *recordState) bool { return state.done&bit == 0 })
+		rec.remove(only)
+	}
+	return explains
+}
+
+func (rec *recordModel) forgetOutcomes() {
+	states := map[recordState]struct{}{}
+	for state := range rec.states {
+		state.outcome, state.seen = noOutcome, observation{}
+		states[state] = struct{}{}
+	}
+	rec.states = states
+}
+
+// confirms compares the details of a result. It sets what the result reveals about the state.
+func (m *model) confirms(call, result Event, state *recordState) bool {
+	switch call.Command {
+	case "fail", "snooze", "release":
+		if result.Dropped != (state.outcome == appliedDropped) {
+			return false
+		}
+		if result.Dropped {
+			return !result.Dead && result.At == 0
+		}
+		if result.Dead != (state.outcome == appliedDead) {
+			return false
+		}
+		if state.kind != scheduled || state.exact {
+			return true
+		}
+		// The delay counts from some time during the call.
+		latest := result.Time/1e6 + call.Delay/1e6 + 1
+		if result.At < state.dueAt || call.Command == "snooze" && result.At > latest {
+			return false
+		}
+		state.dueAt, state.exact = result.At, true
+	case "cancel":
+		if result.Held != (state.outcome == appliedHeld) {
+			return false
+		}
+		if state.cancel != notCanceled {
+			state.cancel = cancelAnswered
+		}
+	case "lookup":
+		return state.seen.kind.status() == durable.StatusKind(result.Statuses[0])
+	case "record":
+		return m.confirmsRecord(call.Records[0], result, state.seen)
+	}
+	return true
+}
+
+func (m *model) confirmsRecord(ref recordRef, result Event, seen observation) bool {
+	shown := map[durable.RecordState][]kind{
+		durable.RecordReady:     {ready, taken, held},
+		durable.RecordScheduled: {scheduled},
+		durable.RecordDead:      {dead},
+		durable.RecordBlocked:   {blocked},
+	}[durable.RecordState(result.Statuses[0])]
+	if !slices.Contains(shown, seen.kind) {
+		return false
+	}
+	state := recordState{kind: seen.kind, maximum: seen.maximum, leaves: seen.leaves}
+	key := m.session.job(ref, 0).key
+	fits := seen.failed == result.Statuses[1] && m.maximum(state) == result.Statuses[2] &&
+		sameFailure(seen.failure, result.Statuses[3]) &&
+		result.Priority == int(priorityOf(m.session.Priorities, ref)) &&
+		result.Leave[0] == seen.leaves && result.Stops[0] == state.stops(key) &&
+		result.Canceled[0] == (seen.cancel != notCanceled) &&
+		(!result.Blocking || key != "" && leads(state))
+	if !fits || seen.kind != taken && result.Held != (seen.kind == held) {
+		return false
+	}
+	switch seen.kind {
+	case scheduled:
+		return result.At == seen.dueAt || !seen.exact && result.At > seen.dueAt
+	case dead:
+		return result.At >= seen.endedAt
+	}
+	return true
+}
+
+// sameFailure allows that a full database had no room for the text of an error.
+func sameFailure(want, stored int) bool {
+	return want == stored || stored == errNotStored && (want >= 0 || want == errOther)
+}
