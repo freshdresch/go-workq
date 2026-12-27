@@ -260,7 +260,8 @@ func TestUnsupportedStoreInWALIsRefusedUnchanged(t *testing.T) {
 	for statement, text := range map[string]string{
 		"UPDATE meta SET value=x'0000000000000009' WHERE key=1":           "but this build supports 1",
 		"UPDATE meta SET value=CAST('sqlite-wal-v2' AS BLOB) WHERE key=2": "delete its directory",
-		"ALTER TABLE receipts DROP COLUMN accepted_at":                    "delete its directory",
+		"ALTER TABLE receipts DROP COLUMN accepted_at":                    "restore a backup",
+		"DROP INDEX cleanup_producers":                                    "restore a backup",
 	} {
 		t.Run(statement, func(t *testing.T) {
 			directory := t.TempDir()

@@ -130,8 +130,15 @@ func (s *store) validateLogicalStateObserved(
 
 func corrupt(reason string) error { return fmt.Errorf("%s: %w", reason, ErrStorage) }
 
-const developmentAdvice = "a development build from before the first release wrote the store, " +
-	"delete its directory to start over"
+// unknownLayout describes a store that has the version of this build and other tables. Damage and
+// changes by hand look like a development build, so it must not call for the deletion alone.
+func unknownLayout(detail string) error {
+	return fmt.Errorf(
+		"unknown layout, %s: if a development build from before the first release wrote the store, "+
+			"delete its directory, and otherwise keep it and restore a backup: %w",
+		detail, ErrUnsupported,
+	)
+}
 
 func (s *store) validateSchema(ctx context.Context) (err error) {
 	rows, err := s.conn.QueryContext(
@@ -181,11 +188,7 @@ func (s *store) validateSchema(ctx context.Context) (err error) {
 		if err := rows.Scan(&name, &statement); err != nil {
 			return err
 		}
-		// Another release has another schema version.
-		unknown := fmt.Errorf(
-			"unknown layout of the table or index %q: if nobody changed it by hand, %s: %w",
-			name, developmentAdvice, ErrUnsupported,
-		)
+		unknown := unknownLayout(fmt.Sprintf("table or index %q", name))
 		if !statement.Valid || count == len(expected) {
 			return unknown
 		}
@@ -206,9 +209,7 @@ func (s *store) validateSchema(ctx context.Context) (err error) {
 		return err
 	}
 	if count != len(expected) {
-		return fmt.Errorf(
-			"%d of %d tables and indexes: %w", count, len(expected), ErrUnsupported,
-		)
+		return unknownLayout(fmt.Sprintf("%d of %d tables and indexes", count, len(expected)))
 	}
 	return nil
 }
@@ -296,7 +297,9 @@ func (s *store) readMetadata(ctx context.Context) (_ storeMetadata, err error) {
 	case storeFormat:
 	case developmentFormat:
 		return storeMetadata{}, fmt.Errorf(
-			"format %q: %s: %w", format, developmentAdvice, ErrUnsupported,
+			"format %q: a development build from before the first release wrote the store, "+
+				"delete its directory to start over: %w",
+			format, ErrUnsupported,
 		)
 	default:
 		return storeMetadata{}, fmt.Errorf("format %q: %w", format, ErrUnsupported)

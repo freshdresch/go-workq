@@ -4,7 +4,7 @@ This command starts a loopback HTTP service and applies three inventory adjustme
 
 The guarantee requires all destination writers to follow this protocol, durable original source identities and bytes, retained receipts, and storage that honors synchronization. These conditions provide at most one committed effect per key. Eventual completion also requires retries, available capacity, and a destination that eventually responds. Queue acknowledgment is a separate transaction.
 
-This example has a loop of its own. If an effect fails, the loop reports it with `Fail` and the command stops. The queue delivers the record again after a delay, which is about one second after the first failure. An attempt that only a stop ended is released, so it does not count. For new code, use [`worker.Run`](../../durable/README.md#process-records).
+This example has a loop of its own. If an effect fails, the loop reports it with `Fail` and the command stops. The queue delivers the record again one second later, so the next run of the command can wait that long. An attempt that only a stop ended is released, so it does not count. After 25 failed attempts, the record is dead, and the command finds no work that it can run. Look for `StatusDead` with `Lookup` or `Inspect` then. For new code, use [`worker.Run`](../../durable/README.md#process-records).
 
 ## Run and repeat
 
