@@ -28,6 +28,13 @@ go test ./...
 go test -tags=durable_faulttest ./durable/...
 ```
 
+The [random crash test](durable/internal/randomcrash/README.md) kills processes that use a durable queue at random and compares every record with a model of the queue's rules. A change of these rules also changes the model, in the same commit. Such a change needs about 10 minutes with several seeds without a violation, on macOS and on Linux, and one run with the race detector. Each command below takes about three minutes.
+
+```sh
+go run ./durable/internal/randomcrash -seed 1 -for 3m
+go run -race ./durable/internal/randomcrash -seed 2 -for 3m
+```
+
 Run the bounded migration checks through [scripts/verify-migration.sh](scripts/verify-migration.sh). Set `WORKQ_VERIFY_SCRATCH` to an absolute persistent scratch directory outside the checkout. The script keeps temporary files and caches there. It requires Bash and GNU timeout. Each mode stops on its first failure and has a 15-minute overall limit.
 
 ```sh
@@ -51,4 +58,4 @@ Migration acceptance also requires source/hash accounting, and separate external
 
 Crash and fault stress matrices, resource qualification, fuzzing, and performance campaigns remain separate release qualification.
 
-GitHub runs the workflows for [Linux](.github/workflows/test.yml) and [macOS](.github/workflows/macos.yml) on every push and on pull requests from forks. It sometimes has no free Mac and then cancels that run. Linux x64, Linux arm64, and macOS arm64 run vet, all tests, and the durable fault tests, and the arm64 jobs also test `workq` and `runner` without cgo. Linux x64 also runs lint and the race detector, tests and lints the benchmark module, and scans for known vulnerabilities. The scan and one more job with all tests use the newest Go version, and all others use the oldest supported one.
+GitHub runs the workflows for [Linux](.github/workflows/test.yml) and [macOS](.github/workflows/macos.yml) on every push and on pull requests from forks. It sometimes has no free Mac and then cancels that run. Linux x64, Linux arm64, and macOS arm64 run vet, all tests, and the durable fault tests, and the arm64 jobs also test `workq` and `runner` without cgo. Linux x64 also runs the random crash test for one minute, lint, and the race detector, tests and lints the benchmark module, and scans for known vulnerabilities. The scan and one more job with all tests use the newest Go version, and all others use the oldest supported one.
