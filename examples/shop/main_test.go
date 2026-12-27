@@ -70,8 +70,9 @@ func (v visitor) request(method, path string, form url.Values, status int) strin
 	if strings.HasPrefix(path, "/queue/") {
 		request.SetBasicAuth("operator", testPassword)
 	}
-	client := &http.Client{Timeout: time.Minute}
-	defer client.CloseIdleConnections()
+	// The default transport would share its connections with the tests that run in parallel.
+	transport := &http.Transport{DisableKeepAlives: true}
+	client := &http.Client{Timeout: time.Minute, Transport: transport}
 	response, err := client.Do(request)
 	require.NoError(v.t, err)
 	defer func() { _ = response.Body.Close() }()
