@@ -177,7 +177,8 @@ type OutcomeStats struct {
 	CheckpointFailures uint64
 	// Failures counts applied Fail calls, also those for canceled records.
 	Failures uint64
-	// Interrupted counts the unresolved attempts that Open found, also those of canceled records.
+	// Interrupted counts the unresolved attempts that Open found, also those of canceled records,
+	// even if their holder released them in a session that needed maintenance.
 	Interrupted uint64
 	// Dead counts the records that Fail or Open made dead.
 	Dead uint64

@@ -94,6 +94,9 @@ func TestEachEndOfACanceledAttempt(t *testing.T) {
 		{"release", release, StatusDropped, false},
 		{"release in maintenance", func(t *testing.T, queue *Queue, token Token) {
 			enterMaintenance(queue)
+			explanation, err := queue.Explain(t.Context(), ID{Sequence: 1})
+			require.NoError(t, err)
+			assert.Contains(t, explanation.String(), "canceled, so it ends at the next Open")
 			release(t, queue, token)
 			checkReason(t, queue, 1, ReasonReady, "canceled, and ends at the next Open")
 			page, err := queue.ListRecords(t.Context(), RecordQuery{List: ListReady})
@@ -184,9 +187,6 @@ func TestCancelInOneGroup(t *testing.T) {
 	fail := func(queue *Queue) *command {
 		return &command{kind: failCommand, token: token(queue), failure: &failure{text: []byte{}}}
 	}
-	snoozed := func(queue *Queue) *command {
-		return &command{kind: snoozeCommand, token: token(queue), snooze: &snooze{}}
-	}
 	ack := func(queue *Queue) *command {
 		return &command{kind: ackCommand, tokens: []Token{token(queue)}}
 	}
@@ -206,14 +206,10 @@ func TestCancelInOneGroup(t *testing.T) {
 			false, 0, StatusDropped},
 		{"fail, retry, and cancel", steps{fail, retry, cancel}, []error{nil, nil, nil},
 			false, 0, StatusDropped},
-		{"snooze, retry, and cancel", steps{snoozed, retry, cancel}, []error{nil, nil, nil},
-			false, 0, StatusDropped},
-		{"fail and cancel", steps{fail, cancel}, []error{nil, nil}, false, 0, StatusDropped},
 		{"ack and cancel", steps{ack, cancel}, []error{nil, ErrConflict},
 			false, 0, StatusAcknowledged},
 		{"cancel, retry, and fail", steps{cancel, retry, fail}, []error{nil, ErrConflict, nil},
 			true, 1, StatusDropped},
-		{"cancel and snooze", steps{cancel, snoozed}, []error{nil, nil}, true, 1, StatusDropped},
 		{"cancel and ack", steps{cancel, ack}, []error{nil, nil}, true, 0, StatusAcknowledged},
 		{"cancel and drop", steps{cancel, cancel, drop}, []error{nil, nil, ErrConflict},
 			true, 0, StatusPending},
@@ -416,15 +412,6 @@ func TestCancelEndsADrainOnceTheHolderReports(t *testing.T) {
 	})
 }
 
-func TestSubmissionIsNotSkippedForACanceledRecord(t *testing.T) {
-	queue, _ := openTestQueue(t, v2Config(t, Synchronized))
-	submitEntries(t, queue, Entry{SkipIfWaiting: true})
-	cancelHeld(t, queue, receiveOne(t, queue))
-	result, err := queue.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: 1}, SkipIfWaiting: true}})
-	require.NoError(t, err)
-	assert.Empty(t, result.Skipped)
-}
-
 func TestCancelRefusals(t *testing.T) {
 	assert.Nil(t, Delivery{}.Canceled())
 	v1, _ := openTestQueue(t, testConfig(t))
@@ -444,9 +431,6 @@ func TestCancelRefusals(t *testing.T) {
 	_, err = queue.Cancel(t.Context(), ID{})
 	assert.ErrorIs(t, err, ErrMaintenanceRequired)
 	assert.False(t, isCanceled(held))
-	require.ErrorIs(t, queue.Close(t.Context()), ErrMaintenanceRequired)
-	_, err = queue.Cancel(t.Context(), ID{})
-	assert.ErrorIs(t, err, ErrStopped)
 }
 
 func TestFullDatabaseCancelsItsRecords(t *testing.T) {

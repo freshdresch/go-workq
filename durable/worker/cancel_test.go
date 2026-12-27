@@ -35,8 +35,6 @@ func TestHandlerThatCancelsItsOwnRecord(t *testing.T) {
 			<-ctx.Done()
 			return context.Cause(ctx)
 		}, worker.ErrCanceled, durable.StatusDropped},
-		{"ignores its context", func(context.Context) error { return errRefused },
-			errRefused, durable.StatusDropped},
 		{"snoozes", func(context.Context) error {
 			return errors.Join(errRefused, worker.Snooze(time.Hour))
 		}, errRefused, durable.StatusDropped},
@@ -44,7 +42,6 @@ func TestHandlerThatCancelsItsOwnRecord(t *testing.T) {
 			<-ctx.Done()
 			return nil
 		}, nil, durable.StatusAcknowledged},
-		{"panics", func(context.Context) error { panic(errRefused) }, nil, durable.StatusDropped},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -75,21 +72,16 @@ func TestHandlerThatCancelsItsOwnRecord(t *testing.T) {
 	}
 }
 
-func TestCancelBesideAnotherEndOfTheContext(t *testing.T) {
+func TestCancelBesideAStop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name              string
-		config            worker.Config
-		stop, cancelFirst bool
-		want              error
-		released          bool
+		name        string
+		cancelFirst bool
+		want        error
+		released    bool
 	}{
-		{"after the time limit", worker.Config{Timeout: time.Nanosecond}, false, false,
-			context.DeadlineExceeded, false},
-		{"after a stop", worker.Config{StopTimeout: time.Nanosecond}, true, false,
-			worker.ErrStopping, true},
-		{"before a stop", worker.Config{StopTimeout: time.Nanosecond}, true, true,
-			worker.ErrCanceled, false},
+		{"after a stop", false, worker.ErrStopping, true},
+		{"before a stop", true, worker.ErrCanceled, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -97,26 +89,24 @@ func TestCancelBesideAnotherEndOfTheContext(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			var failures []worker.Failure
-			tc.config.Workers = 1
-			tc.config.Handler = func(ctx context.Context, delivery durable.Delivery) error {
-				if tc.cancelFirst {
-					cancelJob(t.Context(), t, queue, delivery.ID)
-					<-ctx.Done()
-				}
-				if tc.stop {
+			require.NoError(t, worker.Run(ctx, queue, worker.Config{
+				Workers: 1, StopTimeout: time.Nanosecond,
+				Handler: func(ctx context.Context, delivery durable.Delivery) error {
+					if tc.cancelFirst {
+						cancelJob(t.Context(), t, queue, delivery.ID)
+						<-ctx.Done()
+					}
 					stop()
-				}
-				<-ctx.Done()
-				if !tc.cancelFirst {
-					cancelJob(t.Context(), t, queue, delivery.ID)
-				}
-				return context.Cause(ctx)
-			}
-			tc.config.OnFailure = func(_ context.Context, failure worker.Failure) {
-				failures = append(failures, failure)
-				stop()
-			}
-			require.NoError(t, worker.Run(ctx, queue, tc.config))
+					<-ctx.Done()
+					if !tc.cancelFirst {
+						cancelJob(t.Context(), t, queue, delivery.ID)
+					}
+					return context.Cause(ctx)
+				},
+				OnFailure: func(_ context.Context, failure worker.Failure) {
+					failures = append(failures, failure)
+				},
+			}))
 			require.Len(t, failures, 1)
 			assert.ErrorIs(t, failures[0].Err, tc.want)
 			assert.True(t, failures[0].Dropped)

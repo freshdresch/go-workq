@@ -10,7 +10,7 @@ Go queues and worker supervision for bounded in-memory work and persistent SQLit
 | [`durable/jobs`](durable/README.md#quick-start) | Typed jobs that survive a restart, with one function for each type, retries, and shutdown |
 | [`durable/worker`](durable/README.md#process-records) | A ready-made worker loop for a durable queue, with retries, time limits, and shutdown |
 | [`durable/outbox`](durable/README.md#submit-jobs-with-a-database-transaction) | A relay for jobs that your application stores in its own database, in the transaction of the change that they belong to |
-| [`durable/statuspage`](durable/operations.md#show-a-status-page) | A web page that shows a durable queue, says why a job does not run, and can retry and drop jobs |
+| [`durable/statuspage`](durable/operations.md#show-a-status-page) | A web page that shows a durable queue, says why a job does not run, and can retry, drop, and cancel jobs |
 | [`workq/wait`](workq/wait) | Public wait strategy values for queue and runner configuration |
 | [`workq/diagnostics`](workq/diagnostics) | Public diagnostic settings and snapshot types |
 

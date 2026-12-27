@@ -583,8 +583,8 @@ type Record struct {
 	// HeldSince is that moment, or zero unless the record is held.
 	HeldSince time.Time
 	// Canceled is true once Cancel has stored a request for a held record. The record ends when its
-	// holder reports the attempt. If nobody holds it anymore, because the session needs maintenance,
-	// it ends at the next Open.
+	// holder reports the attempt. In a session that needs maintenance, it ends at the next Open
+	// instead, also if its holder has reported.
 	Canceled bool
 	// Blocking is true if other records of the same Entry.SerialKey wait for this one, and it waits
 	// for none.

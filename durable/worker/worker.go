@@ -23,8 +23,9 @@ import (
 // when the handler returns. If it ends earlier, its cause is [context.DeadlineExceeded] after
 // Config.Timeout, [ErrStopping] after Config.StopTimeout, [ErrCanceled] after a Cancel of the
 // record, or the error of a queue that stopped. A canceled record does not run again, whatever
-// error the handler returns, but nil still acknowledges it. If the Cancel comes before the call,
-// Run does not call the handler.
+// error the handler returns. Returning nil still acknowledges it, unless the queue needs
+// maintenance and refuses the Ack. If the Cancel comes before the call, Run does not call the
+// handler.
 //
 // A handler that ignores its canceled context blocks Run. Run settles the record, so the delivery
 // that the handler gets has no Token.
@@ -67,8 +68,8 @@ type Failure struct {
 	// Dropped reports that the attempt ended a canceled record, so it does not run again. Check it
 	// first, because Released can be true too.
 	Dropped bool
-	// Result says whether the record is dead or when it is retried. It is zero if Released and after
-	// a snooze.
+	// Result says whether the record is dead or when it is retried. It is zero unless the queue
+	// stored a failure.
 	Result durable.FailResult
 }
 

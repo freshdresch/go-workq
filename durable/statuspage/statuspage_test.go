@@ -722,6 +722,9 @@ func TestQueueThatNeedsMaintenance(t *testing.T) {
 		config.Runtime = runtime
 	})
 	kill(t, queue, 1, 1, durable.Entry{})
+	submit(t, queue, 30, 1, durable.Entry{})
+	_, err := queue.Cancel(t.Context(), receive(t, queue).ID)
+	require.NoError(t, err)
 	submit(t, queue, 2, 20, durable.Entry{Payload: make([]byte, 64<<10)})
 	page := newClient(t, queue, statuspage.Config{AllowChanges: true})
 	response, body := page.do(post(t, recordPath(1)+"/retry", shown("dead 1")))
@@ -739,6 +742,9 @@ func TestQueueThatNeedsMaintenance(t *testing.T) {
 		assert.NotContains(t, body, `method="post"`)
 		assert.NotContains(t, body, "/drop")
 	}
+	const state = "canceled, ends when the application opens the queue again"
+	assert.Contains(t, page.get(recordPath(30), http.StatusOK), state)
+	assert.Contains(t, page.get("/lists/held", http.StatusOK), state)
 }
 
 func TestRetryOfAScheduledRecord(t *testing.T) {

@@ -427,6 +427,9 @@ func (e Explanation) waitText(until time.Time) string {
 // stateText describes a record that is not blocked.
 func (e Explanation) stateText(record Record) string {
 	switch {
+	case record.Held && record.Canceled && e.maintenance:
+		return "held by a caller since " + e.timeText(record.HeldSince) +
+			", and canceled, so it ends at the next Open"
 	case record.Held && record.Canceled:
 		return "held by a caller since " + e.timeText(record.HeldSince) +
 			", and canceled, so it ends when its handler returns"

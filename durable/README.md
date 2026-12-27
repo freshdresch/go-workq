@@ -922,7 +922,7 @@ entry := durable.Entry{
 }
 ```
 
-The queue skips the entry if an equal record waits. After the last submission that is not a repeat, an attempt of an equal record starts from the beginning, unless you drop the waiting record or it expires. An attempt can count although no handler ran, if the process ends right after its start. A waiting record counts as equal if all of these are true:
+The queue skips the entry if an equal record waits. After the last submission that is not a repeat, an attempt of an equal record starts from the beginning, unless you drop or [cancel](#cancel-a-record) the record that caused the skip, or it expires. An attempt can count although no handler ran, if the process ends right after its start. A waiting record counts as equal if all of these are true:
 
 - It has the same codec, payload, `SerialKey`, `LeaveKeyWhenDead`, `LimitName`, and `MaxAttempts`, and it was also submitted with `SkipIfWaiting`. Its ID differs. Entries with other bytes are different work, so the payload must name the work and nothing else, such as the customer without a time or a trace ID.
 - It is ready, scheduled, or blocked. A record that a handler holds does not count, because the handler may already have read the old state. A dead record does not count either, not even after `RetryNow`.
@@ -973,10 +973,10 @@ func submitChange(
 }
 ```
 
-`ErrConflict` means that an attempt has started and finished meanwhile, which serves the change, or that someone dropped the record, which withdraws the change too. `ErrRetired` and `ErrNotFound` mean the same for a record whose ID was retired or whose receipt is gone.
+`ErrConflict` means that an attempt has started and finished meanwhile, which serves the change, or that someone dropped or [canceled](#cancel-a-record) the record, which withdraws the change too. `Lookup` tells them apart once the record has ended. `ErrRetired` and `ErrNotFound` mean the same for a record whose ID was retired or whose receipt is gone.
 
 - **Two equal records can run at the same time**, one that is held and one that was accepted after it started. To prevent that, set a `SerialKey`, and [`LeaveKeyWhenDead`](#let-later-records-run) too, because a dead record otherwise stops the key.
-- **`Drop` of a waiting record also withdraws the submissions that were skipped because of it.** The same holds for a dead record that is dropped or expires. To keep the work, first submit it again under a new ID, which the queue accepts because a dead record does not count, and then drop the dead one.
+- **`Drop` or `Cancel` of a record also withdraws the submissions that were skipped because of it.** This includes a `Cancel` while a handler already works on the record. The same holds for a dead record that is dropped or expires. To keep the work, first submit it again under a new ID, which the queue accepts because a dead record does not count, and then drop the dead one.
 - Without a serial key, about one more equal record waits than handlers have held at the same time, because a held record that is released, snoozed, or failed waits beside a newer one. Each higher priority, each record with one attempt left, and each dead record that you retried can add one.
 - With `Synchronized`, a skip survives a power loss like any submission, and so does the record that it relies on. With `ProcessCrash`, a power loss can undo that record, and `Lookup` cannot tell a source that a skipped entry lost it. A restored backup has the same effect with both settings.
 - A repeated submission with another value of `SkipIfWaiting` keeps the first one.
