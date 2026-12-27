@@ -26,7 +26,7 @@ type Config struct {
 	// Prefix is the path at which the application mounts the handler, such as "/queue". Every link and
 	// redirect starts with it. A slash at its end changes nothing.
 	Prefix string
-	// AllowChanges lets everyone who can open the page retry and drop records.
+	// AllowChanges lets everyone who can open the page retry, drop, and cancel records.
 	AllowChanges bool
 	// TrustedOrigins are other origins that may send changes, such as "https://ops.example.com". They
 	// are only for a proxy that changes the host name of the requests. Write them as browsers send
@@ -143,12 +143,14 @@ func addRoutes(
 		}
 		mux.Handle(method+" "+path, handler)
 	}
-	change(http.MethodGet, record+"/drop", handleDropQuestion(line))
+	change(http.MethodGet, record+"/drop", handleQuestion(line, ActionDrop, "Drop this record?"))
+	change(http.MethodGet, record+"/cancel", handleQuestion(line, ActionCancel, "Cancel this job?"))
 	report := config.OnChange
 	if report == nil {
 		report = func(context.Context, Change) {}
 	}
 	change(http.MethodPost, record+"/drop", handleChange(line, ActionDrop, report))
+	change(http.MethodPost, record+"/cancel", handleChange(line, ActionCancel, report))
 	change(http.MethodPost, record+"/retry", handleChange(line, ActionRetry, report))
 	change(http.MethodPost, pages.retryPath(), handleRetrySelected(line, report))
 }

@@ -1,6 +1,6 @@
 // Package statuspage is a web page for people who operate a durable queue. It shows the state of
 // the queue, lists its records, and says why one of them does not run. If the application allows
-// it, the page also retries and drops records. It uses no scripts and no external files.
+// it, the page also retries, drops, and cancels records. It uses no scripts and no external files.
 //
 // The page has no sign-in. Put the handler of [NewHandler] behind the authentication of the
 // application, also on localhost. The example of NewHandler shows how. Without a sign-in, any

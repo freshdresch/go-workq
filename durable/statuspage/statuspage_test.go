@@ -554,6 +554,59 @@ func TestChanges(t *testing.T) {
 	assert.Equal(t, durable.StatusDead, stateOf(t, queue, 5))
 }
 
+func TestCancelOfAHeldRecord(t *testing.T) {
+	t.Parallel()
+	queue := open(t, nil)
+	submit(t, queue, 1, 1, durable.Entry{})
+	var changes []statuspage.Change
+	page := newClient(t, queue, statuspage.Config{
+		AllowChanges: true,
+		OnChange: func(_ context.Context, change statuspage.Change) {
+			changes = append(changes, change)
+		},
+	})
+	const button, state = "Cancel this job…", "canceled, ends when its function returns"
+	target := recordPath(1) + "/cancel"
+	assert.NotContains(t, page.get(recordPath(1), http.StatusOK), button)
+	page.get(target, http.StatusSeeOther)
+
+	held := receive(t, queue)
+	page.get(recordPath(1)+"/drop", http.StatusSeeOther)
+	body := page.get(recordPath(1), http.StatusOK)
+	assert.Contains(t, body, button)
+	assert.Contains(t, linksOf(body), target)
+	newClient(t, queue, statuspage.Config{}).get(target, http.StatusForbidden)
+	question := page.get(target, http.StatusOK)
+	assert.Contains(t, question, "The function can still finish its work")
+	assert.Contains(t, question, `value="ready 0"`)
+
+	body = page.change(target, shown("ready 0"))
+	assert.Contains(t, body, "The job was canceled.")
+	assert.Contains(t, body, state)
+	assert.NotContains(t, body, button)
+	assert.NotContains(t, body, "Drop…")
+	assert.Contains(t, page.get("/lists/held", http.StatusOK), state)
+	assert.Equal(t, durable.StatusPending, stateOf(t, queue, 1))
+	page.get(target, http.StatusSeeOther)
+
+	_, err := queue.Release(t.Context(), held.Token)
+	require.NoError(t, err)
+	body = page.get(recordPath(1)+"?canceled=1", http.StatusOK)
+	assert.Contains(t, body, "The job was canceled.")
+	assert.Contains(t, body, "Dropped.")
+	assert.Contains(t, page.change(target, shown("ready 0")), "no longer as the page showed it")
+	require.Len(t, changes, 2)
+	assert.Equal(t, "cancel", changes[0].Action.String())
+	assert.Equal(t, durable.Applied, changes[0].Decision)
+	assert.ErrorIs(t, changes[1].Err, durable.ErrConflict)
+
+	submit(t, queue, 2, 1, durable.Entry{})
+	_, err = queue.AckBatch(t.Context(), []durable.Token{receive(t, queue).Token})
+	require.NoError(t, err)
+	body = page.get(recordPath(2)+"?canceled=1", http.StatusOK)
+	assert.NotContains(t, body, "The job was canceled.", "the function finished its work")
+}
+
 type unreadForm struct{ t *testing.T }
 
 func (u unreadForm) Read([]byte) (int, error) {
@@ -751,7 +804,7 @@ func TestOutcomesShowOnlyWhereAChangeLeavesThem(t *testing.T) {
 	queue := open(t, nil)
 	kill(t, queue, 1, 1, durable.Entry{})
 	page := newClient(t, queue, statuspage.Config{AllowChanges: true})
-	query := "?retried=1&dropped=1&changed=1&left=1&nothing=1&unknown=" +
+	query := "?retried=1&dropped=1&canceled=1&changed=1&left=1&nothing=1&unknown=" +
 		url.QueryEscape(durable.ID{Sequence: 9}.String())
 	notice := func(target string, status int) string {
 		_, rest, _ := strings.Cut(page.get(target+query, status), `<div class="notice" role="status">`)
@@ -767,13 +820,14 @@ func TestOutcomesShowOnlyWhereAChangeLeavesThem(t *testing.T) {
 	record := notice(recordPath(1), http.StatusOK)
 	assert.Contains(t, record, "will run again")
 	assert.Contains(t, record, "no longer as")
-	for _, text := range []string{"dropped", "not tried", "selected", "Unknown"} {
+	for _, text := range []string{"dropped", "canceled", "not tried", "selected", "Unknown"} {
 		assert.NotContains(t, record, text)
 	}
 	list := notice("/lists/dead", http.StatusOK)
 	assert.Contains(t, list, "not tried")
 	assert.Contains(t, list, "Unknown")
 	assert.NotContains(t, list, "dropped")
+	assert.NotContains(t, list, "canceled")
 }
 
 func TestStoppedDelivery(t *testing.T) {

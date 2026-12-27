@@ -87,12 +87,16 @@ func (v view) Maintenance() bool               { return v.site.maintenance }
 func (v view) ListPath(name string) string     { return v.site.listPath(name) }
 func (v view) RecordPath(id durable.ID) string { return v.site.recordPath(id) }
 
-// Outcome leaves out a drop if the page shows the record in another state.
+// Outcome leaves out a drop or a cancellation if the page shows the record in another state.
 func (v view) Outcome() outcome {
 	result := v.site.outcome
 	status, _ := v.Body.(statusPage)
 	if !status.Dropped() && !v.Problem() {
 		result.Dropped = 0
+	}
+	pending, _ := v.Body.(recordPage)
+	if !pending.Record.Canceled && !status.Dropped() && !v.Problem() {
+		result.Canceled = 0
 	}
 	return result
 }
