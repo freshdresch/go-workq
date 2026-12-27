@@ -170,7 +170,7 @@ The queue directory holds `queue.sqlite3`, `queue.sqlite3-wal`, `queue.sqlite3-s
 
 `Open` can notice a lost WAL only until the first checkpoint, and only if the creation of the store had finished. It then returns `ErrStorage`, also if the first commit in the WAL is damaged. After a checkpoint, `queue.sqlite3` is a valid older store without its WAL. If the WAL is damaged after its first commit, SQLite drops the damaged part and everything after it, so later records disappear without an error.
 
-If a crash, a canceled context, or a second process interrupts the first `Open` of a directory, the next `Open` finishes the job. If `queue.sqlite3` is missing from a store that was complete, `Open` returns `ErrStorage`, because a new database would hide the loss. The [profile](PROFILE.md#creation-and-validation) describes the steps and such stores.
+If a crash, a canceled context, or a second process interrupts the first `Open` of a directory, the next `Open` finishes the job. If `queue.sqlite3` is missing from a store that was complete, `Open` returns `ErrStorage`, because a new database would hide the loss. The [profile](PROFILE.md#creation-and-validation) describes the steps.
 
 To start over with an empty queue, close it and delete the whole directory. **This deletes every record, including the pending ones, and every receipt, so finished work that is submitted again runs again.**
 
