@@ -115,13 +115,20 @@ func (p *pool) receive(ctx context.Context) error {
 
 // release gives back records that no handler has seen.
 func (p *pool) release(ctx context.Context, deliveries []durable.Delivery) error {
+	var dropped []durable.Delivery
+	// OnFailure can be slow, so it runs when none of the records is held anymore.
+	defer func() {
+		for _, delivery := range dropped {
+			p.notify(ctx, delivery, answer{released: true, dropped: true})
+		}
+	}()
 	for _, delivery := range deliveries {
 		released, err := p.queue.Release(ctx, delivery.Token)
 		if err != nil {
 			return err
 		}
 		if released.Dropped {
-			p.notify(ctx, delivery, answer{released: true, dropped: true})
+			dropped = append(dropped, delivery)
 		}
 	}
 	return nil
