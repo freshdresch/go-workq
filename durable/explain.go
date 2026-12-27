@@ -17,7 +17,8 @@ const (
 	ReasonHeld
 	// ReasonLoaded means that the record is ready and loaded, and waits for a Receive.
 	ReasonLoaded
-	// ReasonReady means that the record is ready, and that the queue has not loaded it yet.
+	// ReasonReady means that the record is ready, and that the queue has not loaded it yet. If
+	// Record.Canceled is set, the queue does not load it, and the next Open drops it.
 	ReasonReady
 	// ReasonScheduled means that the record waits for Record.DueAt.
 	ReasonScheduled
@@ -239,7 +240,7 @@ func (q *Queue) withReasonLocked(explanation Explanation, record Record) Explana
 	}
 
 	explanation.Reason = q.readyReasonLocked(record.ID)
-	if explanation.Reason != ReasonReady {
+	if explanation.Reason != ReasonReady || record.Canceled {
 		return explanation
 	}
 	if q.memoryHoldsBackLocked(record, explanation.at) {
@@ -319,6 +320,8 @@ func (q *Queue) readyReasonLocked(id ID) Reason {
 func (e Explanation) String() string {
 	text := e.reasonText()
 	switch {
+	case e.Record.Canceled:
+		return text
 	case e.maintenance && e.Reason != ReasonHeld:
 		return text + ", and this session delivers no more records, because it needs maintenance"
 	// A record that a caller holds still runs.
@@ -342,6 +345,9 @@ func (e Explanation) leftByDrain() bool {
 }
 
 func (e Explanation) reasonText() string {
+	if e.Record.Canceled {
+		return e.stateText(e.Record)
+	}
 	switch e.Reason {
 	case ReasonHeld, ReasonScheduled:
 		return e.stateText(e.Record)
@@ -421,6 +427,11 @@ func (e Explanation) waitText(until time.Time) string {
 // stateText describes a record that is not blocked.
 func (e Explanation) stateText(record Record) string {
 	switch {
+	case record.Held && record.Canceled:
+		return "held by a caller since " + e.timeText(record.HeldSince) +
+			", and canceled, so it ends when its handler returns"
+	case record.Canceled:
+		return "canceled, and ends at the next Open"
 	case record.Held:
 		return "held by a caller since " + e.timeText(record.HeldSince)
 	case record.State == RecordDead:

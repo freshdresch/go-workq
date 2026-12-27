@@ -156,14 +156,6 @@ func TestCrashChild(t *testing.T) {
 		queue := holdAttempt(t, request.Directory)
 		observer.stop("applied")
 		require.NoError(t, queue.Close(t.Context()))
-	case "start", "release", "snooze", "fail", "due", "retry", "drop", "expire",
-		"discard", "recover":
-		_, err := runAttempt(t, request.Directory, request.Operation, func() int {
-			observer.stop("before-commit")
-			return 0
-		})
-		require.NoError(t, err)
-		observer.stop("applied")
 	case "policy":
 		next := ProcessCrash
 		if request.Durability == ProcessCrash {
@@ -175,7 +167,16 @@ func TestCrashChild(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, Applied, result.Decision)
 	default:
-		crashChildCommands(t, request, config, observer)
+		if _, attempt := attemptOperations[request.Operation]; !attempt {
+			crashChildCommands(t, request, config, observer)
+			break
+		}
+		_, err := runAttempt(t, request.Directory, request.Operation, func() int {
+			observer.stop("before-commit")
+			return 0
+		})
+		require.NoError(t, err)
+		observer.stop("applied")
 	}
 	t.Fatal("selected crash boundary was not reached")
 }

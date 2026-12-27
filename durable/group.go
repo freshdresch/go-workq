@@ -375,6 +375,9 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			}
 		case snoozeCommand:
 			q.clearAttemptLocked(command.slot.token)
+			if command.slot.snooze.dropped {
+				q.addCounterLocked(&q.snapshot.Outcomes.Canceled, 1)
+			}
 		case failCommand:
 			q.clearAttemptLocked(command.slot.token)
 			result := command.slot.failure.result
@@ -383,6 +386,9 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			q.addCounterLocked(&q.snapshot.Outcomes.Failures, 1)
 			if result.Dead {
 				q.addCounterLocked(&q.snapshot.Outcomes.Dead, 1)
+			}
+			if result.Dropped {
+				q.addCounterLocked(&q.snapshot.Outcomes.Canceled, 1)
 			}
 		case retryNowCommand:
 			if command.slot.order != nil {
@@ -394,6 +400,7 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 				group := q.groupOf(command.slot.limit)
 				group.lanes[laneOf(command.slot.priority)].removeReady(command.slot.order)
 			}
+			q.markCanceledLocked(command.slot)
 		}
 		q.publishPromotionsLocked(command.slot.promoted)
 	}

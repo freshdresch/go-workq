@@ -13,6 +13,8 @@ import (
 type claim struct {
 	used     bool
 	acquired bool
+	// canceled is set once the store has a request to cancel the record.
+	canceled bool
 	limit    limitNumber
 	lane     lane
 	// line is where the record waits for a Receive.
@@ -25,6 +27,8 @@ type claim struct {
 	order    [8]byte
 	delivery Delivery
 	charge   Bytes
+	// start is the sequence of the command that stores the start of the attempt.
+	start uint64
 }
 
 // StopDelivery prevents later acquisition and preserves attempts already acquired.
@@ -103,9 +107,9 @@ func (q *Queue) claimLocked(id ID) int {
 // After StopAdmission, Receive returns [ErrDrained] once every remaining record is dead, is
 // scheduled without a failed attempt and not due yet, or is blocked behind such a record. It still
 // waits for scheduled retries and for the limits of ready records, but not for records whose limit
-// Config.Limits does not have. It also waits for a Drop that has started and, while records are
-// blocked, for the expiry of dead records whose period has ended, because both can unblock a
-// record. An error always returns nil deliveries.
+// Config.Limits does not have. It also waits for a Drop or Cancel that has started and, while
+// records are blocked, for the expiry of dead records whose period has ended, because both can
+// unblock a record. An error always returns nil deliveries.
 func (q *Queue) Receive(ctx context.Context, limit int) ([]Delivery, error) {
 	return q.receiveObserved(ctx, limit, nil)
 }
@@ -203,14 +207,14 @@ func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command,
 		}
 	}
 
-	// Each existing claim reserves 256 bytes, covering its 128-byte Delivery
-	// descriptor with allocator rounding before acquisition or ownership transfer.
+	// The charge of each claim already covers its Delivery here.
 	deliveries = make([]Delivery, 0, min(limit, available))
 	now := time.Now()
 	for len(deliveries) < cap(deliveries) {
 		slot := &q.claims[q.takeLoadedLocked()]
 		// Without the monotonic clock, the order of the held records is that of the reported times.
 		slot.acquired, slot.heldSince = true, now.Round(0)
+		slot.start = q.lastSequence + 1
 		q.groupOf(slot.limit).startLocked(now)
 		deliveries = append(deliveries, slot.delivery)
 		slot.delivery.Payload = nil
@@ -293,6 +297,9 @@ func deliveryScratchCharge(payload, codec Bytes) (Bytes, error) {
 	return charge, nil
 }
 
+// deliveryBase covers a Delivery and its channel, with allocator rounding.
+const deliveryBase Bytes = 512
+
 func deliveryCharge(payload, codec Bytes) (Bytes, error) {
 	payloadCharge, err := allocationCharge(payload)
 	if err != nil {
@@ -306,7 +313,7 @@ func deliveryCharge(payload, codec Bytes) (Bytes, error) {
 	if err != nil {
 		return 0, err
 	}
-	return checkedAdd(charge, 256)
+	return checkedAdd(charge, deliveryBase)
 }
 
 func (q *Queue) dispatch(ctx context.Context) error {
@@ -445,11 +452,10 @@ func (q *Queue) loadDelivery(
 	}
 	index, ok := q.makeRoomLocked(from.group, from.lane, charge)
 	if !ok {
-		// Skipping to smaller records would starve a large one under steady load.
-		// Only an Ack, Fail, Snooze, Release, or Drop frees space, and a Receive can make an unload
-		// possible. Each sets deliveryDirty again.
-		// Without a claim, a Receive took the record to unload after the choice of the lane. The next
-		// dispatch then chooses again, and it pauses if no lane can load.
+		// Skipping to smaller records would starve a large one under steady load. Only an Ack, Fail,
+		// Snooze, Release, Drop, or Cancel frees space, and a Receive can make an unload possible. Each
+		// sets deliveryDirty again. Without a claim, a Receive took the record to unload after the choice
+		// of the lane. The next dispatch then chooses again, and it pauses if no lane can load.
 		if index >= 0 {
 			q.waitsForMemory = true
 			q.pauseLoadingLocked()
@@ -482,6 +488,9 @@ func (q *Queue) loadDelivery(
 	if err != nil || q.deliveryStopped {
 		q.clearClaimLocked(index)
 		return false, err
+	}
+	if q.config.Policy.Format == FormatV2 {
+		delivery.canceled = make(chan struct{})
 	}
 	q.claims[index].delivery = delivery
 	q.addLoadedLocked(index)

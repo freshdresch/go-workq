@@ -9,13 +9,15 @@ import (
 // snooze is the part of a command that only Snooze uses. The coordinator owns it from the
 // handoff until the command finishes.
 type snooze struct {
-	delay time.Duration
-	dueAt time.Time
+	delay   time.Duration
+	dueAt   time.Time
+	dropped bool
 }
 
 // Snooze ends a current attempt and makes the record due again after request.Delay. The attempt
 // does not count, and the record keeps its failed attempts and last error. Stop processing
-// before calling it. A record can be snoozed any number of times. A repeated Snooze returns
+// before calling it. A record can be snoozed any number of times. One that [Queue.Cancel] canceled
+// is dropped instead. A repeated Snooze returns
 // [ErrStaleToken] even if the first one was applied. Cancellation after handoff can return
 // Unknown. It returns [ErrUnsupported] on sqlite-wal-v1.
 func (q *Queue) Snooze(ctx context.Context, request SnoozeRequest) (SnoozeResult, error) {
@@ -42,7 +44,9 @@ func (q *Queue) Snooze(ctx context.Context, request SnoozeRequest) (SnoozeResult
 	if err != nil {
 		return SnoozeResult{Decision: result.Decision}, err
 	}
-	return SnoozeResult{Decision: result.Decision, DueAt: requested.dueAt}, nil
+	return SnoozeResult{
+		Decision: result.Decision, DueAt: requested.dueAt, Dropped: requested.dropped,
+	}, nil
 }
 
 func (q *Queue) applySnooze(
@@ -53,6 +57,10 @@ func (q *Queue) applySnooze(
 	attempt, err := q.unresolvedAttempt(ctx, slot.token)
 	if err != nil {
 		return storeMetadata{}, err
+	}
+	if attempt.canceled {
+		slot.snooze.dropped = true
+		return q.dropCanceled(ctx, slot, attempt, metadata)
 	}
 	dueAt := time.Now().Add(slot.snooze.delay)
 	if !storable(dueAt) {

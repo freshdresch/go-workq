@@ -534,6 +534,7 @@ func TestValidationRefusesBrokenKeyOrder(t *testing.T) {
 		"UPDATE receipts SET serial_key=NULL WHERE state=6",
 		"UPDATE receipts SET failed_attempts=x'00000001',failed_at=x'0000000000000001' WHERE state=6",
 		"UPDATE receipts SET started=1 WHERE state=6",
+		"UPDATE receipts SET started=2 WHERE state=6",
 		"UPDATE receipts SET state_at=x'0000000000000001' WHERE state=6",
 		"UPDATE receipts SET state=0 WHERE state=6",
 		"UPDATE receipts SET state=6 WHERE accept_order=x'0000000000000002'",

@@ -353,7 +353,7 @@ func TestEveryReadyRecordWakesItsLane(t *testing.T) {
 		change func(*testing.T, *Queue, Token)
 	}{
 		"release": {change: func(t *testing.T, queue *Queue, token Token) {
-			_, err := queue.executeRelease(t.Context(), token)
+			_, err := queue.executeRelease(t.Context(), &command{token: token})
 			require.NoError(t, err)
 		}},
 		"refused start": {change: func(t *testing.T, queue *Queue, _ Token) {
@@ -647,7 +647,7 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 					case 0, 1:
 						runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token}})
 					case 2:
-						_, err := queue.executeRelease(t.Context(), token)
+						_, err := queue.executeRelease(t.Context(), &command{token: token})
 						require.NoError(t, err)
 					case 3:
 						runGroup(t, queue, &command{

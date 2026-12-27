@@ -175,12 +175,15 @@ type OutcomeStats struct {
 	CleanupTurns       uint64
 	Checkpoints        uint64
 	CheckpointFailures uint64
-	// Failures counts applied Fail calls.
+	// Failures counts applied Fail calls, also those for canceled records.
 	Failures uint64
-	// Interrupted counts the unresolved attempts that Open found.
+	// Interrupted counts the unresolved attempts that Open found, also those of canceled records.
 	Interrupted uint64
 	// Dead counts the records that Fail or Open made dead.
 	Dead uint64
+	// Canceled counts the records that were dropped because their attempt ended after a Cancel, also
+	// those that Open dropped. It does not count a Cancel of a record that nobody held.
+	Canceled uint64
 	// Expired counts the dead records that expired after RetryConfig.DeadRetention.
 	Expired uint64
 	// ReceiptsRemoved counts the receipts that went after Config.ReceiptRetention.

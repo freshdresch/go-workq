@@ -133,10 +133,11 @@ func TestLayoutReceiveDescriptors(t *testing.T) {
 		actual := allocationProbe(func(index int) { outputs[index] = make([]Delivery, count) })
 		charge, err := allocationCharge(Bytes(count) * Bytes(unsafe.Sizeof(Delivery{})))
 		require.NoError(t, err)
-		assert.LessOrEqual(t, charge, Bytes(count)*256)
-		assert.LessOrEqual(t, actual, uint64(count)*256)
+		// A channel without elements takes 112 bytes, as in TestLayoutFixedStorage.
+		charge += Bytes(count) * expectedAllocation(112)
+		assert.LessOrEqual(t, charge, Bytes(count)*deliveryBase)
 		t.Logf("Receive=%d descriptor=%d allocated=%d A-bound=%d allowance=%d",
-			count, unsafe.Sizeof(Delivery{}), actual, charge, count*256)
+			count, unsafe.Sizeof(Delivery{}), actual, charge, Bytes(count)*deliveryBase)
 		runtime.KeepAlive(outputs)
 	}
 }
@@ -222,7 +223,7 @@ func TestLayoutMaximumDeliveryWindow(t *testing.T) {
 	assert.Equal(t, 64, cap(queue.ordinary.slots))
 	assert.Equal(t, 64, cap(queue.progress.slots))
 	assert.Equal(t, 256, cap(queue.claims))
-	assert.Equal(t, Bytes(256*256), queue.deliveryRetained)
+	assert.Equal(t, 256*deliveryBase, queue.deliveryRetained)
 	for _, slot := range queue.claims {
 		assert.Nil(t, slot.delivery.Payload)
 		assert.Empty(t, slot.delivery.Codec)

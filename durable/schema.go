@@ -71,7 +71,7 @@ const receiptsDDLV2 = `CREATE TABLE receipts (
   (typeof(failed_attempts)='blob' AND length(failed_attempts)=4 AND
    typeof(max_attempts)='blob' AND length(max_attempts)=4 AND
    typeof(failed_at)='blob' AND length(failed_at)=8 AND
-   typeof(started)='integer' AND started IN (0,1))),
+   typeof(started)='integer' AND started BETWEEN 0 AND 2)),
  CONSTRAINT serial_key_shape CHECK(serial_key IS NULL OR (failed_attempts IS NOT NULL AND
   typeof(serial_key)='blob' AND length(serial_key)=16 AND serial_key<>zeroblob(16))),
  CONSTRAINT absorbs_equal_use CHECK(absorbs_equal=0 OR (failed_attempts IS NOT NULL AND state<>3)),
