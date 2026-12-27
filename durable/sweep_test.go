@@ -56,7 +56,7 @@ func TestReceiptLeavesAfterItsPeriod(t *testing.T) {
 }
 
 func TestSweepKeepsPendingYoungAndRetired(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.Retry.DeadRetention = -1
 	queue, directory := openTestQueue(t, config)
 	finished, pending, floor := [16]byte{1}, [16]byte{2}, [16]byte{3}
@@ -127,7 +127,7 @@ func TestSweepBeforeCleanupKeepsTheMarker(t *testing.T) {
 }
 
 func TestFullStoreStartsASweepEarly(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.Policy.MaxPendingItems, config.Policy.MaxReceipts = 1, 1
 	config.ReceiptRetention = time.Hour
 	config.Runtime.SQLite.CheckpointInterval = 5 * time.Millisecond
@@ -156,7 +156,7 @@ func TestFullStoreStartsASweepEarly(t *testing.T) {
 }
 
 func TestBacklogSinceIsTheNextRecordToLoad(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.Runtime.Delivery.Items, config.Runtime.Delivery.ReceiveItems = 1, 1
 	config.Runtime.SQLite.CheckpointInterval = 5 * time.Millisecond
 	queue, _ := openTestQueue(t, config)
@@ -182,7 +182,7 @@ func TestBacklogSinceIsTheNextRecordToLoad(t *testing.T) {
 }
 
 func TestGrowingProducerDoesNotHoldThePass(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.ReceiptRetention = time.Hour
 	queue := groupFixture(t, config)
 	token := encodeToken(queue.opened.metadata.uuid, 1, ID{}, 1)
@@ -222,7 +222,7 @@ func TestDroppedAndExpiredReceiptsLeaveToo(t *testing.T) {
 
 func TestSweepTurnRemovesWhatWasAccepted(t *testing.T) {
 	const accepted = sweepCommit + 100
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.ReceiptRetention = time.Hour
 	entries, commands := make([]Entry, accepted), make([]*command, accepted+1)
 	for index := range entries {
@@ -273,7 +273,7 @@ func TestOnlyRefusalThatReceiptsCauseHurriesTheSweep(t *testing.T) {
 		{"pages", func(policy *Policy) { policy.DatabaseLimit = 40 * pageSize }, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			config := v2Config(t, Synchronized)
+			config := largeConfig(t, Synchronized)
 			test.change(&config.Policy)
 			config.ReceiptRetention = time.Hour
 			config.Runtime.SQLite.CheckpointInterval = time.Minute
@@ -299,7 +299,7 @@ func TestOnlyRefusalThatReceiptsCauseHurriesTheSweep(t *testing.T) {
 }
 
 func TestSweepStartsAtAnyStoredReceipt(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	queue := groupFixture(t, config)
 	queue.opened.metadata.lastOrder = 1 << 40
 	entries := []Entry{{}, {ID: ID{Sequence: 1}}, {ID: ID{Sequence: 2}}}

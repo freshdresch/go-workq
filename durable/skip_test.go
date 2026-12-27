@@ -140,7 +140,7 @@ func TestSkipKeepsTheOrderOfABatch(t *testing.T) {
 			[]SkippedEntry{skipped(2, 0), skipped(3, 1), skipped(5, 0)}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			queue, _ := openTestQueue(t, v2Config(t, ProcessCrash))
+			queue, _ := openTestQueue(t, largeConfig(t, ProcessCrash))
 			total := uint64(0)
 			entries := func(words string) (batch []Entry) {
 				for word := range strings.FieldsSeq(words) {
@@ -232,7 +232,7 @@ func TestSkipSeesTheEarlierCommandsOfItsGroup(t *testing.T) {
 }
 
 func TestSkipFitsIntoAFullQueue(t *testing.T) {
-	limited, full := v2Config(t, ProcessCrash), v2Config(t, ProcessCrash)
+	limited, full := largeConfig(t, ProcessCrash), largeConfig(t, ProcessCrash)
 	limited.Policy.MaxPendingItems, limited.Policy.MaxReceipts = 1, 1
 	limited.Policy.MaxProducers = 1
 	full.Policy.DatabaseLimit = 1 << 20
@@ -258,7 +258,7 @@ func TestSkipFitsIntoAFullQueue(t *testing.T) {
 }
 
 func TestSkipIsNotReportedWithAnError(t *testing.T) {
-	queue, err := Open(t.Context(), t.TempDir(), v2Config(t, Synchronized))
+	queue, err := Open(t.Context(), t.TempDir(), largeConfig(t, Synchronized))
 	require.NoError(t, err)
 	require.Nil(t, submitFlagged(t, queue, flagged(0, "w")))
 	delayed := flagged(1, "w")

@@ -517,7 +517,7 @@ func seedPending(t *testing.T, opened *validatedStore) {
 	}
 	err := opened.storage.insertProducers(t.Context(), [][16]byte{entry.ID.Producer})
 	require.NoError(t, err)
-	err = opened.storage.insertRecord(t.Context(), FormatV2, newRecord{
+	err = opened.storage.insertRecord(t.Context(), newRecord{
 		entry: entry, order: 1, acceptedAt: time.Now(),
 	})
 	require.NoError(t, err)
@@ -855,7 +855,7 @@ func TestStartupStoredFormatErrorCategories(t *testing.T) {
 				filepath.Join(directory, databaseName), config, false)
 			require.NoError(t, err)
 			if unknown {
-				value = []byte(config.Policy.Format)
+				value = []byte(storeFormat)
 			} else {
 				value = policy[:]
 			}

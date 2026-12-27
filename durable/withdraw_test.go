@@ -23,7 +23,7 @@ func dropSequence(t *testing.T, queue *Queue, sequence uint64) {
 }
 
 func TestDropTakesReadyRecordFromDelivery(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.Runtime.Delivery.Items, config.Runtime.Delivery.ReceiveItems = 4, 4
 	queue, _ := openTestQueue(t, config)
 	submitSequences(t, queue, 8)
@@ -49,7 +49,7 @@ func TestDropTakesReadyRecordFromDelivery(t *testing.T) {
 }
 
 func TestDropFreesDeliveryMemoryAndEndsDrain(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	largest, err := deliveryCharge(config.Policy.MaxPayload, config.Policy.MaxCodec)
 	require.NoError(t, err)
 	config.Runtime.Delivery.Retained = largest
@@ -69,7 +69,7 @@ func TestDropFreesDeliveryMemoryAndEndsDrain(t *testing.T) {
 }
 
 func TestConcurrentDropAndReceiveHaveOneWinner(t *testing.T) {
-	config := v2Config(t, ProcessCrash)
+	config := largeConfig(t, ProcessCrash)
 	config.Runtime.Delivery.Items, config.Runtime.Delivery.ReceiveItems = 8, 1
 	queue, _ := openTestQueue(t, config)
 	const records = 400

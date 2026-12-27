@@ -134,7 +134,7 @@ func TestDrainDeliversWhatIsDue(t *testing.T) {
 
 func TestDrainEndsAfterDueTimeOfDroppedRecord(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		queue := groupFixture(t, v2Config(t, Synchronized))
+		queue := groupFixture(t, largeConfig(t, Synchronized))
 		dropped := Entry{RunAt: time.Now().Add(time.Hour)}
 		later := Entry{ID: ID{Sequence: 1}, RunAt: time.Now().Add(365 * day)}
 		runGroup(t, queue, submitCommand(dropped, later), &command{kind: dropCommand})
@@ -155,7 +155,7 @@ func TestDrainEndsAfterDueTimeOfDroppedRecord(t *testing.T) {
 
 func TestDrainEndsAfterClockMovedBackDespiteTicks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		config := v2Config(t, Synchronized)
+		config := largeConfig(t, Synchronized)
 		config.Runtime.SQLite.CheckpointInterval = time.Second
 		queue, _ := openTestQueue(t, config)
 		due := time.Now().Add(time.Hour)

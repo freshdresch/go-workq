@@ -34,8 +34,7 @@ func TestMaximumSubmitChargeEquivalence(t *testing.T) {
 
 func checkMaximumSubmitCharge(t *testing.T, payload, codec Bytes, count Count, encoded Bytes) {
 	t.Helper()
-	// Only v2 accepts entries with SkipIfWaiting.
-	policy := Policy{Format: FormatV2, MaxPayload: payload, MaxCodec: codec}
+	policy := Policy{MaxPayload: payload, MaxCodec: codec}
 	limits := BatchLimits{SubmitItems: count, SubmitEncoded: encoded}
 	want, err := exhaustiveMaximumSubmitCharge(policy, limits)
 	require.NoError(t, err)
@@ -94,10 +93,10 @@ func TestMaximumSubmitChargeHugeCounts(t *testing.T) {
 		name                          string
 		payload, codec, encoded, want Bytes
 	}{
-		{"empty", 0, 0, math.MaxUint64, 388*count + 260},
-		{"payload", 1, 0, math.MaxUint64, 390*count + 262},
-		{"codec", 0, 1, math.MaxUint64, 404*count + 276},
-		{"encodedBound", 0, 0, 88, 672},
+		{"empty", 0, 0, math.MaxUint64, 532*count + 260},
+		{"payload", 1, 0, math.MaxUint64, 534*count + 262},
+		{"codec", 0, 1, math.MaxUint64, 548*count + 276},
+		{"encodedBound", 0, 0, 88, 816},
 		{"noRecord", 0, 0, 87, commandBase},
 	} {
 		t.Run(test.name, func(t *testing.T) {

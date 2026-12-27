@@ -50,10 +50,10 @@ type Config struct {
 	// seconds, and a negative value means no limit. It should exceed the normal time of a job,
 	// because one that is canceled at every restart never finishes.
 	StopTimeout time.Duration
-	// Store configures the durable queue. Its zero value is a good start. It cannot select
-	// sqlite-wal-v1, which records no failures, or keep receipts forever, because generated IDs are
-	// never retired. Policy.MaxProducers must be at least 2, one for generated IDs and one for keys.
-	// Schedules need a third one, and a ReceiptRetention of at least 1 hour.
+	// Store configures the durable queue. Its zero value is a good start. It cannot keep receipts
+	// forever, because generated IDs are never retired. Policy.MaxProducers must be at least 2, one
+	// for generated IDs and one for keys. Schedules need a third one, and a ReceiptRetention of at
+	// least 1 hour.
 	Store durable.Config
 }
 
@@ -92,17 +92,12 @@ type activeCall struct {
 // Open opens the store in directory, or creates it. Use an absolute path, because a relative one
 // creates an empty store if the program starts elsewhere. Register each kind with [Handle] or
 // [HandleWith], and call [Queue.Close] at the end. ctx controls only the opening. The errors are
-// those of durable.Open. A Config with sqlite-wal-v1 returns [durable.ErrUnsupported], and a store
-// on it [durable.ErrConfigMismatch]. A store that keeps receipts forever or has a MaxProducers of 1
-// returns [durable.ErrInvalidInput]. If RetireThrough gave the producer of the generated IDs or of
-// the keys a floor, Open returns [durable.ErrRetired].
+// those of durable.Open. A store that keeps receipts forever or has a MaxProducers of 1 returns
+// [durable.ErrInvalidInput]. If RetireThrough gave the producer of the generated IDs or of the keys
+// a floor, Open returns [durable.ErrRetired].
 func Open(ctx context.Context, directory string, config Config) (*Queue, error) {
 	if err := validate(config); err != nil {
 		return nil, err
-	}
-	if config.Store.Policy.Format == "" {
-		// Opening a store changes it, so this refuses one of sqlite-wal-v1 before that.
-		config.Store.Policy.Format = durable.FormatV2
 	}
 	config.Workers = cmp.Or(config.Workers, defaultWorkers)
 	if config.Store.Runtime == (durable.RuntimeConfig{}) {
@@ -144,9 +139,6 @@ func validate(config Config) error {
 	}
 	if config.Workers < 0 || uint64(config.Workers) > math.MaxUint32 {
 		return fmt.Errorf("%d workers: %w", config.Workers, durable.ErrInvalidInput)
-	}
-	if format := config.Store.Policy.Format; format == durable.FormatV1 {
-		return fmt.Errorf("jobs on %s: %w", format, durable.ErrUnsupported)
 	}
 	if config.Store.Policy.MaxProducers != 0 {
 		if err := checkProducers(config.Store.Policy); err != nil {

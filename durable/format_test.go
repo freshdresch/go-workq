@@ -3,7 +3,6 @@ package durable
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -14,9 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func v2Config(t *testing.T, durability Durability) Config {
+func largeConfig(t *testing.T, durability Durability) Config {
 	t.Helper()
-	policy := v2Policy()
+	policy := largePolicy()
 	runtime, err := DefaultRuntime(policy)
 	require.NoError(t, err)
 	return Config{Policy: policy, Runtime: runtime, Durability: durability}
@@ -27,11 +26,8 @@ func TestFormatCreationAndReopen(t *testing.T) {
 	directory := offlineFixture(t, config)
 	opened, err := openOffline(t.Context(), directory)
 	require.NoError(t, err)
-	version, err := schemaVersionForFormat(FormatV2)
-	require.NoError(t, err)
-	for key, want := range map[int]string{
-		metaSchema: string(binary.BigEndian.AppendUint64(nil, version)), metaFormat: string(FormatV2),
-	} {
+	version := encodeUint64(schemaVersion)
+	for key, want := range map[int]string{metaSchema: string(version[:]), metaFormat: storeFormat} {
 		var stored []byte
 		require.NoError(t, opened.storage.conn.QueryRowContext(t.Context(),
 			"SELECT value FROM meta WHERE key=?", key).Scan(&stored))
@@ -77,7 +73,7 @@ func TestFormatRejectsUnknownAndInconsistentTuples(t *testing.T) {
 }
 
 func TestFormatLargeCountMetadata(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.Policy.MaxPendingItems = math.MaxUint32
 	config.Policy.MaxReceipts = math.MaxUint32
 	config.Policy.MaxProducers = math.MaxUint32
@@ -159,7 +155,7 @@ func TestStreamingAndOfflineOperations(t *testing.T) {
 			2 * validationChunkBytes, 2*validationChunkBytes + 7} {
 			for _, backlog := range []int{1, 7} {
 				t.Run(fmt.Sprintf("%d/%d/%d", durability, length, backlog), func(t *testing.T) {
-					config := v2Config(t, durability)
+					config := largeConfig(t, durability)
 					directory, entry := largeFormatFixture(t, config, length, backlog)
 					inspection, err := Inspect(t.Context(), directory, []ID{entry.ID})
 					require.NoError(t, err)
@@ -239,7 +235,7 @@ func TestValidationCancellationAndLaterCorruption(t *testing.T) {
 	for _, durability := range []Durability{Synchronized, ProcessCrash} {
 		for _, column := range []string{"codec", "payload"} {
 			t.Run(fmt.Sprintf("%d/%s", durability, column), func(t *testing.T) {
-				config := v2Config(t, durability)
+				config := largeConfig(t, durability)
 				directory, entry := largeFormatFixture(t, config, 2*validationChunkBytes+7, 1)
 				opened, err := openOffline(t.Context(), directory)
 				require.NoError(t, err)
@@ -291,7 +287,7 @@ func TestValidationCancellationAndLaterCorruption(t *testing.T) {
 }
 
 func TestStreamingQueryPlans(t *testing.T) {
-	directory, entry := largeFormatFixture(t, v2Config(t, Synchronized), 65543, 7)
+	directory, entry := largeFormatFixture(t, largeConfig(t, Synchronized), 65543, 7)
 	opened, err := openOffline(t.Context(), directory)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, opened.close()) }()

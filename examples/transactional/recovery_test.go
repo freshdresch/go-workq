@@ -377,3 +377,19 @@ func TestCanceledWorkerAcknowledgesKnownSuccessAndJoins(t *testing.T) {
 	assertRecoveryDestination(t, destination, 12,
 		expectedReceipt{request, 13}, expectedReceipt{secondRequest, 12})
 }
+
+func TestWorkerReportsRejectedEffect(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	queue := openRecoveryQueue(t, filepath.Join(root, "queue"))
+	store := openRecoveryStore(t, filepath.Join(root, "inventory.sqlite"))
+	rejected := mixedEffectEntries()[2]
+	submitRecoveryEntry(t, queue, rejected)
+	_, err := work(t.Context(), t.Context(), queue, store, io.Discard, false, nil)
+	require.ErrorIs(t, err, inventory.ErrRejected)
+	record, err := queue.LookupRecord(t.Context(), rejected.ID)
+	require.NoError(t, err)
+	assert.Equal(t, durable.RecordScheduled, record.State)
+	assert.Equal(t, durable.Count(1), record.FailedAttempts)
+	assert.Contains(t, record.LastError, inventory.ErrRejected.Error())
+}

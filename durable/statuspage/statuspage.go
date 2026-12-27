@@ -50,14 +50,10 @@ type Config struct {
 // of the application. The prefix can stay in the paths of the requests. It can also be missing,
 // such as after http.StripPrefix, unless it starts with the name of a page, such as "/records".
 //
-// NewHandler returns [durable.ErrInvalidInput] for a prefix or an origin that is not valid, and
-// [durable.ErrUnsupported] for a queue on sqlite-wal-v1.
+// NewHandler returns [durable.ErrInvalidInput] for a prefix or an origin that is not valid.
 func NewHandler(queue *durable.Queue, config Config) (http.Handler, error) {
 	if queue == nil {
 		return nil, fmt.Errorf("nil queue: %w", durable.ErrInvalidInput)
-	}
-	if format := queue.Snapshot().Store.Policy.Format; format != durable.FormatV2 {
-		return nil, fmt.Errorf("status page on %s: %w", format, durable.ErrUnsupported)
 	}
 	prefix, err := parsePrefix(config.Prefix)
 	if err != nil {

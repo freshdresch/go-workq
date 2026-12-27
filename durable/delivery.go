@@ -97,9 +97,9 @@ func (q *Queue) claimLocked(id ID) int {
 // fail, snooze, or release held deliveries without waiting to receive more, or Receive can block
 // forever.
 //
-// Once acquisition wins, cancellation and StopDelivery no longer stop it. On sqlite-wal-v2,
-// Receive then waits until the start of each attempt commits, and returns [ErrStopped] if the
-// session ends first. An attempt still held when the session ends counts as failed.
+// Once acquisition wins, cancellation and StopDelivery no longer stop it. Receive then waits until
+// the start of each attempt commits, and returns [ErrStopped] if the session ends first. An attempt
+// still held when the session ends counts as failed.
 //
 // One Receive returns at most one record of each Entry.SerialKey. Do not hold a record while you
 // wait here for the next one of its key, because that one stays blocked until the first ends.
@@ -156,17 +156,13 @@ func (q *Queue) receiveObserved(
 			if observer != nil {
 				observer.Acquired()
 			}
-			if start == nil {
-				return deliveries, nil
-			}
 			return q.awaitStart(start, deliveries)
 		}
 		if q.drainedLocked() {
 			q.mu.Unlock()
 			return nil, ErrDrained
 		}
-		needsStart := q.config.Policy.Format == FormatV2 && q.loadedLocked() > 0
-		blocked = needsStart && q.progress.freeSlot(fixedCharge) == nil
+		blocked = q.loadedLocked() > 0 && q.progress.freeSlot(fixedCharge) == nil
 		if blocked {
 			q.blockedStarts++
 		}
@@ -190,21 +186,19 @@ func (q *Queue) addReceiversLocked(change int) {
 	}
 }
 
-// acquireLocked takes up to limit loaded claims. On v2 it also hands off their Start, so no
-// cutoff can come between the two, and it takes nothing while Progress has no room for one.
+// acquireLocked takes up to limit loaded claims and hands off their Start, so no cutoff can come
+// between the two. It takes nothing while Progress has no room for a Start.
 func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command, err error) {
 	available := q.loadedLocked()
 	if available == 0 {
 		return nil, nil, nil
 	}
-	if q.config.Policy.Format == FormatV2 {
-		if q.lastSequence == math.MaxUint64 {
-			return nil, nil, ErrExhausted
-		}
-		start = q.progress.freeSlot(fixedCharge)
-		if start == nil {
-			return nil, nil, nil
-		}
+	if q.lastSequence == math.MaxUint64 {
+		return nil, nil, ErrExhausted
+	}
+	start = q.progress.freeSlot(fixedCharge)
+	if start == nil {
+		return nil, nil, nil
 	}
 
 	// The charge of each claim already covers its Delivery here.
@@ -222,17 +216,13 @@ func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command,
 	}
 	q.cacheStateLocked()
 	// Fewer loaded records leave a smaller share to the lower lanes. The handoff below wakes the
-	// coordinator, because only v2 has several lanes.
+	// coordinator.
 	if q.canUnloadLocked(q.pausedLane) {
 		q.deliveryDirty = true
 	}
-	if start != nil {
-		*start = command{
-			used: true, charge: fixedCharge, kind: startCommand, deliveries: deliveries,
-		}
-		q.progress.retained += fixedCharge
-		q.handoffLocked(start)
-	}
+	*start = command{used: true, charge: fixedCharge, kind: startCommand, deliveries: deliveries}
+	q.progress.retained += fixedCharge
+	q.handoffLocked(start)
 	return deliveries, start, nil
 }
 
@@ -371,6 +361,10 @@ func (q *Queue) loadDeliveries(ctx context.Context) error {
 // pauseLoadingLocked ends the dispatches until room or another ready record may have appeared.
 func (q *Queue) pauseLoadingLocked() { q.deliveryDirty = false }
 
+const nextQuery = `SELECT accept_order,id FROM receipts
+ WHERE state=0 AND limit_number=?4 AND priority=?3 AND (accept_order,id)>(?1,?2)
+ ORDER BY accept_order,id LIMIT 1`
+
 func (q *Queue) nextDelivery(ctx context.Context, from laneChoice) (scanPosition, bool, error) {
 	scan := &from.group.lanes[from.lane]
 	if scan.side == listSide {
@@ -384,16 +378,14 @@ func (q *Queue) nextDelivery(ctx context.Context, from laneChoice) (scanPosition
 		after = scan.retry
 	}
 	afterID := encodeID(after.id)
-	arguments := []any{after.order[:], afterID[:], from.lane.priority(), from.group.number}
-	format := q.config.Policy.Format
-	if format != FormatV2 {
-		arguments = arguments[:2]
-	}
 	var order, encoded []byte
 	err := q.opened.storage.conn.QueryRowContext(
 		ctx,
-		receiptQueriesForFormat(format).next,
-		arguments...,
+		nextQuery,
+		after.order[:],
+		afterID[:],
+		from.lane.priority(),
+		from.group.number,
 	).Scan(&order, &encoded)
 	if errors.Is(err, sql.ErrNoRows) {
 		return scanPosition{}, false, nil
@@ -489,14 +481,15 @@ func (q *Queue) loadDelivery(
 		q.clearClaimLocked(index)
 		return false, err
 	}
-	if q.config.Policy.Format == FormatV2 {
-		delivery.canceled = make(chan struct{})
-	}
+	delivery.canceled = make(chan struct{})
 	q.claims[index].delivery = delivery
 	q.addLoadedLocked(index)
 	q.signalLocked()
 	return true, nil
 }
+
+const readDeliveryQuery = `SELECT p.payload,p.codec,r.digest,r.failed_attempts,r.max_attempts
+ FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`
 
 func (q *Queue) readDelivery(
 	ctx context.Context,
@@ -505,8 +498,7 @@ func (q *Queue) readDelivery(
 	payloadLength, codecLength int64,
 ) (Delivery, error) {
 	encoded := encodeID(id)
-	query := receiptQueriesForFormat(q.config.Policy.Format).deliver
-	rows, err := q.opened.storage.conn.QueryContext(ctx, query, encoded[:])
+	rows, err := q.opened.storage.conn.QueryContext(ctx, readDeliveryQuery, encoded[:])
 	if err != nil {
 		return Delivery{}, errors.Join(ErrStorage, err)
 	}

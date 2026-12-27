@@ -49,7 +49,7 @@ func submitSequences(t *testing.T, queue *Queue, count int) {
 // holdAttempt leaves record 0 held, record 1 released, and record 2 never received.
 func holdAttempt(t *testing.T, directory string) *Queue {
 	t.Helper()
-	queue, err := Open(t.Context(), directory, v2Config(t, Synchronized))
+	queue, err := Open(t.Context(), directory, largeConfig(t, Synchronized))
 	require.NoError(t, err)
 	submitSequences(t, queue, 3)
 	assert.Equal(t, uint64(0), receiveOne(t, queue).ID.Sequence)
@@ -73,7 +73,7 @@ func TestOnlyHeldDeliveryCostsAnAttempt(t *testing.T) {
 				require.NoError(t, holdAttempt(t, request.Directory).Close(t.Context()))
 			}
 
-			queue, err := Open(t.Context(), request.Directory, v2Config(t, Synchronized))
+			queue, err := Open(t.Context(), request.Directory, largeConfig(t, Synchronized))
 			require.NoError(t, err)
 			// The record is due after a second, so a check behind the slower steps could miss it.
 			record, err := queue.LookupRecord(t.Context(), ID{})
@@ -96,7 +96,7 @@ func TestOnlyHeldDeliveryCostsAnAttempt(t *testing.T) {
 }
 
 func TestPoisonRecordDies(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.Retry.MaxAttempts = 3
 	queue, directory := openTestQueue(t, config)
 	submitSequences(t, queue, 2)
@@ -138,7 +138,7 @@ func TestRetriedRecordRunsAgainUnderALowerMaximum(t *testing.T) {
 	require.True(t, failOne(t, queue, FailRequest{}).Dead)
 	require.NoError(t, queue.Close(t.Context()))
 
-	queue, err := Open(t.Context(), directory, v2Config(t, Synchronized))
+	queue, err := Open(t.Context(), directory, largeConfig(t, Synchronized))
 	require.NoError(t, err)
 	result, err := queue.RetryNow(t.Context(), ID{})
 	require.NoError(t, err)
@@ -192,7 +192,7 @@ func TestRecoveryAppliesTheMaximum(t *testing.T) {
 		{"record over session", 9, 1, RetryCounts{Scheduled: 1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			config := v2Config(t, Synchronized)
+			config := largeConfig(t, Synchronized)
 			queue, directory := openTestQueue(t, config)
 			_, err := queue.SubmitBatch(t.Context(), []Entry{{MaxAttempts: test.record}})
 			require.NoError(t, err)
@@ -209,7 +209,7 @@ func TestRecoveryAppliesTheMaximum(t *testing.T) {
 }
 
 func TestRecoveryCheckpoints(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.Runtime.SQLite.CheckpointTrigger = 1
 	for _, blocked := range []bool{false, true} {
 		t.Run(strconv.FormatBool(blocked), func(t *testing.T) {
@@ -253,7 +253,7 @@ func TestRecoveryCheckpoints(t *testing.T) {
 func TestCanceledRecoveryCountsNothingTwice(t *testing.T) {
 	// After the canceled batch, the next Open still needs two.
 	const total = 2*recoveryBatch + 44
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	queue, directory := openTestQueue(t, config)
 	submitSequences(t, queue, total)
 	require.NoError(t, queue.Close(t.Context()))
@@ -326,7 +326,7 @@ func TestFailedStartAndRelease(t *testing.T) {
 		{"release changes no row", true, setStarted(0), NotApplied, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			config := v2Config(t, Synchronized)
+			config := largeConfig(t, Synchronized)
 			directory := filepath.Join(t.TempDir(), "queue")
 			queue, err := Open(t.Context(), directory, config)
 			require.NoError(t, err)
@@ -383,7 +383,7 @@ func TestCutoffWhileStartWaits(t *testing.T) {
 		}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			config := v2Config(t, Synchronized)
+			config := largeConfig(t, Synchronized)
 			directory := filepath.Join(t.TempDir(), "queue")
 			queue, err := Open(t.Context(), directory, config)
 			require.NoError(t, err)
@@ -443,7 +443,7 @@ func TestCutoffWhileStartWaits(t *testing.T) {
 }
 
 func TestAckNeedsAStartAndItsOwnDurability(t *testing.T) {
-	queue := groupFixture(t, v2Config(t, Synchronized))
+	queue := groupFixture(t, largeConfig(t, Synchronized))
 	var starts, acks [3]*command
 	for index := range starts {
 		id := ID{Sequence: uint64(index)}
@@ -474,7 +474,7 @@ func TestAckNeedsAStartAndItsOwnDurability(t *testing.T) {
 }
 
 func TestCachedStatementsKeepDurability(t *testing.T) {
-	storage := groupFixture(t, v2Config(t, Synchronized)).opened.storage
+	storage := groupFixture(t, largeConfig(t, Synchronized)).opened.storage
 	// The driver reuses statements, and SQLite applies this setting while it compiles one.
 	// Like the coordinator's context, this one cannot be canceled, which the driver treats apart.
 	ctx := context.WithoutCancel(t.Context())

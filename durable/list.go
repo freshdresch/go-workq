@@ -233,13 +233,9 @@ func (l *recordList) start(after Cursor) error {
 // ListRecords returns [ErrInvalidInput] for a query without a List, for a Cursor that is damaged or
 // belongs to another query, store, or session, and if RuntimeConfig.Ordinary.Retained cannot hold
 // even one record with the largest codec, and for held records also the room to order the claims.
-// It returns [ErrStopped] once the session ends, and [ErrUnsupported] on sqlite-wal-v1. A separate
-// tool that opens the store to call this should set Config.PauseRetention, so that no dead record
-// expires.
+// It returns [ErrStopped] once the session ends. A separate tool that opens the store to call this
+// should set Config.PauseRetention, so that no dead record expires.
 func (q *Queue) ListRecords(ctx context.Context, query RecordQuery) (RecordPage, error) {
-	if q.config.Policy.Format != FormatV2 {
-		return RecordPage{}, ErrUnsupported
-	}
 	list, err := q.newRecordList(query)
 	if err != nil {
 		return RecordPage{}, err

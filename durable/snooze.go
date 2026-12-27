@@ -18,8 +18,7 @@ type snooze struct {
 // does not count, and the record keeps its failed attempts and last error. Stop processing
 // before calling it. A record can be snoozed any number of times. One that [Queue.Cancel] canceled
 // is dropped instead. A repeated Snooze returns
-// [ErrStaleToken] even if the first one was applied. Cancellation after handoff can return
-// Unknown. It returns [ErrUnsupported] on sqlite-wal-v1.
+// [ErrStaleToken] even if the first one was applied. Cancellation after handoff can return Unknown.
 func (q *Queue) Snooze(ctx context.Context, request SnoozeRequest) (SnoozeResult, error) {
 	refused := SnoozeResult{Decision: NotApplied}
 	if ctx == nil {
@@ -29,9 +28,6 @@ func (q *Queue) Snooze(ctx context.Context, request SnoozeRequest) (SnoozeResult
 		return refused, fmt.Errorf(
 			"SnoozeRequest.Delay of %v is negative: %w", request.Delay, ErrInvalidInput,
 		)
-	}
-	if q.config.Policy.Format != FormatV2 {
-		return refused, ErrUnsupported
 	}
 
 	slot, err := q.reserve(ctx, &q.progress, fixedCharge, false)

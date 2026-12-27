@@ -171,7 +171,7 @@ func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
 	const twoMarkers = "; UPDATE meta SET value=x'0000000000000002' WHERE key=15"
 	const makeAcknowledged = makeFinished + ",state=1,ack_token="
 	const noMarkers = "; UPDATE meta SET value=zeroblob(8) WHERE key=15"
-	checkRejectedStatements(t, v2Config(t, Synchronized), []string{
+	checkRejectedStatements(t, largeConfig(t, Synchronized), []string{
 		"UPDATE receipts SET state=4",
 		"UPDATE receipts SET state=5",
 		makeScheduled + ",started=1",
@@ -252,7 +252,7 @@ func TestStoresOfOtherReleasesAreRefusedUnchanged(t *testing.T) {
 }
 
 func TestLaterSchemaVersionInWALIsRefusedUnchanged(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	directory := offlineFixture(t, config)
 	request := resizeRequest(t, directory)
 	request.Next.MaxReceipts++
@@ -314,8 +314,8 @@ func TestValidationQueryPlans(t *testing.T) {
 		query, want string
 	}{
 		{validationProducersQuery, "SCAN producers"},
-		{receiptQueriesV2.validate, "SCAN receipts"},
-		{receiptQueriesV2.validate, "SEARCH failures USING PRIMARY KEY"},
+		{validationReceiptsQuery, "SCAN receipts"},
+		{validationReceiptsQuery, "SEARCH failures USING PRIMARY KEY"},
 	} {
 		rows, err := opened.storage.conn.QueryContext(
 			t.Context(),

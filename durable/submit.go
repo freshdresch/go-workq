@@ -118,16 +118,6 @@ func (q *Queue) validateSubmit(
 				"entry %d: unknown %v: %w", index, entry.Priority, ErrInvalidInput,
 			)
 		}
-		needsV2 := entry.MaxAttempts != 0 || !entry.RunAt.IsZero() || entry.SerialKey != "" ||
-			entry.Priority != PriorityNormal || entry.SkipIfWaiting || entry.LimitName != "" ||
-			entry.LeaveKeyWhenDead
-		if needsV2 && q.config.Policy.Format != FormatV2 {
-			return submitAllocation{}, fmt.Errorf(
-				"entry %d: MaxAttempts, RunAt, SerialKey, LeaveKeyWhenDead, Priority, SkipIfWaiting, "+
-					"or LimitName on %s: %w",
-				index, q.config.Policy.Format, ErrInvalidInput,
-			)
-		}
 		if !storable(entry.RunAt) {
 			return submitAllocation{}, fmt.Errorf(
 				"entry %d: RunAt out of range: %w", index, ErrInvalidInput,
@@ -287,8 +277,9 @@ func countOrderedAfter(roles []entryRole, index int) int {
 	return count
 }
 
-const storedEntrySource = `
- FROM (SELECT 1) LEFT JOIN producers p ON p.producer=? LEFT JOIN receipts r ON r.id=? LIMIT 1`
+const storedEntryQuery = `SELECT p.has_retirement,p.retired_through,r.digest,coalesce(r.state,0),
+ r.serial_key FROM (SELECT 1) LEFT JOIN producers p ON p.producer=?
+ LEFT JOIN receipts r ON r.id=? LIMIT 1`
 
 // storedEntry is what the store holds for an ID. The digest is nil without a receipt.
 type storedEntry struct {
@@ -304,13 +295,12 @@ func (e storedEntry) pending() bool {
 	return e.status == StatusPending || e.status == StatusDead
 }
 
-func (s *store) readEntry(ctx context.Context, format Format, id ID) (storedEntry, error) {
+func (s *store) readEntry(ctx context.Context, id ID) (storedEntry, error) {
 	encoded := encodeID(id)
 	var hasRetirement sql.NullBool
 	var state int
 	var floor, digest, encodedKey []byte
-	query := receiptQueriesForFormat(format).stored
-	err := s.conn.QueryRowContext(ctx, query, id.Producer[:], encoded[:]).
+	err := s.conn.QueryRowContext(ctx, storedEntryQuery, id.Producer[:], encoded[:]).
 		Scan(&hasRetirement, &floor, &digest, &state, &encodedKey)
 	if err != nil {
 		return storedEntry{}, err
@@ -360,7 +350,7 @@ func (q *Queue) validateStoredSubmit(
 	var found foundWork
 	batch := newBatchWork(entries, limits)
 	for index, entry := range entries {
-		stored, err := q.opened.storage.readEntry(ctx, metadata.policy.Format, entry.ID)
+		stored, err := q.opened.storage.readEntry(ctx, entry.ID)
 		if err != nil {
 			return submitPlan{}, errors.Join(ErrStorage, err)
 		}
@@ -471,13 +461,10 @@ func (m storeMetadata) checkRoom(payload Bytes) error {
 		}
 	}
 	if counts.Receipts >= policy.MaxReceipts {
-		full := &capacityError{
+		return &capacityError{
 			limit: "MaxReceipts", value: uint64(policy.MaxReceipts), kind: ErrCapacity,
+			remedy: ", which a shorter Config.ReceiptRetention frees sooner",
 		}
-		if policy.Format == FormatV2 {
-			full.remedy = ", which a shorter Config.ReceiptRetention frees sooner"
-		}
-		return full
 	}
 	return nil
 }
@@ -525,7 +512,7 @@ func (s *store) insertFresh(
 			order:      metadata.lastOrder - uint64(countOrderedAfter(roles, index)),
 			acceptedAt: now,
 		}
-		if err := s.insertRecord(ctx, metadata.policy.Format, record); err != nil {
+		if err := s.insertRecord(ctx, record); err != nil {
 			return errors.Join(ErrStorage, err)
 		}
 	}
@@ -541,37 +528,39 @@ type newRecord struct {
 	acceptedAt time.Time
 }
 
-func (s *store) insertRecord(ctx context.Context, format Format, record newRecord) error {
+const insertReceiptQuery = `INSERT INTO receipts
+ VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0,?7,?8,?9,?10,?11,?12)`
+
+func (s *store) insertRecord(ctx context.Context, record newRecord) error {
 	entry := record.entry
 	encoded := encodeID(entry.ID)
 	digest := entryDigest(entry.Codec, entry.Payload)
 	encodedOrder := encodeUint64(record.order)
-	receipt := []any{encoded[:], digest[:], encodedOrder[:]}
-	if format == FormatV2 {
-		acceptedAt := storedMillis(record.acceptedAt)
-		state, stateAt := receiptReady, acceptedAt
-		if due := entry.firstDue(record.acceptedAt); !due.IsZero() {
-			state, stateAt = receiptScheduled, storedMillis(due)
-		}
-		if record.blocked {
-			state = receiptBlocked
-		}
-		maximum := binary.BigEndian.AppendUint32(nil, uint32(entry.MaxAttempts))
-		receipt = append(
-			receipt,
-			maximum,
-			state,
-			stateAt[:],
-			acceptedAt[:],
-			record.key.encoded(),
-			entry.Priority,
-			entry.SkipIfWaiting,
-			record.limit,
-			entry.LeaveKeyWhenDead,
-		)
+	acceptedAt := storedMillis(record.acceptedAt)
+	state, stateAt := receiptReady, acceptedAt
+	if due := entry.firstDue(record.acceptedAt); !due.IsZero() {
+		state, stateAt = receiptScheduled, storedMillis(due)
 	}
-	insert := receiptQueriesForFormat(format).insert
-	if _, err := s.conn.ExecContext(ctx, insert, receipt...); err != nil {
+	if record.blocked {
+		state = receiptBlocked
+	}
+	_, err := s.conn.ExecContext(
+		ctx,
+		insertReceiptQuery,
+		encoded[:],
+		digest[:],
+		encodedOrder[:],
+		binary.BigEndian.AppendUint32(nil, uint32(entry.MaxAttempts)),
+		state,
+		stateAt[:],
+		acceptedAt[:],
+		record.key.encoded(),
+		entry.Priority,
+		entry.SkipIfWaiting,
+		record.limit,
+		entry.LeaveKeyWhenDead,
+	)
+	if err != nil {
 		return err
 	}
 	// A nonnil zero-length slice binds a BLOB. Nil would bind SQL NULL.
@@ -579,7 +568,7 @@ func (s *store) insertRecord(ctx context.Context, format Format, record newRecor
 	if payload == nil {
 		payload = []byte{}
 	}
-	_, err := s.conn.ExecContext(ctx, "INSERT INTO payloads VALUES(?,?,?,?)",
+	_, err = s.conn.ExecContext(ctx, "INSERT INTO payloads VALUES(?,?,?,?)",
 		encoded[:], []byte(entry.Codec), payload, len(payload))
 	return err
 }

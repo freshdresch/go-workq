@@ -154,7 +154,7 @@ func TestEachEndOfACanceledAttempt(t *testing.T) {
 }
 
 func TestCanceledRecordStaysDroppedAfterCrashes(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	directory := filepath.Join(t.TempDir(), "queue")
 	queue, err := Open(t.Context(), directory, config)
 	require.NoError(t, err)
@@ -215,7 +215,7 @@ func TestCancelInOneGroup(t *testing.T) {
 			true, 0, StatusPending},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			queue := groupFixture(t, v2Config(t, Synchronized))
+			queue := groupFixture(t, largeConfig(t, Synchronized))
 			runGroup(t, queue, submitCommand(Entry{Payload: []byte("work")}))
 			delivery := Delivery{
 				Token: token(queue), Attempt: 1, MaxAttempts: 2, canceled: make(chan struct{}),
@@ -245,7 +245,7 @@ func TestCancelInOneGroup(t *testing.T) {
 			assert.Equal(t, test.held, isCanceled(delivery))
 			assert.Equal(t, test.canceled, queue.Snapshot().Outcomes.Canceled)
 			assert.Equal(t, test.want == StatusPending, queue.claims[0].used)
-			statuses, err := queue.opened.storage.lookup(t.Context(), FormatV2, []ID{{}})
+			statuses, err := queue.opened.storage.lookup(t.Context(), []ID{{}})
 			require.NoError(t, err)
 			assert.Equal(t, test.want, statuses[0].Kind)
 			metadata := queue.opened.metadata
@@ -259,7 +259,7 @@ func TestCancelInOneGroup(t *testing.T) {
 func TestCancelBesideTheStartOfAnAttempt(t *testing.T) {
 	for name, cancelFirst := range map[string]bool{"before Receive": true, "after Receive": false} {
 		t.Run(name, func(t *testing.T) {
-			queue, directory := openTestQueue(t, v2Config(t, Synchronized))
+			queue, directory := openTestQueue(t, largeConfig(t, Synchronized))
 			submitSequences(t, queue, 1)
 			settleLoads(t, queue)
 			entered, resume := make(chan struct{}), make(chan struct{})
@@ -303,7 +303,7 @@ func TestCancelBesideTheStartOfAnAttempt(t *testing.T) {
 			result, err := queue.Fail(t.Context(), FailRequest{Token: held.Token, Err: errWork})
 			require.NoError(t, err)
 			assert.True(t, result.Dropped, "the start keeps the request")
-			reopened(t, queue, directory, v2Config(t, Synchronized))
+			reopened(t, queue, directory, largeConfig(t, Synchronized))
 		})
 	}
 }
@@ -414,7 +414,7 @@ func TestCancelEndsADrainOnceTheHolderReports(t *testing.T) {
 
 func TestCancelRefusals(t *testing.T) {
 	assert.Nil(t, Delivery{}.Canceled())
-	queue, err := Open(t.Context(), filepath.Join(t.TempDir(), "queue"), v2Config(t, Synchronized))
+	queue, err := Open(t.Context(), filepath.Join(t.TempDir(), "queue"), largeConfig(t, Synchronized))
 	require.NoError(t, err)
 	submitSequences(t, queue, 1)
 	held := receiveOne(t, queue)

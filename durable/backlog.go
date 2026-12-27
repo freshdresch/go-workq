@@ -33,7 +33,7 @@ func (q *Queue) updateBacklogLocked(ctx context.Context) {
 	}
 	waits := false
 	for group := range q.groups() {
-		if q.config.Policy.Format != FormatV2 || !q.unlistedLocked(group) {
+		if !q.unlistedLocked(group) {
 			q.publishBacklogLocked(group, groupBacklog{})
 			continue
 		}

@@ -234,6 +234,11 @@ func TestOwnerCommitFailureJoinsAndRestarts(t *testing.T) {
 		"DROP TRIGGER reject_commit; DROP TABLE guard_child; DROP TABLE guard_parent;",
 	)
 	require.NoError(t, err)
+	// Without its retry delay, the failed adjustment stays the next one.
+	queue := openRecoveryQueue(t, fixture.queuePath)
+	_, err = queue.RetryNow(t.Context(), sourceIDs()[1])
+	require.NoError(t, err)
+	require.NoError(t, queue.Close(t.Context()))
 	var output bytes.Buffer
 	require.NoError(t, run(
 		t.Context(),

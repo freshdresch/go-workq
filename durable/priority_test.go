@@ -509,7 +509,7 @@ func TestBacklogOfEachPriority(t *testing.T) {
 }
 
 func TestValidationRefusesBrokenPriorityOrFlag(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	queue, directory := openTestQueue(t, config)
 	submitPriority(t, queue, PriorityHigh, 0, 1)
 	submitPriority(t, queue, PriorityNormal, 1, 1)

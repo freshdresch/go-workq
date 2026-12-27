@@ -340,7 +340,7 @@ func (s *validatedStore) validate(
 	if err != nil {
 		return recordCounts{}, err
 	}
-	if err := s.storage.validateSchemaForFormat(ctx, metadata.policy.Format); err != nil {
+	if err := s.storage.validateSchema(ctx); err != nil {
 		return recordCounts{}, err
 	}
 	if expected != nil {
@@ -355,7 +355,7 @@ func (s *validatedStore) validate(
 	if err := s.storage.configurePolicy(ctx, path, metadata.policy); err != nil {
 		return recordCounts{}, err
 	}
-	metadata.retention, err = s.storage.readRetention(ctx, metadata.policy.Format)
+	metadata.retention, err = s.storage.readRetention(ctx)
 	if err != nil {
 		return recordCounts{}, err
 	}
@@ -532,13 +532,11 @@ func (s *store) initializeObserved(
 			err = errors.Join(err, rollbackErr)
 		}
 	}()
-	if err := s.createSchemaForFormat(boundary, config.Policy.Format); err != nil {
+	if err := s.createSchema(boundary); err != nil {
 		return err
 	}
-	if config.Policy.Format == FormatV2 {
-		if _, err := s.conn.ExecContext(boundary, insertRetentionQuery); err != nil {
-			return err
-		}
+	if _, err := s.conn.ExecContext(boundary, insertRetentionQuery); err != nil {
+		return err
 	}
 	var uuid UUID
 	if _, err := rand.Read(uuid[:]); err != nil {
@@ -550,17 +548,14 @@ func (s *store) initializeObserved(
 		encoded := encodeUint64(0)
 		values[i] = encoded[:]
 	}
-	for _, key := range []int{metaSchema, metaFormatVersion, metaAccountingVersion} {
-		encoded := encodeUint64(1)
+	for key, version := range map[int]uint64{
+		metaSchema: schemaVersion, metaFormatVersion: formatVersion,
+		metaAccountingVersion: accountingVersion,
+	} {
+		encoded := encodeUint64(version)
 		values[key-1] = encoded[:]
 	}
-	version, err := schemaVersionForFormat(config.Policy.Format)
-	if err != nil {
-		return err
-	}
-	encodedVersion := encodeUint64(version)
-	values[metaSchema-1] = encodedVersion[:]
-	values[metaFormat-1] = []byte(config.Policy.Format)
+	values[metaFormat-1] = []byte(storeFormat)
 	values[metaUUID-1] = uuid[:]
 	values[metaPolicy-1] = policy[:]
 	values[metaDurability-1] = []byte{byte(config.Durability)}

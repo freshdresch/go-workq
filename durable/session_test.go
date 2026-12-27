@@ -74,7 +74,7 @@ func TestSubmitRetriesAtomicityAndReopen(t *testing.T) {
 }
 
 func TestSubmitMaxAttempts(t *testing.T) {
-	queue, directory := openTestQueue(t, v2Config(t, Synchronized))
+	queue, directory := openTestQueue(t, largeConfig(t, Synchronized))
 	for _, maximum := range []Count{7, 8} {
 		result, err := queue.SubmitBatch(t.Context(), []Entry{{MaxAttempts: maximum}})
 		require.NoError(t, err)

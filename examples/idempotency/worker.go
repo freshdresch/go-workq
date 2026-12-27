@@ -96,10 +96,8 @@ func work(
 		observed.attempts++
 		result, err := client.apply(ctx, effectRequest(delivery))
 		if err != nil {
-			return observed, fmt.Errorf(
-				"apply source sequence %d, leave pending: %w",
-				delivery.ID.Sequence, err,
-			)
+			err = fmt.Errorf("apply source sequence %d, leave pending: %w", delivery.ID.Sequence, err)
+			return observed, errors.Join(err, endAttempt(ctx, ackParent, queue, delivery, err))
 		}
 		if result.Duplicate {
 			observed.lookupRecoveries++
@@ -107,10 +105,11 @@ func work(
 			observed.postSuccesses++
 		}
 		if stopAfterCommit {
-			return observed, fmt.Errorf(
+			err := fmt.Errorf(
 				"key=%s producer=%x sequence=%d destination=succeeded queue=pending: %w",
 				result.AdjustmentID, delivery.ID.Producer, delivery.ID.Sequence, errInterrupted,
 			)
+			return observed, errors.Join(err, endAttempt(ctx, ackParent, queue, delivery, err))
 		}
 		ackCtx, cancel := context.WithTimeout(ackParent, operationTimeout)
 		err = acknowledge(ackCtx, queue, delivery)
@@ -131,6 +130,24 @@ func work(
 			return observed, err
 		}
 	}
+}
+
+// endAttempt reports a failed attempt, and the queue delivers the record again after a delay. An
+// attempt that only a stop ended does not count, so endAttempt gives it back.
+func endAttempt(
+	ctx, reportParent context.Context,
+	queue *durable.Queue,
+	delivery durable.Delivery,
+	cause error,
+) error {
+	reportCtx, cancel := context.WithTimeout(reportParent, operationTimeout)
+	defer cancel()
+	if ctx.Err() != nil || errors.Is(cause, errInterrupted) {
+		_, err := queue.Release(reportCtx, delivery.Token)
+		return err
+	}
+	_, err := queue.Fail(reportCtx, durable.FailRequest{Token: delivery.Token, Err: cause})
+	return err
 }
 
 func acknowledge(ctx context.Context, queue *durable.Queue, delivery durable.Delivery) error {

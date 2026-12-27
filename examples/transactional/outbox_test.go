@@ -199,7 +199,6 @@ func (s outboxSource) reach(stage string) {
 func openOutboxQueue(t *testing.T, directory string) *durable.Queue {
 	t.Helper()
 	config := exampleConfig()
-	config.Policy.Format = durable.FormatV2
 	queue, err := durable.Open(t.Context(), directory, config)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })

@@ -81,10 +81,9 @@ func (q *Queue) ackBatchObserved(
 // it. Release after Release, Ack, Fail, or Snooze returns [ErrStaleToken]. A cancellation or cutoff
 // before handoff leaves the record held, so a ctx that has already ended releases nothing.
 // Cancellation after handoff can return Unknown. Repeat the call then, with a ctx that has not
-// ended, because Applied and ErrStaleToken both mean that the attempt has ended. On sqlite-wal-v2
-// it writes to the store, and a failed write returns [ErrStorage] and stops the session. Even with
-// Synchronized, a power loss can undo an Applied release, and the next Open then counts the
-// attempt.
+// ended, because Applied and ErrStaleToken both mean that the attempt has ended. It writes to the
+// store, and a failed write returns [ErrStorage] and stops the session. Even with Synchronized, a
+// power loss can undo an Applied release, and the next Open then counts the attempt.
 func (q *Queue) Release(ctx context.Context, token Token) (ReleaseResult, error) {
 	slot, err := q.reserve(ctx, &q.progress, fixedCharge, false)
 	if err != nil {
@@ -139,10 +138,8 @@ func (q *Queue) executeRelease(ctx context.Context, slot *command) (CommitResult
 	if canceled {
 		return q.releaseCanceled(ctx, slot, index)
 	}
-	if q.config.Policy.Format == FormatV2 {
-		if result, err := q.commitRelease(ctx, id); err != nil {
-			return result, err
-		}
+	if result, err := q.commitRelease(ctx, id); err != nil {
+		return result, err
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -204,6 +201,9 @@ type currentAttempt struct {
 	canceled bool
 }
 
+const claimedQuery = `SELECT state,ack_token,coalesce(started,0),serial_key,leaves_key
+ FROM receipts WHERE id=?`
+
 // findAttempt finds the claim of a live token. SQL includes earlier commands in this
 // group, while claims stay unchanged until the outer commit.
 func (q *Queue) findAttempt(
@@ -217,9 +217,7 @@ func (q *Queue) findAttempt(
 	var state, started int
 	var leaves bool
 	var stored, encodedKey []byte
-	format := q.opened.metadata.policy.Format
-	query := receiptQueriesForFormat(format).claimed
-	err = q.opened.storage.conn.QueryRowContext(ctx, query, token.bytes[24:48]).
+	err = q.opened.storage.conn.QueryRowContext(ctx, claimedQuery, token.bytes[24:48]).
 		Scan(&state, &stored, &started, &encodedKey, &leaves)
 	if errors.Is(err, sql.ErrNoRows) {
 		return currentAttempt{}, false, ErrStaleToken
@@ -227,7 +225,7 @@ func (q *Queue) findAttempt(
 	if err != nil {
 		return currentAttempt{}, false, errors.Join(ErrStorage, err)
 	}
-	if state == receiptAcknowledged && bytes.Equal(stored, storedToken(format, token)) {
+	if state == receiptAcknowledged && bytes.Equal(stored, storedToken(token)) {
 		return currentAttempt{}, true, nil
 	}
 	key, err := decodeSerialKey(encodedKey)
@@ -328,24 +326,24 @@ func (s *store) deleteWork(ctx context.Context, id []byte, failedBefore bool) er
 	return err
 }
 
+const acknowledgeQuery = `UPDATE receipts SET state=1,ack_token=?1,failed_attempts=NULL,
+ max_attempts=NULL,failed_at=NULL,state_at=?3,started=NULL,` + withoutChoices + `
+ WHERE id=?2 AND state=0`
+
 func (q *Queue) applyAck(
 	ctx context.Context,
 	slot *command,
 	work []ackWork,
 	metadata storeMetadata,
 ) (storeMetadata, error) {
-	format := q.opened.metadata.policy.Format
-	queries := receiptQueriesForFormat(format)
 	finishedAt := storedMillis(ceilMillis(time.Now()))
 	for index, token := range slot.tokens {
 		if work[index].kind == ackDuplicate {
 			continue
 		}
-		arguments := []any{storedToken(format, token), token.bytes[24:48]}
-		if format == FormatV2 {
-			arguments = append(arguments, finishedAt[:])
-		}
-		err := q.opened.storage.changeOne(ctx, queries.acknowledge, arguments...)
+		err := q.opened.storage.changeOne(
+			ctx, acknowledgeQuery, storedToken(token), token.bytes[24:48], finishedAt[:],
+		)
 		if err != nil {
 			return storeMetadata{}, err
 		}

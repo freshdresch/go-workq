@@ -52,7 +52,6 @@ func reservePages(pending, producers uint64) uint64 {
 }
 
 // newRecordFloor is what new records and producers must leave, the reserve and the text room.
-// sqlite-wal-v1 stores no error texts and keeps the text room as extra margin.
 func newRecordFloor(pending, producers uint64, limit Bytes) uint64 {
 	textRoom := pagesFor(textRoomPerRecord*Bytes(pending), pageSize)
 	return reservePages(pending, producers) + min(textRoom, uint64(limit/pageSize)/textRoomShare)

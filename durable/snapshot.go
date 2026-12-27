@@ -27,9 +27,9 @@ type StoreInfo struct {
 	// other record waits yet. Nothing of such a key runs, so alert if this is above zero. A dead
 	// record with Entry.LeaveKeyWhenDead does not count. Record.StopsKey is true for the ones that do.
 	StoppedKeys Count
-	// ReceiptRetention and DeadRetention are the stored periods, or 7 days for one that no session
-	// has set. They are negative if receipts or dead records stay forever, which is always so on
-	// sqlite-wal-v1. A session with Config.PauseRetention shows them but does not apply them.
+	// ReceiptRetention and DeadRetention are the stored periods, or 7 days for one that no session has
+	// set. They are negative if receipts or dead records stay forever. A session with
+	// Config.PauseRetention shows them but does not apply them.
 	ReceiptRetention time.Duration
 	DeadRetention    time.Duration
 	DatabaseBytes    Bytes
@@ -300,7 +300,7 @@ type Snapshot struct {
 	// small, because the next record may have been unblocked a moment ago while records behind it have
 	// been ready for longer. Records with an Entry.LimitName do not count, because they wait by
 	// design. [Queue.Limits] shows their backlog. BacklogSince can be about two CheckpointIntervals
-	// old, and it no longer changes after StopDelivery. It is always zero on sqlite-wal-v1.
+	// old, and it no longer changes after StopDelivery.
 	BacklogSince time.Time
 	// BacklogByPriority has the time of BacklogSince for each priority. A backlog of low records is
 	// normal, so watch the priorities that matter.

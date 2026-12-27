@@ -13,7 +13,7 @@ import (
 
 func testPolicy() Policy {
 	return Policy{
-		Format: FormatV2, MaxPayload: 16 << 10, MaxCodec: 64,
+		MaxPayload: 16 << 10, MaxCodec: 64,
 		MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
 		MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 	}
@@ -33,7 +33,6 @@ func TestConfigRelationsBeforeOpening(t *testing.T) {
 		name   string
 		change func(*Config)
 	}{
-		{"format", func(cfg *Config) { cfg.Policy.Format = "unknown" }},
 		{"durability", func(cfg *Config) { cfg.Durability = 2 }},
 		{"pending receipts", func(cfg *Config) { cfg.Policy.MaxReceipts = 4095 }},
 		{"pending bytes", func(cfg *Config) { cfg.Policy.MaxPendingPayload = 1 }},
@@ -83,11 +82,11 @@ func TestRuntimeDefaultsAndExplicitZeros(t *testing.T) {
 	cfg.Runtime.SQLite.BusyTimeout = 0
 	cfg.Runtime.Group.MaxDelay = 0
 	assert.NoError(t, validateConfig(cfg))
-	assert.ErrorIs(t, validateConfig(Config{}), ErrUnsupported)
-	retrying := v2Config(t, Synchronized)
+	assert.ErrorIs(t, validateConfig(Config{}), ErrInvalidInput)
+	retrying := largeConfig(t, Synchronized)
 	retrying.Retry.DeadRetention = time.Millisecond - 1
 	assert.ErrorIs(t, validateConfig(retrying), ErrInvalidInput)
-	retaining := v2Config(t, Synchronized)
+	retaining := largeConfig(t, Synchronized)
 	retaining.ReceiptRetention = time.Millisecond - 1
 	assert.ErrorIs(t, validateConfig(retaining), ErrInvalidInput)
 	runtime, err := DefaultRuntime(Policy{MaxReceipts: 1})

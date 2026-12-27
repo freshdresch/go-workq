@@ -15,7 +15,7 @@ import (
 
 func periodsConfig(t *testing.T, receipts, dead time.Duration) Config {
 	t.Helper()
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.ReceiptRetention, config.Retry.DeadRetention = receipts, dead
 	return config
 }

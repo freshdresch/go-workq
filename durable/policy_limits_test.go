@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func v2Policy() Policy {
-	return Policy{Format: FormatV2, MaxPayload: 128 << 10, MaxCodec: 128 << 10,
+func largePolicy() Policy {
+	return Policy{MaxPayload: 128 << 10, MaxCodec: 128 << 10,
 		MaxPendingItems: 10000, MaxPendingPayload: 64 << 20, MaxReceipts: 20000,
 		MaxProducers: 512, DatabaseLimit: 2 << 30}
 }
@@ -54,7 +54,7 @@ func TestPolicyBoundaries(t *testing.T) {
 		}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			policy := v2Policy()
+			policy := largePolicy()
 			test.change(&policy)
 			err := validatePolicy(policy)
 			if test.invalid {
@@ -66,7 +66,7 @@ func TestPolicyBoundaries(t *testing.T) {
 			}
 			require.NoError(t, err)
 			encoded := encodePolicy(policy)
-			decoded, err := decodePolicy(policy.Format, encoded[:])
+			decoded, err := decodePolicy(encoded[:])
 			require.NoError(t, err)
 			assert.Equal(t, policy, decoded)
 			runtime, err := DefaultRuntime(policy)
@@ -78,7 +78,7 @@ func TestPolicyBoundaries(t *testing.T) {
 
 func TestPolicyEffectiveBackendLength(t *testing.T) {
 	storage, _ := newTestStore(t)
-	policy := v2Policy()
+	policy := largePolicy()
 	policy.MaxCodec = 65
 	policy.MaxPayload = 4096 - payloadRowOverhead - policy.MaxCodec
 	require.NoError(t, storage.conn.Raw(func(raw any) error {
@@ -96,7 +96,7 @@ func TestPolicyEffectiveBackendLength(t *testing.T) {
 func TestPolicyDefaultRuntimePreservesCountsAndTuning(t *testing.T) {
 	original, err := DefaultRuntime(testPolicy())
 	require.NoError(t, err)
-	policy := v2Policy()
+	policy := largePolicy()
 	policy.MaxPayload = 32 << 20
 	policy.MaxCodec = 8 << 20
 	larger, err := DefaultRuntime(policy)

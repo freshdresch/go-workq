@@ -9,7 +9,7 @@ import (
 )
 
 var defaultPolicy = Policy{
-	Format: FormatV2, MaxPayload: 64 << 10, MaxCodec: 64,
+	MaxPayload: 64 << 10, MaxCodec: 64,
 	MaxPendingItems: 100_000, MaxPendingPayload: 1 << 30,
 	MaxReceipts: 5_000_000, MaxProducers: 1024, DatabaseLimit: 8 << 30,
 }
@@ -84,7 +84,7 @@ func TestDeliveriesFitTheStoredPolicy(t *testing.T) {
 
 func TestZeroPolicyFieldsKeepStoredValues(t *testing.T) {
 	t.Parallel()
-	stored := v2Policy()
+	stored := largePolicy()
 	directory := filepath.Join(t.TempDir(), "queue")
 	openedPolicy(t, directory, Config{Policy: stored})
 	for _, given := range []Policy{{}, {MaxPayload: stored.MaxPayload}, stored} {

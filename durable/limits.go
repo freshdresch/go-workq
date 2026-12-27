@@ -194,17 +194,6 @@ func (g *deliveryGroup) activeLanes() (active [laneCount]bool) {
 	return active
 }
 
-// wakeLanes leaves out the priorities that sqlite-wal-v1 does not have.
-func (g *deliveryGroup) wakeLanes(format Format) {
-	if format != FormatV2 {
-		g.lanes[normalLane].active = true
-		return
-	}
-	for index := range g.lanes {
-		g.lanes[index].active = true
-	}
-}
-
 // openGroups makes a group for each limit of the session, and then for each other one in the store.
 func (q *Queue) openGroups(now time.Time) {
 	limits := q.opened.sessionLimits
@@ -236,7 +225,9 @@ func (q *Queue) openGroups(now time.Time) {
 		q.numbered[row.number] = group
 	}
 	for group := range q.groups() {
-		group.wakeLanes(q.config.Policy.Format)
+		for each := range group.lanes {
+			group.lanes[each].active = true
+		}
 	}
 }
 
@@ -481,11 +472,8 @@ const (
 	updateLimitQuery = "UPDATE limits SET next_free=? WHERE number=?"
 )
 
-// readLimits requires a validated schema. It returns none for v1.
-func (s *store) readLimits(ctx context.Context, format Format) (_ []storedLimit, err error) {
-	if format != FormatV2 {
-		return nil, nil
-	}
+// readLimits requires a validated schema.
+func (s *store) readLimits(ctx context.Context) (_ []storedLimit, err error) {
 	rows, err := s.conn.QueryContext(ctx, readLimitsQuery)
 	if err != nil {
 		return nil, classifySQLError(err)

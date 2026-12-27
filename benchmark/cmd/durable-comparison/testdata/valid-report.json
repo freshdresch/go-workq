@@ -10,7 +10,6 @@
   },
   "resolved_config": {
     "Policy": {
-      "Format": "sqlite-wal-v1",
       "MaxPayload": 4096,
       "MaxCodec": 16,
       "MaxPendingItems": 1024,
@@ -1504,7 +1503,6 @@
       ],
       "Epoch": 1,
       "Policy": {
-        "Format": "sqlite-wal-v1",
         "MaxPayload": 4096,
         "MaxCodec": 16,
         "MaxPendingItems": 1024,
@@ -1654,7 +1652,6 @@
       ],
       "Epoch": 1,
       "Policy": {
-        "Format": "sqlite-wal-v1",
         "MaxPayload": 4096,
         "MaxCodec": 16,
         "MaxPendingItems": 1024,
@@ -1831,7 +1828,6 @@
       ],
       "Epoch": 2,
       "Policy": {
-        "Format": "sqlite-wal-v1",
         "MaxPayload": 4096,
         "MaxCodec": 16,
         "MaxPendingItems": 1024,

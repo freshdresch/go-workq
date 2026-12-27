@@ -582,7 +582,7 @@ func TestPinnedReaderClosePreservesMaintenanceCategoryAndJoins(t *testing.T) {
 }
 
 func TestOpenAfterCrashShrinksLargeWAL(t *testing.T) {
-	config := v2Config(t, ProcessCrash)
+	config := largeConfig(t, ProcessCrash)
 	queue, directory := openTestQueue(t, config)
 	submitSequences(t, queue, 200)
 	// The files of a killed process, whose SQLite never emptied the WAL.

@@ -47,6 +47,10 @@ func (q *Queue) retireThroughObserved(
 	return result, err
 }
 
+// SQLite uses pending_producer only when the query repeats the index's own condition.
+const findPendingQuery = `SELECT 1 FROM receipts
+ WHERE state IN (0,2,3,6) AND id>=? AND id<=? LIMIT 1`
+
 func (q *Queue) applyRetirement(
 	ctx context.Context,
 	retirement ID,
@@ -80,8 +84,7 @@ func (q *Queue) applyRetirement(
 	lower := encodeID(ID{Producer: retirement.Producer})
 	upper := encodeID(retirement)
 	var pending int
-	queries := receiptQueriesForFormat(metadata.policy.Format)
-	err = conn.QueryRowContext(ctx, queries.findPending, lower[:], upper[:]).Scan(&pending)
+	err = conn.QueryRowContext(ctx, findPendingQuery, lower[:], upper[:]).Scan(&pending)
 	if err == nil {
 		return storeMetadata{}, fmt.Errorf(
 			"pending work at or below %s: %w", retirement.text(), ErrConflict,

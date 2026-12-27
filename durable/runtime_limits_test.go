@@ -276,7 +276,7 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 			}
 			require.NoError(t, queue.cleanupTurn(t.Context()))
 			if mode == "all" {
-				status, err := queue.opened.storage.lookupID(t.Context(), queue.config.Policy.Format, id)
+				status, err := queue.opened.storage.lookupID(t.Context(), id)
 				require.NoError(t, err)
 				assert.Equal(t, StatusAcknowledged, status.Kind)
 			}
@@ -294,24 +294,23 @@ type queryPlanCase struct {
 
 func TestRuntimeIndexedQueryPlans(t *testing.T) {
 	queue := retiredChunkFixture(t, expandedRuntime(t))
-	queries := receiptQueriesForFormat(FormatV2)
 	runGroup(t, queue, submitCommand(Entry{ID: ID{Producer: [16]byte{1}}}))
 	lower, upper := encodeID(ID{}), encodeID(ID{Sequence: 512})
 	producer := make([]byte, 16)
 	cases := []queryPlanCase{
-		{"stored producer", queries.stored, "SEARCH p USING PRIMARY KEY (producer=?)",
+		{"stored producer", storedEntryQuery, "SEARCH p USING PRIMARY KEY (producer=?)",
 			[]any{producer, lower[:]}},
-		{"stored receipt", queries.stored, "SEARCH r USING PRIMARY KEY (id=?)",
+		{"stored receipt", storedEntryQuery, "SEARCH r USING PRIMARY KEY (id=?)",
 			[]any{producer, lower[:]}},
-		{"delivery", queries.next, "SEARCH receipts USING COVERING INDEX pending_order " +
+		{"delivery", nextQuery, "SEARCH receipts USING COVERING INDEX pending_order " +
 			"(limit_number=? AND priority=? AND (accept_order,id)>(?,?))",
 			[]any{make([]byte, 8), lower[:], PriorityLow, 1}},
 		{"producer", cleanupProducerQuery, "cleanup_producers", nil},
-		{"receipts", queries.findCleanup, "SEARCH receipts USING PRIMARY KEY",
+		{"receipts", findCleanupQuery, "SEARCH receipts USING PRIMARY KEY",
 			[]any{lower[:], upper[:], 256}},
-		{"remaining", queries.hasCleanup, "SEARCH receipts USING PRIMARY KEY",
+		{"remaining", hasCleanupQuery, "SEARCH receipts USING PRIMARY KEY",
 			[]any{lower[:], upper[:]}},
-		{"retirement", queries.findPending, "INDEX pending_producer",
+		{"retirement", findPendingQuery, "INDEX pending_producer",
 			[]any{lower[:], upper[:]}},
 		{"recovery", recoverQuery, "SEARCH receipts USING INDEX pending_order (",
 			[]any{0, PriorityLow, make([]byte, 8), lower[:], recoveryBatch}},

@@ -32,9 +32,8 @@ var (
 	//
 	// Finished work gives back MaxPendingItems, MaxPendingPayload, and pages of the database, but
 	// not MaxReceipts or MaxProducers. Receipts stay until [Queue.RetireThrough] or the end of
-	// Config.ReceiptRetention, 7 days by default on sqlite-wal-v2. A producer goes with
-	// its last receipt when that period ends, unless it has a retirement floor. RetireThrough never
-	// removes one.
+	// Config.ReceiptRetention, 7 days by default. A producer goes with its last receipt when that
+	// period ends, unless it has a retirement floor. RetireThrough never removes one.
 	ErrCapacity = errors.New("capacity")
 	// ErrUnknownLimit identifies a new entry whose Entry.LimitName is not in Config.Limits. Add the
 	// limit to the configuration, and submit the entry again after the next Open.
@@ -52,8 +51,8 @@ var (
 	// ErrConfigMismatch identifies a stored policy, durability, or store UUID that
 	// differs from the value the caller supplied.
 	ErrConfigMismatch = errors.New("configuration mismatch")
-	// ErrUnsupported identifies an unrecognized format or platform, and an operation that the format
-	// of the store does not support.
+	// ErrUnsupported identifies a store of another release or of a development build, and a platform
+	// that the package does not support.
 	ErrUnsupported = errors.New("unsupported")
 	// ErrMaintenanceRequired identifies an irreversible session pressure stop.
 	ErrMaintenanceRequired = errors.New("maintenance required")

@@ -26,8 +26,7 @@ type storeMetadata struct {
 	delayed, blocked Count
 	stoppedKeys      Count
 	// limited has the counts of each limit by its number, and none at zero.
-	limited [maxStoredLimits + 1]limitCounts
-	// Only v2 stores these, in a table of their own.
+	limited   [maxStoredLimits + 1]limitCounts
 	retention retentionPeriods
 }
 
@@ -131,11 +130,7 @@ func (s *store) validateLogicalStateObserved(
 
 func corrupt(reason string) error { return fmt.Errorf("%s: %w", reason, ErrStorage) }
 
-func (s *store) validateSchemaForFormat(ctx context.Context, format Format) (err error) {
-	ddl, err := schemaForFormat(format)
-	if err != nil {
-		return err
-	}
+func (s *store) validateSchema(ctx context.Context) (err error) {
 	rows, err := s.conn.QueryContext(
 		ctx,
 		"SELECT integrity_check='ok' FROM pragma_integrity_check LIMIT 1",
@@ -164,14 +159,14 @@ func (s *store) validateSchemaForFormat(ctx context.Context, format Format) (err
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	expected := strings.Split(strings.TrimSuffix(strings.TrimSpace(ddl), ";"), ";")
+	expected := strings.Split(strings.TrimSuffix(strings.TrimSpace(schemaDDL), ";"), ";")
 	for i := range expected {
 		expected[i] = strings.Join(strings.Fields(expected[i]), " ")
 	}
 	// Bound Go transfers before Scan. SQLite's native schema loading is separate.
 	rows, err = s.conn.QueryContext(ctx, `SELECT coalesce(substr(name,1,80),''),
  CASE WHEN length(CAST(sql AS BLOB))<=? THEN sql ELSE NULL END
- FROM sqlite_schema WHERE sql IS NOT NULL LIMIT ?`, len(ddl), len(expected)+1)
+ FROM sqlite_schema WHERE sql IS NOT NULL LIMIT ?`, len(schemaDDL), len(expected)+1)
 	if err != nil {
 		return err
 	}
@@ -293,28 +288,26 @@ func (s *store) readMetadata(ctx context.Context) (_ storeMetadata, err error) {
 	if count != len(values) {
 		return storeMetadata{}, corrupt("missing metadata")
 	}
-	format := Format(values[metaFormat-1])
-	version, err := schemaVersionForFormat(format)
-	if err != nil {
-		return storeMetadata{}, err
+	if format := string(values[metaFormat-1]); format != storeFormat {
+		return storeMetadata{}, fmt.Errorf("format %q: %w", format, ErrUnsupported)
 	}
 	for _, field := range []struct {
 		name      string
 		key       int
 		supported uint64
 	}{
-		{"schema", metaSchema, version},
-		{"format", metaFormatVersion, 1},
-		{"accounting", metaAccountingVersion, 1},
+		{"schema", metaSchema, schemaVersion},
+		{"format", metaFormatVersion, formatVersion},
+		{"accounting", metaAccountingVersion, accountingVersion},
 	} {
 		if found := binary.BigEndian.Uint64(values[field.key-1]); found != field.supported {
 			return storeMetadata{}, fmt.Errorf(
 				"%s version %d of %s, but this build supports %d: %w",
-				field.name, found, format, field.supported, ErrUnsupported,
+				field.name, found, storeFormat, field.supported, ErrUnsupported,
 			)
 		}
 	}
-	policy, err := decodePolicy(Format(values[metaFormat-1]), values[metaPolicy-1])
+	policy, err := decodePolicy(values[metaPolicy-1])
 	if err != nil {
 		return storeMetadata{}, err
 	}
@@ -388,12 +381,7 @@ func (s *store) validateRecordsObserved(
 	observer validationObserver,
 ) (_ recordCounts, records uint64, err error) {
 	var counts recordCounts
-	format := metadata.policy.Format
-	lastState := receiptAcknowledged
-	if format == FormatV2 {
-		lastState = receiptBlocked
-	}
-	counts.limits, err = s.readLimits(ctx, format)
+	counts.limits, err = s.readLimits(ctx)
 	if err != nil {
 		return counts, records, err
 	}
@@ -403,7 +391,7 @@ func (s *store) validateRecordsObserved(
 	if err != nil {
 		return counts, records, err
 	}
-	rows, err := s.conn.QueryContext(ctx, receiptQueriesForFormat(format).validate)
+	rows, err := s.conn.QueryContext(ctx, validationReceiptsQuery)
 	if err != nil {
 		return counts, records, err
 	}
@@ -413,17 +401,13 @@ func (s *store) validateRecordsObserved(
 		var key, digest, order, token []byte
 		var state int
 		var attempts attemptColumns
-		columns := []any{&key, &digest, &state, &order, &token}
-		if format == FormatV2 {
-			columns = append(columns, &attempts.failed, &attempts.maximum, &attempts.failedAt,
-				&attempts.stateAt, &attempts.started, &attempts.acceptedAt, &attempts.key,
-				&attempts.priority, &attempts.absorbsEqual, &attempts.limit, &attempts.leaves,
-				&attempts.errorLength)
-		}
-		if err := rows.Scan(columns...); err != nil {
+		if err := rows.Scan(&key, &digest, &state, &order, &token, &attempts.failed,
+			&attempts.maximum, &attempts.failedAt, &attempts.stateAt, &attempts.started,
+			&attempts.acceptedAt, &attempts.key, &attempts.priority, &attempts.absorbsEqual,
+			&attempts.limit, &attempts.leaves, &attempts.errorLength); err != nil {
 			return counts, records, err
 		}
-		validState := state >= 0 && state <= lastState
+		validState := state >= 0 && state <= receiptBlocked
 		if len(key) != 24 || len(digest) != 32 || len(order) != 8 || !validState {
 			return counts, records, corrupt("receipt shape")
 		}
@@ -436,25 +420,23 @@ func (s *store) validateRecordsObserved(
 		if err != nil {
 			return counts, records, err
 		}
-		if format == FormatV2 {
-			if err := attempts.validate(state, pending); err != nil {
-				return counts, records, err
-			}
-			hasLimit := slices.ContainsFunc(counts.limits, func(limit storedLimit) bool {
-				return int64(limit.number) == attempts.limit
-			})
-			if attempts.limit != 0 && !hasLimit {
-				return counts, records, corrupt("limit of a record")
-			}
-			if attempts.errorLength.Valid {
-				errorRows++
-			}
-			if attempts.started.Int64 != startNone {
-				counts.interrupted = true
-			}
+		if err := attempts.validate(state, pending); err != nil {
+			return counts, records, err
+		}
+		hasLimit := slices.ContainsFunc(counts.limits, func(limit storedLimit) bool {
+			return int64(limit.number) == attempts.limit
+		})
+		if attempts.limit != 0 && !hasLimit {
+			return counts, records, corrupt("limit of a record")
+		}
+		if attempts.errorLength.Valid {
+			errorRows++
+		}
+		if attempts.started.Int64 != startNone {
+			counts.interrupted = true
 		}
 		if state == receiptAcknowledged {
-			if err := metadata.validateStoredToken(key, token); err != nil {
+			if err := metadata.validateStoredToken(token); err != nil {
 				return counts, records, err
 			}
 		} else if len(token) != 0 {
@@ -492,7 +474,7 @@ func (s *store) validateRecordsObserved(
 				return counts, records, corrupt("pending payload limit")
 			}
 			counts.PendingPayload += Bytes(length)
-			counts.countLimit(limitNumber(attempts.limit), state, format == FormatV2 && attempts.anyFailed())
+			counts.countLimit(limitNumber(attempts.limit), state, attempts.anyFailed())
 			switch {
 			case state == receiptBlocked:
 				counts.blocked++
@@ -530,9 +512,6 @@ func (s *store) validateRecordsObserved(
 	}
 	if payloadCount != uint64(counts.PendingItems) {
 		return counts, records, corrupt("payload relationship")
-	}
-	if format != FormatV2 {
-		return counts, records, nil
 	}
 	var storedErrors uint64
 	if err := s.conn.QueryRowContext(ctx, "SELECT count(*) FROM failures").Scan(
@@ -583,30 +562,18 @@ func (s *store) validateRetirement(ctx context.Context, id []byte, pending bool)
 	return floor, nil
 }
 
-func (m storeMetadata) validateStoredToken(key, stored []byte) error {
-	length := 56
-	if m.policy.Format == FormatV2 {
-		length = 16
-	}
-	if len(stored) != length {
+func (m storeMetadata) validateStoredToken(stored []byte) error {
+	if len(stored) != 16 {
 		return corrupt("ack token length")
 	}
-
-	epochBytes, attemptBytes := stored[:8], stored[length-8:]
-	if m.policy.Format != FormatV2 {
-		if !bytes.Equal(stored[:16], m.uuid[:]) || !bytes.Equal(stored[24:48], key) {
-			return corrupt("ack token identity")
-		}
-		epochBytes = stored[16:24]
-	}
-	epoch := binary.BigEndian.Uint64(epochBytes)
-	if epoch == 0 || epoch > m.epoch || binary.BigEndian.Uint64(attemptBytes) == 0 {
+	epoch, attempt := binary.BigEndian.Uint64(stored), binary.BigEndian.Uint64(stored[8:])
+	if epoch == 0 || epoch > m.epoch || attempt == 0 {
 		return corrupt("ack token identity")
 	}
 	return nil
 }
 
-// attemptColumns holds what only a v2 receipt has, including the length of its error row.
+// attemptColumns holds the columns of a receipt after ack_token, and the length of its error row.
 type attemptColumns struct {
 	failed, maximum, failedAt, stateAt, acceptedAt, key []byte
 	started, errorLength                                sql.NullInt64
@@ -635,7 +602,7 @@ func (a attemptColumns) validate(state int, pending bool) error {
 		return corrupt("acceptance time shape")
 	}
 	acceptedAt := binary.BigEndian.Uint64(a.acceptedAt)
-	if acceptedAt > math.MaxInt64 {
+	if acceptedAt == 0 || acceptedAt > math.MaxInt64 {
 		return corrupt("acceptance time")
 	}
 	if !pending {
@@ -672,10 +639,6 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	}
 	if _, err := decodeSerialKey(a.key); err != nil {
 		return err
-	}
-	if a.key != nil && acceptedAt == 0 {
-		// RetryNow can copy the time to state_at, which is never zero.
-		return corrupt("acceptance time of a record with a serial key")
 	}
 	if a.priority < int64(PriorityLow) || a.priority > int64(PriorityHigh) {
 		return corrupt("priority")
@@ -850,15 +813,13 @@ const validationKeyOrderQuery = `SELECT EXISTS(SELECT 1 FROM receipts r INDEXED 
  WHERE p.serial_key=r.serial_key AND p.accept_order<r.accept_order
  AND ` + inLineOfKey + `) LIMIT 1)`
 
-const validationReceiptColumns = `
+const validationReceiptsQuery = `SELECT
  CASE WHEN typeof(id)='blob' AND length(id)=24 THEN id END,
  CASE WHEN typeof(digest)='blob' AND length(digest)=32 THEN digest END,
  CASE WHEN typeof(state)='integer' THEN state ELSE -1 END,
  CASE WHEN typeof(accept_order)='blob' AND length(accept_order)=8 THEN accept_order END,
  CASE WHEN ack_token IS NULL THEN NULL
- WHEN typeof(ack_token)='blob' AND length(ack_token) IN (16,56) THEN ack_token ELSE x'00' END`
-
-const validationAttemptColumns = `
+ WHEN typeof(ack_token)='blob' AND length(ack_token)=16 THEN ack_token ELSE x'00' END,
  CASE WHEN failed_attempts IS NULL THEN NULL
  WHEN typeof(failed_attempts)='blob' AND length(failed_attempts)=4
  THEN failed_attempts ELSE x'00' END,
@@ -877,4 +838,4 @@ const validationAttemptColumns = `
  CASE WHEN typeof(limit_number)='integer' THEN limit_number ELSE -1 END,
  CASE WHEN typeof(leaves_key)='integer' THEN leaves_key ELSE -1 END,
  (SELECT CASE WHEN typeof(error)='blob' THEN length(error) ELSE -1 END
- FROM failures WHERE failures.id=receipts.id)`
+ FROM failures WHERE failures.id=receipts.id) FROM receipts ORDER BY id`
