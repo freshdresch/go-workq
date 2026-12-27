@@ -34,20 +34,11 @@ func releaseHeld(t *testing.T, queue *Queue, token Token) {
 }
 
 func TestDeliveryRoundTrip(t *testing.T) {
-	for _, test := range []struct {
-		format     Format
-		durability Durability
-	}{
-		{FormatV1, Synchronized},
-		{FormatV1, ProcessCrash},
-		{FormatV2, Synchronized},
-		{FormatV2, ProcessCrash},
-	} {
-		t.Run(fmt.Sprintf("%s/%s", test.format, test.durability), func(t *testing.T) {
+	for _, durability := range []Durability{Synchronized, ProcessCrash} {
+		t.Run(durability.String(), func(t *testing.T) {
 			t.Parallel()
 			config := testConfig(t)
-			config.Policy.Format = test.format
-			config.Durability = test.durability
+			config.Durability = durability
 			queue, directory := openTestQueue(t, config)
 			entry := Entry{ID: ID{Sequence: 1}, Codec: "raw", Payload: []byte("payload")}
 			submitted, err := queue.SubmitBatch(t.Context(), []Entry{entry})
@@ -409,7 +400,7 @@ func ExampleQueue_Receive() {
 		}
 	}()
 	policy := Policy{
-		Format: "sqlite-wal-v1", MaxPayload: 16384, MaxCodec: 64,
+		MaxPayload: 16384, MaxCodec: 64,
 		MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
 		MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 	}

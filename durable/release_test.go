@@ -12,57 +12,53 @@ import (
 )
 
 func TestCanceledRelease(t *testing.T) {
-	for _, config := range []Config{testConfig(t), v2Config(t, Synchronized)} {
-		t.Run(string(config.Policy.Format), func(t *testing.T) {
-			queue, _ := openTestQueue(t, config)
-			submitSequences(t, queue, 1)
-			held := receiveOne(t, queue)
-			ctx, cancel := context.WithCancel(t.Context())
-			entered, resume := make(chan struct{}), make(chan struct{})
-			gate := make(chan error, 1)
-			go func() {
-				_, err := queue.submitBatchObserved(t.Context(), nil,
-					executionGate{entered: entered, release: resume})
-				gate <- err
-			}()
-			<-entered
-			queue.mu.Lock()
-			target := queue.lastSequence + 1
-			queue.mu.Unlock()
-			var result ReleaseResult
-			var err error
-			released := make(chan struct{})
-			go func() {
-				defer close(released)
-				result, err = queue.Release(ctx, held.Token)
-			}()
-			waitForHandoff(t, queue, target)
-			cancel()
-			<-released
-			assert.ErrorIs(t, err, context.Canceled)
-			assert.Equal(t, Unknown, result.Decision)
-			assert.Equal(t, uint64(1), queue.Snapshot().Outcomes.UnknownResponses)
-			close(resume)
-			require.NoError(t, <-gate)
+	queue, _ := openTestQueue(t, testConfig(t))
+	submitSequences(t, queue, 1)
+	held := receiveOne(t, queue)
+	ctx, cancel := context.WithCancel(t.Context())
+	entered, resume := make(chan struct{}), make(chan struct{})
+	gate := make(chan error, 1)
+	go func() {
+		_, err := queue.submitBatchObserved(t.Context(), nil,
+			executionGate{entered: entered, release: resume})
+		gate <- err
+	}()
+	<-entered
+	queue.mu.Lock()
+	target := queue.lastSequence + 1
+	queue.mu.Unlock()
+	var result ReleaseResult
+	var err error
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		result, err = queue.Release(ctx, held.Token)
+	}()
+	waitForHandoff(t, queue, target)
+	cancel()
+	<-released
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, Unknown, result.Decision)
+	assert.Equal(t, uint64(1), queue.Snapshot().Outcomes.UnknownResponses)
+	close(resume)
+	require.NoError(t, <-gate)
 
-			// The abandoned Release still runs, and its token cannot release the next attempt.
-			next := receiveOne(t, queue)
-			assert.Equal(t, held.Attempt, next.Attempt)
-			result, err = queue.Release(t.Context(), held.Token)
-			assert.ErrorIs(t, err, ErrStaleToken)
-			assert.Equal(t, NotApplied, result.Decision)
+	// The abandoned Release still runs, and its token cannot release the next attempt.
+	next := receiveOne(t, queue)
+	assert.Equal(t, held.Attempt, next.Attempt)
+	result, err = queue.Release(t.Context(), held.Token)
+	assert.ErrorIs(t, err, ErrStaleToken)
+	assert.Equal(t, NotApplied, result.Decision)
 
-			result, err = queue.Release(ctx, next.Token)
-			assert.ErrorIs(t, err, context.Canceled)
-			assert.Equal(t, NotApplied, result.Decision)
-			var missing context.Context
-			result, err = queue.Release(missing, next.Token)
-			assert.ErrorIs(t, err, ErrInvalidInput)
-			assert.Equal(t, NotApplied, result.Decision)
-			releaseHeld(t, queue, next.Token)
-			assert.Equal(t, uint64(1), queue.Snapshot().Outcomes.UnknownResponses)
-		})
-	}
+	result, err = queue.Release(ctx, next.Token)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, NotApplied, result.Decision)
+	var missing context.Context
+	result, err = queue.Release(missing, next.Token)
+	assert.ErrorIs(t, err, ErrInvalidInput)
+	assert.Equal(t, NotApplied, result.Decision)
+	releaseHeld(t, queue, next.Token)
+	assert.Equal(t, uint64(1), queue.Snapshot().Outcomes.UnknownResponses)
 }
 
 func TestRecordHeldUntilItsResult(t *testing.T) {

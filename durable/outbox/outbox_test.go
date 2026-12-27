@@ -75,7 +75,7 @@ func rows(first, last int) []durable.Entry {
 
 func queueConfig(t *testing.T) durable.Config {
 	policy := durable.Policy{
-		Format: durable.FormatV2, MaxPayload: 1 << 20, MaxCodec: 64,
+		MaxPayload: 1 << 20, MaxCodec: 64,
 		MaxPendingItems: 1000, MaxPendingPayload: 1 << 20,
 		MaxReceipts: 1000, MaxProducers: 4, DatabaseLimit: 64 << 20,
 	}
@@ -571,7 +571,4 @@ func TestRunRefusesInvalidInput(t *testing.T) {
 	processCrash.Durability = durable.ProcessCrash
 	err := outbox.Run(t.Context(), openQueue(t, processCrash), valid)
 	assert.ErrorIs(t, err, durable.ErrInvalidInput)
-	old := queueConfig(t)
-	old.Policy.Format, old.Policy.MaxPayload = durable.FormatV1, 1024
-	assert.ErrorIs(t, outbox.Run(t.Context(), openQueue(t, old), valid), durable.ErrUnsupported)
 }

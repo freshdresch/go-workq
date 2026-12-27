@@ -82,14 +82,8 @@ func TestLaterSessionAppliesStoredPeriods(t *testing.T) {
 }
 
 func TestOfflineOperationsKeepPeriods(t *testing.T) {
-	queue, directory := openTestQueue(t, testConfig(t))
-	require.NoError(t, queue.Close(t.Context()))
-	checkPeriods(t, queue, directory, -1, -1)
-	request := resizeRequest(t, directory)
-	request.Next = v2Policy()
-	_, err := Resize(t.Context(), directory, request)
-	require.NoError(t, err)
 	config := periodsConfig(t, 0, 0)
+	directory := offlineFixture(t, config)
 	reopen := func(receipts, dead time.Duration) {
 		t.Helper()
 		queue, err := Open(t.Context(), directory, config)
@@ -105,11 +99,11 @@ func TestOfflineOperationsKeepPeriods(t *testing.T) {
 	reopen(time.Hour, -1)
 	config.ReceiptRetention = 0
 
-	_, err = Maintain(t.Context(), directory)
+	_, err := Maintain(t.Context(), directory)
 	require.NoError(t, err)
 	_, err = ChangeDurability(t.Context(), directory, Synchronized, ProcessCrash)
 	require.NoError(t, err)
-	request = resizeRequest(t, directory)
+	request := resizeRequest(t, directory)
 	request.Next.MaxReceipts++
 	_, err = Resize(t.Context(), directory, request)
 	require.NoError(t, err)

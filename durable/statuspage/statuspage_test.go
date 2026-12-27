@@ -465,14 +465,6 @@ func TestNewHandlerRefuses(t *testing.T) {
 	}
 	_, err := statuspage.NewHandler(nil, statuspage.Config{})
 	assert.ErrorIs(t, err, durable.ErrInvalidInput)
-	old := open(t, func(config *durable.Config) {
-		config.Policy = durable.Policy{
-			Format: durable.FormatV1, MaxPayload: 1024, MaxPendingItems: 8, MaxPendingPayload: 1024,
-			MaxReceipts: 8, MaxProducers: 1, DatabaseLimit: 1 << 20,
-		}
-	})
-	_, err = statuspage.NewHandler(old, statuspage.Config{})
-	assert.ErrorIs(t, err, durable.ErrUnsupported)
 }
 
 func shown(state string) url.Values { return url.Values{"shown": {state}} }

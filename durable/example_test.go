@@ -27,7 +27,7 @@ func submitAndAcknowledge() (err error) {
 		err = errors.Join(err, os.RemoveAll(directory))
 	}()
 	policy := durable.Policy{
-		Format: durable.FormatV2, MaxPayload: 16 << 10, MaxCodec: 64,
+		MaxPayload: 16 << 10, MaxCodec: 64,
 		MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
 		MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 	}
@@ -74,7 +74,7 @@ func ExampleResize() {
 	if err := resizeAndReopen(); err != nil {
 		fmt.Println(err)
 	}
-	// Output: sqlite-wal-v2 10000
+	// Output: 10000
 }
 
 func resizeAndReopen() (err error) {
@@ -85,7 +85,7 @@ func resizeAndReopen() (err error) {
 	defer func() { err = errors.Join(err, os.RemoveAll(directory)) }()
 	ctx := context.Background()
 	policy := durable.Policy{
-		Format: durable.FormatV1, MaxPayload: 16 << 10, MaxCodec: 64,
+		MaxPayload: 16 << 10, MaxCodec: 64,
 		MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
 		MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 	}
@@ -102,7 +102,6 @@ func resizeAndReopen() (err error) {
 		return err
 	}
 	next := inspection.Store.Policy
-	next.Format = durable.FormatV2
 	next.MaxPendingItems = 10000
 	next.MaxPendingPayload = 64 << 20
 	next.MaxReceipts = 20000
@@ -145,6 +144,6 @@ func resizeAndReopen() (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, queue.Close(ctx)) }()
-	fmt.Println(queue.Snapshot().Store.Policy.Format, queue.Snapshot().Store.Policy.MaxPendingItems)
+	fmt.Println(queue.Snapshot().Store.Policy.MaxPendingItems)
 	return nil
 }

@@ -40,10 +40,10 @@ func retryAfter(delay time.Duration) retryPolicy {
 	return func() time.Duration { return delay }
 }
 
-func queueConfig(t *testing.T, format durable.Format) durable.Config {
+func queueConfig(t *testing.T) durable.Config {
 	t.Helper()
 	policy := durable.Policy{
-		Format: format, MaxPayload: 16 << 10, MaxCodec: 64,
+		MaxPayload: 16 << 10, MaxCodec: 64,
 		MaxPendingItems: 1000, MaxPendingPayload: 1 << 20,
 		MaxReceipts: 1000, MaxProducers: 4, DatabaseLimit: 64 << 20,
 	}
@@ -73,7 +73,7 @@ func openQueue(t *testing.T, config durable.Config, count int) *durable.Queue {
 // openRetryQueue returns a queue whose failed records wait for an hour.
 func openRetryQueue(t *testing.T, count int) *durable.Queue {
 	t.Helper()
-	config := queueConfig(t, durable.FormatV2)
+	config := queueConfig(t)
 	config.Retry.Policy = retryAfter(time.Hour)
 	return openQueue(t, config, count)
 }
@@ -413,7 +413,7 @@ func TestMaintenanceReleasesSucceededRecord(t *testing.T) {
 
 func testMaintenanceRelease(t *testing.T, canceled bool) {
 	t.Parallel()
-	config := queueConfig(t, durable.FormatV2)
+	config := queueConfig(t)
 	config.Retry.MaxAttempts = 1
 	config.Runtime.SQLite.CheckpointTrigger, config.Runtime.SQLite.WALRefusal = 1, 512<<10
 	queue := openQueue(t, config, 1)
@@ -488,7 +488,7 @@ func (panickingError) Error() string { panic("broken Error method") }
 
 func TestPanicsFailOnlyTheirRecord(t *testing.T) {
 	t.Parallel()
-	config := queueConfig(t, durable.FormatV2)
+	config := queueConfig(t)
 	config.Retry.Policy = retryPolicy(func() time.Duration { panic("broken policy") })
 	queue := openQueue(t, config, 4)
 	queue.StopAdmission()
@@ -537,7 +537,7 @@ func panicInHandler() { panic("broken handler") }
 // TestPanicNilIsFailure cannot run in parallel, because it changes the environment.
 func TestPanicNilIsFailure(t *testing.T) {
 	t.Setenv("GODEBUG", "panicnil=1")
-	config := queueConfig(t, durable.FormatV2)
+	config := queueConfig(t)
 	config.Retry.Policy = retryPolicy(func() time.Duration { panic(nil) })
 	queue := openQueue(t, config, 2)
 	queue.StopAdmission()
@@ -559,7 +559,7 @@ func TestPanicNilIsFailure(t *testing.T) {
 
 func TestDrainWaitsForRetryAfterPanic(t *testing.T) {
 	t.Parallel()
-	config := queueConfig(t, durable.FormatV2)
+	config := queueConfig(t)
 	config.Retry.Policy = retryAfter(0)
 	queue := openQueue(t, config, 1)
 	queue.StopAdmission()
@@ -615,6 +615,4 @@ func TestRunRefusesInvalidInput(t *testing.T) {
 	assert.ErrorIs(t, worker.Run(t.Context(), nil, valid), durable.ErrInvalidInput)
 	var missing context.Context
 	assert.ErrorIs(t, worker.Run(missing, queue, valid), durable.ErrInvalidInput)
-	unsupported := openQueue(t, queueConfig(t, durable.FormatV1), 0)
-	assert.ErrorIs(t, worker.Run(t.Context(), unsupported, valid), durable.ErrUnsupported)
 }

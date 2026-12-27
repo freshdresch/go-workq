@@ -53,6 +53,9 @@ func TestQueuePrecommitCrashRecovery(t *testing.T) {
 			stale, err := queue.AckBatch(t.Context(), []durable.Token{old.Token})
 			require.ErrorIs(t, err, durable.ErrStaleToken)
 			assert.Equal(t, durable.NotApplied, stale.Decision)
+			// Two interrupted attempts would otherwise delay the third.
+			_, err = queue.RetryNow(t.Context(), entry.ID)
+			require.NoError(t, err)
 			fresh := receiveInventoryDelivery(t, queue)
 			assert.NotEqual(t, old.Token, fresh.Token)
 			retry := inventoryDeliveryRequest(fresh)
@@ -80,7 +83,7 @@ func TestQueuePrecommitCrashRecovery(t *testing.T) {
 func openInventoryQueue(t *testing.T, directory string) *durable.Queue {
 	t.Helper()
 	policy := durable.Policy{
-		Format: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
+		MaxPayload: 1024, MaxCodec: 64,
 		MaxPendingItems: 16, MaxPendingPayload: 16384,
 		MaxReceipts: 64, MaxProducers: 4, DatabaseLimit: 64 << 20,
 	}

@@ -158,16 +158,15 @@ func TestOpenRefusesUnsuitableConfigAndStores(t *testing.T) {
 	t.Parallel()
 	valid := jobs.Config{OnFailure: jobs.LogFailures(slog.New(slog.DiscardHandler))}
 	valid.Store.Durability = durable.ProcessCrash
-	noFailures, noWorkers, v1, v3, one, forever := valid, valid, valid, valid, valid, valid
+	noFailures, noWorkers, one, forever := valid, valid, valid, valid
 	noFailures.OnFailure = nil
 	noWorkers.Workers = -1
-	v1.Store.Policy.Format, v3.Store.Policy.Format = durable.FormatV1, "sqlite-wal-v3"
 	one.Store.Policy.MaxProducers = 1
 	forever.Store.ReceiptRetention = -1
 	directory := filepath.Join(t.TempDir(), "queue")
-	for _, config := range []jobs.Config{noFailures, noWorkers, v1, v3, one, forever} {
+	for _, config := range []jobs.Config{noFailures, noWorkers, one, forever} {
 		_, err := jobs.Open(t.Context(), directory, config)
-		assert.True(t, errors.Is(err, durable.ErrInvalidInput) || errors.Is(err, durable.ErrUnsupported))
+		assert.ErrorIs(t, err, durable.ErrInvalidInput)
 		assert.NoDirExists(t, directory)
 	}
 
@@ -177,10 +176,6 @@ func TestOpenRefusesUnsuitableConfigAndStores(t *testing.T) {
 	}{
 		{durable.ErrInvalidInput, durable.Config{ReceiptRetention: -1}},
 		{durable.ErrInvalidInput, durable.Config{Policy: durable.Policy{MaxProducers: 1}}},
-		{durable.ErrConfigMismatch, durable.Config{Policy: durable.Policy{
-			Format: durable.FormatV1, MaxPayload: 1, MaxPendingItems: 1, MaxPendingPayload: 1,
-			MaxReceipts: 1, MaxProducers: 1, DatabaseLimit: 1 << 20,
-		}}},
 	} {
 		directory := filepath.Join(t.TempDir(), "queue")
 		tc.config.Durability = durable.ProcessCrash

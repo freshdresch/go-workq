@@ -41,6 +41,7 @@ func TestRetirementFloorsCapacityAndCleanup(t *testing.T) {
 	nextToken := encodeToken(queue.opened.metadata.uuid, queue.opened.metadata.epoch, nextID, 2)
 	queue.claims[1] = claim{used: true, acquired: true,
 		delivery: Delivery{ID: nextID, Token: nextToken}}
+	startClaims(t, queue)
 	group = runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token, nextToken}},
 		&command{kind: retireCommand, retirement: ID{Producer: producer, Sequence: math.MaxUint64}})
 	require.NoError(t, group.commands[1].err)
@@ -73,6 +74,7 @@ func TestReceiptCapacityReturnsOnlyAfterCleanupCommit(t *testing.T) {
 	runGroup(t, queue, submitCommand(Entry{ID: id}))
 	token := encodeToken(queue.opened.metadata.uuid, queue.opened.metadata.epoch, id, 1)
 	queue.claims[0] = claim{used: true, acquired: true, delivery: Delivery{ID: id, Token: token}}
+	startClaims(t, queue)
 	group := runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token}},
 		&command{kind: retireCommand, retirement: id}, submitCommand(Entry{ID: ID{Sequence: 1}}))
 	assert.ErrorIs(t, group.commands[2].err, ErrCapacity)

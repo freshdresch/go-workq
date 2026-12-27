@@ -100,7 +100,7 @@ func TestPinnedReaderStopsWritesAndPreservesReconciliation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StatusPending, statuses[0].Kind)
 	releaseHeld(t, queue, deliveries[0].Token)
-	assert.Equal(t, stoppedCommits, queue.Snapshot().Outcomes.Commits)
+	assert.Equal(t, stoppedCommits+1, queue.Snapshot().Outcomes.Commits)
 	assert.Equal(t, stoppedWAL, queue.Snapshot().Store.WALBytes)
 	require.NoError(t, tx.Rollback())
 	// Removing pressure never reactivates a session.
@@ -189,7 +189,7 @@ func TestPostCommitPressurePreservesApplied(t *testing.T) {
 	assert.Equal(t, StatusPending, statuses[0].Kind)
 	assert.Equal(t, StatusPending, statuses[1].Kind)
 	releaseHeld(t, queue, deliveries[0].Token)
-	assert.Equal(t, commits, queue.Snapshot().Outcomes.Commits)
+	assert.Equal(t, commits+1, queue.Snapshot().Outcomes.Commits)
 	require.ErrorIs(t, queue.Close(t.Context()), ErrMaintenanceRequired)
 	assert.Zero(t, queue.Snapshot().Store.WALBytes)
 	assert.Equal(t, MaintenanceWALRefusal, queue.Snapshot().Maintenance.Reason)
@@ -413,7 +413,7 @@ func TestCloseCutoffEveryCommandClass(t *testing.T) {
 			<-entered
 			admitted := make(chan error, 1)
 			go func() { admitted <- invoke() }()
-			waitForHandoff(t, queue, 3)
+			waitForHandoff(t, queue, 4)
 			closed := make(chan error, 1)
 			go func() { closed <- queue.Close(t.Context()) }()
 			<-queue.Stopping()

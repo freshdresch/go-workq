@@ -45,9 +45,6 @@ func runGroup(t *testing.T, queue *Queue, commands ...*command) commandGroup {
 // startClaims records the starts that Receive would have recorded for made-up claims.
 func startClaims(t *testing.T, queue *Queue) {
 	t.Helper()
-	if queue.config.Policy.Format != FormatV2 {
-		return
-	}
 	var deliveries []Delivery
 	for _, held := range queue.claims {
 		if held.used {
@@ -78,6 +75,7 @@ func TestGroupOrderedCapacityAndExactAck(t *testing.T) {
 			runGroup(t, queue, submitCommand(old))
 			token := encodeToken(queue.opened.metadata.uuid, queue.opened.metadata.epoch, old.ID, 1)
 			queue.claims[0] = claim{used: true, acquired: true, delivery: Delivery{ID: old.ID, Token: token}}
+			startClaims(t, queue)
 			ack := &command{kind: ackCommand, tokens: []Token{token}}
 			next := submitCommand(Entry{ID: ID{Sequence: 2}})
 			commands := []*command{ack, next, ack}

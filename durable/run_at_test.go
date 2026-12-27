@@ -69,10 +69,6 @@ func TestRunAtRefusals(t *testing.T) {
 	record, err := queue.LookupRecord(t.Context(), ID{})
 	require.NoError(t, err)
 	assert.Equal(t, time.Unix(math.MaxInt64/1000, 0), record.DueAt)
-
-	v1, _ := openTestQueue(t, testConfig(t))
-	_, err = v1.SubmitBatch(t.Context(), []Entry{{RunAt: time.Unix(1, 0)}})
-	assert.ErrorIs(t, err, ErrInvalidInput)
 }
 
 func TestDelayedRecordIsNoFailureUntilItFails(t *testing.T) {

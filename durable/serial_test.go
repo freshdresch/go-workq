@@ -137,10 +137,6 @@ func TestSerialKeyOfRepeatedSubmission(t *testing.T) {
 		Scan(&stored))
 	hash := sha256.Sum256([]byte("a"))
 	assert.Equal(t, hash[:16], stored)
-
-	v1, _ := openTestQueue(t, testConfig(t))
-	_, err = v1.SubmitBatch(t.Context(), []Entry{keyed(0, "a")})
-	assert.ErrorIs(t, err, ErrInvalidInput)
 }
 
 // TestHeadHoldsBackItsKey also shows for which heads a drain waits.

@@ -11,8 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -44,22 +42,20 @@ func TestFaultResizeImages(t *testing.T) {
 		resizeImageChild(t, boundary)
 		return
 	}
-	for _, transition := range []string{"v1", "v2", "migration"} {
-		for _, durability := range []Durability{Synchronized, ProcessCrash} {
-			for _, mode := range []string{
-				"before-commit", "after-commit", "commit-header-sync", "final-sync",
-				"cancel-before-commit", "cancel-after-commit", "cancel-during-commit",
-				"commit-frame-sync-before", "commit-frame-sync-after",
-			} {
-				t.Run(fmt.Sprintf("%s/%s/%s", transition, durability, mode), func(t *testing.T) {
-					runResizeImage(t, transition, durability, mode)
-				})
-			}
+	for _, durability := range []Durability{Synchronized, ProcessCrash} {
+		for _, mode := range []string{
+			"before-commit", "after-commit", "commit-header-sync", "final-sync",
+			"cancel-before-commit", "cancel-after-commit", "cancel-during-commit",
+			"commit-frame-sync-before", "commit-frame-sync-after",
+		} {
+			t.Run(fmt.Sprintf("%s/%s", durability, mode), func(t *testing.T) {
+				runResizeImage(t, durability, mode)
+			})
 		}
 	}
 }
 
-func runResizeImage(t *testing.T, transition string, durability Durability, mode string) {
+func runResizeImage(t *testing.T, durability Durability, mode string) {
 	t.Helper()
 	scratch, err := os.MkdirTemp("", "resize-evidence-")
 	require.NoError(t, err)
@@ -79,8 +75,8 @@ func runResizeImage(t *testing.T, transition string, durability Durability, mode
 	})
 	root := filepath.Join(parent, "queue")
 	require.NoError(t, os.Mkdir(root, 0700))
-	seed := migrationFixture(t, resizeFaultConfig(t, transition, durability), 3, 128)
-	request := resizeFaultRequest(t, seed, transition)
+	seed := historyFixture(t, resizeFaultConfig(t, durability))
+	request := resizeFaultRequest(t, seed)
 	snapshot := readCrashLogicalSnapshot(t, seed)
 	for _, name := range []string{"LOCK", "queue.sqlite3"} {
 		data, err := os.ReadFile(filepath.Join(seed, name))
@@ -294,9 +290,6 @@ func checkResizeImage(t *testing.T, boundary resizeImageBoundary) {
 	checkResizeSnapshot(t, root, before, boundary.Request.Next)
 }
 
-// quotedFullToken is fullToken for the output of the SQL function quote.
-var quotedFullToken = regexp.MustCompile(`X'[0-9A-F]{32}([0-9A-F]{16})[0-9A-F]{48}([0-9A-F]{16})'`)
-
 func checkResizeSnapshot(
 	t *testing.T,
 	root string,
@@ -307,21 +300,9 @@ func checkResizeSnapshot(
 	metadata := maps.Clone(before.metadata)
 	policy := encodePolicy(expected)
 	metadata[metaPolicy] = policy[:]
-	version, err := schemaVersionForFormat(expected.Format)
-	require.NoError(t, err)
-	schema := encodeUint64(version)
-	metadata[metaSchema] = schema[:]
-	metadata[metaFormat] = []byte(expected.Format)
-	receipts := slices.Clone(before.receipts)
-	if expected.Format == FormatV2 {
-		for i, receipt := range receipts {
-			receipts[i] = quotedFullToken.ReplaceAllString(receipt, "X'$1$2'")
-		}
-	}
 	actual := readCrashLogicalSnapshot(t, root)
 	assert.Equal(t, metadata, actual.metadata)
 	assert.Equal(t, before.producers, actual.producers)
-	assert.Equal(t, receipts, actual.receipts)
+	assert.Equal(t, before.receipts, actual.receipts)
 	assert.Equal(t, before.payloads, actual.payloads)
-	migrationSchema(t, root)
 }

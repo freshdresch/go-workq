@@ -47,7 +47,6 @@ func TestValidationCountBoundaries(t *testing.T) {
 func TestValidationChunkHelperBoundaries(t *testing.T) {
 	storage, _ := newTestStore(t)
 	key := encodeID(ID{Sequence: 1})
-	// The helper is exercised directly. These are not larger-record v1 fixtures.
 	for _, length := range []int{0, 1, validationChunkBytes - 1, validationChunkBytes,
 		validationChunkBytes + 1, 2*validationChunkBytes + 7,
 		validationMaxChunks*validationChunkBytes + 1} {
@@ -91,7 +90,7 @@ func TestValidationChunkHelperBoundaries(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestValidationV1PayloadDigest(t *testing.T) {
+func TestValidationLargestRecord(t *testing.T) {
 	config := testConfig(t)
 	directory := filepath.Join(t.TempDir(), "queue")
 	queue, err := Open(t.Context(), directory, config)
@@ -311,39 +310,14 @@ func TestValidationQueryPlans(t *testing.T) {
 	opened, err := openOffline(t.Context(), directory)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, opened.close()) }()
-	key := encodeID(ID{})
-	for _, query := range []string{codecChunkQuery, payloadChunkQuery} {
-		rows, err := opened.storage.conn.QueryContext(
-			t.Context(),
-			"EXPLAIN QUERY PLAN "+query,
-			1,
-			validationChunkBytes,
-			key[:],
-		)
-		require.NoError(t, err)
-		for rows.Next() {
-			var id, parent, unused int
-			var detail string
-			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-			t.Log(detail)
-			assert.Contains(t, detail, "PRIMARY KEY")
-			assert.NotContains(t, detail, "TEMP B-TREE")
-		}
-		require.NoError(t, rows.Err())
-		require.NoError(t, rows.Close())
-	}
-	openedV2, err := openOffline(t.Context(), offlineFixture(t, v2Config(t, Synchronized)))
-	require.NoError(t, err)
-	defer func() { assert.NoError(t, openedV2.close()) }()
 	for _, test := range []struct {
-		opened      *validatedStore
 		query, want string
 	}{
-		{opened, validationProducersQuery, "SCAN producers"},
-		{opened, receiptQueriesV1.validate, "SCAN receipts"},
-		{openedV2, receiptQueriesV2.validate, "SEARCH failures USING PRIMARY KEY"},
+		{validationProducersQuery, "SCAN producers"},
+		{receiptQueriesV2.validate, "SCAN receipts"},
+		{receiptQueriesV2.validate, "SEARCH failures USING PRIMARY KEY"},
 	} {
-		rows, err := test.opened.storage.conn.QueryContext(
+		rows, err := opened.storage.conn.QueryContext(
 			t.Context(),
 			"EXPLAIN QUERY PLAN "+test.query,
 		)

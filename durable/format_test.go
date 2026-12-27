@@ -23,38 +23,28 @@ func v2Config(t *testing.T, durability Durability) Config {
 }
 
 func TestFormatCreationAndReopen(t *testing.T) {
-	for _, format := range []Format{FormatV1, FormatV2} {
-		t.Run(string(format), func(t *testing.T) {
-			config := testConfig(t)
-			config.Policy.Format = format
-			directory := offlineFixture(t, config)
-			opened, err := openOffline(t.Context(), directory)
-			require.NoError(t, err)
-			var encoded []byte
-			err = opened.storage.conn.QueryRowContext(
-				t.Context(),
-				"SELECT value FROM meta WHERE key=?",
-				metaSchema,
-			).Scan(&encoded)
-			require.NoError(t, err)
-			version, err := schemaVersionForFormat(format)
-			require.NoError(t, err)
-			assert.Equal(t, version, binary.BigEndian.Uint64(encoded))
-			require.NoError(t, opened.storage.validateSchemaForFormat(t.Context(), format))
-			if format == FormatV2 {
-				err = opened.storage.validateSchemaForFormat(t.Context(), FormatV1)
-				assert.ErrorIs(t, err, ErrUnsupported)
-			}
-			require.NoError(t, opened.close())
-			queue, err := Open(t.Context(), directory, config)
-			require.NoError(t, err)
-			require.NoError(t, queue.Close(t.Context()))
-			config.Policy.MaxReceipts--
-			queue, err = Open(t.Context(), directory, config)
-			assert.Nil(t, queue)
-			assert.ErrorIs(t, err, ErrConfigMismatch)
-		})
+	config := testConfig(t)
+	directory := offlineFixture(t, config)
+	opened, err := openOffline(t.Context(), directory)
+	require.NoError(t, err)
+	version, err := schemaVersionForFormat(FormatV2)
+	require.NoError(t, err)
+	for key, want := range map[int]string{
+		metaSchema: string(binary.BigEndian.AppendUint64(nil, version)), metaFormat: string(FormatV2),
+	} {
+		var stored []byte
+		require.NoError(t, opened.storage.conn.QueryRowContext(t.Context(),
+			"SELECT value FROM meta WHERE key=?", key).Scan(&stored))
+		assert.Equal(t, want, string(stored))
 	}
+	require.NoError(t, opened.close())
+	queue, err := Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	require.NoError(t, queue.Close(t.Context()))
+	config.Policy.MaxReceipts--
+	queue, err = Open(t.Context(), directory, config)
+	assert.Nil(t, queue)
+	assert.ErrorIs(t, err, ErrConfigMismatch)
 }
 
 func TestFormatRejectsUnknownAndInconsistentTuples(t *testing.T) {
@@ -64,11 +54,9 @@ func TestFormatRejectsUnknownAndInconsistentTuples(t *testing.T) {
 		value []byte
 	}{
 		{"unknown format", metaFormat, []byte("sqlite-wal-v9")},
-		{"v1 schema two", metaSchema, []byte{0, 0, 0, 0, 0, 0, 0, 2}},
 		{"unknown schema", metaSchema, []byte{0, 0, 0, 0, 0, 0, 0, 9}},
 		{"format version", metaFormatVersion, []byte{0, 0, 0, 0, 0, 0, 0, 2}},
 		{"accounting version", metaAccountingVersion, []byte{0, 0, 0, 0, 0, 0, 0, 2}},
-		{"v2 schema one", metaFormat, []byte(FormatV2)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory := offlineFixture(t, testConfig(t))
@@ -165,7 +153,7 @@ func largeFormatFixture(t *testing.T, config Config, length, backlog int) (strin
 	return directory, entry
 }
 
-func TestFormatV2StreamingAndOfflineOperations(t *testing.T) {
+func TestStreamingAndOfflineOperations(t *testing.T) {
 	for _, durability := range []Durability{Synchronized, ProcessCrash} {
 		for _, length := range []int{validationChunkBytes, validationChunkBytes + 1,
 			2 * validationChunkBytes, 2*validationChunkBytes + 7} {
@@ -247,7 +235,7 @@ func TestFormatV2StreamingAndOfflineOperations(t *testing.T) {
 	}
 }
 
-func TestFormatV2CancellationAndLaterCorruption(t *testing.T) {
+func TestValidationCancellationAndLaterCorruption(t *testing.T) {
 	for _, durability := range []Durability{Synchronized, ProcessCrash} {
 		for _, column := range []string{"codec", "payload"} {
 			t.Run(fmt.Sprintf("%d/%s", durability, column), func(t *testing.T) {
@@ -302,7 +290,7 @@ func TestFormatV2CancellationAndLaterCorruption(t *testing.T) {
 	}
 }
 
-func TestFormatV2StreamingQueryPlans(t *testing.T) {
+func TestStreamingQueryPlans(t *testing.T) {
 	directory, entry := largeFormatFixture(t, v2Config(t, Synchronized), 65543, 7)
 	opened, err := openOffline(t.Context(), directory)
 	require.NoError(t, err)

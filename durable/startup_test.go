@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
@@ -469,7 +470,7 @@ func TestStartupCorruptionAndUnsupportedSchema(t *testing.T) {
 		{name: "count", mutate: "UPDATE meta SET value=? WHERE key=10",
 			args: []any{[]byte{0, 0, 0, 0, 0, 0, 0, 1}}, expected: ErrStorage},
 		{name: "schema-version", mutate: "UPDATE meta SET value=? WHERE key=1",
-			args: []any{[]byte{0, 0, 0, 0, 0, 0, 0, 2}}, expected: ErrUnsupported},
+			args: []any{[]byte{0, 0, 0, 0, 0, 0, 0, 9}}, expected: ErrUnsupported},
 		{name: "metadata-length", mutate: "UPDATE meta SET value=x'00' WHERE key=8",
 			expected: ErrStorage},
 		{name: "extra-table", mutate: "CREATE TABLE extra(value BLOB)", expected: ErrUnsupported},
@@ -510,26 +511,23 @@ func TestOwnedDescriptorRejectsPathReplacement(t *testing.T) {
 
 func seedPending(t *testing.T, opened *validatedStore) {
 	t.Helper()
-	id := encodeID(ID{Producer: [16]byte{0xff}, Sequence: ^uint64(0)})
+	entry := Entry{
+		ID:    ID{Producer: [16]byte{0xff}, Sequence: ^uint64(0)},
+		Codec: "raw", Payload: []byte("payload"),
+	}
+	err := opened.storage.insertProducers(t.Context(), [][16]byte{entry.ID.Producer})
+	require.NoError(t, err)
+	err = opened.storage.insertRecord(t.Context(), FormatV2, newRecord{
+		entry: entry, order: 1, acceptedAt: time.Now(),
+	})
+	require.NoError(t, err)
 	order := encodeUint64(1)
-	floor := encodeUint64(0)
-	payload := []byte("payload")
-	digest := entryDigest("raw", payload)
-	_, err := opened.storage.conn.ExecContext(t.Context(),
-		"INSERT INTO producers VALUES(?,0,?,0)", id[:16], floor[:])
-	require.NoError(t, err)
-	_, err = opened.storage.conn.ExecContext(t.Context(),
-		"INSERT INTO receipts VALUES(?,?,0,?,NULL)", id[:], digest[:], order[:])
-	require.NoError(t, err)
-	_, err = opened.storage.conn.ExecContext(t.Context(),
-		"INSERT INTO payloads VALUES(?,?,?,?)", id[:], []byte("raw"), payload, len(payload))
-	require.NoError(t, err)
 	for _, key := range []int{metaLastOrder, metaPendingItems, metaReceipts, metaProducers} {
 		_, err = opened.storage.conn.ExecContext(t.Context(),
 			"UPDATE meta SET value=? WHERE key=?", order[:], key)
 		require.NoError(t, err)
 	}
-	length := encodeUint64(uint64(len(payload)))
+	length := encodeUint64(uint64(len(entry.Payload)))
 	_, err = opened.storage.conn.ExecContext(t.Context(),
 		"UPDATE meta SET value=? WHERE key=?", length[:], metaPendingPayload)
 	require.NoError(t, err)
@@ -834,7 +832,7 @@ func TestStartupStoredFormatErrorCategories(t *testing.T) {
 			value := make([]byte, len(policy))
 			if unknown {
 				key = metaFormat
-				value = []byte("sqlite-wal-v2")
+				value = []byte("sqlite-wal-v9")
 			}
 			_, err = opened.storage.conn.ExecContext(t.Context(),
 				"UPDATE meta SET value=? WHERE key=?", value, key)

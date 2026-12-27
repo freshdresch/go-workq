@@ -258,8 +258,6 @@ func TestSkipFitsIntoAFullQueue(t *testing.T) {
 }
 
 func TestSkipIsNotReportedWithAnError(t *testing.T) {
-	v1, _ := openTestQueue(t, testConfig(t))
-	assert.ErrorIs(t, errorOf(v1.SubmitBatch(t.Context(), []Entry{flagged(1, "w")})), ErrInvalidInput)
 	queue, err := Open(t.Context(), t.TempDir(), v2Config(t, Synchronized))
 	require.NoError(t, err)
 	require.Nil(t, submitFlagged(t, queue, flagged(0, "w")))

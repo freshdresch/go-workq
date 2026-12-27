@@ -64,7 +64,10 @@ func TestInspectBoundsPolicyAndEpoch(t *testing.T) {
 			if id.Sequence == 1 {
 				expected = StatusPending
 			}
-			assert.Equal(t, Status{ID: id, Kind: expected}, inspection.Statuses[i])
+			status := inspection.Statuses[i]
+			assert.Equal(t, id, status.ID)
+			assert.Equal(t, expected, status.Kind)
+			assert.Equal(t, expected == StatusAbsent, status.AcceptedAt.IsZero())
 		}
 	}
 	absent := filepath.Join(t.TempDir(), "never-created")
@@ -245,11 +248,9 @@ func logicalOfflineSnapshot(t *testing.T, directory string) []string {
 	opened, err := openOffline(t.Context(), directory)
 	require.NoError(t, err)
 	var snapshot []string
-	tables := []string{"meta", "producers", "receipts", "payloads"}
-	if opened.metadata.policy.Format == FormatV2 {
-		tables = append(tables, "failures", "retention")
-	}
-	for _, table := range tables {
+	for _, table := range []string{
+		"meta", "producers", "receipts", "payloads", "failures", "retention", "limits",
+	} {
 		rows, err := opened.storage.conn.QueryContext(t.Context(), "SELECT * FROM "+table+" ORDER BY 1")
 		require.NoError(t, err)
 		columns, err := rows.Columns()

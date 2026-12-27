@@ -117,7 +117,7 @@ func TestLayoutMaximumSubmitCopy(t *testing.T) {
 	}
 	maximum, err := maximumSubmitCharge(config.Policy, config.Runtime.Batches)
 	require.NoError(t, err)
-	assert.Equal(t, Bytes(4281728), maximum)
+	assert.Equal(t, Bytes(4318592), maximum)
 	assert.LessOrEqual(t, allocation.charge, maximum)
 	t.Logf("maximum encoded input copy=%d bytes reservation=%d format maximum=%d payload=%d",
 		actual, allocation.charge, maximum, allocation.payload)
@@ -362,7 +362,7 @@ func TestLayoutStartupValidationScratch(t *testing.T) {
 	// One source and one Scan clone coexist for either column's chunk, which is 32 KiB
 	// for columns up to 512 KiB. Codec and payload hashing are sequential, so their
 	// chunk pairs do not accumulate.
-	// TestFormatV2StreamingAndOfflineOperations checks each column's transfer cap and
+	// TestStreamingAndOfflineOperations checks each column's transfer cap and
 	// separately reports Scan-destination capacities. That observation omits sources.
 	// Small objects use the conservative A bound, including both fixed row layers.
 	// This bounds algorithmic working storage, not GC-retained heap or native memory.

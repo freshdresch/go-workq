@@ -15,7 +15,7 @@ func v2Policy() Policy {
 		MaxProducers: 512, DatabaseLimit: 2 << 30}
 }
 
-func TestPolicyV2Boundaries(t *testing.T) {
+func TestPolicyBoundaries(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		change  func(*Policy)
@@ -76,24 +76,6 @@ func TestPolicyV2Boundaries(t *testing.T) {
 	}
 }
 
-func TestPolicyV1KeepsDurableCeilings(t *testing.T) {
-	for _, change := range []func(*Policy){
-		func(policy *Policy) { policy.MaxPayload++ },
-		func(policy *Policy) { policy.MaxCodec++ },
-		func(policy *Policy) { policy.MaxPendingItems++ },
-		func(policy *Policy) { policy.MaxPendingPayload++ },
-		func(policy *Policy) { policy.MaxReceipts++ },
-		func(policy *Policy) { policy.MaxProducers++ },
-		func(policy *Policy) { policy.DatabaseLimit += pageSize },
-	} {
-		policy := testPolicy()
-		change(&policy)
-		assert.ErrorIs(t, validatePolicy(policy), ErrInvalidInput)
-		policy.Format = FormatV2
-		assert.NoError(t, validatePolicy(policy))
-	}
-}
-
 func TestPolicyEffectiveBackendLength(t *testing.T) {
 	storage, _ := newTestStore(t)
 	policy := v2Policy()
@@ -114,11 +96,6 @@ func TestPolicyEffectiveBackendLength(t *testing.T) {
 func TestPolicyDefaultRuntimePreservesCountsAndTuning(t *testing.T) {
 	original, err := DefaultRuntime(testPolicy())
 	require.NoError(t, err)
-	small := testPolicy()
-	small.Format = FormatV2
-	same, err := DefaultRuntime(small)
-	require.NoError(t, err)
-	assert.Equal(t, original, same)
 	policy := v2Policy()
 	policy.MaxPayload = 32 << 20
 	policy.MaxCodec = 8 << 20

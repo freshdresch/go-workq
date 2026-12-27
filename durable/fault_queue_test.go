@@ -558,7 +558,7 @@ func checkQueueImageAckTokens(
 		require.Len(t, id, 24)
 		want, found := expected[[24]byte(id)]
 		require.True(t, found, "unexpected acknowledged receipt %x", id)
-		assert.Equal(t, want[:], token, "acknowledged receipt %x", id)
+		assert.Equal(t, storedToken(FormatV2, Token{bytes: want}), token, "acknowledged receipt %x", id)
 		count++
 	}
 	require.NoError(t, rows.Err())

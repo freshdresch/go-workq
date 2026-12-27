@@ -102,7 +102,6 @@ func TestSweepKeepsPendingYoungAndRetired(t *testing.T) {
 
 func TestSweepBeforeCleanupKeepsTheMarker(t *testing.T) {
 	config := expandedRuntime(t)
-	config.Policy.Format = FormatV2
 	config.ReceiptRetention = time.Hour
 	queue := retiredChunkFixture(t, config)
 	require.NoError(t, queue.sweepReceipts(t.Context()))

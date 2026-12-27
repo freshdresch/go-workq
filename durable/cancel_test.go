@@ -414,13 +414,6 @@ func TestCancelEndsADrainOnceTheHolderReports(t *testing.T) {
 
 func TestCancelRefusals(t *testing.T) {
 	assert.Nil(t, Delivery{}.Canceled())
-	v1, _ := openTestQueue(t, testConfig(t))
-	submitSequences(t, v1, 1)
-	assert.Nil(t, receiveOne(t, v1).Canceled())
-	result, err := v1.Cancel(t.Context(), ID{})
-	assert.ErrorIs(t, err, ErrUnsupported)
-	assert.Equal(t, CancelResult{Decision: NotApplied}, result)
-
 	queue, err := Open(t.Context(), filepath.Join(t.TempDir(), "queue"), v2Config(t, Synchronized))
 	require.NoError(t, err)
 	submitSequences(t, queue, 1)

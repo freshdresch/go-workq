@@ -1,7 +1,6 @@
 package durable
 
 import (
-	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -264,13 +263,15 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 			}
 			id := ID{Sequence: 513}
 			if mode == "all" {
+				group := runGroup(t, queue, submitCommand(Entry{ID: id}))
+				require.NoError(t, group.commands[0].err)
 				metadata := queue.opened.metadata
 				token := encodeToken(metadata.uuid, metadata.epoch, id, 1)
 				queue.claims[0] = claim{used: true, acquired: true,
 					delivery: Delivery{ID: id, Token: token}}
-				group := runGroup(t, queue, submitCommand(Entry{ID: id}),
-					&command{kind: ackCommand, tokens: []Token{token}})
-				require.NoError(t, errors.Join(group.commands[0].err, group.commands[1].err))
+				startClaims(t, queue)
+				group = runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token}})
+				require.NoError(t, group.commands[0].err)
 				aboveFloor = 1
 			}
 			require.NoError(t, queue.cleanupTurn(t.Context()))
@@ -286,41 +287,25 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 	}
 }
 
-func TestRuntimeIndexedQueryPlans(t *testing.T) {
-	for _, format := range []Format{FormatV1, FormatV2} {
-		t.Run(string(format), func(t *testing.T) { checkRuntimeQueryPlans(t, format) })
-	}
-}
-
 type queryPlanCase struct {
 	name, query, want string
 	args              []any
 }
 
-func checkRuntimeQueryPlans(t *testing.T, format Format) {
-	t.Helper()
-	config := expandedRuntime(t)
-	config.Policy.Format = format
-	queue := retiredChunkFixture(t, config)
-	queries := receiptQueriesForFormat(format)
+func TestRuntimeIndexedQueryPlans(t *testing.T) {
+	queue := retiredChunkFixture(t, expandedRuntime(t))
+	queries := receiptQueriesForFormat(FormatV2)
 	runGroup(t, queue, submitCommand(Entry{ID: ID{Producer: [16]byte{1}}}))
 	lower, upper := encodeID(ID{}), encodeID(ID{Sequence: 512})
 	producer := make([]byte, 16)
-	next := []any{make([]byte, 8), lower[:]}
-	if format == FormatV2 {
-		next = append(next, PriorityLow, 1)
-	}
 	cases := []queryPlanCase{
 		{"stored producer", queries.stored, "SEARCH p USING PRIMARY KEY (producer=?)",
 			[]any{producer, lower[:]}},
 		{"stored receipt", queries.stored, "SEARCH r USING PRIMARY KEY (id=?)",
 			[]any{producer, lower[:]}},
-		{"delivery", queries.next, map[Format]string{
-			FormatV1: "SEARCH receipts USING COVERING INDEX pending_order " +
-				"((accept_order,id)>(?,?))",
-			FormatV2: "SEARCH receipts USING COVERING INDEX pending_order " +
-				"(limit_number=? AND priority=? AND (accept_order,id)>(?,?))",
-		}[format], next},
+		{"delivery", queries.next, "SEARCH receipts USING COVERING INDEX pending_order " +
+			"(limit_number=? AND priority=? AND (accept_order,id)>(?,?))",
+			[]any{make([]byte, 8), lower[:], PriorityLow, 1}},
 		{"producer", cleanupProducerQuery, "cleanup_producers", nil},
 		{"receipts", queries.findCleanup, "SEARCH receipts USING PRIMARY KEY",
 			[]any{lower[:], upper[:], 256}},
@@ -328,84 +313,80 @@ func checkRuntimeQueryPlans(t *testing.T, format Format) {
 			[]any{lower[:], upper[:]}},
 		{"retirement", queries.findPending, "INDEX pending_producer",
 			[]any{lower[:], upper[:]}},
-	}
-	if format == FormatV2 {
-		cases = append(cases, []queryPlanCase{
-			{"recovery", recoverQuery, "SEARCH receipts USING INDEX pending_order (",
-				[]any{0, PriorityLow, make([]byte, 8), lower[:], recoveryBatch}},
-			{"earliest", earliestStateAtQuery,
-				"SEARCH receipts USING COVERING INDEX state_order (state=?)", []any{receiptDead}},
-			{"move due", moveDueQuery,
-				"SEARCH receipts USING COVERING INDEX state_order (state=? AND state_at<?)",
-				[]any{make([]byte, 8), dueBatch}},
-			{"expired", findExpiredQuery,
-				"SEARCH receipts USING INDEX state_order (state=? AND state_at<?)",
-				[]any{make([]byte, 8), expiryBatch}},
-			{"backlog", backlogQuery, "SEARCH receipts USING INDEX pending_order " +
-				"(limit_number=? AND priority=? AND (accept_order,id)>(?,?))",
-				[]any{1, PriorityLow, make([]byte, 8), lower[:]}},
-			{"order range", orderRangeQuery,
-				"SCAN receipts USING COVERING INDEX sqlite_autoindex_receipts_2", nil},
-			{"sweep start", sweepStartQuery,
-				"SEARCH receipts USING INDEX sqlite_autoindex_receipts_2 (accept_order>?)",
-				[]any{make([]byte, 8)}},
-			{"old receipts", oldReceiptsQuery,
-				"SEARCH receipts USING PRIMARY KEY (id>? AND id<?)",
-				[]any{lower[:], upper[:], 16, make([]byte, 8), 1}},
-			{"sweep reach", sweepReachQuery,
-				"SEARCH receipts USING PRIMARY KEY (id>? AND id<?)",
-				[]any{lower[:], upper[:], 16}},
-			{"idle producer", deleteProducerQuery,
-				"SEARCH receipts USING PRIMARY KEY (id>? AND id<?)",
-				[]any{producer, lower[:], upper[:]}},
-			{"attempts", lookupRecordQuery, "SEARCH r USING PRIMARY KEY (id=?)", []any{lower[:]}},
-			{"blocking", lookupRecordQuery,
-				"SEARCH b USING INDEX key_order (serial_key=? AND accept_order>?)",
-				[]any{lower[:]}},
-			{"key in use", keyInUseQuery,
-				"SEARCH receipts USING INDEX key_order (serial_key=?)", []any{producer}},
-			{"promotion", promoteQuery,
-				"SEARCH receipts USING INDEX key_order (serial_key=?)",
-				[]any{producer, make([]byte, 8)}},
-			{"equal work", equalWorkQuery, "SEARCH receipts USING INDEX equal_order (digest=?)",
-				[]any{make([]byte, 32), PriorityLow, 1, make([]byte, 4)}},
-			{"equal work of a key", equalLastOfKeyQuery,
-				"SEARCH receipts USING INDEX key_order (serial_key=?)",
-				[]any{make([]byte, 32), PriorityLow, 1, make([]byte, 4), producer, false}},
-			{"key order", validationKeyOrderQuery, "SEARCH r USING INDEX key_order", nil},
-			{"key predecessor", validationKeyOrderQuery,
-				"SEARCH p USING INDEX key_order (serial_key=? AND accept_order<?)", nil},
-			{"list ready", listReadyQuery([]limitNumber{0}), "SEARCH r USING INDEX pending_order " +
-				"(limit_number=? AND priority=? AND accept_order>?)",
-				[]any{nil, 256, make([]byte, 8), PriorityLow}},
-			{"list ready with limits", listReadyQuery([]limitNumber{0, 1, 64}), "MERGE (UNION ALL)",
-				[]any{nil, 256, make([]byte, 8), PriorityLow}},
-			{"limit of a record", lookupRecordQuery,
-				"SEARCH l USING PRIMARY KEY (number=?)", []any{lower[:]}},
-			{"list scheduled", listScheduledQuery,
-				"SEARCH r USING COVERING INDEX state_order (state=? AND (state_at,id)>(?,?))",
-				[]any{nil, 256, make([]byte, 8), lower[:]}},
-			{"list failed", listFailedQuery,
-				"SEARCH r USING INDEX failure_order (state=? AND id>?)",
-				[]any{nil, 256, lower[:]}},
-			{"list dead", listDeadQuery,
-				"SEARCH r USING COVERING INDEX state_order (state=? AND (state_at,id)>(?,?))",
-				[]any{nil, 256, make([]byte, 8), lower[:]}},
-			{"list blocked", listBlockedQuery,
-				"SEARCH r USING INDEX key_order ((serial_key,accept_order)>(?,?))",
-				[]any{nil, 256, producer, make([]byte, 8)}},
-			{"listed codec", listDeadQuery,
-				"SEARCH p USING INDEX sqlite_autoindex_payloads_1 (id=?)",
-				[]any{nil, 256, make([]byte, 8), lower[:]}},
-			{"held codec", codecQuery,
-				"SEARCH payloads USING INDEX sqlite_autoindex_payloads_1 (id=?)",
-				[]any{lower[:], producer}},
-			{"payload", readPayloadQuery,
-				"SEARCH payloads USING INDEX sqlite_autoindex_payloads_1 (id=?)",
-				[]any{1, lower[:]}},
-			{"key head", keyHeadQuery,
-				"SEARCH receipts USING INDEX key_order (serial_key=?)", []any{lower[:]}},
-		}...)
+		{"recovery", recoverQuery, "SEARCH receipts USING INDEX pending_order (",
+			[]any{0, PriorityLow, make([]byte, 8), lower[:], recoveryBatch}},
+		{"earliest", earliestStateAtQuery,
+			"SEARCH receipts USING COVERING INDEX state_order (state=?)", []any{receiptDead}},
+		{"move due", moveDueQuery,
+			"SEARCH receipts USING COVERING INDEX state_order (state=? AND state_at<?)",
+			[]any{make([]byte, 8), dueBatch}},
+		{"expired", findExpiredQuery,
+			"SEARCH receipts USING INDEX state_order (state=? AND state_at<?)",
+			[]any{make([]byte, 8), expiryBatch}},
+		{"backlog", backlogQuery, "SEARCH receipts USING INDEX pending_order " +
+			"(limit_number=? AND priority=? AND (accept_order,id)>(?,?))",
+			[]any{1, PriorityLow, make([]byte, 8), lower[:]}},
+		{"order range", orderRangeQuery,
+			"SCAN receipts USING COVERING INDEX sqlite_autoindex_receipts_2", nil},
+		{"sweep start", sweepStartQuery,
+			"SEARCH receipts USING INDEX sqlite_autoindex_receipts_2 (accept_order>?)",
+			[]any{make([]byte, 8)}},
+		{"old receipts", oldReceiptsQuery,
+			"SEARCH receipts USING PRIMARY KEY (id>? AND id<?)",
+			[]any{lower[:], upper[:], 16, make([]byte, 8), 1}},
+		{"sweep reach", sweepReachQuery,
+			"SEARCH receipts USING PRIMARY KEY (id>? AND id<?)",
+			[]any{lower[:], upper[:], 16}},
+		{"idle producer", deleteProducerQuery,
+			"SEARCH receipts USING PRIMARY KEY (id>? AND id<?)",
+			[]any{producer, lower[:], upper[:]}},
+		{"attempts", lookupRecordQuery, "SEARCH r USING PRIMARY KEY (id=?)", []any{lower[:]}},
+		{"blocking", lookupRecordQuery,
+			"SEARCH b USING INDEX key_order (serial_key=? AND accept_order>?)",
+			[]any{lower[:]}},
+		{"key in use", keyInUseQuery,
+			"SEARCH receipts USING INDEX key_order (serial_key=?)", []any{producer}},
+		{"promotion", promoteQuery,
+			"SEARCH receipts USING INDEX key_order (serial_key=?)",
+			[]any{producer, make([]byte, 8)}},
+		{"equal work", equalWorkQuery, "SEARCH receipts USING INDEX equal_order (digest=?)",
+			[]any{make([]byte, 32), PriorityLow, 1, make([]byte, 4)}},
+		{"equal work of a key", equalLastOfKeyQuery,
+			"SEARCH receipts USING INDEX key_order (serial_key=?)",
+			[]any{make([]byte, 32), PriorityLow, 1, make([]byte, 4), producer, false}},
+		{"key order", validationKeyOrderQuery, "SEARCH r USING INDEX key_order", nil},
+		{"key predecessor", validationKeyOrderQuery,
+			"SEARCH p USING INDEX key_order (serial_key=? AND accept_order<?)", nil},
+		{"list ready", listReadyQuery([]limitNumber{0}), "SEARCH r USING INDEX pending_order " +
+			"(limit_number=? AND priority=? AND accept_order>?)",
+			[]any{nil, 256, make([]byte, 8), PriorityLow}},
+		{"list ready with limits", listReadyQuery([]limitNumber{0, 1, 64}), "MERGE (UNION ALL)",
+			[]any{nil, 256, make([]byte, 8), PriorityLow}},
+		{"limit of a record", lookupRecordQuery,
+			"SEARCH l USING PRIMARY KEY (number=?)", []any{lower[:]}},
+		{"list scheduled", listScheduledQuery,
+			"SEARCH r USING COVERING INDEX state_order (state=? AND (state_at,id)>(?,?))",
+			[]any{nil, 256, make([]byte, 8), lower[:]}},
+		{"list failed", listFailedQuery,
+			"SEARCH r USING INDEX failure_order (state=? AND id>?)",
+			[]any{nil, 256, lower[:]}},
+		{"list dead", listDeadQuery,
+			"SEARCH r USING COVERING INDEX state_order (state=? AND (state_at,id)>(?,?))",
+			[]any{nil, 256, make([]byte, 8), lower[:]}},
+		{"list blocked", listBlockedQuery,
+			"SEARCH r USING INDEX key_order ((serial_key,accept_order)>(?,?))",
+			[]any{nil, 256, producer, make([]byte, 8)}},
+		{"listed codec", listDeadQuery,
+			"SEARCH p USING INDEX sqlite_autoindex_payloads_1 (id=?)",
+			[]any{nil, 256, make([]byte, 8), lower[:]}},
+		{"held codec", codecQuery,
+			"SEARCH payloads USING INDEX sqlite_autoindex_payloads_1 (id=?)",
+			[]any{lower[:], producer}},
+		{"payload", readPayloadQuery,
+			"SEARCH payloads USING INDEX sqlite_autoindex_payloads_1 (id=?)",
+			[]any{1, lower[:]}},
+		{"key head", keyHeadQuery,
+			"SEARCH receipts USING INDEX key_order (serial_key=?)", []any{lower[:]}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -187,7 +187,7 @@ func shipOrders() (err error) {
 	defer func() { err = errors.Join(err, store.db.Close()) }()
 	queue, err := durable.Open(ctx, filepath.Join(directory, "queue"), durable.Config{
 		Policy: durable.Policy{
-			Format: durable.FormatV2, MaxPayload: 16 << 10, MaxCodec: 64,
+			MaxPayload: 16 << 10, MaxCodec: 64,
 			MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
 			MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 		},

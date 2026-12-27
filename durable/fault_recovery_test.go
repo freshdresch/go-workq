@@ -290,7 +290,8 @@ func inspectRecoveryImage(t *testing.T, expected recoveryImageBoundary) {
 		if index >= 2 {
 			kind = StatusAbsent
 		}
-		require.Equal(t, Status{ID: id, Kind: kind}, inspection.Statuses[index])
+		require.Equal(t, id, inspection.Statuses[index].ID)
+		require.Equal(t, kind, inspection.Statuses[index].Kind)
 	}
 }
 

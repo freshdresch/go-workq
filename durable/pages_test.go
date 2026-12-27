@@ -201,6 +201,7 @@ func TestSubmissionThatDoesNotFitLeavesItsGroup(t *testing.T) {
 		}
 		acks[index] = &command{kind: ackCommand, tokens: []Token{token}}
 	}
+	startClaims(t, queue)
 	// Below a page each, these pass the early check, but their rows need more pages than the limit.
 	large := make([]Entry, 200)
 	for index := range large {

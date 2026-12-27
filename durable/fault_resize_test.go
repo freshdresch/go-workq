@@ -3,6 +3,7 @@
 package durable
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -68,23 +69,49 @@ func resizeFaultCases() []resizeFaultCase {
 	}
 }
 
-func resizeFaultRequest(t *testing.T, directory, transition string) ResizeRequest {
+func historyFixture(t *testing.T, config Config) string {
+	t.Helper()
+	opened, err := startStore(t.Context(), filepath.Join(t.TempDir(), "queue"), config)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, opened.close()) }()
+	queue := &Queue{opened: opened, config: config, changed: make(chan struct{}),
+		claims: make([]claim, config.Runtime.Delivery.Items)}
+	entries := make([]Entry, 3)
+	for index := range entries {
+		entries[index] = Entry{ID: ID{Sequence: uint64(index)}, Codec: fmt.Sprintf("raw%d", index),
+			Payload: bytes.Repeat([]byte{byte(index)}, 128)}
+	}
+	group := runGroup(t, queue, submitCommand(entries...))
+	require.NoError(t, group.commands[0].err)
+	// Separate producers leave acknowledged history both above and below a retirement floor.
+	for i := range 2 {
+		id := ID{Producer: [16]byte{byte(i + 1)}, Sequence: 7}
+		group := runGroup(t, queue, submitCommand(Entry{ID: id, Payload: []byte("ack")}))
+		require.NoError(t, group.commands[0].err)
+		token := encodeToken(queue.opened.metadata.uuid, queue.opened.metadata.epoch, id, 3)
+		queue.claims[0] = claim{used: true, acquired: true, delivery: Delivery{ID: id, Token: token}}
+		startClaims(t, queue)
+		group = runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token}})
+		require.NoError(t, group.commands[0].err)
+	}
+	group = runGroup(t, queue, &command{kind: retireCommand,
+		retirement: ID{Producer: [16]byte{2}, Sequence: 7}})
+	require.NoError(t, group.commands[0].err)
+	require.Equal(t, Count(1), queue.opened.metadata.counts.CleanupMarkers)
+	return queue.opened.owner.path
+}
+
+func resizeFaultRequest(t *testing.T, directory string) ResizeRequest {
 	t.Helper()
 	request := resizeRequest(t, directory)
 	request.Next.MaxPendingItems--
-	if transition == "migration" {
-		request.Next.Format = FormatV2
-	}
 	return request
 }
 
-func resizeFaultConfig(t *testing.T, transition string, mode Durability) Config {
+func resizeFaultConfig(t *testing.T, mode Durability) Config {
 	t.Helper()
 	config := testConfig(t)
 	config.Durability = mode
-	if transition == "v2" {
-		config.Policy.Format = FormatV2
-	}
 	return config
 }
 
@@ -101,146 +128,127 @@ func attachResizeFault(t *testing.T, directory string) *sqlitefault.Controller {
 }
 
 func TestFaultResizeStorageBoundaries(t *testing.T) {
-	for _, transition := range []string{"v1", "v2", "migration"} {
-		for _, mode := range []Durability{Synchronized, ProcessCrash} {
-			for _, fault := range resizeFaultCases() {
-				t.Run(fmt.Sprintf("%s/%s/%s", transition, mode, fault.name), func(t *testing.T) {
-					config := resizeFaultConfig(t, transition, mode)
-					directory := migrationFixture(t, config, 3, 128)
-					request := resizeFaultRequest(t, directory, transition)
-					before := migrationRecords(t, directory)
-					controller := attachResizeFault(t, directory)
-					observer := offlineTestObserver{observe: func(stage string, _ *validatedStore) error {
-						if stage != fault.stage {
-							return nil
-						}
-						return controller.Arm(fault.operation, fault.role, 1, "before", fault.effect)
-					}}
-					result, err := resizeObserved(t.Context(), directory, request, observer)
-					assert.ErrorIs(t, err, ErrStorage)
-					assert.Equal(t, fault.decision, result.Decision)
-					require.False(t, controller.Armed(), "selected storage failure must occur")
-					require.NoError(t, controller.Err(), "evidence overflow is a test failure")
-					var injected int
-					for _, event := range controller.Events() {
-						if event.Injected {
-							injected++
-							assert.NotZero(t, event.Result)
-							assert.Equal(t, event.Expected, event.Actual)
-						}
+	for _, mode := range []Durability{Synchronized, ProcessCrash} {
+		for _, fault := range resizeFaultCases() {
+			t.Run(fmt.Sprintf("%s/%s", mode, fault.name), func(t *testing.T) {
+				config := resizeFaultConfig(t, mode)
+				directory := historyFixture(t, config)
+				request := resizeFaultRequest(t, directory)
+				before := resizeRecords(t, directory)
+				controller := attachResizeFault(t, directory)
+				observer := offlineTestObserver{observe: func(stage string, _ *validatedStore) error {
+					if stage != fault.stage {
+						return nil
 					}
-					require.Equal(t, 1, injected)
-					faultController.Store(nil)
-					inspection, err := Inspect(t.Context(), directory, nil)
-					require.NoError(t, err)
-					expected := request.Expected
-					if fault.stage == "before-final-barrier" {
-						expected = request.Next
+					return controller.Arm(fault.operation, fault.role, 1, "before", fault.effect)
+				}}
+				result, err := resizeObserved(t.Context(), directory, request, observer)
+				assert.ErrorIs(t, err, ErrStorage)
+				assert.Equal(t, fault.decision, result.Decision)
+				require.False(t, controller.Armed(), "selected storage failure must occur")
+				require.NoError(t, controller.Err(), "evidence overflow is a test failure")
+				var injected int
+				for _, event := range controller.Events() {
+					if event.Injected {
+						injected++
+						assert.NotZero(t, event.Result)
+						assert.Equal(t, event.Expected, event.Actual)
 					}
-					assert.Equal(t, expected, inspection.Store.Policy)
-					assert.Equal(t, mode, inspection.Store.Durability)
-					assert.Equal(t, before, migrationRecords(t, directory))
-					migrationSchema(t, directory)
-					result, err = Resize(t.Context(), directory, request)
-					require.NoError(t, err)
-					assert.Equal(t, Applied, result.Decision)
-					assert.Equal(t, before, migrationRecords(t, directory))
-				})
-			}
+				}
+				require.Equal(t, 1, injected)
+				faultController.Store(nil)
+				inspection, err := Inspect(t.Context(), directory, nil)
+				require.NoError(t, err)
+				expected := request.Expected
+				if fault.stage == "before-final-barrier" {
+					expected = request.Next
+				}
+				assert.Equal(t, expected, inspection.Store.Policy)
+				assert.Equal(t, mode, inspection.Store.Durability)
+				assert.Equal(t, before, resizeRecords(t, directory))
+				result, err = Resize(t.Context(), directory, request)
+				require.NoError(t, err)
+				assert.Equal(t, Applied, result.Decision)
+				assert.Equal(t, before, resizeRecords(t, directory))
+			})
 		}
 	}
 }
 
 func TestFaultResizeSQLBoundaries(t *testing.T) {
-	for _, transition := range []string{"v1", "v2", "migration"} {
-		for _, mode := range []Durability{Synchronized, ProcessCrash} {
-			for _, failure := range []string{"policy", "rollback", "readback", "rename", "copy", "drop"} {
-				migrationOnly := failure == "rename" || failure == "copy" || failure == "drop"
-				if transition != "migration" && migrationOnly {
-					continue
-				}
-				t.Run(fmt.Sprintf("%s/%s/%s", transition, mode, failure), func(t *testing.T) {
-					directory := migrationFixture(t, resizeFaultConfig(t, transition, mode), 3, 128)
-					request := resizeFaultRequest(t, directory, transition)
-					before := migrationRecords(t, directory)
-					var denied, rollbackDenied bool
-					observer := offlineTestObserver{observe: func(stage string, opened *validatedStore) error {
-						target := "before-mutation"
-						if failure == "readback" {
-							target = "after-commit"
-						}
-						if transition == "migration" && (failure == "policy" || failure == "rollback") {
-							target = "migration-metadata"
-						}
-						if stage != target {
-							return nil
-						}
-						return opened.storage.conn.Raw(func(raw any) error {
-							connection, ok := raw.(*sqlite3.SQLiteConn)
-							if !ok {
-								return ErrStorage
-							}
-							connection.RegisterAuthorizer(func(action int, name, _, _ string) int {
-								reject := false
-								switch failure {
-								case "policy", "rollback":
-									reject = action == sqlite3.SQLITE_UPDATE && name == "meta"
-								case "readback":
-									reject = action == sqlite3.SQLITE_READ && name == "meta"
-								case "rename":
-									reject = action == sqlite3.SQLITE_ALTER_TABLE
-								case "copy":
-									reject = action == sqlite3.SQLITE_INSERT && name == "payloads"
-								case "drop":
-									reject = action == sqlite3.SQLITE_DROP_TABLE && name == "migration_payloads"
-								}
-								if reject {
-									denied = true
-									return sqlite3.SQLITE_DENY
-								}
-								if failure == "rollback" && action == sqlite3.SQLITE_TRANSACTION && name == "ROLLBACK" {
-									rollbackDenied = true
-									return sqlite3.SQLITE_DENY
-								}
-								return sqlite3.SQLITE_OK
-							})
-							return nil
-						})
-					}}
-					result, err := resizeObserved(t.Context(), directory, request, observer)
-					require.True(t, denied)
-					assert.ErrorIs(t, err, ErrStorage)
-					decision := NotApplied
-					expected := request.Expected
-					if failure == "rollback" || failure == "readback" {
-						decision = Unknown
-					}
+	for _, mode := range []Durability{Synchronized, ProcessCrash} {
+		for _, failure := range []string{"policy", "rollback", "readback"} {
+			t.Run(fmt.Sprintf("%s/%s", mode, failure), func(t *testing.T) {
+				directory := historyFixture(t, resizeFaultConfig(t, mode))
+				request := resizeFaultRequest(t, directory)
+				before := resizeRecords(t, directory)
+				var denied, rollbackDenied bool
+				observer := offlineTestObserver{observe: func(stage string, opened *validatedStore) error {
+					target := "before-mutation"
 					if failure == "readback" {
-						expected = request.Next
+						target = "after-commit"
 					}
-					assert.Equal(t, decision, result.Decision)
-					assert.Equal(t, failure == "rollback", rollbackDenied)
-					if failure == "rollback" {
-						assert.Equal(t, 2, countNativeAuthErrors(err))
+					if stage != target {
+						return nil
 					}
-					inspection, err := Inspect(t.Context(), directory, nil)
-					require.NoError(t, err)
-					assert.Equal(t, expected, inspection.Store.Policy)
-					assert.Equal(t, mode, inspection.Store.Durability)
-					assert.Equal(t, before, migrationRecords(t, directory))
-					migrationSchema(t, directory)
-					result, err = Resize(t.Context(), directory, request)
-					require.NoError(t, err)
-					assert.Equal(t, Applied, result.Decision)
-				})
-			}
+					return opened.storage.conn.Raw(func(raw any) error {
+						connection, ok := raw.(*sqlite3.SQLiteConn)
+						if !ok {
+							return ErrStorage
+						}
+						connection.RegisterAuthorizer(func(action int, name, _, _ string) int {
+							reject := false
+							switch failure {
+							case "policy", "rollback":
+								reject = action == sqlite3.SQLITE_UPDATE && name == "meta"
+							case "readback":
+								reject = action == sqlite3.SQLITE_READ && name == "meta"
+							}
+							if reject {
+								denied = true
+								return sqlite3.SQLITE_DENY
+							}
+							if failure == "rollback" && action == sqlite3.SQLITE_TRANSACTION && name == "ROLLBACK" {
+								rollbackDenied = true
+								return sqlite3.SQLITE_DENY
+							}
+							return sqlite3.SQLITE_OK
+						})
+						return nil
+					})
+				}}
+				result, err := resizeObserved(t.Context(), directory, request, observer)
+				require.True(t, denied)
+				assert.ErrorIs(t, err, ErrStorage)
+				decision := NotApplied
+				expected := request.Expected
+				if failure == "rollback" || failure == "readback" {
+					decision = Unknown
+				}
+				if failure == "readback" {
+					expected = request.Next
+				}
+				assert.Equal(t, decision, result.Decision)
+				assert.Equal(t, failure == "rollback", rollbackDenied)
+				if failure == "rollback" {
+					assert.Equal(t, 2, countNativeAuthErrors(err))
+				}
+				inspection, err := Inspect(t.Context(), directory, nil)
+				require.NoError(t, err)
+				assert.Equal(t, expected, inspection.Store.Policy)
+				assert.Equal(t, mode, inspection.Store.Durability)
+				assert.Equal(t, before, resizeRecords(t, directory))
+				result, err = Resize(t.Context(), directory, request)
+				require.NoError(t, err)
+				assert.Equal(t, Applied, result.Decision)
+			})
 		}
 	}
 }
 
 func TestFaultResizeDescriptorIdentity(t *testing.T) {
-	directory := migrationFixture(t, testConfig(t), 3, 1)
-	request := resizeFaultRequest(t, directory, "migration")
+	directory := historyFixture(t, testConfig(t))
+	request := resizeFaultRequest(t, directory)
 	controller := attachResizeFault(t, directory)
 	observed := false
 	observer := offlineTestObserver{observe: func(stage string, opened *validatedStore) error {
@@ -266,67 +274,65 @@ func TestFaultResizeDescriptorIdentity(t *testing.T) {
 }
 
 func TestFaultResizeCancellationDuringCommit(t *testing.T) {
-	for _, transition := range []string{"v1", "v2", "migration"} {
-		for _, mode := range []Durability{Synchronized, ProcessCrash} {
-			t.Run(fmt.Sprintf("%s/%s", transition, mode), func(t *testing.T) {
-				directory := migrationFixture(t, resizeFaultConfig(t, transition, mode), 3, 128)
-				request := resizeFaultRequest(t, directory, transition)
-				before := readCrashLogicalSnapshot(t, directory)
-				controller := attachResizeFault(t, directory)
-				ctx, cancel := context.WithCancelCause(t.Context())
-				defer cancel(nil)
-				cause := errors.New("resize canceled inside commit")
-				var calls, commitStart int
-				var retained validatedStore
-				committed := false
-				observer := offlineTestObserver{observe: func(stage string, opened *validatedStore) error {
-					switch stage {
-					case "before-commit":
-						checkResizeCommitStart(t, opened)
-						commitStart = len(controller.Events())
-						return installResizeCommitHook(opened, func() int {
-							calls++
-							cancel(cause)
-							return 0
-						})
-					case "after-commit":
-						committed = true
-						require.Equal(t, 1, calls)
-						require.ErrorIs(t, context.Cause(ctx), cause)
-						checkPolicyCommitSync(t, controller.Events()[commitStart:])
-					case "before-close":
-						retained = *opened
-					}
-					return nil
-				}}
-				result, err := resizeObserved(ctx, directory, request, observer)
-				require.NoError(t, err)
-				require.Equal(t, Applied, result.Decision)
-				require.True(t, committed)
-				require.Equal(t, 1, calls)
-				require.ErrorIs(t, ctx.Err(), context.Canceled)
-				require.ErrorIs(t, context.Cause(ctx), cause)
-				require.NoError(t, controller.Err())
-				require.NotNil(t, retained.storage)
-				require.ErrorIs(t, retained.storage.conn.PingContext(t.Context()), sql.ErrConnDone)
-				for _, file := range []*os.File{
-					retained.main, retained.owner.lock, retained.owner.directory, retained.owner.parent,
-				} {
-					_, err := file.Stat()
-					require.ErrorIs(t, err, os.ErrClosed)
+	for _, mode := range []Durability{Synchronized, ProcessCrash} {
+		t.Run(mode.String(), func(t *testing.T) {
+			directory := historyFixture(t, resizeFaultConfig(t, mode))
+			request := resizeFaultRequest(t, directory)
+			before := readCrashLogicalSnapshot(t, directory)
+			controller := attachResizeFault(t, directory)
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			cause := errors.New("resize canceled inside commit")
+			var calls, commitStart int
+			var retained validatedStore
+			committed := false
+			observer := offlineTestObserver{observe: func(stage string, opened *validatedStore) error {
+				switch stage {
+				case "before-commit":
+					checkResizeCommitStart(t, opened)
+					commitStart = len(controller.Events())
+					return installResizeCommitHook(opened, func() int {
+						calls++
+						cancel(cause)
+						return 0
+					})
+				case "after-commit":
+					committed = true
+					require.Equal(t, 1, calls)
+					require.ErrorIs(t, context.Cause(ctx), cause)
+					checkPolicyCommitSync(t, controller.Events()[commitStart:])
+				case "before-close":
+					retained = *opened
 				}
-				faultController.Store(nil)
-				inspection, err := Inspect(t.Context(), directory, nil)
-				require.NoError(t, err)
-				require.Equal(t, request.Next, inspection.Store.Policy)
-				require.Equal(t, mode, inspection.Store.Durability)
-				checkResizeSnapshot(t, directory, before, request.Next)
-				result, err = Resize(t.Context(), directory, request)
-				require.NoError(t, err)
-				require.Equal(t, Applied, result.Decision)
-				checkResizeSnapshot(t, directory, before, request.Next)
-			})
-		}
+				return nil
+			}}
+			result, err := resizeObserved(ctx, directory, request, observer)
+			require.NoError(t, err)
+			require.Equal(t, Applied, result.Decision)
+			require.True(t, committed)
+			require.Equal(t, 1, calls)
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			require.ErrorIs(t, context.Cause(ctx), cause)
+			require.NoError(t, controller.Err())
+			require.NotNil(t, retained.storage)
+			require.ErrorIs(t, retained.storage.conn.PingContext(t.Context()), sql.ErrConnDone)
+			for _, file := range []*os.File{
+				retained.main, retained.owner.lock, retained.owner.directory, retained.owner.parent,
+			} {
+				_, err := file.Stat()
+				require.ErrorIs(t, err, os.ErrClosed)
+			}
+			faultController.Store(nil)
+			inspection, err := Inspect(t.Context(), directory, nil)
+			require.NoError(t, err)
+			require.Equal(t, request.Next, inspection.Store.Policy)
+			require.Equal(t, mode, inspection.Store.Durability)
+			checkResizeSnapshot(t, directory, before, request.Next)
+			result, err = Resize(t.Context(), directory, request)
+			require.NoError(t, err)
+			require.Equal(t, Applied, result.Decision)
+			checkResizeSnapshot(t, directory, before, request.Next)
+		})
 	}
 }
 
@@ -355,41 +361,39 @@ func checkResizeCommitStart(t *testing.T, opened *validatedStore) {
 }
 
 func TestFaultResizeFrameSync(t *testing.T) {
-	for _, transition := range []string{"v1", "v2", "migration"} {
-		for _, mode := range []Durability{Synchronized, ProcessCrash} {
-			for _, phase := range []string{"before", "after"} {
-				t.Run(fmt.Sprintf("%s/%s/%s", transition, mode, phase), func(t *testing.T) {
-					directory := migrationFixture(t, resizeFaultConfig(t, transition, mode), 3, 128)
-					request := resizeFaultRequest(t, directory, transition)
-					before := readCrashLogicalSnapshot(t, directory)
-					controller := attachResizeFault(t, directory)
-					var commitStart int
-					observer := offlineTestObserver{observe: func(stage string, opened *validatedStore) error {
-						if stage != "before-commit" {
-							return nil
-						}
-						checkResizeCommitStart(t, opened)
-						commitStart = len(controller.Events())
-						return controller.Arm("native-sync", "wal", 2, phase, sqlitefault.SyncError)
-					}}
-					result, err := resizeObserved(t.Context(), directory, request, observer)
-					require.ErrorIs(t, err, ErrStorage)
-					require.Equal(t, Unknown, result.Decision)
-					require.False(t, controller.Armed())
-					require.NoError(t, controller.Err())
-					checkResizeFrameSyncFailure(t, controller.Events()[commitStart:], phase)
-					faultController.Store(nil)
-					inspection, err := Inspect(t.Context(), directory, nil)
-					require.NoError(t, err)
-					require.Contains(t, []Policy{request.Expected, request.Next}, inspection.Store.Policy)
-					require.Equal(t, mode, inspection.Store.Durability)
-					checkResizeSnapshot(t, directory, before, inspection.Store.Policy)
-					result, err = Resize(t.Context(), directory, request)
-					require.NoError(t, err)
-					require.Equal(t, Applied, result.Decision)
-					checkResizeSnapshot(t, directory, before, request.Next)
-				})
-			}
+	for _, mode := range []Durability{Synchronized, ProcessCrash} {
+		for _, phase := range []string{"before", "after"} {
+			t.Run(fmt.Sprintf("%s/%s", mode, phase), func(t *testing.T) {
+				directory := historyFixture(t, resizeFaultConfig(t, mode))
+				request := resizeFaultRequest(t, directory)
+				before := readCrashLogicalSnapshot(t, directory)
+				controller := attachResizeFault(t, directory)
+				var commitStart int
+				observer := offlineTestObserver{observe: func(stage string, opened *validatedStore) error {
+					if stage != "before-commit" {
+						return nil
+					}
+					checkResizeCommitStart(t, opened)
+					commitStart = len(controller.Events())
+					return controller.Arm("native-sync", "wal", 2, phase, sqlitefault.SyncError)
+				}}
+				result, err := resizeObserved(t.Context(), directory, request, observer)
+				require.ErrorIs(t, err, ErrStorage)
+				require.Equal(t, Unknown, result.Decision)
+				require.False(t, controller.Armed())
+				require.NoError(t, controller.Err())
+				checkResizeFrameSyncFailure(t, controller.Events()[commitStart:], phase)
+				faultController.Store(nil)
+				inspection, err := Inspect(t.Context(), directory, nil)
+				require.NoError(t, err)
+				require.Contains(t, []Policy{request.Expected, request.Next}, inspection.Store.Policy)
+				require.Equal(t, mode, inspection.Store.Durability)
+				checkResizeSnapshot(t, directory, before, inspection.Store.Policy)
+				result, err = Resize(t.Context(), directory, request)
+				require.NoError(t, err)
+				require.Equal(t, Applied, result.Decision)
+				checkResizeSnapshot(t, directory, before, request.Next)
+			})
 		}
 	}
 }

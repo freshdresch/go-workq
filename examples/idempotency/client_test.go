@@ -344,7 +344,7 @@ func TestClientMalformedReceiptLeavesQueuePending(t *testing.T) {
 	request := adjustmentRequest(1, 3)
 	_, body := splitResultReceipt(t, request)
 	policy := durable.Policy{
-		Format: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
+		MaxPayload: 1024, MaxCodec: 64,
 		MaxPendingItems: 16, MaxPendingPayload: 16384,
 		MaxReceipts: 64, MaxProducers: 4, DatabaseLimit: 64 << 20,
 	}
