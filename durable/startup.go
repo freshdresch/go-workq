@@ -312,8 +312,8 @@ func (s *validatedStore) openExisting(
 	// The first Open commits epoch 1 before it replaces this mark and returns.
 	if s.metadata.epoch == 0 && mark != creatingMark {
 		return recordCounts{}, corrupt(
-			"the WAL queue.sqlite3-wal is missing or damaged, or an earlier build did not finish " +
-				"the store, restore the WAL or, if the store was never used, delete the directory",
+			"the WAL queue.sqlite3-wal is missing or damaged, " +
+				"restore it or, if the store was never used, delete the directory",
 		)
 	}
 	if err := s.closeDatabase(); err != nil {

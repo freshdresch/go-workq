@@ -222,7 +222,7 @@ Jobs are stored as JSON and can wait for days, so a new release of your program 
 
 **A new store has room for about 8 jobs a second on average.** It keeps up to 5,000,000 receipts, each for 7 days after its job has finished, and then refuses new jobs with `ErrCapacity`. For more, set a shorter `ReceiptRetention` in `Config.Store`. With 1 day, the store has room for about 57 jobs a second. The period is also how long a `Key` works, so read [how long it must be](#remove-receipts-automatically) first. You can also set a higher `MaxReceipts` for a new store, but opening a store takes about 5 seconds for each million receipts.
 
-A new store also holds at most 100,000 pending jobs with 1 GiB of data, 64 KiB for each job, and a database of 8 GiB. To choose [other limits](#limits-of-a-store), set them in `Config.Store.Policy` before the first start, with a `MaxProducers` of at least 2, or change them later with [`Resize`](operations.md#change-the-limits-or-the-format).
+A new store also holds at most 100,000 pending jobs with 1 GiB of data, 64 KiB for each job, and a database of 8 GiB. To choose [other limits](#limits-of-a-store), set them in `Config.Store.Policy` before the first start, with a `MaxProducers` of at least 2, or change them later with [`Resize`](operations.md#change-the-limits).
 
 ## Read on
 
@@ -254,11 +254,11 @@ To use your own bytes and IDs in place of types, read [use your own bytes and ID
 | Scheduled | The record waits for a due time, before its first attempt, after a failure, or after a snooze. |
 | Dead | An attempt failed and none are left, or its error was final. The queue does not deliver it again unless you ask, and by default it deletes the payload after 7 days. |
 | Pending | Not finished. Ready, scheduled, dead, and blocked records are pending, and so is a record that a handler holds. A blocked record waits for an earlier one with the same `Entry.SerialKey`. A record is finished when it is acknowledged, dropped, or expired. |
-| Receipt | What the queue keeps about an ID, also after the record has finished. Because of it, submitting the same record again changes nothing. By default, the receipt of a finished record goes after 7 days on `sqlite-wal-v2`. |
+| Receipt | What the queue keeps about an ID, also after the record has finished. Because of it, submitting the same record again changes nothing. By default, the receipt of a finished record goes after 7 days. |
 | Retirement floor | A sequence that you set for a producer. No ID up to it is accepted again, so the queue can delete their receipts. |
 | Session | The time from `Open` to the end of `Close` or `Abort`. |
-| Format | The layout of the stored data, `sqlite-wal-v1` or `sqlite-wal-v2`. `Policy.Format` selects it, with the constant `FormatV1` or `FormatV2`. |
-| Limits | The other fields of `Policy`, such as `MaxReceipts`. |
+| Format | The layout of the stored data, `sqlite-wal-v1`. |
+| Limits | The fields of `Policy`, such as `MaxReceipts`. |
 | WAL | The write-ahead log of SQLite, in the file `queue.sqlite3-wal`. It can hold the newest records. |
 
 ## Guarantees and requirements
@@ -270,13 +270,13 @@ Two durability settings decide what a crash can undo:
 - With `Synchronized`, the default, operations that returned `Applied` survive a crash of the application or of the system, if the storage honors sync.
 - With `ProcessCrash`, an OS crash or a power loss can undo recent operations that returned `Applied`: submissions, Acks, failures, and retirement floors. Nothing limits how far back the loss reaches. A crash of only the application loses nothing, and a batch is never stored in part.
 
-With both settings, a power loss can also undo the start or the release of an attempt, so an attempt can go uncounted or count once too often. The [profile](PROFILE.md#retries-in-sqlite-wal-v2) says which operation syncs in which mode.
+With both settings, a power loss can also undo the start or the release of an attempt, so an attempt can go uncounted or count once too often. The [profile](PROFILE.md#retries) says which operation syncs in which mode.
 
 The queue supports Linux on local ext4 and macOS on local APFS, on amd64 or arm64. It needs the Go toolchain of the module, cgo, a C compiler, a private directory, working file locks, and storage that honors sync. On other operating systems and architectures, `Open` returns `ErrUnsupported`. Without cgo, the package does not compile.
 
 **`Open` does not check the filesystem. On an unsupported one, it can succeed and later lose data.** Network filesystems, Windows-mounted WSL paths, and unqualified overlay or FUSE filesystems are not supported. Do not put the queue into a folder that iCloud Drive or another sync client manages, such as `Documents` on many Macs, because the client can copy the database and its WAL at different moments.
 
-A finite set of tests qualified the format `sqlite-wal-v1` on Linux amd64, on WSL2 with local ext4. The memory measurements also covered only Linux amd64. No platform has been tested with a physical power loss. The [profile](PROFILE.md) has the details, and the [benchmark report](../benchmark/workq/durable.md) has the resource and performance measurements.
+A finite set of tests qualified an earlier development format on Linux amd64, on WSL2 with local ext4. The memory measurements also covered only Linux amd64. No platform has been tested with a physical power loss. The [profile](PROFILE.md) has the details, and the [benchmark report](../benchmark/workq/durable.md) has the resource and performance measurements.
 
 On macOS, `Synchronized` commits are slower, because each one flushes the cache of the drive. The profile gives a [measurement](PROFILE.md#requirements-and-scope).
 
@@ -317,7 +317,7 @@ func run() (err error) {
     context.AfterFunc(ctx, stop)
 
     policy := durable.Policy{
-        Format: durable.FormatV2, MaxPayload: 16 << 10, MaxCodec: 64,
+        MaxPayload: 16 << 10, MaxCodec: 64,
         MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
         MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
     }
@@ -395,7 +395,6 @@ A new store takes these defaults for the fields that are zero:
 
 | Field | Default |
 | --- | --- |
-| `Format` | `sqlite-wal-v2` |
 | `MaxPayload` | 64 KiB |
 | `MaxCodec` | 64 bytes |
 | `MaxPendingItems` | 100,000 |
@@ -404,9 +403,7 @@ A new store takes these defaults for the fields that are zero:
 | `MaxProducers` | 1,024 |
 | `DatabaseLimit` | `MaxPendingPayload`, but at least 1 GiB, plus 256 bytes for each of `MaxReceipts`, but at least 7 GiB. This gives 8 GiB with the other defaults. |
 
-A default never becomes lower. If you set a low `MaxReceipts` or `MaxPendingPayload`, also set `MaxPendingItems` or `MaxPayload`, or `Open` returns `ErrInvalidInput`. A new store of `sqlite-wal-v1` has no defaults, so it needs every field except `MaxCodec`.
-
-Choose `sqlite-wal-v1` only for a store that must keep that format. It does not allow higher limits than those in the program above, and it supports neither retries, delayed work, automatic removal of receipts, nor `worker.Run`.
+A default never becomes lower. If you set a low `MaxReceipts` or `MaxPendingPayload`, also set `MaxPendingItems` or `MaxPayload`, or `Open` returns `ErrInvalidInput`.
 
 `Open` creates the queue directory with mode 0700 if it does not exist. It does not create the parent directory, and returns `ErrStorage` if that is missing. Use an absolute path, because a relative one creates an empty store if the program starts elsewhere. The resolved path of the directory can be at most 490 bytes. Only one owner at a time can have a directory open. Any other `Open` returns `ErrInUse`, also in the same process.
 
@@ -476,7 +473,7 @@ If nobody holds the record, it is dropped at once, and no handler gets it. If a 
 
 ## Process records
 
-`worker.Run` receives records, calls a handler for each one, and reports the result to the queue. It needs the format `sqlite-wal-v2`. In this handler, `send` and `errRejected` stand for your own effect and for an error that no retry can fix:
+`worker.Run` receives records, calls a handler for each one, and reports the result to the queue. In this handler, `send` and `errRejected` stand for your own effect and for an error that no retry can fix:
 
 ```go
 func handle(ctx context.Context, delivery durable.Delivery) error {
@@ -525,7 +522,7 @@ runtime.Delivery.Retained = 16 << 20
 config.Runtime = runtime
 ```
 
-`DefaultRuntime` takes the defaults of a new store for zero fields. If your store holds a larger `MaxPayload` or `MaxCodec`, set it there. With typed jobs, assign the result to `Config.Store.Runtime`. The room then no longer follows `Workers`. The profile has [starting values for memory and disk](PROFILE.md#calibration-and-provision), measured with the limits of `sqlite-wal-v1`.
+`DefaultRuntime` takes the defaults of a new store for zero fields. If your store holds a larger `MaxPayload` or `MaxCodec`, set it there. With typed jobs, assign the result to `Config.Store.Runtime`. The room then no longer follows `Workers`. The profile has [starting values for memory and disk](PROFILE.md#calibration-and-provision), measured with an earlier development format and with lower limits.
 
 ### Stop the workers
 
@@ -543,8 +540,6 @@ To finish the remaining work instead, call `StopAdmission`. The queue then accep
 If the queue itself stops, because of `Close`, `Abort`, a fault, or [maintenance](operations.md#when-a-session-stops), `Run` cancels the handlers at once and returns the error of the queue. In maintenance, interrupted attempts are still released. The returned error also holds a `*worker.ResultError` for each handler whose result the queue did not confirm. `worker.ResultErrors` returns all of them, while `errors.As` finds only the first. [Reconcile](operations.md#resolve-an-unknown) those records before you repeat their effects.
 
 ## Retry failed work
-
-Retries need the format `sqlite-wal-v2`. On `sqlite-wal-v1`, `Fail`, `Snooze`, and the other retry methods return `ErrUnsupported`. A nonzero `Config.Retry`, `Config.ReceiptRetention`, `Entry.MaxAttempts`, `Entry.RunAt`, `Entry.SerialKey`, `Entry.LeaveKeyWhenDead`, `Entry.Priority`, `Entry.SkipIfWaiting`, or `Entry.LimitName` returns `ErrInvalidInput`, and so do `Config.PauseRetention` and an entry in `Config.Limits`. To migrate, use [`Resize`](operations.md#change-the-limits-or-the-format).
 
 After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead. `worker.Final` makes it dead at once.
 
@@ -587,8 +582,8 @@ The period also runs while the store is closed, and records that passed it expir
 
 Every record keeps its receipt after it has finished, and the receipt counts toward `MaxReceipts`. While that limit is reached, the queue refuses all new work with `ErrCapacity`, even if no record is pending. Receipts go in two ways:
 
-- [Automatically](#remove-receipts-automatically) on `sqlite-wal-v2`, 7 days after the record has finished by default. `MaxReceipts` must hold the receipts of that period, plus those of the pending records.
-- When you [retire IDs](#retire-ids), if you know which IDs the source will never submit again. On `sqlite-wal-v1`, this is the only way.
+- [Automatically](#remove-receipts-automatically), 7 days after the record has finished by default. `MaxReceipts` must hold the receipts of that period, plus those of the pending records.
+- When you [retire IDs](#retire-ids), if you know which IDs the source will never submit again.
 
 ### Retire IDs
 
@@ -602,7 +597,7 @@ With `RetireThrough(producer, n)`, you promise that the source will not submit a
 
 ### Remove receipts automatically
 
-On `sqlite-wal-v2`, the queue removes each receipt after its record has been acknowledged, dropped, or expired for 7 days. A producer without a retirement floor goes with its last receipt. Pending records always stay. To change the period, set `Config.ReceiptRetention`. A negative value keeps receipts until you retire their IDs, and without that, the queue ends up refusing all new work.
+The queue removes each receipt after its record has been acknowledged, dropped, or expired for 7 days. A producer without a retirement floor goes with its last receipt. Pending records always stay. To change the period, set `Config.ReceiptRetention`. A negative value keeps receipts until you retire their IDs, and without that, the queue ends up refusing all new work.
 
 **The period must be longer than the longest outage plus the longest time after which a source can repeat a submission. If it is shorter, finished work can run twice.** After the removal, `Lookup` reports `StatusAbsent`, and the queue accepts the same ID as new work. The period also runs while the store is closed. After an outage that was too long:
 
@@ -624,7 +619,7 @@ The period applies to receipts that already exist. The queue looks for old recei
 
 **Removing a period from your code does not bring back the default.** The store keeps the last one. To return to the default, set 7 days. An `Open` that returns an error can also have stored new periods, so check them with `Inspect` if you set a wrong one.
 
-With `Config.PauseRetention`, a session removes no receipts because of their age and expires no dead records, and `Open` stores neither period, even if the configuration sets them. Receipts of retired IDs still go. **A pause does not stop the clock.** The next session without it removes at once whatever came due. Do not leave the pause on in a service, because receipts still count toward `MaxReceipts`. `RetentionPaused` in `Snapshot()` shows it. `ReceiptRetention` and `DeadRetention` in `Snapshot().Store` and in the result of `Inspect` show the stored periods, or the default. A negative value there means forever, which is always so on `sqlite-wal-v1`.
+With `Config.PauseRetention`, a session removes no receipts because of their age and expires no dead records, and `Open` stores neither period, even if the configuration sets them. Receipts of retired IDs still go. **A pause does not stop the clock.** The next session without it removes at once whatever came due. Do not leave the pause on in a service, because receipts still count toward `MaxReceipts`. `RetentionPaused` in `Snapshot()` shows it. `ReceiptRetention` and `DeadRetention` in `Snapshot().Store` and in the result of `Inspect` show the stored periods, or the default. A negative value there means forever.
 
 ### What fills the store
 
@@ -632,14 +627,14 @@ The text of an `ErrCapacity` names the limit that you reached, and `Snapshot().S
 
 - `MaxPendingItems` and `MaxPendingPayload` count all pending records. Scheduled and dead records keep their payloads, so they can fill the queue.
 - `MaxReceipts` counts pending and finished records. A shorter [`ReceiptRetention`](#remove-receipts-automatically) makes room for more.
-- `MaxProducers` counts every producer that has a receipt or a retirement floor. A producer with a floor is permanent, and so is every producer if receipts stay forever or the format is `sqlite-wal-v1`.
+- `MaxProducers` counts every producer that has a receipt or a retirement floor. A producer with a floor is permanent, and so is every producer if receipts stay forever.
 - `DatabaseLimit` bounds the database file. The WAL and the overhead of the filesystem come on top.
 
 The queue keeps part of `DatabaseLimit` in reserve to finish the work that it has: 32 pages of 4,096 bytes, plus 448 bytes for each pending record, plus 64 bytes for each producer. New records must also leave room for error texts, 1,024 bytes for each pending record, but at most 1/16 of the limit. A submission that does not fit returns `ErrCapacity`, and so does `RetireThrough` for an unknown producer. Submissions succeed again once finished work has freed enough pages. A submission that is too large for an empty store fails every time, and a limit below about 200 KiB accepts no records.
 
 When little more than the reserve is left, the queue still records a failure, but not its error text.
 
-The reserve does not set aside disk space, so a full disk stops the session. If an operation needs a page and none is left in the database, it returns `NotApplied` with `ErrStorage`, and the session stops too. `Open` also returns `ErrStorage` if it has no room to reschedule interrupted attempts. This can happen to a store that an earlier build filled or that `Resize` left without room. The reserve is a margin based on measurements, so an unusual order of operations can also use it up. To recover from a full database, close the queue, call [`Resize`](operations.md#change-the-limits-or-the-format) with a larger `DatabaseLimit`, and reopen it with the new limits.
+The reserve does not set aside disk space, so a full disk stops the session. If an operation needs a page and none is left in the database, it returns `NotApplied` with `ErrStorage`, and the session stops too. `Open` also returns `ErrStorage` if it has no room to reschedule interrupted attempts. This can happen to a store that `Resize` left without room. The reserve is a margin based on measurements, so an unusual order of operations can also use it up. To recover from a full database, close the queue, call [`Resize`](operations.md#change-the-limits) with a larger `DatabaseLimit`, and reopen it with the new limits.
 
 ## Run work later
 
@@ -744,7 +739,7 @@ func runSchedule(queue *durable.Queue, work worker.Handler) worker.Handler {
 
 ## Run records in order
 
-Set `SerialKey` to run the records that share a key one at a time, in the order in which the queue accepted them. Records with other keys, or without one, run in parallel as usual. Keys need the format `sqlite-wal-v2`:
+Set `SerialKey` to run the records that share a key one at a time, in the order in which the queue accepted them. Records with other keys, or without one, run in parallel as usual:
 
 ```go
 entry := durable.Entry{
@@ -809,7 +804,7 @@ A crash between the failure and the drop leaves the record dead, and without `Le
 
 ## Set priorities
 
-Set `Priority` to have urgent records delivered before the others. It needs the format `sqlite-wal-v2`:
+Set `Priority` to have urgent records delivered before the others:
 
 ```go
 entry := durable.Entry{
@@ -840,7 +835,7 @@ A tenth of the loaded records, rounded up, and at least the last one of each pri
 
 ## Limit how often records start
 
-A limit bounds how often records start, how many are held at once, or both. Use it for work that calls an API with a limit of its own. A handler that waits for its turn would hold a worker, and the queue does not do that. Configure the limit at `Open`, and name it in each entry. Limits need the format `sqlite-wal-v2`:
+A limit bounds how often records start, how many are held at once, or both. Use it for work that calls an API with a limit of its own. A handler that waits for its turn would hold a worker, and the queue does not do that. Configure the limit at `Open`, and name it in each entry:
 
 ```go
 config := durable.Config{Limits: []durable.Limit{
@@ -912,7 +907,7 @@ jobs.HandleWith(queue, sendWelcome, jobs.KindOptions{LimitName: "mail-api"})
 
 ## Skip work that already waits
 
-A source can submit the same piece of work many times, such as "rebuild the index of customer 42" after every change. Set `SkipIfWaiting`, and the queue keeps one waiting record instead of hundreds. This helps when the workers are busy. Set it only for work that repeats, because looking for equal work makes other submissions slower. [When workers are free](#skip-more-when-workers-are-free), combine it with a `SerialKey` or a limit. It needs the format `sqlite-wal-v2`, and it cannot be combined with `RunAt`:
+A source can submit the same piece of work many times, such as "rebuild the index of customer 42" after every change. Set `SkipIfWaiting`, and the queue keeps one waiting record instead of hundreds. This helps when the workers are busy. Set it only for work that repeats, because looking for equal work makes other submissions slower. [When workers are free](#skip-more-when-workers-are-free), combine it with a `SerialKey` or a limit. It cannot be combined with `RunAt`:
 
 ```go
 entry := durable.Entry{
@@ -1012,7 +1007,7 @@ The first record starts at once. The others are skipped while one waits for its 
 
 ## Submit jobs with a database transaction
 
-If a change in your own database needs a job, a crash between the commit and `SubmitBatch` loses the job. To prevent that, write the job into an outbox table in the transaction of the change. The package `durable/outbox` then copies the rows to the queue. If a crash makes it submit a row again, the queue recognizes the ID and keeps one job while it has the [receipt](#receipts-and-capacity). A row that the queue [skipped](#skip-work-that-already-waits) has no receipt, so the queue can accept it then, and its work runs once more. The relay needs the format `sqlite-wal-v2` and `Synchronized`.
+If a change in your own database needs a job, a crash between the commit and `SubmitBatch` loses the job. To prevent that, write the job into an outbox table in the transaction of the change. The package `durable/outbox` then copies the rows to the queue. If a crash makes it submit a row again, the queue recognizes the ID and keeps one job while it has the [receipt](#receipts-and-capacity). A row that the queue [skipped](#skip-work-that-already-waits) has no receipt, so the queue can accept it then, and its work runs once more. The relay needs `Synchronized`.
 
 This table is for SQLite, and `orders` stands for your own table. The [tested example](outbox/example_test.go) has the complete source, also with the settings of the database:
 

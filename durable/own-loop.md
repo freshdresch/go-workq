@@ -1,6 +1,6 @@
 # Write your own loop
 
-[`worker.Run`](README.md#process-records) handles everything on this page for you. Write a loop of your own if your handlers work on batches, or if you use `sqlite-wal-v1`. A mistake in such a loop loses or repeats work, so start from the [batch example](../examples/batches/main.go), which needs `sqlite-wal-v2`. Such a loop works with a `*durable.Queue`, which [typed jobs](README.md#submit-typed-jobs) have too, as the result of `queue.Durable()`. Its handler can call `Dispatch` for each delivery of a typed job.
+[`worker.Run`](README.md#process-records) handles everything on this page for you. Write a loop of your own if your handlers work on batches. A mistake in such a loop loses or repeats work, so start from the [batch example](../examples/batches/main.go). Such a loop works with a `*durable.Queue`, which [typed jobs](README.md#submit-typed-jobs) have too, as the result of `queue.Durable()`. Its handler can call `Dispatch` for each delivery of a typed job.
 
 The example receives a batch, calls the handler, and reports the result before it receives the next one. A crash therefore costs only the attempts of the batch in the handler, and a successful batch needs one Ack commit instead of one for each record. An error fails every record of a batch, so one bad record can use up the attempts of the others. To avoid that, report each record on its own if the handler can tell which one failed.
 
@@ -11,7 +11,7 @@ The example receives a batch, calls the handler, and reports the result before i
 - Only the caller that received a record may work on it. An attempt has no time limit, so the queue never takes a record back during a session.
 - Once `Receive` has taken a record, a canceled context does not stop it.
 - Call `Receive` from one goroutine or a few, and hand the records to your workers. Each change of the queue wakes every waiting `Receive`, so hundreds of them slow it down.
-- On v2, `Receive` commits the start of each attempt before it returns, and `Release` also writes, so a full disk can stop the session in either call. On v1, neither writes.
+- `Receive` commits the start of each attempt before it returns, and `Release` also writes, so a full disk can stop the session in either call.
 
 Records of a higher [priority](README.md#set-priorities) come first, but the others keep a share. Within a priority, ready records load in the order in which they were accepted. A record that was blocked usually loads before those that were accepted later, once the one before it ends. Released or retried records get a share of the loads. Each of them loads eventually, even under a backlog that never empties, but the wait grows with their number.
 
@@ -59,8 +59,6 @@ This call waits for as long as a service asked for:
 ```go
 _, err := queue.Snooze(ctx, durable.SnoozeRequest{Token: delivery.Token, Delay: retryAfter})
 ```
-
-On v1, `Fail` and `Snooze` are unsupported, so a loop has two choices for a failed record. It can call `Release`, which delivers the record again without a delay and without a limit on attempts. Or it can stop and report the error, and the record stays pending for the next session.
 
 ## Stop work that is canceled
 

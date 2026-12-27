@@ -4,7 +4,7 @@ This command starts a loopback HTTP service and applies three inventory adjustme
 
 The guarantee requires all destination writers to follow this protocol, durable original source identities and bytes, retained receipts, and storage that honors synchronization. These conditions provide at most one committed effect per key. Eventual completion also requires retries, available capacity, and a destination that eventually responds. Queue acknowledgment is a separate transaction.
 
-This example uses the `sqlite-wal-v1` format and a retry loop of its own. For new code, use `sqlite-wal-v2` with [`worker.Run`](../../durable/README.md#process-records).
+This example has a loop of its own. If an effect fails, the loop reports it with `Fail` and the command stops. The queue delivers the record again after a delay, which is about one second after the first failure. An attempt that only a stop ended is released, so it does not count. For new code, use [`worker.Run`](../../durable/README.md#process-records).
 
 ## Run and repeat
 
@@ -75,7 +75,7 @@ Stop and preserve a failed destination and its WAL. Use a fresh destination path
 
 ## Retention and limits
 
-The queue uses `Synchronized` with format `sqlite-wal-v1`, a 64 MiB database limit, 16 pending items, 16,384 pending payload bytes, 64 receipts, four producers, 1,024-byte payloads, and 64-byte codecs. The destination uses WAL and FULL synchronization, a 250 ms busy timeout, and 64 permanent receipts. It refuses new keys at capacity while still resolving existing keys. Queue retirement and cleanup do not remove destination receipts and do not establish a safe destination expiration time.
+The queue uses `Synchronized`, a 64 MiB database limit, 16 pending items, 16,384 pending payload bytes, 64 receipts, four producers, 1,024-byte payloads, and 64-byte codecs. The destination uses WAL and FULL synchronization, a 250 ms busy timeout, and 64 permanent receipts. It refuses new keys at capacity while still resolving existing keys. Queue retirement and cleanup do not remove destination receipts and do not establish a safe destination expiration time.
 
 Keep the destination's receipts and business state at one consistent recovery point. Restoring an older destination can lose effects that the queue already acknowledged. Disaster recovery needs an application replay policy beyond this example. Untrusted paths and another writer replacing symlinks are outside this private-directory ownership model.
 

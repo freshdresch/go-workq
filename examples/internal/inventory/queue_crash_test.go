@@ -90,7 +90,7 @@ func openInventoryQueue(t *testing.T, directory string) *durable.Queue {
 	config := durable.Config{Policy: policy, Durability: durable.Synchronized}
 	queue, err := durable.Open(t.Context(), directory, config)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage format unsupported: %v", err)
+		t.Skipf("queue storage unsupported: %v", err)
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() {

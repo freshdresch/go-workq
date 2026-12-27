@@ -354,7 +354,7 @@ func TestClientMalformedReceiptLeavesQueuePending(t *testing.T) {
 		durable.Config{Policy: policy, Durability: durable.Synchronized},
 	)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage format unsupported: %v", err)
+		t.Skipf("queue storage unsupported: %v", err)
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })
