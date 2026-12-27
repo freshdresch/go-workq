@@ -418,6 +418,7 @@ func validateStatuses(actual, expected []durable.Status) error {
 		return fmt.Errorf("status length %d, want %d", len(actual), len(expected))
 	}
 	for i, status := range actual {
+		// The times come from the clock, so there is none to expect.
 		status.AcceptedAt, status.FinishedAt = time.Time{}, time.Time{}
 		if status != expected[i] {
 			return fmt.Errorf("status %d: got %+v, want %+v", i, status, expected[i])

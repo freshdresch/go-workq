@@ -1,11 +1,11 @@
 {
   "options": {
-    "directory": "/home/adam/.chatgpt/scratchpad/go-data-structures/sqlite-durable-autopilot-20261102/round10c-fix/schema-smoke-queue",
+    "directory": "/scratch/tmp/smoke",
     "policy": "FULL",
     "payload_bytes": 256,
     "submit_batch_limit": 1,
-    "warmup_ns": 10000000,
-    "admission_ns": 20000000,
+    "warmup_ns": 5000000,
+    "admission_ns": 8000000,
     "library_revision": "smoke-schema"
   },
   "resolved_config": {
@@ -61,6 +61,7 @@
         "BusyTimeout": 5000000000
       }
     },
+    "Deliveries": 0,
     "Retry": {
       "MaxAttempts": 0,
       "Policy": null,
@@ -68,20 +69,19 @@
     },
     "ReceiptRetention": 0,
     "PauseRetention": false,
-    "Limits": null,
-    "Deliveries": 0
+    "Limits": null
   },
-  "go_version": "go1.27.3",
+  "go_version": "go1.27.5",
   "build": {
-    "GoVersion": "go1.27.3",
-    "Path": "github.com/freshdresch/go-data-structures/benchmark/cmd/durable-comparison",
+    "GoVersion": "go1.27.5",
+    "Path": "github.com/freshdresch/go-workq/benchmark/cmd/durable-comparison",
     "Main": {
-      "Path": "github.com/freshdresch/go-data-structures/benchmark",
+      "Path": "github.com/freshdresch/go-workq/benchmark",
       "Version": "(devel)"
     },
     "Deps": [
       {
-        "Path": "github.com/freshdresch/go-data-structures",
+        "Path": "github.com/freshdresch/go-workq",
         "Version": "v0.0.0",
         "Replace": {
           "Path": "../",
@@ -125,19 +125,19 @@
       },
       {
         "Key": "GOARCH",
-        "Value": "amd64"
+        "Value": "arm64"
       },
       {
         "Key": "GOOS",
         "Value": "linux"
       },
       {
-        "Key": "GOAMD64",
-        "Value": "v1"
+        "Key": "GOARM64",
+        "Value": "v8.0"
       }
     ]
   },
-  "gomaxprocs": 16,
+  "gomaxprocs": 4,
   "credit_per_producer": 256,
   "warmup": {
     "accepted_by_producer": [
@@ -151,8 +151,8 @@
     "waves": 1,
     "submit_batch_latency": {
       "count": 12,
-      "total_ns": 41381474,
-      "max_ns": 3519314,
+      "total_ns": 22796840,
+      "max_ns": 2078775,
       "base2_nanosecond_buckets": [
         0,
         0,
@@ -174,8 +174,8 @@
         0,
         0,
         0,
-        0,
         12,
+        0,
         0,
         0,
         0,
@@ -222,8 +222,8 @@
     },
     "ack_batch_latency": {
       "count": 12,
-      "total_ns": 37816646,
-      "max_ns": 3456832,
+      "total_ns": 21469296,
+      "max_ns": 1926901,
       "base2_nanosecond_buckets": [
         0,
         0,
@@ -245,8 +245,8 @@
         0,
         0,
         0,
-        0,
         12,
+        0,
         0,
         0,
         0,
@@ -812,18 +812,18 @@
   },
   "measured": {
     "accepted_by_producer": [
-      6,
-      6,
-      6,
-      6
+      5,
+      5,
+      5,
+      5
     ],
-    "accepted": 24,
-    "acknowledged": 24,
+    "accepted": 20,
+    "acknowledged": 20,
     "waves": 1,
     "submit_batch_latency": {
-      "count": 24,
-      "total_ns": 82105898,
-      "max_ns": 3859524,
+      "count": 20,
+      "total_ns": 36607270,
+      "max_ns": 2000354,
       "base2_nanosecond_buckets": [
         0,
         0,
@@ -845,8 +845,8 @@
         0,
         0,
         0,
+        20,
         0,
-        24,
         0,
         0,
         0,
@@ -892,9 +892,9 @@
       ]
     },
     "ack_batch_latency": {
-      "count": 24,
-      "total_ns": 74914786,
-      "max_ns": 3757674,
+      "count": 20,
+      "total_ns": 36676656,
+      "max_ns": 2591316,
       "base2_nanosecond_buckets": [
         0,
         0,
@@ -916,8 +916,8 @@
         0,
         0,
         0,
-        0,
-        24,
+        18,
+        2,
         0,
         0,
         0,
@@ -964,7 +964,7 @@
     },
     "receive_batch_sizes": [
       0,
-      24,
+      20,
       0,
       0,
       0,
@@ -1223,7 +1223,7 @@
     ],
     "ack_batch_sizes": [
       0,
-      24,
+      20,
       0,
       0,
       0,
@@ -1484,22 +1484,22 @@
   "before": {
     "Store": {
       "UUID": [
-        176,
-        145,
-        35,
-        70,
-        199,
-        184,
-        111,
-        210,
-        46,
-        34,
-        47,
-        83,
-        92,
-        199,
-        49,
-        200
+        204,
+        207,
+        5,
+        136,
+        246,
+        141,
+        204,
+        201,
+        250,
+        119,
+        45,
+        110,
+        214,
+        121,
+        220,
+        235
       ],
       "Epoch": 1,
       "Policy": {
@@ -1520,9 +1520,18 @@
         "RetiredProducers": 4,
         "CleanupMarkers": 0
       },
-      "DatabaseBytes": 4096,
-      "WALBytes": 461472,
-      "PageCount": 10,
+      "Retries": {
+        "Scheduled": 0,
+        "Dead": 0
+      },
+      "Delayed": 0,
+      "Blocked": 0,
+      "StoppedKeys": 0,
+      "ReceiptRetention": 604800000000000,
+      "DeadRetention": 604800000000000,
+      "DatabaseBytes": 86016,
+      "WALBytes": 543872,
+      "PageCount": 21,
       "FreePages": 0
     },
     "State": 0,
@@ -1536,6 +1545,7 @@
     },
     "AdmissionStopped": false,
     "DeliveryStopped": false,
+    "RetentionPaused": false,
     "Ordinary": {
       "Commands": 0,
       "Retained": 0,
@@ -1564,40 +1574,47 @@
       "Commands": 1,
       "Operations": 1,
       "Encoded": 24,
-      "CollectionDelay": 1091564
+      "CollectionDelay": 1370888
     },
     "Outcomes": {
-      "Commits": 21,
+      "Commits": 33,
       "Rollbacks": 0,
       "UnknownResponses": 0,
       "Acks": 12,
       "CleanupTurns": 4,
       "Checkpoints": 0,
       "CheckpointFailures": 0,
-      "Canceled": 0
+      "Failures": 0,
+      "Interrupted": 0,
+      "Dead": 0,
+      "Canceled": 0,
+      "Expired": 0,
+      "ReceiptsRemoved": 0,
+      "Skipped": 0
     },
     "CommitLatency": {
-      "Count": 21,
-      "Total": 33742848,
-      "Max": 1871696,
-      "Last": 1578515
+      "Count": 33,
+      "Total": 8049730,
+      "Max": 515539,
+      "Last": 326576
     },
     "AckLatency": {
       "Count": 12,
-      "Total": 37326954,
-      "Max": 3406323,
-      "Last": 2896731
+      "Total": 21304745,
+      "Max": 1914695,
+      "Last": 1756397
     },
     "Disk": {
       "Valid": true,
-      "Sequence": 43,
-      "At": "2026-11-03T02:42:13.750849794-05:00",
+      "Sequence": 67,
+      "At": "2026-12-27T22:41:40.497024449Z",
       "AllocatedValid": false,
       "AllocatedBytes": 0,
       "NativeValid": false,
       "NativeBytes": 0,
       "Cache": 67108864,
-      "Mmap": 268435456
+      "Mmap": 268435456,
+      "WALRefusal": 67108864
     },
     "Checkpoint": {
       "Valid": false,
@@ -1608,7 +1625,7 @@
     },
     "Validation": {
       "LogicalRecords": 15,
-      "Duration": 283881
+      "Duration": 353730
     },
     "Maintenance": {
       "DatabaseBytes": 0,
@@ -1628,27 +1645,33 @@
       "Deleted": 3,
       "MarkerCleared": true
     },
-    "Overflow": false
+    "Overflow": false,
+    "BacklogSince": "0001-01-01T00:00:00Z",
+    "BacklogByPriority": {
+      "High": "0001-01-01T00:00:00Z",
+      "Normal": "0001-01-01T00:00:00Z",
+      "Low": "0001-01-01T00:00:00Z"
+    }
   },
   "final": {
     "Store": {
       "UUID": [
-        176,
-        145,
-        35,
-        70,
-        199,
-        184,
-        111,
-        210,
-        46,
-        34,
-        47,
-        83,
-        92,
-        199,
-        49,
-        200
+        204,
+        207,
+        5,
+        136,
+        246,
+        141,
+        204,
+        201,
+        250,
+        119,
+        45,
+        110,
+        214,
+        121,
+        220,
+        235
       ],
       "Epoch": 1,
       "Policy": {
@@ -1669,9 +1692,18 @@
         "RetiredProducers": 4,
         "CleanupMarkers": 0
       },
-      "DatabaseBytes": 49152,
+      "Retries": {
+        "Scheduled": 0,
+        "Dead": 0
+      },
+      "Delayed": 0,
+      "Blocked": 0,
+      "StoppedKeys": 0,
+      "ReceiptRetention": 604800000000000,
+      "DeadRetention": 604800000000000,
+      "DatabaseBytes": 94208,
       "WALBytes": 0,
-      "PageCount": 12,
+      "PageCount": 23,
       "FreePages": 2
     },
     "State": 5,
@@ -1685,6 +1717,7 @@
     },
     "AdmissionStopped": true,
     "DeliveryStopped": true,
+    "RetentionPaused": false,
     "Ordinary": {
       "Commands": 0,
       "Retained": 0,
@@ -1713,51 +1746,58 @@
       "Commands": 1,
       "Operations": 1,
       "Encoded": 24,
-      "CollectionDelay": 1105199
+      "CollectionDelay": 1329729
     },
     "Outcomes": {
-      "Commits": 54,
+      "Commits": 82,
       "Rollbacks": 0,
       "UnknownResponses": 0,
-      "Acks": 36,
+      "Acks": 32,
       "CleanupTurns": 8,
       "Checkpoints": 1,
       "CheckpointFailures": 0,
-      "Canceled": 0
+      "Failures": 0,
+      "Interrupted": 0,
+      "Dead": 0,
+      "Canceled": 0,
+      "Expired": 0,
+      "ReceiptsRemoved": 0,
+      "Skipped": 0
     },
     "CommitLatency": {
-      "Count": 54,
-      "Total": 83161089,
-      "Max": 1871696,
-      "Last": 1358695
+      "Count": 82,
+      "Total": 19758343,
+      "Max": 559311,
+      "Last": 320665
     },
     "AckLatency": {
-      "Count": 36,
-      "Total": 110958279,
-      "Max": 3662003,
-      "Last": 2768530
+      "Count": 32,
+      "Total": 57761813,
+      "Max": 2581080,
+      "Last": 2581080
     },
     "Disk": {
       "Valid": true,
-      "Sequence": 110,
-      "At": "2026-11-03T02:42:13.849999652-05:00",
+      "Sequence": 166,
+      "At": "2026-12-27T22:41:40.551827424Z",
       "AllocatedValid": false,
       "AllocatedBytes": 0,
       "NativeValid": false,
       "NativeBytes": 0,
       "Cache": 67108864,
-      "Mmap": 268435456
+      "Mmap": 268435456,
+      "WALRefusal": 67108864
     },
     "Checkpoint": {
       "Valid": true,
       "Busy": 0,
       "Frames": 0,
       "Completed": 0,
-      "Duration": 1934672
+      "Duration": 731914
     },
     "Validation": {
       "LogicalRecords": 15,
-      "Duration": 283881
+      "Duration": 353730
     },
     "Maintenance": {
       "DatabaseBytes": 0,
@@ -1774,57 +1814,63 @@
       }
     },
     "Cleanup": {
-      "Deleted": 6,
+      "Deleted": 5,
       "MarkerCleared": true
     },
-    "Overflow": false
+    "Overflow": false,
+    "BacklogSince": "0001-01-01T00:00:00Z",
+    "BacklogByPriority": {
+      "High": "0001-01-01T00:00:00Z",
+      "Normal": "0001-01-01T00:00:00Z",
+      "Low": "0001-01-01T00:00:00Z"
+    }
   },
   "resources_before_warmup": {
     "count": 1,
-    "main_max_bytes": 4096,
-    "wal_max_bytes": 45352,
-    "rss_max_bytes": 8126464,
-    "last_main_bytes": 4096,
-    "last_wal_bytes": 45352,
-    "last_rss_bytes": 8126464
+    "main_max_bytes": 86016,
+    "wal_max_bytes": 4152,
+    "rss_max_bytes": 7397376,
+    "last_main_bytes": 86016,
+    "last_wal_bytes": 4152,
+    "last_rss_bytes": 7397376
   },
   "sampled_resources": {
-    "count": 6,
-    "main_max_bytes": 49152,
-    "wal_max_bytes": 1058872,
-    "rss_max_bytes": 10637312,
-    "last_main_bytes": 49152,
+    "count": 4,
+    "main_max_bytes": 94208,
+    "wal_max_bytes": 1207192,
+    "rss_max_bytes": 10297344,
+    "last_main_bytes": 94208,
     "last_wal_bytes": 0,
-    "last_rss_bytes": 10637312
+    "last_rss_bytes": 10272768
   },
-  "elapsed_ns": 98949147,
-  "cpu_ns": 24047000,
-  "total_alloc_bytes": 830968,
-  "mallocs": 17818,
-  "records_per_second": 242.54883167411236,
-  "cpu_ns_per_record": 1001958.3333333334,
-  "allocated_bytes_per_record": 34623.666666666664,
-  "allocations_per_record": 742.4166666666666,
-  "reopen_validation_ns": 10995720,
+  "elapsed_ns": 53975552,
+  "cpu_ns": 6330000,
+  "total_alloc_bytes": 582440,
+  "mallocs": 9034,
+  "records_per_second": 370.53812807694857,
+  "cpu_ns_per_record": 316500,
+  "allocated_bytes_per_record": 29122,
+  "allocations_per_record": 451.7,
+  "reopen_validation_ns": 5439823,
   "inspection": {
     "Store": {
       "UUID": [
-        176,
-        145,
-        35,
-        70,
-        199,
-        184,
-        111,
-        210,
-        46,
-        34,
-        47,
-        83,
-        92,
-        199,
-        49,
-        200
+        204,
+        207,
+        5,
+        136,
+        246,
+        141,
+        204,
+        201,
+        250,
+        119,
+        45,
+        110,
+        214,
+        121,
+        220,
+        235
       ],
       "Epoch": 2,
       "Policy": {
@@ -1845,9 +1891,18 @@
         "RetiredProducers": 4,
         "CleanupMarkers": 0
       },
-      "DatabaseBytes": 49152,
+      "Retries": {
+        "Scheduled": 0,
+        "Dead": 0
+      },
+      "Delayed": 0,
+      "Blocked": 0,
+      "StoppedKeys": 0,
+      "ReceiptRetention": 604800000000000,
+      "DeadRetention": 604800000000000,
+      "DatabaseBytes": 94208,
       "WALBytes": 0,
-      "PageCount": 12,
+      "PageCount": 23,
       "FreePages": 2
     },
     "Statuses": [
@@ -1871,11 +1926,13 @@
             0,
             0
           ],
-          "Sequence": 9
+          "Sequence": 8
         },
         "Kind": 4,
         "HasRetirement": true,
-        "RetiredThrough": 9
+        "RetiredThrough": 8,
+        "AcceptedAt": "0001-01-01T00:00:00Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
       },
       {
         "ID": {
@@ -1897,11 +1954,13 @@
             0,
             0
           ],
-          "Sequence": 9
+          "Sequence": 8
         },
         "Kind": 4,
         "HasRetirement": true,
-        "RetiredThrough": 9
+        "RetiredThrough": 8,
+        "AcceptedAt": "0001-01-01T00:00:00Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
       },
       {
         "ID": {
@@ -1923,11 +1982,13 @@
             0,
             0
           ],
-          "Sequence": 9
+          "Sequence": 8
         },
         "Kind": 4,
         "HasRetirement": true,
-        "RetiredThrough": 9
+        "RetiredThrough": 8,
+        "AcceptedAt": "0001-01-01T00:00:00Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
       },
       {
         "ID": {
@@ -1949,16 +2010,18 @@
             0,
             0
           ],
-          "Sequence": 9
+          "Sequence": 8
         },
         "Kind": 4,
         "HasRetirement": true,
-        "RetiredThrough": 9
+        "RetiredThrough": 8,
+        "AcceptedAt": "0001-01-01T00:00:00Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
       }
     ],
     "Validation": {
       "LogicalRecords": 19,
-      "Duration": 369292
+      "Duration": 328802
     }
   },
   "valid": true
