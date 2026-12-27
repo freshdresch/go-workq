@@ -103,9 +103,9 @@
 // [ProcessCrash], an OS crash or a power loss can undo recent operations, without a limit on how
 // many.
 //
-// Back up the store before you open it with a later release of this package. That release may add
-// to the store, and an older one then returns [ErrUnsupported], so upgrade every program that uses
-// the store together.
+// A store has the format sqlite-wal-v1. Back it up before you open it with a later release of this
+// package. That release may add to the store, and an older one then returns [ErrUnsupported], so
+// upgrade every program that uses the store together.
 //
 // Never delete the WAL to recover from an error. For a backup, copy the database and its WAL only
 // while the queue is closed. To restore, stop every process that uses the queue, remove all old

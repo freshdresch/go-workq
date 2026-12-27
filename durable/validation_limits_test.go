@@ -251,34 +251,45 @@ func TestStoresOfOtherReleasesAreRefusedUnchanged(t *testing.T) {
 	}
 }
 
-func TestLaterSchemaVersionInWALIsRefusedUnchanged(t *testing.T) {
+func TestUnsupportedStoreInWALIsRefusedUnchanged(t *testing.T) {
 	config := largeConfig(t, Synchronized)
-	directory := offlineFixture(t, config)
-	request := resizeRequest(t, directory)
+	created := offlineFixture(t, config)
+	request := resizeRequest(t, created)
 	request.Next.MaxReceipts++
-	opened, err := openOffline(t.Context(), directory)
-	require.NoError(t, err)
-	_, err = opened.storage.conn.ExecContext(t.Context(),
-		"UPDATE meta SET value=x'0000000000000003' WHERE key=?", metaSchema)
-	require.NoError(t, err)
-	files := readFiles(t, directory)
-	require.NoError(t, opened.close())
-	require.NotEmpty(t, files[databaseName+"-wal"])
-	delete(files, databaseName+"-shm")
-	directory = t.TempDir()
-	writeFiles(t, directory, files)
+	original := readFiles(t, created)
+	for statement, text := range map[string]string{
+		"UPDATE meta SET value=x'0000000000000009' WHERE key=1":           "but this build supports 1",
+		"UPDATE meta SET value=CAST('sqlite-wal-v2' AS BLOB) WHERE key=2": "delete its directory",
+		"ALTER TABLE receipts DROP COLUMN accepted_at":                    "delete its directory",
+	} {
+		t.Run(statement, func(t *testing.T) {
+			directory := t.TempDir()
+			writeFiles(t, directory, original)
+			opened, err := openOffline(t.Context(), directory)
+			require.NoError(t, err)
+			_, err = opened.storage.conn.ExecContext(t.Context(), statement)
+			require.NoError(t, err)
+			files := readFiles(t, directory)
+			require.NoError(t, opened.close())
+			require.NotEmpty(t, files[databaseName+"-wal"])
+			delete(files, databaseName+"-shm")
+			directory = t.TempDir()
+			writeFiles(t, directory, files)
 
-	_, openErr := Open(t.Context(), directory, config)
-	_, inspectErr := Inspect(t.Context(), directory, nil)
-	_, maintainErr := Maintain(t.Context(), directory)
-	_, resizeErr := Resize(t.Context(), directory, request)
-	_, changeErr := ChangeDurability(t.Context(), directory, Synchronized, ProcessCrash)
-	for _, err := range []error{openErr, inspectErr, maintainErr, resizeErr, changeErr} {
-		assert.ErrorIs(t, err, ErrUnsupported)
+			_, openErr := Open(t.Context(), directory, config)
+			_, inspectErr := Inspect(t.Context(), directory, nil)
+			_, maintainErr := Maintain(t.Context(), directory)
+			_, resizeErr := Resize(t.Context(), directory, request)
+			_, changeErr := ChangeDurability(t.Context(), directory, Synchronized, ProcessCrash)
+			for _, err := range []error{openErr, inspectErr, maintainErr, resizeErr, changeErr} {
+				assert.ErrorIs(t, err, ErrUnsupported)
+				assert.ErrorContains(t, err, text)
+			}
+			after := readFiles(t, directory)
+			delete(after, databaseName+"-shm")
+			assert.Equal(t, files, after)
+		})
 	}
-	after := readFiles(t, directory)
-	delete(after, databaseName+"-shm")
-	assert.Equal(t, files, after)
 }
 
 func checkRejectedStatements(t *testing.T, config Config, statements []string) {

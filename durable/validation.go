@@ -130,6 +130,9 @@ func (s *store) validateLogicalStateObserved(
 
 func corrupt(reason string) error { return fmt.Errorf("%s: %w", reason, ErrStorage) }
 
+const developmentAdvice = "a development build from before the first release wrote the store, " +
+	"delete its directory to start over"
+
 func (s *store) validateSchema(ctx context.Context) (err error) {
 	rows, err := s.conn.QueryContext(
 		ctx,
@@ -178,9 +181,10 @@ func (s *store) validateSchema(ctx context.Context) (err error) {
 		if err := rows.Scan(&name, &statement); err != nil {
 			return err
 		}
+		// Another release has another schema version.
 		unknown := fmt.Errorf(
-			"unknown layout of the table or index %q, which another release may have written: %w",
-			name, ErrUnsupported,
+			"unknown layout of the table or index %q: if nobody changed it by hand, %s: %w",
+			name, developmentAdvice, ErrUnsupported,
 		)
 		if !statement.Valid || count == len(expected) {
 			return unknown
@@ -288,7 +292,13 @@ func (s *store) readMetadata(ctx context.Context) (_ storeMetadata, err error) {
 	if count != len(values) {
 		return storeMetadata{}, corrupt("missing metadata")
 	}
-	if format := string(values[metaFormat-1]); format != storeFormat {
+	switch format := string(values[metaFormat-1]); format {
+	case storeFormat:
+	case developmentFormat:
+		return storeMetadata{}, fmt.Errorf(
+			"format %q: %s: %w", format, developmentAdvice, ErrUnsupported,
+		)
+	default:
 		return storeMetadata{}, fmt.Errorf("format %q: %w", format, ErrUnsupported)
 	}
 	for _, field := range []struct {

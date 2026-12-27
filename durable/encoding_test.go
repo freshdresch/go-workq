@@ -56,7 +56,7 @@ func TestGoldenEncodings(t *testing.T) {
 		metaDurability, metaEpoch, metaLastOrder, metaPendingItems, metaPendingPayload, metaReceipts,
 		metaProducers, metaRetiredProducers, metaCleanupMarkers,
 	})
-	assert.Equal(t, [3]uint64{2, 1, 1}, [3]uint64{
+	assert.Equal(t, [3]uint64{1, 1, 1}, [3]uint64{
 		schemaVersion, formatVersion, accountingVersion,
 	})
 }

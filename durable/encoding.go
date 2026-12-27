@@ -37,8 +37,11 @@ const (
 
 	maxErrorBytes = 900
 
-	storeFormat              = "sqlite-wal-v2"
-	schemaVersion     uint64 = 2
+	storeFormat = "sqlite-wal-v1"
+	// Only development builds wrote this format, so a release must never use the name.
+	developmentFormat = "sqlite-wal-v2"
+
+	schemaVersion     uint64 = 1
 	formatVersion     uint64 = 1
 	accountingVersion uint64 = 1
 	// Changing this would make every stored record fail validation.
