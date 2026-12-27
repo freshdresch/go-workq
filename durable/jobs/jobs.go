@@ -161,8 +161,15 @@ func checkStore(ctx context.Context, store *durable.Queue) error {
 	if err := checkProducers(info.Policy); err != nil {
 		return err
 	}
-	producers := []durable.ID{{Producer: generatedProducer}, {Producer: keyProducer}}
-	statuses, err := store.Lookup(ctx, producers)
+	return checkRetirement(ctx, store, generatedProducer, keyProducer)
+}
+
+func checkRetirement(ctx context.Context, store *durable.Queue, producers ...[16]byte) error {
+	ids := make([]durable.ID, len(producers))
+	for index, producer := range producers {
+		ids[index].Producer = producer
+	}
+	statuses, err := store.Lookup(ctx, ids)
 	if err != nil {
 		return err
 	}
