@@ -480,10 +480,6 @@ func TestPriorityOfARecord(t *testing.T) {
 		assert.Equal(t, priorityOfSequence(sequence), record.Priority)
 	}
 	require.NoError(t, queue.Close(t.Context()))
-
-	v1, _ := openTestQueue(t, testConfig(t))
-	_, err = v1.SubmitBatch(t.Context(), []Entry{{Priority: PriorityLow}})
-	assert.ErrorIs(t, err, ErrInvalidInput)
 }
 
 func TestBacklogOfEachPriority(t *testing.T) {
@@ -513,7 +509,7 @@ func TestBacklogOfEachPriority(t *testing.T) {
 }
 
 func TestValidationRefusesBrokenPriorityOrFlag(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	queue, directory := openTestQueue(t, config)
 	submitPriority(t, queue, PriorityHigh, 0, 1)
 	submitPriority(t, queue, PriorityNormal, 1, 1)

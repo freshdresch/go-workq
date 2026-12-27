@@ -39,13 +39,13 @@ func (q *Queue) Lookup(ctx context.Context, ids []ID) ([]Status, error) {
 	return statuses, err
 }
 
-func (s *store) lookup(ctx context.Context, format Format, ids []ID) ([]Status, error) {
+func (s *store) lookup(ctx context.Context, ids []ID) ([]Status, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	statuses := make([]Status, len(ids))
 	for index, id := range ids {
-		status, err := s.lookupID(ctx, format, id)
+		status, err := s.lookupID(ctx, id)
 		if err != nil {
 			return nil, classifySQLError(err)
 		}
@@ -70,7 +70,7 @@ func statusOf(state int) StatusKind {
 	}
 }
 
-func (s *store) lookupID(ctx context.Context, format Format, id ID) (Status, error) {
+func (s *store) lookupID(ctx context.Context, id ID) (Status, error) {
 	status := Status{ID: id, Kind: StatusAbsent}
 	var hasRetirement int
 	var encodedFloor []byte
@@ -98,7 +98,8 @@ func (s *store) lookupID(ctx context.Context, format Format, id ID) (Status, err
 	encoded := encodeID(id)
 	var state int
 	var acceptedAt, stateAt []byte
-	err = s.conn.QueryRowContext(ctx, receiptQueriesForFormat(format).status, encoded[:]).
+	err = s.conn.QueryRowContext(ctx,
+		"SELECT state,accepted_at,state_at FROM receipts WHERE id=?", encoded[:]).
 		Scan(&state, &acceptedAt, &stateAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return status, nil
@@ -115,8 +116,7 @@ func (s *store) lookupID(ctx context.Context, format Format, id ID) (Status, err
 	if err != nil {
 		return Status{}, err
 	}
-	// Without an acceptance time, state_at can be the time of the migration from v1.
-	if isPending(state) || status.AcceptedAt.IsZero() {
+	if isPending(state) {
 		return status, nil
 	}
 	status.FinishedAt, err = decodeTime(stateAt)

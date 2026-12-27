@@ -156,7 +156,7 @@ func (q *Queue) coordinate() {
 			case readCommand:
 				err = q.opened.storage.readTogether(ctx, slot.read)
 			default:
-				statuses, err = q.opened.storage.lookup(ctx, q.config.Policy.Format, slot.ids)
+				statuses, err = q.opened.storage.lookup(ctx, slot.ids)
 			}
 		}
 		detail := describeCause(err)

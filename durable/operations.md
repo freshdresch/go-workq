@@ -4,7 +4,7 @@ This guide is for the people who run a program with a durable queue. The [guide 
 
 ## Monitor the queue
 
-These calls show the state of the queue. `Snapshot` returns cached counts for the whole queue, so use it to monitor the queue and not to reconcile an ID. `Lookup` returns the status of IDs that you know, with the times at which each record was accepted and finished. Both times are zero on `sqlite-wal-v1` and for a record that was accepted there. They come from the wall clock, so after a clock step their difference can be wrong or negative. `LookupRecord` returns the attempts, the times, and the last error of one pending record, and `Held` and `HeldSince` in its result show whether a caller holds the record and since when. [`Explain`](#find-out-why-a-job-does-not-run) says why a record does not run, and [`Records`](#list-the-records) lists them.
+These calls show the state of the queue. `Snapshot` returns cached counts for the whole queue, so use it to monitor the queue and not to reconcile an ID. `Lookup` returns the status of IDs that you know, with the times at which each record was accepted and finished. Both times come from the wall clock, so after a clock step their difference can be wrong or negative. `LookupRecord` returns the attempts, the times, and the last error of one pending record, and `Held` and `HeldSince` in its result show whether a caller holds the record and since when. [`Explain`](#find-out-why-a-job-does-not-run) says why a record does not run, and [`Records`](#list-the-records) lists them.
 
 | Value in `Snapshot()` | Meaning |
 | --- | --- |
@@ -30,7 +30,7 @@ Records with a `LimitName` do not count in either, because they wait by design. 
 
 ## Find out why a job does not run
 
-`Explain` answers this for one pending record. It needs the format `sqlite-wal-v2`. Call it from the service itself, such as in an admin endpoint, because no other program can open the store meanwhile:
+`Explain` answers this for one pending record. Call it from the service itself, such as in an admin endpoint, because no other program can open the store meanwhile:
 
 ```go
 // whyNot returns a sentence such as "scheduled for a retry at 14:05 UTC after 3 failed attempts".
@@ -112,7 +112,7 @@ A payload can hold personal data, so do not log it or show it to everyone who ca
 
 ## Show a status page
 
-The package `durable/statuspage` has a web page for the people who operate the queue. It shows what the sections above describe: the state and the counts, the [limits](README.md#limit-how-often-records-start), the lists of pending records, and for each record why it does not run and its last error. It needs the format `sqlite-wal-v2`, and it uses no scripts and no external files.
+The package `durable/statuspage` has a web page for the people who operate the queue. It shows what the sections above describe: the state and the counts, the [limits](README.md#limit-how-often-records-start), the lists of pending records, and for each record why it does not run and its last error. It uses no scripts and no external files.
 
 **The page has no sign-in. Put it behind the one of your application, also on localhost.** Without that, everyone who can reach the server can read it, and other programs on the same machine can too. **Any website that an operator visits can then also read the page and retry or drop records**, because it can point its own host name at the address of your server, such as 127.0.0.1. This is called DNS rebinding. The page refuses changes that a browser sends from another site, and it lets other sites only link to it. But after a rebinding the browser takes both for the same site, and the page does not check the host name. A sign-in stops this, because the browser does not send its cookie or password to the other name.
 
@@ -170,7 +170,7 @@ The queue directory holds `queue.sqlite3`, `queue.sqlite3-wal`, `queue.sqlite3-s
 
 `Open` can notice a lost WAL only until the first checkpoint, and only if the creation of the store had finished. It then returns `ErrStorage`, also if the first commit in the WAL is damaged. After a checkpoint, `queue.sqlite3` is a valid older store without its WAL. If the WAL is damaged after its first commit, SQLite drops the damaged part and everything after it, so later records disappear without an error.
 
-If a crash, a canceled context, or a second process interrupts the first `Open` of a directory, the next `Open` finishes the job. If `queue.sqlite3` is missing from a store that was complete, `Open` returns `ErrStorage`, because a new database would hide the loss. A store from an earlier build gets this protection only after this build has opened it once. The [profile](PROFILE.md#creation-and-validation) describes the steps and such stores.
+If a crash, a canceled context, or a second process interrupts the first `Open` of a directory, the next `Open` finishes the job. If `queue.sqlite3` is missing from a store that was complete, `Open` returns `ErrStorage`, because a new database would hide the loss. The [profile](PROFILE.md#creation-and-validation) describes the steps.
 
 To start over with an empty queue, close it and delete the whole directory. **This deletes every record, including the pending ones, and every receipt, so finished work that is submitted again runs again.**
 
@@ -187,17 +187,17 @@ To restore a backup:
 1. Stop every process that opens the queue.
 2. Use an empty directory, or remove all old files from it, including `LOCK`. If a WAL from another moment or another store stays beside the database, SQLite applies it and can replace the records in the database, and `Open` cannot notice this.
 3. Copy `queue.sqlite3` and, if the backup has one, `queue.sqlite3-wal` into the directory. Both must come from the same moment. The backup does not need `LOCK`.
-4. Open the store with `Config.PauseRetention`, and keep the rest of the configuration the same. For a `sqlite-wal-v1` store, leave it out, because that format removes nothing. Call `Open` before any offline operation, because those refuse a directory without `LOCK`. `Inspect` therefore cannot show the stored durability, so take it from the code of the service. Leave the fields of `Config.Policy` at zero if you do not know the limits.
+4. Open the store with `Config.PauseRetention`, and keep the rest of the configuration the same. Call `Open` before any offline operation, because those refuse a directory without `LOCK`. `Inspect` therefore cannot show the stored durability, so take it from the code of the service. Leave the fields of `Config.Policy` at zero if you do not know the limits.
 5. Retry or drop the dead records, and reconcile the source with the queue. If you use an outbox table, [make the rows unsettled again](README.md#old-rows-and-restores) that were settled since the backup, start the relay, and wait until it has settled them.
 6. Close the store, and reopen it without `PauseRetention`. **Everything whose period has ended goes then, so retry or drop the dead records that you need first.** The backup also holds the periods of its time, so set yours if they have changed since.
 
 ## Upgrade to a later release
 
-**[Back up](#back-up-and-restore) the store before you open it with a later release, because there is no way back.** A later release may add to a `sqlite-wal-v2` store when it opens it, such as a column, a table, or an index. A program with an older release then gets `ErrUnsupported` and changes nothing, so upgrade every program that opens the store together.
+**[Back up](#back-up-and-restore) the store before you open it with a later release, because there is no way back.** A later release may add to a store when it opens it, such as a column, a table, or an index. A program with an older release then gets `ErrUnsupported` and changes nothing, so upgrade every program that opens the store together.
 
-Such an addition can need free pages. If the store is nearly full, raise its `DatabaseLimit` with [`Resize`](#change-the-limits-or-the-format) before the upgrade.
+Such an addition can need free pages. If the store is nearly full, raise its `DatabaseLimit` with [`Resize`](#change-the-limits) before the upgrade.
 
-`Inspect` never changes the format of a store, and neither does `Open` in this release. Only `Resize` does, from v1 to v2.
+In this release, no call changes the format of a store. A store that a development build wrote before the first release also returns `ErrUnsupported`, and the error says so. Delete its directory to start over.
 
 ## Offline operations
 
@@ -211,21 +211,19 @@ If a `MaintenanceError` comes back, read `WALBytes` only if `WALValid` is set, a
 
 `ChangeDurability(ctx, directory, expected, next)` syncs the store, checks that `expected` is the stored durability, and commits the change with a sync, whatever the setting. Opening with a different durability returns `ErrConfigMismatch` and never changes it. A change to `Synchronized` protects what the store still has, not operations that were already lost. A change to `ProcessCrash` affects only later operations. After `Unknown`, call `Inspect`.
 
-## Change the limits or the format
+## Change the limits
 
-`Resize(ctx, directory, request)` changes all limits, the format, or both. `Open` in this release never does. `Resize` keeps the UUID, the records, the retirement floors, their order, and the periods for receipts and dead records.
-
-**A migration from v1 also starts the removal of receipts.** On v1, receipts stayed until you retired their IDs. After the migration, the receipts of finished records go after 7 days, counted from the migration. If a source submits its old work again later than that, such as at each start, all of it runs again. To prevent that, set a longer or a negative `ReceiptRetention` at the first `Open` after the migration.
+`Resize(ctx, directory, request)` changes the limits. `Open` never does. `Resize` keeps the UUID, the records, the retirement floors, their order, and the periods for receipts and dead records.
 
 1. Stop and join the workers, and close the queue.
 2. Call `Inspect`. Use its `Store.UUID` as `UUID`, and its `Store.Policy` as `Expected`.
-3. Copy `Expected` to `Next`, and edit the limits. To migrate from v1, set `Next.Format` to `durable.FormatV2`. A migration back to v1 is not supported.
+3. Copy `Expected` to `Next`, and edit the limits.
 4. Call `Resize`.
 5. Open the queue. Each field of `Config.Policy` that your program sets must have its new value. If you set `Config.Runtime`, start again from what `DefaultRuntime` returns for them.
 
 If the new limits are lower, they must fit all pending records, all receipts, and all producers. `MaxPayload` and `MaxCodec` can become lower only if no finished record has a receipt left, because the store no longer knows the lengths of finished records. Otherwise, `Resize` returns `ErrCapacity`. In that case, open the queue with the old limits, retire the IDs or let their receipts reach the end of their period, wait until `Snapshot().Store.Counts` shows that their receipts are gone, close the queue, and call `Resize` again. A lower `DatabaseLimit` must fit the pages and the length of the file, and free pages still count. Call `Maintain` first, more than once if needed, to return them.
 
-A migration needs disk space for a second copy of the payloads, plus the v2 index on IDs, and then for one of the receipts, in the database and in the WAL. `WALRefusal` does not limit it. If `DatabaseLimit` leaves too little room, migrate with a higher one, call `Maintain`, and lower the limit in a second `Resize`. Limits that `Resize` accepts do not promise that the disk has the space.
+Limits that `Resize` accepts do not promise that the disk has the space.
 
 After `Unknown`, do not open the store. Call `Inspect`, and compare the UUID and all limits. If it returns `Next`, the change is done. If it returns `Expected`, the change was not stored, and you can repeat the same request. A repeat is always safe, because a `Next` that is already stored returns `Applied`. After an error or any other limits, find the cause first. Never take an error as success, and never let a program undo a resize on its own. [`ExampleResize`](example_test.go) shows these steps.
 
@@ -245,7 +243,7 @@ While the session runs, take the next step in the table. `Lookup`, `LookupRecord
 | `Snooze`, session still running | Repeat it. `Applied` means that the first one changed nothing, and `ErrStaleToken` that it was applied. |
 | `Snooze`, session stopped | Reopen the queue. If the snooze was not stored, `Open` counted the attempt as failed. |
 | `Release`, session still running | Repeat it. `Applied` means that the first one changed nothing, and `ErrStaleToken` that the attempt has ended. This also works while the session needs maintenance. `ErrStaleToken` does not say whether the record was [canceled](README.md#cancel-a-record), but `Lookup` does. |
-| `Release`, session stopped | Reopen the queue. If the release was not stored, `Open` counted the attempt as failed on `sqlite-wal-v2`. |
+| `Release`, session stopped | Reopen the queue. If the release was not stored, `Open` counted the attempt as failed. |
 | `RetryNow` | Call `LookupRecord` before you repeat it, because a repeat can grant another attempt. |
 | `Drop`, `Cancel`, `RetireThrough` | Repeat it. |
 

@@ -25,7 +25,7 @@ func openRecoveryQueue(t *testing.T, directory string) *durable.Queue {
 	config := exampleConfig()
 	queue, err := durable.Open(t.Context(), directory, config)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage format unsupported: %v", err)
+		t.Skipf("queue storage unsupported: %v", err)
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })
@@ -376,4 +376,20 @@ func TestCanceledWorkerAcknowledgesKnownSuccessAndJoins(t *testing.T) {
 	assertQueueStatus(t, queue, entries[1].ID, durable.StatusAcknowledged)
 	assertRecoveryDestination(t, destination, 12,
 		expectedReceipt{request, 13}, expectedReceipt{secondRequest, 12})
+}
+
+func TestWorkerReportsRejectedEffect(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	queue := openRecoveryQueue(t, filepath.Join(root, "queue"))
+	store := openRecoveryStore(t, filepath.Join(root, "inventory.sqlite"))
+	rejected := mixedEffectEntries()[2]
+	submitRecoveryEntry(t, queue, rejected)
+	_, err := work(t.Context(), t.Context(), queue, store, io.Discard, false, nil)
+	require.ErrorIs(t, err, inventory.ErrRejected)
+	record, err := queue.LookupRecord(t.Context(), rejected.ID)
+	require.NoError(t, err)
+	assert.Equal(t, durable.RecordScheduled, record.State)
+	assert.Equal(t, durable.Count(1), record.FailedAttempts)
+	assert.Contains(t, record.LastError, inventory.ErrRejected.Error())
 }

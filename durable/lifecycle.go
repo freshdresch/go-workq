@@ -15,16 +15,15 @@ import (
 // the session starts in maintenance. A full disk returns [ErrStorage].
 // It finishes the creation of a store that an earlier Open did not complete. It returns
 // [ErrStorage] if the database of a complete store is missing, or if it can tell that the WAL is.
-// On sqlite-wal-v2, it counts each attempt that the last session left unresolved as failed,
-// and the record is dead if no attempts remain. It drops the canceled records among them. The queue
-// keeps database pages in reserve for that. If a store has used them up, such as one that an
-// earlier build filled, Open returns [ErrStorage]. Call [Resize] with a larger DatabaseLimit, then
-// open the store again.
-// It returns [ErrCapacity] if the store has no room for another limit, because pending records or
-// the rates of limits that are not in Config.Limits use all 64.
-// It stores changed retention periods and limits with the epoch of the session. If it is canceled
-// before that, it stores none, and if it fails later, it can have stored them. Directory input and
-// its absolute form must each fit 4095 bytes, and its resolved form 490. Longer paths return
+// It counts each attempt that the last session left unresolved as failed, and the record is dead if
+// no attempts remain. It drops the canceled records among them. The queue keeps database pages in
+// reserve for that. If a store has too few of them, such as after a [Resize] to a lower
+// DatabaseLimit, Open returns [ErrStorage]. Call [Resize] with a larger DatabaseLimit, then open
+// the store again. It returns [ErrCapacity] if the store has no room for another limit, because
+// pending records or the rates of limits that are not in Config.Limits use all 64. It stores
+// changed retention periods and limits with the epoch of the session. If it is canceled before
+// that, it stores none, and if it fails later, it can have stored them. Directory input and its
+// absolute form must each fit 4095 bytes, and its resolved form 490. Longer paths return
 // [ErrInvalidInput]. Relative paths and symlinks work.
 func Open(ctx context.Context, directory string, config Config) (*Queue, error) {
 	opened, err := startStore(ctx, directory, config)
@@ -134,8 +133,8 @@ func (q *Queue) Wait() error {
 // Close refuses new calls, finishes the ones that it already accepted, syncs all data to the
 // database file, and empties the WAL. If ctx ends first, it aborts the queue but still waits, so it
 // can return after the deadline, such as while the disk is slow. The directory is then released.
-// On sqlite-wal-v2, the next Open counts each attempt still held as failed, so call
-// [Queue.Release] for unfinished work first.
+// The next Open counts each attempt still held as failed, so call [Queue.Release] for unfinished
+// work first.
 //
 // The final sync is not guaranteed after an abort or a fault, or if another reader blocks the
 // checkpoint. Close returns [ErrMaintenanceRequired] for the reader, but also if the session

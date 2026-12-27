@@ -53,7 +53,7 @@ func newTestStore(t *testing.T) (*store, string) {
 	storage, err := connectStore(t.Context(), path, testConfig(t), true)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, storage.close()) })
-	require.NoError(t, storage.createSchemaForFormat(t.Context(), FormatV1))
+	require.NoError(t, storage.createSchema(t.Context()))
 	return storage, path
 }
 
@@ -108,24 +108,12 @@ func TestSchemaUnsignedOrderingAndReopen(t *testing.T) {
 			assert.NoError(t, storage.close())
 		}
 	}()
-	require.NoError(t, storage.createSchemaForFormat(t.Context(), FormatV1))
+	require.NoError(t, storage.createSchema(t.Context()))
 	sequences := []uint64{0, math.MaxInt64, math.MaxInt64 + 1, math.MaxUint64}
 	for _, sequence := range sequences {
-		id := ID{Producer: [16]byte{0xff}, Sequence: sequence}
-		key := encodeID(id)
-		order := encodeUint64(sequence)
-		digest := entryDigest("", nil)
-		_, err = storage.conn.ExecContext(
-			t.Context(),
-			"INSERT INTO receipts VALUES(?,?,0,?,NULL)",
-			key[:], digest[:], order[:],
-		)
-		require.NoError(t, err)
-		_, err = storage.conn.ExecContext(
-			t.Context(),
-			"INSERT INTO payloads VALUES(?,?,?,?)",
-			key[:], []byte{}, []byte{}, 0,
-		)
+		err = storage.insertRecord(t.Context(), newRecord{
+			entry: Entry{ID: ID{Producer: [16]byte{0xff}, Sequence: sequence}}, order: sequence,
+		})
 		require.NoError(t, err)
 	}
 	require.NoError(t, storage.close())
@@ -148,18 +136,15 @@ func TestSchemaUnsignedOrderingAndReopen(t *testing.T) {
 	var tableCount, withoutRowID int
 	err = storage.conn.QueryRowContext(t.Context(), `
  SELECT count(*),sum(wr) FROM pragma_table_list
- WHERE schema='main' AND name IN ('meta','producers','receipts','payloads')`).Scan(
-		&tableCount, &withoutRowID,
-	)
+ WHERE schema='main' AND name NOT LIKE 'sqlite_%'`).Scan(&tableCount, &withoutRowID)
 	require.NoError(t, err)
-	assert.Equal(t, 4, tableCount)
-	assert.Equal(t, 4, withoutRowID)
+	assert.Equal(t, 7, tableCount)
+	assert.Equal(t, 6, withoutRowID, "only payloads has a rowid")
 	var indexCount int
 	err = storage.conn.QueryRowContext(t.Context(), `
- SELECT count(*) FROM sqlite_schema WHERE type='index'
- AND name IN ('pending_order','pending_producer','cleanup_producers')`).Scan(&indexCount)
+ SELECT count(*) FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL`).Scan(&indexCount)
 	require.NoError(t, err)
-	assert.Equal(t, 3, indexCount)
+	assert.Equal(t, 7, indexCount)
 }
 
 func TestSchemaRejectsInvalidRecords(t *testing.T) {
@@ -176,26 +161,21 @@ func TestSchemaRejectsInvalidRecords(t *testing.T) {
 		{"producer flag", "INSERT INTO producers VALUES(zeroblob(16),2,zeroblob(8),0)"},
 		{"floor length", "INSERT INTO producers VALUES(zeroblob(16),0,zeroblob(7),0)"},
 		{"cleanup flag", "INSERT INTO producers VALUES(zeroblob(16),0,zeroblob(8),2)"},
-		{"pending token", `INSERT INTO receipts
- VALUES(zeroblob(24),zeroblob(32),0,zeroblob(8),zeroblob(56))`},
-		{"ack missing token", `INSERT INTO receipts
- VALUES(zeroblob(24),zeroblob(32),1,zeroblob(8),NULL)`},
-		{"ack token type", `INSERT INTO receipts
- VALUES(zeroblob(24),zeroblob(32),1,zeroblob(8),printf('%056d',0))`},
-		{"receipt state", `INSERT INTO receipts
- VALUES(zeroblob(24),zeroblob(32),2,zeroblob(8),NULL)`},
-		{"digest length", `INSERT INTO receipts
- VALUES(zeroblob(24),zeroblob(31),0,zeroblob(8),NULL)`},
-		{"payload bound", `INSERT INTO payloads
- VALUES(zeroblob(24),zeroblob(0),zeroblob(16385),16385)`},
-		{"codec bound", `INSERT INTO payloads
- VALUES(zeroblob(24),zeroblob(65),zeroblob(0),0)`},
+		{"token length", "UPDATE receipts SET ack_token=zeroblob(56)"},
+		{"ack missing token", makeFinished + ",state=1"},
+		{"ack token type", makeFinished + ",state=1,ack_token=printf('%016d',0)"},
+		{"receipt state", makeFinished + ",state=16"},
+		{"digest length", "UPDATE receipts SET digest=zeroblob(31)"},
+		{"state time", "UPDATE receipts SET state_at=zeroblob(8)"},
+		{"finished with attempts", makeFinished + ",state=4,started=0"},
 		{"payload length", `INSERT INTO payloads
  VALUES(zeroblob(24),zeroblob(0),zeroblob(1),0)`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			storage, _ := newTestStore(t)
+			record := newRecord{acceptedAt: time.Now()}
+			require.NoError(t, storage.insertRecord(t.Context(), record))
 			_, err := storage.conn.ExecContext(t.Context(), tc.query)
 			var sqliteErr sqlite3.Error
 			require.ErrorAs(t, err, &sqliteErr)
@@ -252,7 +232,7 @@ func TestSchemaValidationBoundsGoAllocation(t *testing.T) {
 	require.Greater(t, length, 1<<20)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	err = storage.validateSchemaForFormat(t.Context(), FormatV1)
+	err = storage.validateSchema(t.Context())
 	runtime.ReadMemStats(&after)
 	assert.ErrorIs(t, err, ErrUnsupported)
 	allocated := after.TotalAlloc - before.TotalAlloc
@@ -269,14 +249,14 @@ func TestStoreLookupCancellationAndStorageCategories(t *testing.T) {
 	expired, cancelDeadline := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancelDeadline()
 	for _, ctx := range []context.Context{canceled, expired} {
-		statuses, err := storage.lookup(ctx, FormatV1, []ID{{Sequence: 1}})
+		statuses, err := storage.lookup(ctx, []ID{{Sequence: 1}})
 		assert.Nil(t, statuses)
 		assert.ErrorIs(t, err, ctx.Err())
 		assert.NotErrorIs(t, err, ErrStorage)
 	}
 	_, err := storage.conn.ExecContext(t.Context(), "DROP TABLE producers")
 	require.NoError(t, err)
-	statuses, err := storage.lookup(t.Context(), FormatV1, []ID{{Sequence: 1}})
+	statuses, err := storage.lookup(t.Context(), []ID{{Sequence: 1}})
 	assert.Nil(t, statuses)
 	assert.ErrorIs(t, err, ErrStorage)
 	var sqliteErr sqlite3.Error
@@ -286,14 +266,14 @@ func TestStoreLookupCancellationAndStorageCategories(t *testing.T) {
 func TestIntegrityDiagnosticTransferBound(t *testing.T) {
 	// Keep process allocation sampling isolated from this package's parallel tests.
 	storage, _ := newTestStore(t)
-	require.NoError(t, storage.validateSchemaForFormat(t.Context(), FormatV1))
+	require.NoError(t, storage.validateSchema(t.Context()))
 	name := "extra_" + strings.Repeat("x", 1<<20)
 	_, err := storage.conn.ExecContext(
 		t.Context(),
 		`CREATE TABLE "`+name+`" (x INTEGER CHECK(x>0))`,
 	)
 	require.NoError(t, err)
-	err = storage.validateSchemaForFormat(t.Context(), FormatV1)
+	err = storage.validateSchema(t.Context())
 	require.ErrorIs(t, err, ErrUnsupported)
 	_, err = storage.conn.ExecContext(t.Context(), "PRAGMA ignore_check_constraints=ON")
 	require.NoError(t, err)
@@ -303,7 +283,7 @@ func TestIntegrityDiagnosticTransferBound(t *testing.T) {
 	require.NoError(t, err)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	err = storage.validateSchemaForFormat(t.Context(), FormatV1)
+	err = storage.validateSchema(t.Context())
 	runtime.ReadMemStats(&after)
 	assert.ErrorIs(t, err, ErrStorage)
 	allocated := after.TotalAlloc - before.TotalAlloc
@@ -352,7 +332,7 @@ func TestSetupSQLCancellationCategory(t *testing.T) {
 			case "read-settings":
 				_, err = opened.storage.readSettings(ctx)
 			case "schema":
-				err = opened.storage.validateSchemaForFormat(ctx, FormatV1)
+				err = opened.storage.validateSchema(ctx)
 			case "receipt-producer":
 				_, _, err = opened.storage.validateLogicalState(ctx, opened.metadata)
 			}

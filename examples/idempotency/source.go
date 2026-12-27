@@ -1,6 +1,8 @@
 package main
 
 import (
+	"time"
+
 	"github.com/freshdresch/go-workq/durable"
 	"github.com/freshdresch/go-workq/examples/internal/inventory"
 )
@@ -41,9 +43,17 @@ func sourceIDs() []durable.ID {
 
 func exampleConfig() durable.Config {
 	policy := durable.Policy{
-		Format: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
+		MaxPayload: 1024, MaxCodec: 64,
 		MaxPendingItems: 16, MaxPendingPayload: 16384,
 		MaxReceipts: 64, MaxProducers: 4, DatabaseLimit: 64 << 20,
 	}
-	return durable.Config{Policy: policy, Durability: durable.Synchronized}
+	return durable.Config{
+		Policy: policy, Durability: durable.Synchronized,
+		Retry: durable.RetryConfig{Policy: steadyRetry{}},
+	}
 }
+
+// steadyRetry lets each run of the command wait briefly. The default delay grows to hours.
+type steadyRetry struct{}
+
+func (steadyRetry) RetryDelay(durable.FailedAttempt) time.Duration { return time.Second }

@@ -60,8 +60,7 @@ func (q *Queue) deleteRetiredReceipts(ctx context.Context) (storeMetadata, error
 		}
 	}
 	var exists int
-	queries := receiptQueriesForFormat(metadata.policy.Format)
-	err = conn.QueryRowContext(ctx, queries.hasCleanup, lower[:], upper[:]).Scan(&exists)
+	err = conn.QueryRowContext(ctx, hasCleanupQuery, lower[:], upper[:]).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := conn.ExecContext(ctx,
 			"UPDATE producers SET cleanup_needed=0 WHERE producer=?", producer); err != nil {
@@ -85,7 +84,7 @@ func (q *Queue) deleteRetiredReceiptChunk(
 	var keys [256][24]byte
 	rows, err := q.opened.storage.conn.QueryContext(
 		ctx,
-		receiptQueriesForFormat(q.opened.metadata.policy.Format).findCleanup,
+		findCleanupQuery,
 		lower[:],
 		upper[:],
 		limit,
@@ -120,6 +119,11 @@ func (q *Queue) deleteRetiredReceiptChunk(
 	}
 	return count, nil
 }
+
+const findCleanupQuery = `SELECT id FROM receipts
+ WHERE id>=? AND id<=? AND state IN (1,4,5) ORDER BY id LIMIT ?`
+
+const hasCleanupQuery = "SELECT 1 FROM receipts WHERE id>=? AND id<=? AND state IN (1,4,5) LIMIT 1"
 
 const cleanupProducerQuery = `SELECT producer,retired_through FROM producers
  WHERE cleanup_needed=1 ORDER BY producer LIMIT 1`

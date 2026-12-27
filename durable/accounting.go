@@ -149,13 +149,9 @@ func maximumSubmitCharge(policy Policy, limits BatchLimits) (Bytes, error) {
 				if err != nil {
 					return 0, err
 				}
-				flagged := Bytes(0)
-				if policy.Format == FormatV2 {
-					flagged = count
-				}
 				charge, err := submitCharge(
 					count,
-					flagged,
+					count,
 					min(payload, limits.SubmitEncoded-base),
 					codecs,
 					codec,

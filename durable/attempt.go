@@ -26,9 +26,6 @@ func (c RetryConfig) maximum() Count {
 }
 
 func (q *Queue) setAttempt(delivery *Delivery, failed, maximum []byte) error {
-	if q.config.Policy.Format != FormatV2 {
-		return nil
-	}
 	if len(failed) != 4 || len(maximum) != 4 {
 		return ErrStorage
 	}

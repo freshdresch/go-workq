@@ -138,11 +138,8 @@ type Explanation struct {
 // [Queue.Lookup] then says what became of it. It does not promise a place in line. It works while
 // the session needs maintenance, and returns [ErrStopped] once the session ends. It returns
 // [ErrInvalidInput] if RuntimeConfig.Ordinary.Retained cannot hold two records with the largest
-// codec, and [ErrUnsupported] on sqlite-wal-v1.
+// codec.
 func (q *Queue) Explain(ctx context.Context, id ID) (Explanation, error) {
-	if q.config.Policy.Format != FormatV2 {
-		return Explanation{}, ErrUnsupported
-	}
 	charge, err := q.recordsCharge(2)
 	if err != nil {
 		return Explanation{}, err

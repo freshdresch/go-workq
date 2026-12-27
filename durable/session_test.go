@@ -74,12 +74,7 @@ func TestSubmitRetriesAtomicityAndReopen(t *testing.T) {
 }
 
 func TestSubmitMaxAttempts(t *testing.T) {
-	queue, _ := openTestQueue(t, testConfig(t))
-	result, err := queue.SubmitBatch(t.Context(), []Entry{{MaxAttempts: 1}})
-	assert.ErrorIs(t, err, ErrInvalidInput)
-	assert.Equal(t, NotApplied, result.Decision)
-
-	queue, directory := openTestQueue(t, v2Config(t, Synchronized))
+	queue, directory := openTestQueue(t, largeConfig(t, Synchronized))
 	for _, maximum := range []Count{7, 8} {
 		result, err := queue.SubmitBatch(t.Context(), []Entry{{MaxAttempts: maximum}})
 		require.NoError(t, err)
@@ -472,11 +467,11 @@ func TestSubmitArenaReservation(t *testing.T) {
 func TestTightRetainedBudgetWaitsForRelease(t *testing.T) {
 	config := testConfig(t)
 	config.Policy.MaxPayload = 8193
-	config.Policy.MaxCodec = 0
+	config.Policy.MaxCodec = 1
 	config.Runtime.Batches.SubmitItems = 1
-	config.Runtime.Batches.SubmitEncoded = 88 + 8193
+	config.Runtime.Batches.SubmitEncoded = 88 + 8193 + 1
 	config.Runtime.Batches.LookupItems = 1
-	config.Runtime.Ordinary.Retained = 17072
+	config.Runtime.Ordinary.Retained = 17248
 	queue, _ := openTestQueue(t, config)
 	entered, release := make(chan struct{}), make(chan struct{})
 	first := make(chan error, 1)

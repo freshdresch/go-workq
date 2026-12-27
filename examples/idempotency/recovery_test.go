@@ -121,7 +121,7 @@ func openRecoveryQueue(t *testing.T, directory string) *durable.Queue {
 	config := exampleConfig()
 	queue, err := durable.Open(t.Context(), directory, config)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage format unsupported: %v", err)
+		t.Skipf("queue storage unsupported: %v", err)
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -234,6 +234,8 @@ func TestRemoteRecoveryAcrossIndependentRestarts(t *testing.T) {
 			}
 			current := oldDelivery
 			if restart == "client" {
+				_, err = queue.Release(t.Context(), oldDelivery.Token)
+				require.NoError(t, err)
 				require.NoError(t, queue.Close(t.Context()))
 				queue = openRecoveryQueue(t, directory)
 				require.NoError(t, submitSource(t.Context(), queue))

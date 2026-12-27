@@ -64,13 +64,9 @@ func (q *Queue) readStore(
 
 // LookupRecord returns a pending record, and [ErrNotFound] for any other ID. To find out why the
 // record does not run, call [Queue.Explain]. It runs after every earlier command, like
-// [Queue.Lookup]. It returns [ErrStopped] once the session ends, [ErrInvalidInput] if
-// RuntimeConfig.Ordinary.Retained cannot hold a record with the largest codec, and
-// [ErrUnsupported] on sqlite-wal-v1.
+// [Queue.Lookup]. It returns [ErrStopped] once the session ends, and [ErrInvalidInput] if
+// RuntimeConfig.Ordinary.Retained cannot hold a record with the largest codec.
 func (q *Queue) LookupRecord(ctx context.Context, id ID) (Record, error) {
-	if q.config.Policy.Format != FormatV2 {
-		return Record{}, ErrUnsupported
-	}
 	charge, err := q.recordsCharge(1)
 	if err != nil {
 		return Record{}, err
@@ -94,12 +90,9 @@ func (q *Queue) LookupRecord(ctx context.Context, id ID) (Record, error) {
 // still loads the whole payload into memory of its own, so a large payload holds up the other
 // commands even with a small limit.
 //
-// It returns [ErrInvalidInput] if the reservation exceeds the whole budget, [ErrStopped] once the
-// session ends, and [ErrUnsupported] on sqlite-wal-v1.
+// It returns [ErrInvalidInput] if the reservation exceeds the whole budget, and [ErrStopped] once
+// the session ends.
 func (q *Queue) ReadPayload(ctx context.Context, id ID, limit Bytes) (Payload, error) {
-	if q.config.Policy.Format != FormatV2 {
-		return Payload{}, ErrUnsupported
-	}
 	limit = min(limit, q.config.Policy.MaxPayload)
 	charge, err := payloadCharge(limit, q.config.Policy.MaxCodec)
 	if err != nil {
@@ -165,7 +158,7 @@ func (s *store) readPayload(ctx context.Context, id ID, limit Bytes) (_ Payload,
 // [ErrConflict], and so does a canceled, acknowledged, dropped, or expired one. A retired one
 // returns [ErrRetired], and an absent one [ErrNotFound]. RetryNow works after StopAdmission.
 // Cancellation after handoff can return Unknown. Check that with [Queue.LookupRecord], because
-// repeating RetryNow can grant another attempt. It returns [ErrUnsupported] on sqlite-wal-v1.
+// repeating RetryNow can grant another attempt.
 func (q *Queue) RetryNow(ctx context.Context, id ID) (CommitResult, error) {
 	return q.changeRecord(ctx, retryNowCommand, id, nil)
 }
@@ -177,8 +170,7 @@ func (q *Queue) RetryNow(ctx context.Context, id ID) (CommitResult, error) {
 // If submissions were skipped because of the record, Drop withdraws them too. A dropped or expired
 // record is Applied without a change. A record that a caller holds or that was acknowledged returns
 // [ErrConflict], a retired one [ErrRetired], and an absent one [ErrNotFound]. Cancellation after
-// handoff can return Unknown, and Drop is safe to repeat. It returns [ErrUnsupported] on
-// sqlite-wal-v1.
+// handoff can return Unknown, and Drop is safe to repeat.
 func (q *Queue) Drop(ctx context.Context, id ID) (CommitResult, error) {
 	return q.changeRecord(ctx, dropCommand, id, nil)
 }
@@ -204,8 +196,7 @@ type cancelRequest struct {
 // and [Queue.Lookup] what became of it. A dropped or expired record is Applied without a change. An
 // acknowledged one returns [ErrConflict], a retired one [ErrRetired], and an absent one
 // [ErrNotFound]. Cancellation of ctx after handoff can return Unknown, and Cancel is safe to
-// repeat. A handler can cancel its own record with its own context. Cancel returns [ErrUnsupported]
-// on sqlite-wal-v1.
+// repeat. A handler can cancel its own record with its own context.
 func (q *Queue) Cancel(ctx context.Context, id ID) (CancelResult, error) {
 	requested := &cancelRequest{}
 	result, err := q.changeRecord(ctx, dropCommand, id, requested)
@@ -222,9 +213,6 @@ func (q *Queue) changeRecord(
 	cancel *cancelRequest,
 ) (CommitResult, error) {
 	refused := CommitResult{Decision: NotApplied}
-	if q.config.Policy.Format != FormatV2 {
-		return refused, ErrUnsupported
-	}
 	slot, err := q.reserve(ctx, &q.ordinary, fixedCharge, false)
 	if err != nil {
 		return refused, err
@@ -364,7 +352,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 
 // receiptState returns the stored state of an ID that is neither absent nor retired.
 func (s *store) receiptState(ctx context.Context, id ID) (int, error) {
-	status, err := s.lookupID(ctx, FormatV2, id)
+	status, err := s.lookupID(ctx, id)
 	if err != nil {
 		return 0, errors.Join(ErrStorage, err)
 	}

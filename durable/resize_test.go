@@ -35,47 +35,44 @@ func resizeRecords(t *testing.T, directory string) []string {
 }
 
 func TestResizeGrowthPreservesStateAndRetries(t *testing.T) {
-	for _, format := range []Format{FormatV1, FormatV2} {
-		for _, durability := range []Durability{Synchronized, ProcessCrash} {
-			t.Run(fmt.Sprintf("%s/%s", format, durability), func(t *testing.T) {
-				t.Parallel()
-				config := testConfig(t)
-				config.Policy.Format = format
-				config.Policy.MaxPendingItems = 32
-				config.Policy.MaxReceipts = 64
-				config.Policy.DatabaseLimit = 4 << 20
-				config.Durability = durability
-				directory := offlineFixture(t, config)
-				before := resizeRecords(t, directory)
-				request := resizeRequest(t, directory)
-				request.Next.MaxPendingItems *= 2
-				request.Next.MaxReceipts *= 2
-				request.Next.DatabaseLimit *= 2
-				result, err := Resize(t.Context(), directory, request)
-				require.NoError(t, err)
-				assert.Equal(t, Applied, result.Decision)
-				assert.Equal(t, before, resizeRecords(t, directory))
-				inspection, err := Inspect(t.Context(), directory, []ID{{Sequence: 1}})
-				require.NoError(t, err)
-				assert.Equal(t, request.Next, inspection.Store.Policy)
-				assert.Equal(t, durability, inspection.Store.Durability)
-				assert.Equal(t, StatusPending, inspection.Statuses[0].Kind)
-				result, err = Resize(t.Context(), directory, request)
-				require.NoError(t, err)
-				assert.Equal(t, Applied, result.Decision)
-				request.Expected.MaxProducers--
-				result, err = Resize(t.Context(), directory, request)
-				require.NoError(t, err)
-				assert.Equal(t, Applied, result.Decision)
-				queue, err := Open(t.Context(), directory, config)
-				assert.Nil(t, queue)
-				assert.ErrorIs(t, err, ErrConfigMismatch)
-				config.Policy = request.Next
-				queue, err = Open(t.Context(), directory, config)
-				require.NoError(t, err)
-				require.NoError(t, queue.Close(t.Context()))
-			})
-		}
+	for _, durability := range []Durability{Synchronized, ProcessCrash} {
+		t.Run(durability.String(), func(t *testing.T) {
+			t.Parallel()
+			config := testConfig(t)
+			config.Policy.MaxPendingItems = 32
+			config.Policy.MaxReceipts = 64
+			config.Policy.DatabaseLimit = 4 << 20
+			config.Durability = durability
+			directory := offlineFixture(t, config)
+			before := resizeRecords(t, directory)
+			request := resizeRequest(t, directory)
+			request.Next.MaxPendingItems *= 2
+			request.Next.MaxReceipts *= 2
+			request.Next.DatabaseLimit *= 2
+			result, err := Resize(t.Context(), directory, request)
+			require.NoError(t, err)
+			assert.Equal(t, Applied, result.Decision)
+			assert.Equal(t, before, resizeRecords(t, directory))
+			inspection, err := Inspect(t.Context(), directory, []ID{{Sequence: 1}})
+			require.NoError(t, err)
+			assert.Equal(t, request.Next, inspection.Store.Policy)
+			assert.Equal(t, durability, inspection.Store.Durability)
+			assert.Equal(t, StatusPending, inspection.Statuses[0].Kind)
+			result, err = Resize(t.Context(), directory, request)
+			require.NoError(t, err)
+			assert.Equal(t, Applied, result.Decision)
+			request.Expected.MaxProducers--
+			result, err = Resize(t.Context(), directory, request)
+			require.NoError(t, err)
+			assert.Equal(t, Applied, result.Decision)
+			queue, err := Open(t.Context(), directory, config)
+			assert.Nil(t, queue)
+			assert.ErrorIs(t, err, ErrConfigMismatch)
+			config.Policy = request.Next
+			queue, err = Open(t.Context(), directory, config)
+			require.NoError(t, err)
+			require.NoError(t, queue.Close(t.Context()))
+		})
 	}
 }
 
@@ -119,22 +116,18 @@ func TestResizeValidationAndActiveOwner(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInUse)
 	assert.Equal(t, NotApplied, result.Decision)
 	require.NoError(t, queue.Close(t.Context()))
-	for _, mutation := range []string{"expected", "next", "transition"} {
+	for _, mutation := range []string{"expected", "next"} {
 		t.Run(mutation, func(t *testing.T) {
 			request := ResizeRequest{Expected: config.Policy, Next: config.Policy}
-			category := ErrInvalidInput
 			switch mutation {
 			case "expected":
 				request.Expected.MaxPayload = 0
 			case "next":
 				request.Next.MaxReceipts = 0
-			case "transition":
-				request.Expected.Format = FormatV2
-				category = ErrUnsupported
 			}
 			path := filepath.Join(t.TempDir(), "absent")
 			result, err := Resize(t.Context(), path, request)
-			assert.ErrorIs(t, err, category)
+			assert.ErrorIs(t, err, ErrInvalidInput)
 			assert.Equal(t, NotApplied, result.Decision)
 			_, err = os.Stat(path)
 			assert.ErrorIs(t, err, os.ErrNotExist)

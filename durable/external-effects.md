@@ -13,7 +13,7 @@ Two examples show the same inventory adjustment across different destination bou
 - [Transactional destination](../examples/transactional/README.md) commits the inventory change and receipt in one SQLite transaction.
 - [HTTP idempotency destination](../examples/idempotency/README.md) runs a loopback service that persists the same transaction before replying. The client validates a matching receipt.
 
-Both examples use the `sqlite-wal-v1` format and a retry loop of their own. For new code, use `sqlite-wal-v2` with [`worker.Run`](README.md#process-records), which retries failed work after a delay.
+Both examples have a loop of their own, which reports a failed effect with `Fail` and then stops. For new code, use [`worker.Run`](README.md#process-records), which goes on with the other records.
 
 Both start with quantity 10 and apply +3, -1, and +2. After completion, persistent quantity is 14 and the adjustment count is 3. Replay preserves those totals. Their READMEs give Go and Bazel commands, restart instructions, and a deliberate stop between destination commit and Ack.
 
@@ -107,12 +107,12 @@ Keep the logical key, queue ID, destination outcome, and queue decision separate
 | Destination success, Ack `Applied` | Finish this attempt and retain the destination receipt. |
 | Destination success, Ack `NotApplied` | Resolve the refusal before another valid Ack. |
 | Success, Ack `Unknown` | Use healthy ordered Lookup or retry the exact current token. |
-| Destination unresolved | Resolve or retry the original key at the destination. Do not Ack yet. On `sqlite-wal-v2`, `Fail` schedules the retry. |
+| Destination unresolved | Resolve or retry the original key at the destination. Do not Ack yet. `Fail` schedules the retry. |
 | Queue `StatusPending` after reopen | Receive a current token, resolve or apply the same key, then Ack. |
 | Queue `StatusAcknowledged` | Do not apply the effect again. |
 | Queue `StatusDead` | Resolve the original key at the destination, then call `RetryNow` to deliver the work again or `Drop` to give up on it. The record becomes `StatusExpired` when its period ends, 7 days by default. |
-| Queue `StatusDropped` or `StatusExpired` | Do not resubmit, because the queue ignores the entry while it keeps the receipt. Neither status proves that no effect happened. On `sqlite-wal-v2`, the status becomes `StatusAbsent` when the queue removes the receipt, after 7 days by default. A submission then runs the work again. |
-| Queue `StatusAbsent` | Resubmit original bytes if retained source intent says the operation is owed. On `sqlite-wal-v2`, the work can also have finished before the queue removed its receipt, after 7 days by default, so resolve the original key at the destination first. An entry with `SkipIfWaiting` can also have been skipped. If your records say so, treat it as done, and otherwise submit it again. |
+| Queue `StatusDropped` or `StatusExpired` | Do not resubmit, because the queue ignores the entry while it keeps the receipt. Neither status proves that no effect happened. The status becomes `StatusAbsent` when the queue removes the receipt, after 7 days by default. A submission then runs the work again. |
+| Queue `StatusAbsent` | Resubmit original bytes if retained source intent says the operation is owed. The work can also have finished before the queue removed its receipt, after 7 days by default, so resolve the original key at the destination first. An entry with `SkipIfWaiting` can also have been skipped. If your records say so, treat it as done, and otherwise submit it again. |
 | Queue `StatusRetired` | Respect the replay barrier. A retired hole does not prove an effect happened. |
 | Lookup or inspection error | Preserve uncertainty and stop dependent progress. |
 
@@ -122,11 +122,11 @@ Never fabricate a token after a stale-token refusal. Fail, Snooze, Release, and 
 
 ## Preserve per-item outcomes in batches and runners
 
-A batch groups transport work. It does not create one business transaction or one identity. For independently committed items A, B, and C, if A succeeds, B is unresolved, and C is rejected, only A is eligible for Ack. Resolve B by its original key. Leave C pending for an explicit application decision, or on `sqlite-wal-v2`, call `Queue.Fail` with `Final`, which keeps C as a dead record until you act or `Config.Retry.DeadRetention` ends. Replaying the source batch preserves every original key.
+A batch groups transport work. It does not create one business transaction or one identity. For independently committed items A, B, and C, if A succeeds, B is unresolved, and C is rejected, only A is eligible for Ack. Resolve B by its original key. Leave C pending for an explicit application decision, or call `Queue.Fail` with `Final`, which keeps C as a dead record until you act or `Config.Retry.DeadRetention` ends. Replaying the source batch preserves every original key.
 
 `AckBatch` is atomic within the queue. A stale member can refuse the whole Ack batch even though several destination effects already succeeded. Recover their receipts and use current tokens. The [batch fixtures](../examples/transactional/batch_test.go) exercise both histories. If an application needs an atomic business batch, its destination must commit all mutations and receipts together, and an uncertain commit requires reconciling every member.
 
-The [runner adapter fixture](../examples/transactional/runner_test.go) initializes every result as failed before attempting effects. It sets `runner.ResultSucceeded` only after established destination success. An unknown outcome must never become a zero-value success. Terminal failure leaves durable work pending. That fixture uses `sqlite-wal-v1`, so the supervisor must notice the failure instead of waiting forever for `ErrDrained`. On `sqlite-wal-v2`, call `Queue.Fail` for a terminal failure, and the queue delivers the work again after a delay or marks it dead.
+The [runner adapter fixture](../examples/transactional/runner_test.go) initializes every result as failed before attempting effects. It sets `runner.ResultSucceeded` only after established destination success. An unknown outcome must never become a zero-value success. That fixture leaves the work of a terminal failure held, so the supervisor must notice the failure instead of waiting forever for `ErrDrained`. In an application, call `Queue.Fail` for a terminal failure, and the queue delivers the work again after a delay or marks it dead.
 
 This handler body uses the example's `effectRequest` mapping and returns one explicit result per `durable.Delivery`. The fixture also models a lost success observation to test the unresolved path:
 

@@ -9,7 +9,7 @@ import (
 )
 
 var defaultPolicy = Policy{
-	Format: FormatV2, MaxPayload: 64 << 10, MaxCodec: 64,
+	MaxPayload: 64 << 10, MaxCodec: 64,
 	MaxPendingItems: 100_000, MaxPendingPayload: 1 << 30,
 	MaxReceipts: 5_000_000, MaxProducers: 1024, DatabaseLimit: 8 << 30,
 }
@@ -84,37 +84,27 @@ func TestDeliveriesFitTheStoredPolicy(t *testing.T) {
 
 func TestZeroPolicyFieldsKeepStoredValues(t *testing.T) {
 	t.Parallel()
-	old := testPolicy()
-	old.MaxCodec = 0
-	for _, stored := range []Policy{v2Policy(), old} {
-		t.Run(string(stored.Format), func(t *testing.T) {
-			t.Parallel()
-			directory := filepath.Join(t.TempDir(), "queue")
-			openedPolicy(t, directory, Config{Policy: stored})
-			for _, given := range []Policy{{}, {MaxPayload: stored.MaxPayload}, stored} {
-				assert.Equal(t, stored, openedPolicy(t, directory, Config{Policy: given}))
-			}
+	stored := largePolicy()
+	directory := filepath.Join(t.TempDir(), "queue")
+	openedPolicy(t, directory, Config{Policy: stored})
+	for _, given := range []Policy{{}, {MaxPayload: stored.MaxPayload}, stored} {
+		assert.Equal(t, stored, openedPolicy(t, directory, Config{Policy: given}))
+	}
 
-			before := readFiles(t, directory)
-			_, err := Open(t.Context(), directory, Config{Policy: Policy{MaxProducers: 1}})
-			assert.ErrorIs(t, err, ErrConfigMismatch)
-			assert.ErrorContains(t, err, "MaxProducers (stored")
-			assert.NotContains(t, err.Error(), "MaxPayload")
-			// These settings fit the smallest payload, but not the stored one.
-			small, err := DefaultRuntime(Policy{MaxPayload: 1})
-			require.NoError(t, err)
-			small.Delivery.ReadScratch = 4 << 10
-			_, err = Open(t.Context(), directory, Config{Runtime: small})
-			assert.ErrorIs(t, err, ErrInvalidInput)
-			after := readFiles(t, directory)
-			for _, name := range []string{databaseName, "LOCK"} {
-				assert.Equal(t, before[name], after[name])
-			}
-			if stored.Format == FormatV1 {
-				_, err = Open(t.Context(), directory, Config{Retry: RetryConfig{MaxAttempts: 1}})
-				assert.ErrorIs(t, err, ErrInvalidInput)
-			}
-		})
+	before := readFiles(t, directory)
+	_, err := Open(t.Context(), directory, Config{Policy: Policy{MaxProducers: 1}})
+	assert.ErrorIs(t, err, ErrConfigMismatch)
+	assert.ErrorContains(t, err, "MaxProducers (stored")
+	assert.NotContains(t, err.Error(), "MaxPayload")
+	// These settings fit the smallest payload, but not the stored one.
+	small, err := DefaultRuntime(Policy{MaxPayload: 1})
+	require.NoError(t, err)
+	small.Delivery.ReadScratch = 4 << 10
+	_, err = Open(t.Context(), directory, Config{Runtime: small})
+	assert.ErrorIs(t, err, ErrInvalidInput)
+	after := readFiles(t, directory)
+	for _, name := range []string{databaseName, "LOCK"} {
+		assert.Equal(t, before[name], after[name])
 	}
 }
 
@@ -124,7 +114,6 @@ func TestInvalidPolicyIsRefusedBeforeCreation(t *testing.T) {
 		"payload":  {MaxPayload: 2, MaxPendingPayload: 1},
 		"receipts": {MaxPendingItems: 2, MaxReceipts: 1},
 		"database": {DatabaseLimit: 1},
-		"v1":       {Format: FormatV1, MaxPendingItems: 4097},
 	}
 	for name, policy := range impossible {
 		directory := filepath.Join(t.TempDir(), "queue")
@@ -134,7 +123,6 @@ func TestInvalidPolicyIsRefusedBeforeCreation(t *testing.T) {
 	}
 	// An existing store could hold the rest of these, but a new one has no fitting defaults.
 	for text, policy := range map[string]Policy{
-		"every field but MaxCodec": {Format: FormatV1, MaxPayload: 1},
 		"default MaxPendingItems: Policy.MaxReceipts of 1000 is below the MaxPendingItems of 100000": {
 			MaxReceipts: 1000,
 		},

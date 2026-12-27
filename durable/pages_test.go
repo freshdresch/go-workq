@@ -201,6 +201,7 @@ func TestSubmissionThatDoesNotFitLeavesItsGroup(t *testing.T) {
 		}
 		acks[index] = &command{kind: ackCommand, tokens: []Token{token}}
 	}
+	startClaims(t, queue)
 	// Below a page each, these pass the early check, but their rows need more pages than the limit.
 	large := make([]Entry, 200)
 	for index := range large {
@@ -216,7 +217,7 @@ func TestSubmissionThatDoesNotFitLeavesItsGroup(t *testing.T) {
 	assert.Equal(t, NotApplied, group.commands[1].result.Decision)
 	assert.NoError(t, group.commands[2].err)
 	ids := []ID{old[0].ID, old[1].ID, large[0].ID}
-	statuses, err := queue.opened.storage.lookup(t.Context(), config.Policy.Format, ids)
+	statuses, err := queue.opened.storage.lookup(t.Context(), ids)
 	require.NoError(t, err)
 	assert.Equal(t, StatusAcknowledged, statuses[0].Kind)
 	assert.Equal(t, StatusAcknowledged, statuses[1].Kind)
@@ -272,7 +273,7 @@ func TestPageRequirements(t *testing.T) {
 }
 
 func TestErrorTextNeedsRoomAboveTheReserve(t *testing.T) {
-	storage := groupFixture(t, v2Config(t, ProcessCrash)).opened.storage
+	storage := groupFixture(t, largeConfig(t, ProcessCrash)).opened.storage
 	use, err := storage.readPages(t.Context())
 	require.NoError(t, err)
 	for available, want := range map[uint64]string{32 + 8: "failed", 32 + 7: textNotStored} {
@@ -286,7 +287,7 @@ func TestErrorTextNeedsRoomAboveTheReserve(t *testing.T) {
 
 func TestFullDatabaseRetiresManyProducers(t *testing.T) {
 	const producers = 4500
-	config := v2Config(t, ProcessCrash)
+	config := largeConfig(t, ProcessCrash)
 	config.Policy.MaxProducers = 2 * producers
 	config.Policy.DatabaseLimit = 9 << 18
 	queue := groupFixture(t, config)
@@ -333,7 +334,7 @@ func TestFullDatabaseRetiresManyProducers(t *testing.T) {
 }
 
 func TestRefusedCodecLeavesTheSessionActive(t *testing.T) {
-	config := v2Config(t, ProcessCrash)
+	config := largeConfig(t, ProcessCrash)
 	config.Policy.MaxCodec = 16 << 20
 	config.Policy.DatabaseLimit = 4 << 20
 	var err error

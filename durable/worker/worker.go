@@ -86,7 +86,7 @@ type Failure struct {
 // Run does not close the queue. Close it only after Run returns, because Close, Abort, or a fault
 // makes the next Open count every attempt that has not been reported. Several calls can share a
 // queue, and each gets any of its records. Run returns [durable.ErrInvalidInput] for an invalid
-// argument and [durable.ErrUnsupported] on sqlite-wal-v1, which cannot record a failure.
+// argument.
 func Run(ctx context.Context, queue *durable.Queue, config Config) error {
 	if err := validate(ctx, queue, config); err != nil {
 		return err
@@ -135,9 +135,6 @@ func validate(ctx context.Context, queue *durable.Queue, config Config) error {
 	}
 	if config.StopTimeout < 0 {
 		return fmt.Errorf("stop timeout %v: %w", config.StopTimeout, durable.ErrInvalidInput)
-	}
-	if format := queue.Snapshot().Store.Policy.Format; format == durable.FormatV1 {
-		return fmt.Errorf("worker on %s: %w", format, durable.ErrUnsupported)
 	}
 	return nil
 }

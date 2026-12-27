@@ -109,10 +109,6 @@ func TestLimitSettings(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidInput)
 	assert.Contains(t, err.Error(),
 		"Burst 1 with Starts 1 and Per 613200h0m0s takes more than 64 years")
-	v1 := testConfig(t)
-	v1.Limits = []Limit{valid}
-	_, err = Open(t.Context(), filepath.Join(t.TempDir(), "queue"), v1)
-	assert.ErrorIs(t, err, ErrInvalidInput)
 }
 
 // runLimited processes records without a pause and returns when those of the limit started. Every

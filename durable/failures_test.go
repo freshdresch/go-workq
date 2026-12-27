@@ -274,7 +274,7 @@ func TestDrainWaitsForHandedOffRetryNowAndDrop(t *testing.T) {
 
 // TestDrainBesideNewCommands is for the race detector.
 func TestDrainBesideNewCommands(t *testing.T) {
-	queue, _ := openTestQueue(t, v2Config(t, ProcessCrash))
+	queue, _ := openTestQueue(t, largeConfig(t, ProcessCrash))
 	queue.StopAdmission()
 	var callers sync.WaitGroup
 	for range 4 {
@@ -386,7 +386,7 @@ func TestFailedRollbackAfterHarmlessErrorStopsSession(t *testing.T) {
 }
 
 func TestDropBeforeDueTimeStrandsNothing(t *testing.T) {
-	queue := groupFixture(t, v2Config(t, Synchronized))
+	queue := groupFixture(t, largeConfig(t, Synchronized))
 	runGroup(t, queue, submitCommand(Entry{}, Entry{ID: ID{Sequence: 1}}))
 	var tokens [2]Token
 	for index := range tokens {

@@ -232,8 +232,6 @@ func TestChoiceToLeaveBelongsToTheFirstSubmission(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, record.LeaveKeyWhenDead, "record %d", sequence)
 	}
-	v1, _ := openTestQueue(t, testConfig(t))
-	assert.ErrorIs(t, errorOf(v1.SubmitBatch(t.Context(), []Entry{leaving(0, "")})), ErrInvalidInput)
 }
 
 func TestEqualWorkOfAKeyMakesTheSameChoice(t *testing.T) {

@@ -83,7 +83,7 @@ func TestDeadRecordExpiresAfterItsPeriod(t *testing.T) {
 }
 
 func TestDeadRetentionAppliesOnReopen(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	queue, directory := openTestQueue(t, config)
 	submitSequences(t, queue, 2)
 	require.NoError(t, queue.Close(t.Context()))
@@ -114,7 +114,7 @@ func TestDeadRetentionAppliesOnReopen(t *testing.T) {
 }
 
 func TestExpiryBatches(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	largest := config.Policy.MaxPayload
 	batches := &config.Runtime.Batches
 	batches.SubmitItems, batches.SubmitEncoded = 1, 88+largest+config.Policy.MaxCodec
@@ -234,7 +234,7 @@ func TestExpiryAndCleanupShareATurnBetweenCommands(t *testing.T) {
 
 func TestCommandsRunBetweenExpiryBatches(t *testing.T) {
 	const total = 513 // Two full batches and one more record.
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.PauseRetention = true
 	config.Runtime.Maintenance.MaxCommandTurns = 1
 	queue, directory := openTestQueue(t, config)
@@ -282,7 +282,7 @@ func TestMaintenanceKeepsExpiredRecords(t *testing.T) {
 }
 
 func TestRetryNowBeforeExpiryStrandsNothing(t *testing.T) {
-	queue := groupFixture(t, v2Config(t, Synchronized))
+	queue := groupFixture(t, largeConfig(t, Synchronized))
 	runGroup(t, queue, submitCommand(Entry{}, Entry{ID: ID{Sequence: 1}}))
 	var reports [2]*failure
 	for index := range reports {

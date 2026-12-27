@@ -33,10 +33,10 @@
 // [Queue.Fail], [Queue.Snooze], or [Queue.Release], because another attempt can then start. A
 // [Token] protects the queue from an old worker, but not the destination.
 //
-// On sqlite-wal-v2, Fail counts a failed attempt. The record then waits for the delay that
-// [RetryConfig] chooses, or becomes dead if no attempts remain. Release gives an attempt back
-// without counting it, and Snooze also makes the record wait. The next Open counts an attempt that
-// was still held when the session ended. sqlite-wal-v1 counts no attempts and has no delays.
+// Fail counts a failed attempt. The record then waits for the delay that [RetryConfig] chooses, or
+// becomes dead if no attempts remain. Release gives an attempt back without counting it, and Snooze
+// also makes the record wait. The next Open counts an attempt that was still held when the session
+// ended.
 //
 // A dead record keeps using capacity until [Queue.RetryNow] or [Queue.Drop], or until it expires
 // after RetryConfig.DeadRetention, 7 days by default. Its payload is then gone for good. Drop also
@@ -45,30 +45,28 @@
 // the record does not run again.
 //
 // To find out why a record does not run, call [Queue.Explain]. [Queue.Records] lists the pending
-// records of one state, and [Queue.ReadPayload] returns the payload of one. They need
-// sqlite-wal-v2.
+// records of one state, and [Queue.ReadPayload] returns the payload of one.
 //
-// On sqlite-wal-v2, records with the same Entry.SerialKey run one at a time, in the order in which
-// the queue accepted them. A dead record stops its key until it is retried and acknowledged, is
-// dropped, or expires. With Entry.LeaveKeyWhenDead, it leaves the key instead, and the next record
-// runs. StoreInfo.StoppedKeys counts the stopped keys.
+// Records with the same Entry.SerialKey run one at a time, in the order in which the queue accepted
+// them. A dead record stops its key until it is retried and acknowledged, is dropped, or expires.
+// With Entry.LeaveKeyWhenDead, it leaves the key instead, and the next record runs.
+// StoreInfo.StoppedKeys counts the stopped keys.
 //
 // With [Synchronized], a record starts only after the end of the one before it is safe from a power
 // loss. With [ProcessCrash], a power loss can undo recent Acks, so a record can run again after the
 // next one of its key ran. A restored backup does the same with both settings.
 //
 // Entry.Priority puts urgent records before others. The others still get one delivery in ten, so no
-// priority starves another. It needs sqlite-wal-v2.
+// priority starves another.
 //
 // Entry.LimitName names a [Limit] of Config.Limits, which bounds how often and how many records
 // with the name start, such as for the calls of one API. Other records do not wait for them.
 // Records whose limit is missing from the configuration are held back. [Queue.Limits] shows the
-// limits. They need sqlite-wal-v2.
+// limits.
 //
 // With Entry.SkipIfWaiting, the queue skips an entry if an equal record already waits, so that many
 // changes of one thing need one record. Read the comment of that field first, because its handlers
 // must read the current state in every attempt and must not use Delivery.ID as an idempotency key.
-// It needs sqlite-wal-v2.
 //
 // # Shutdown
 //
@@ -85,11 +83,10 @@
 // # Capacity and receipts
 //
 // Each record keeps a receipt after it has finished, so that a repeated submission changes nothing.
-// On sqlite-wal-v2, the queue removes it after Config.ReceiptRetention, 7 days by default. An ID
-// that is submitted again after that runs again, so the period must exceed the longest outage plus
-// the time after which a source can repeat a submission. Until then, or until
-// [Queue.RetireThrough], receipts count toward MaxReceipts, which must therefore hold those of the
-// whole period.
+// The queue removes it after Config.ReceiptRetention, 7 days by default. An ID that is submitted
+// again after that runs again, so the period must exceed the longest outage plus the time after
+// which a source can repeat a submission. Until then, or until [Queue.RetireThrough], receipts
+// count toward MaxReceipts, which must therefore hold those of the whole period.
 //
 // The store keeps both periods, and a Config that leaves one at zero does not change it. Set
 // Config.PauseRetention in tools, so that nothing goes because of its age. The periods still run
@@ -106,16 +103,15 @@
 // [ProcessCrash], an OS crash or a power loss can undo recent operations, without a limit on how
 // many.
 //
-// Back up the store before you open it with a later release of this package. That release may add
-// to a sqlite-wal-v2 store, and an older one then returns [ErrUnsupported], so upgrade every
-// program that uses the store together.
+// A store has the format sqlite-wal-v1. Back it up before you open it with a later release of this
+// package. That release may add to the store, and an older one then returns [ErrUnsupported], so
+// upgrade every program that uses the store together.
 //
 // Never delete the WAL to recover from an error. For a backup, copy the database and its WAL only
 // while the queue is closed. To restore, stop every process that uses the queue, remove all old
 // files, including LOCK, and copy the database and, if the backup has one, its WAL, both from the
-// same moment. On sqlite-wal-v2, open the restored store first with Config.PauseRetention.
-// Otherwise, dead records can expire and receipts can disappear at once, and finished work can run
-// twice.
+// same moment. Open the restored store first with Config.PauseRetention. Otherwise, dead records
+// can expire and receipts can disappear at once, and finished work can run twice.
 //
 // [Maintain], [Resize], and [ChangeDurability] change a store while the queue is closed.
 //

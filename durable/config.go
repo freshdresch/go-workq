@@ -14,8 +14,6 @@ const (
 	sqliteMaxPages       Bytes = 4_294_967_294
 	payloadRowOverhead   Bytes = 128
 	pageSize             Bytes = 4096
-	maxPayload           Bytes = 16 << 10
-	maxCodec             Bytes = 64
 	walEnvelopeBytes     Bytes = 64 << 20
 	maxCheckpointTrigger Bytes = 16 << 20
 )
@@ -31,7 +29,6 @@ const (
 // withZerosFrom returns p with each zero field taken from other.
 func (p Policy) withZerosFrom(other Policy) Policy {
 	return Policy{
-		Format:            cmp.Or(p.Format, other.Format),
 		MaxPayload:        cmp.Or(p.MaxPayload, other.MaxPayload),
 		MaxCodec:          cmp.Or(p.MaxCodec, other.MaxCodec),
 		MaxPendingItems:   cmp.Or(p.MaxPendingItems, other.MaxPendingItems),
@@ -42,14 +39,10 @@ func (p Policy) withZerosFrom(other Policy) Policy {
 	}
 }
 
-// forNewStore fills the zero fields with defaults. sqlite-wal-v1 has none.
+// forNewStore fills the zero fields with defaults.
 func (p Policy) forNewStore() Policy {
-	if p.Format == FormatV1 {
-		return p
-	}
 	receipts := cmp.Or(p.MaxReceipts, max(5_000_000, p.MaxPendingItems))
 	return p.withZerosFrom(Policy{
-		Format:            FormatV2,
 		MaxPayload:        64 << 10,
 		MaxCodec:          64,
 		MaxPendingItems:   100_000,
@@ -71,8 +64,6 @@ func defaultDatabaseLimit(pendingPayload Bytes, receipts Count) Bytes {
 func (p Policy) newStoreError(err error) error {
 	complete := p.forNewStore()
 	switch {
-	case p.Format == FormatV1 && p != p.loosest():
-		return fmt.Errorf("new store of %s needs every field but MaxCodec: %w", p.Format, err)
 	case p.MaxPendingItems == 0 && complete.MaxReceipts < complete.MaxPendingItems:
 		return fmt.Errorf("new store with the default MaxPendingItems: %w", err)
 	case p.MaxPayload == 0 && complete.MaxPendingPayload < complete.MaxPayload:
@@ -85,7 +76,6 @@ func (p Policy) newStoreError(err error) error {
 // loosest fills the zero fields so that only the fields that are set can make p invalid.
 func (p Policy) loosest() Policy {
 	return p.withZerosFrom(Policy{
-		Format:            FormatV2,
 		MaxPayload:        1,
 		MaxPendingItems:   1,
 		MaxPendingPayload: max(p.MaxPayload, 1),
@@ -155,7 +145,7 @@ func defaultRuntime(policy Policy, deliveries Count) (RuntimeConfig, error) {
 	}
 	runtime.Ordinary.Retained = max(runtime.Ordinary.Retained, submit, lookup)
 	runtime.Group.Encoded = max(runtime.Group.Encoded, runtime.Batches.SubmitEncoded)
-	// Both formats bound the charge of a record far below the overflow of this product.
+	// The policy bounds the charge of a record far below the overflow of this product.
 	room := Bytes(deliveries) * delivery
 	if deliveries > 1 && room > maxDeliveryRoom {
 		return RuntimeConfig{}, fmt.Errorf(
@@ -173,17 +163,7 @@ func defaultRuntime(policy Policy, deliveries Count) (RuntimeConfig, error) {
 	return runtime, nil
 }
 
-func validateFormat(format Format) error {
-	if format != FormatV1 && format != FormatV2 {
-		return fmt.Errorf("format %q: %w", format, ErrUnsupported)
-	}
-	return nil
-}
-
 func validatePolicy(policy Policy) error {
-	if err := validateFormat(policy.Format); err != nil {
-		return err
-	}
 	if policy.MaxReceipts < policy.MaxPendingItems {
 		return fmt.Errorf(
 			"Policy.MaxReceipts of %d is below the MaxPendingItems of %d: %w",
@@ -196,31 +176,20 @@ func validatePolicy(policy Policy) error {
 			policy.MaxPendingPayload, policy.MaxPayload, ErrInvalidInput,
 		)
 	}
-	if policy.Format == FormatV2 {
-		return validatePolicyV2(policy)
-	}
-	return checkPolicyRanges(policy, []policyRange{
-		{"Policy.MaxPayload", uint64(policy.MaxPayload), 1, uint64(maxPayload)},
-		{"Policy.MaxCodec", uint64(policy.MaxCodec), 0, uint64(maxCodec)},
-		{"Policy.MaxPendingItems", uint64(policy.MaxPendingItems), 1, 4096},
-		{"Policy.MaxPendingPayload", uint64(policy.MaxPendingPayload), 1, 16 << 20},
-		{"Policy.MaxReceipts", uint64(policy.MaxReceipts), 1, 16384},
-		{"Policy.MaxProducers", uint64(policy.MaxProducers), 1, 256},
-		{"Policy.DatabaseLimit", uint64(policy.DatabaseLimit), 1, 1 << 30},
-	})
-}
-
-type policyRange struct {
-	name               string
-	value, least, most uint64
-}
-
-func checkPolicyRanges(policy Policy, ranges []policyRange) error {
-	for _, field := range ranges {
+	for _, field := range []struct {
+		name               string
+		value, least, most uint64
+	}{
+		{"Policy.MaxPayload", uint64(policy.MaxPayload), 1, uint64(sqliteMaxLength)},
+		{"Policy.MaxCodec", uint64(policy.MaxCodec), 0, uint64(sqliteMaxLength)},
+		{"Policy.MaxPendingItems", uint64(policy.MaxPendingItems), 1, math.MaxUint32},
+		{"Policy.MaxProducers", uint64(policy.MaxProducers), 1, math.MaxUint32},
+		{"Policy.DatabaseLimit", uint64(policy.DatabaseLimit), 1, uint64(sqliteMaxPages * pageSize)},
+	} {
 		if field.value < field.least || field.value > field.most {
 			return fmt.Errorf(
-				"%s of %d must be from %d to %d on %s: %w",
-				field.name, field.value, field.least, field.most, policy.Format, ErrInvalidInput,
+				"%s of %d must be from %d to %d: %w",
+				field.name, field.value, field.least, field.most, ErrInvalidInput,
 			)
 		}
 	}
@@ -229,20 +198,6 @@ func checkPolicyRanges(policy Policy, ranges []policyRange) error {
 			"Policy.DatabaseLimit of %d must be a multiple of %d: %w",
 			policy.DatabaseLimit, pageSize, ErrInvalidInput,
 		)
-	}
-	return nil
-}
-
-func validatePolicyV2(policy Policy) error {
-	err := checkPolicyRanges(policy, []policyRange{
-		{"Policy.MaxPayload", uint64(policy.MaxPayload), 1, uint64(sqliteMaxLength)},
-		{"Policy.MaxCodec", uint64(policy.MaxCodec), 0, uint64(sqliteMaxLength)},
-		{"Policy.MaxPendingItems", uint64(policy.MaxPendingItems), 1, math.MaxUint32},
-		{"Policy.MaxProducers", uint64(policy.MaxProducers), 1, math.MaxUint32},
-		{"Policy.DatabaseLimit", uint64(policy.DatabaseLimit), 1, uint64(sqliteMaxPages * pageSize)},
-	})
-	if err != nil {
-		return err
 	}
 	row, err := payloadRowLimit(policy)
 	if err != nil {
@@ -263,8 +218,7 @@ func payloadRowLimit(policy Policy) (Bytes, error) {
 	if err != nil {
 		return 0, err
 	}
-	// Both payload tables store the same four-column record, which needs at most 41
-	// structural bytes. The v2 rowid is outside the record.
+	// The four-column record needs at most 41 structural bytes. The rowid is outside the record.
 	// Keep conservative room for SQLite's serial types and integer encodings.
 	return checkedAdd(record, payloadRowOverhead)
 }
@@ -275,9 +229,6 @@ func validateConfig(config Config) error {
 	}
 	if config.Durability > ProcessCrash {
 		return fmt.Errorf("durability %d: %w", config.Durability, ErrInvalidInput)
-	}
-	if err := validateFormatSettings(config); err != nil {
-		return err
 	}
 	retention := "%s of %v is below %v, use a negative value to keep them forever: %w"
 	if period := config.Retry.DeadRetention; period > 0 && period < minimumRetention {
@@ -325,7 +276,7 @@ func validateConfig(config Config) error {
 	if _, err := runtimeWorkingCharge(runtime); err != nil {
 		return err
 	}
-	// Both formats bound record bytes below 1e9 and batch counts to uint32.
+	// The policy bounds record bytes below 1e9 and batch counts to uint32.
 	record := config.Policy.MaxPayload + config.Policy.MaxCodec
 	maximumSubmit := min(
 		runtime.Batches.SubmitEncoded,
@@ -382,30 +333,6 @@ func validateConfig(config Config) error {
 		}
 	}
 	return runtime.SQLite.validate()
-}
-
-// validateFormatSettings refuses what only sqlite-wal-v2 can store.
-func validateFormatSettings(config Config) error {
-	if config.Policy.Format == FormatV2 {
-		return nil
-	}
-	retry := config.Retry
-	for _, setting := range []struct {
-		name string
-		set  bool
-	}{
-		{"Config.Retry", retry.MaxAttempts != 0 || retry.Policy != nil || retry.DeadRetention != 0},
-		{"Config.ReceiptRetention", config.ReceiptRetention != 0},
-		{"Config.PauseRetention", config.PauseRetention},
-		{"Config.Limits", len(config.Limits) > 0},
-	} {
-		if setting.set {
-			return fmt.Errorf(
-				"%s must not be set on %s: %w", setting.name, config.Policy.Format, ErrInvalidInput,
-			)
-		}
-	}
-	return nil
 }
 
 func (c SQLiteConfig) validate() error {

@@ -134,7 +134,7 @@ type Problem struct {
 //
 // Run does not close the queue. It returns [durable.ErrInvalidInput] for an invalid argument and
 // for a queue with [durable.ProcessCrash], because a power loss could remove a job whose row is
-// already settled. It returns [durable.ErrUnsupported] on sqlite-wal-v1.
+// already settled.
 func Run(ctx context.Context, queue *durable.Queue, config Config) error {
 	if err := validate(ctx, queue, config); err != nil {
 		return err
@@ -179,12 +179,8 @@ func validate(ctx context.Context, queue *durable.Queue, config Config) error {
 	if config.PollInterval < 0 {
 		return fmt.Errorf("poll interval %v: %w", config.PollInterval, durable.ErrInvalidInput)
 	}
-	store := queue.Snapshot().Store
-	if store.Policy.Format == durable.FormatV1 {
-		return fmt.Errorf("outbox on %s: %w", store.Policy.Format, durable.ErrUnsupported)
-	}
-	if store.Durability != durable.Synchronized {
-		return fmt.Errorf("outbox with %s: %w", store.Durability, durable.ErrInvalidInput)
+	if durability := queue.Snapshot().Store.Durability; durability != durable.Synchronized {
+		return fmt.Errorf("outbox with %s: %w", durability, durable.ErrInvalidInput)
 	}
 	return nil
 }

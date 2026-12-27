@@ -112,7 +112,7 @@ func TestKeyRunsOneRecordAtATimeInAcceptanceOrder(t *testing.T) {
 }
 
 func TestSerialKeyOfRepeatedSubmission(t *testing.T) {
-	queue, directory := openTestQueue(t, v2Config(t, Synchronized))
+	queue, directory := openTestQueue(t, largeConfig(t, Synchronized))
 	submitEntries(t, queue, keyed(0, "a"), keyed(1, ""), keyed(2, "a"))
 	submitEntries(t, queue, keyed(2, "a"), keyed(1, ""), keyed(0, "a"))
 	for _, changed := range []Entry{keyed(0, "b"), keyed(0, ""), keyed(1, "a"), keyed(2, "b")} {
@@ -137,10 +137,6 @@ func TestSerialKeyOfRepeatedSubmission(t *testing.T) {
 		Scan(&stored))
 	hash := sha256.Sum256([]byte("a"))
 	assert.Equal(t, hash[:16], stored)
-
-	v1, _ := openTestQueue(t, testConfig(t))
-	_, err = v1.SubmitBatch(t.Context(), []Entry{keyed(0, "a")})
-	assert.ErrorIs(t, err, ErrInvalidInput)
 }
 
 // TestHeadHoldsBackItsKey also shows for which heads a drain waits.
@@ -325,7 +321,7 @@ func TestClockThatMovedBackSchedulesNothing(t *testing.T) {
 }
 
 func TestPromotionsWithinOneGroup(t *testing.T) {
-	queue := groupFixture(t, v2Config(t, Synchronized))
+	queue := groupFixture(t, largeConfig(t, Synchronized))
 	run := func(commands ...*command) []error {
 		t.Helper()
 		var refusals []error
@@ -377,7 +373,7 @@ func TestPromotionsWithinOneGroup(t *testing.T) {
 }
 
 func TestPromotedRecordGoesBeforeTheBacklog(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.Runtime.Delivery.Items, config.Runtime.Delivery.ReceiveItems = 1, 1
 	queue, _ := openTestQueue(t, config)
 	entries := []Entry{keyed(0, "a"), keyed(1, "b")}
@@ -511,7 +507,7 @@ func TestReleasedSearchSkipsListedRecords(t *testing.T) {
 }
 
 func TestValidationRefusesBrokenKeyOrder(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	queue, directory := openTestQueue(t, config)
 	finished := keyed(0, "b")
 	submitEntries(t, queue, finished, keyed(1, "a"), keyed(2, "a"), keyed(3, "c"))

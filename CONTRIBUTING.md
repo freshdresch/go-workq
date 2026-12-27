@@ -6,6 +6,19 @@ This file is for people who change the module. To use it, read the [README](READ
 
 The ring engines remain in `github.com/freshdresch/go-data-structures`. The module pins `v0.1.0` and preserves shared error identities. The [durability profile](durable/PROFILE.md#dependencies-and-build-flags) lists the pinned SQLite driver and its build flags.
 
+## Storage format
+
+The format of a store, `sqlite-wal-v1`, can change freely until the first release tag. A store of a development build then has to be deleted.
+
+After the first tag, a change of the format needs all of these:
+
+- A new schema version, stored in the transaction that makes the change. The [profile](durable/PROFILE.md#retries) says why.
+- A way to upgrade the stores of each released version.
+- A store of each released version as test data, and a test that upgrades it.
+- A release note that says whether the change breaks something, such as an older release that can no longer open the store.
+
+The schema version is the only version number to raise. The store also has a format version and an accounting version, which both stay at 1. A format that an upgrade in place cannot reach needs a new name instead. Do not use `sqlite-wal-v2`, because development builds wrote stores with that name.
+
 ## Local verification
 
 Run the ordinary tests and the durable fault tests:
@@ -34,7 +47,7 @@ Use Bazelisk for optional Bazel builds. The repository retains Bazel 9.3.1, rule
 
 The script limits Go concurrency to two processes and one build package at a time. Bazel uses two jobs and one local test job. Builds have 300-second limits. Selected tests have 60-second internal and 120-second external limits. Lint has a 120-second limit per command.
 
-Migration acceptance also requires source/hash accounting, copied historical v1/v2 fixture checks, and separate external consumers for default runner, both explicit configuration styles, direct queue use, and durable persistence. These checks use migration evidence outside the repository and are not part of the reusable script. Run verification commands sequentially and keep their combined active execution within 15 minutes during migration.
+Migration acceptance also requires source/hash accounting, and separate external consumers for default runner, both explicit configuration styles, direct queue use, and durable persistence. These checks use migration evidence outside the repository and are not part of the reusable script. Run verification commands sequentially and keep their combined active execution within 15 minutes during migration.
 
 Crash and fault stress matrices, resource qualification, fuzzing, and performance campaigns remain separate release qualification.
 

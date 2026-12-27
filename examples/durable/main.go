@@ -7,8 +7,7 @@
 // output, because printing leaves no receipt.
 //
 // The command cannot retry or drop a dead record, which expires after 7 days. To start over, use a
-// new directory. A directory from the earlier v1 example returns ErrConfigMismatch. To keep its
-// history, migrate it with Resize to the policy in exampleConfig.
+// new directory.
 package main
 
 import (
@@ -100,7 +99,7 @@ func processSource(ctx context.Context, queue *durable.Queue, output io.Writer) 
 
 func exampleConfig() durable.Config {
 	policy := durable.Policy{
-		Format: durable.FormatV2, MaxPayload: 64 << 10, MaxCodec: 256,
+		MaxPayload: 64 << 10, MaxCodec: 256,
 		MaxPendingItems: 10000, MaxPendingPayload: 64 << 20,
 		MaxReceipts: 20000, MaxProducers: 512, DatabaseLimit: 2 << 30,
 	}

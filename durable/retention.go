@@ -40,23 +40,14 @@ func (p retentionPeriods) updated(config Config) retentionPeriods {
 }
 
 func (m storeMetadata) effectiveRetention() retentionPeriods {
-	if m.policy.Format != FormatV2 {
-		return retentionPeriods{receipts: keepForever, dead: keepForever}
-	}
 	return retentionPeriods{
 		receipts: cmp.Or(m.retention.receipts, defaultRetention),
 		dead:     cmp.Or(m.retention.dead, defaultRetention),
 	}
 }
 
-// readRetention requires a validated schema. It returns no periods for v1.
-func (s *store) readRetention(
-	ctx context.Context,
-	format Format,
-) (_ retentionPeriods, err error) {
-	if format != FormatV2 {
-		return retentionPeriods{}, nil
-	}
+// readRetention requires a validated schema.
+func (s *store) readRetention(ctx context.Context) (_ retentionPeriods, err error) {
 	rows, err := s.conn.QueryContext(ctx, readRetentionQuery)
 	if err != nil {
 		return retentionPeriods{}, classifySQLError(err)

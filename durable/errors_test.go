@@ -13,7 +13,7 @@ import (
 func errorOf[T any](_ T, err error) error { return err }
 
 func TestErrorsNameTheirCause(t *testing.T) {
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.Policy.MaxPayload, config.Policy.MaxPendingPayload = 8, 8
 	config.Policy.MaxPendingItems, config.Policy.MaxReceipts = 3, 4
 	config.Policy.MaxProducers = 1

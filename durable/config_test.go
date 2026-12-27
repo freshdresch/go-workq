@@ -13,7 +13,7 @@ import (
 
 func testPolicy() Policy {
 	return Policy{
-		Format: FormatV1, MaxPayload: 16 << 10, MaxCodec: 64,
+		MaxPayload: 16 << 10, MaxCodec: 64,
 		MaxPendingItems: 4096, MaxPendingPayload: 16 << 20,
 		MaxReceipts: 16384, MaxProducers: 256, DatabaseLimit: 1 << 30,
 	}
@@ -33,7 +33,6 @@ func TestConfigRelationsBeforeOpening(t *testing.T) {
 		name   string
 		change func(*Config)
 	}{
-		{"format", func(cfg *Config) { cfg.Policy.Format = "unknown" }},
 		{"durability", func(cfg *Config) { cfg.Durability = 2 }},
 		{"pending receipts", func(cfg *Config) { cfg.Policy.MaxReceipts = 4095 }},
 		{"pending bytes", func(cfg *Config) { cfg.Policy.MaxPendingPayload = 1 }},
@@ -60,11 +59,6 @@ func TestConfigRelationsBeforeOpening(t *testing.T) {
 		{"trigger", func(cfg *Config) { cfg.Runtime.SQLite.CheckpointTrigger = 0 }},
 		{"interval", func(cfg *Config) { cfg.Runtime.SQLite.CheckpointInterval = 0 }},
 		{"busy timeout", func(cfg *Config) { cfg.Runtime.SQLite.BusyTimeout = -1 }},
-		{"v1 retry", func(cfg *Config) { cfg.Retry.MaxAttempts = 1 }},
-		{"v1 policy", func(cfg *Config) { cfg.Retry.Policy = DefaultRetryPolicy{} }},
-		{"v1 retention", func(cfg *Config) { cfg.Retry.DeadRetention = -1 }},
-		{"v1 receipt retention", func(cfg *Config) { cfg.ReceiptRetention = time.Hour }},
-		{"v1 pause", func(cfg *Config) { cfg.PauseRetention = true }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,14 +82,14 @@ func TestRuntimeDefaultsAndExplicitZeros(t *testing.T) {
 	cfg.Runtime.SQLite.BusyTimeout = 0
 	cfg.Runtime.Group.MaxDelay = 0
 	assert.NoError(t, validateConfig(cfg))
-	assert.ErrorIs(t, validateConfig(Config{}), ErrUnsupported)
-	retrying := v2Config(t, Synchronized)
+	assert.ErrorIs(t, validateConfig(Config{}), ErrInvalidInput)
+	retrying := largeConfig(t, Synchronized)
 	retrying.Retry.DeadRetention = time.Millisecond - 1
 	assert.ErrorIs(t, validateConfig(retrying), ErrInvalidInput)
-	retaining := v2Config(t, Synchronized)
+	retaining := largeConfig(t, Synchronized)
 	retaining.ReceiptRetention = time.Millisecond - 1
 	assert.ErrorIs(t, validateConfig(retaining), ErrInvalidInput)
-	runtime, err := DefaultRuntime(Policy{Format: FormatV1})
+	runtime, err := DefaultRuntime(Policy{MaxReceipts: 1})
 	assert.ErrorIs(t, err, ErrInvalidInput)
 	assert.Equal(t, RuntimeConfig{}, runtime)
 }
@@ -111,12 +105,12 @@ func TestRetainedBudgetBoundaries(t *testing.T) {
 		lookup     Count
 		wantSubmit Bytes
 	}{
-		{"defaults", 16384, 64, 256, 2 << 20, 256, 4281728},
-		{"single8193", 8193, 0, 1, 8281, 1, 17072},
-		{"noCodec", 16384, 0, 256, 2 << 20, 256, 4248832},
-		{"tinyPayload", 1, 0, 256, 22784, 1, 100096},
-		{"encodedLimited", 1, 0, 256, 89, 1, 688},
-		{"lookupMaximum", 1, 0, 1, 89, 256, 688},
+		{"defaults", 16384, 64, 256, 2 << 20, 256, 4318592},
+		{"single8193", 8193, 0, 1, 8281, 1, 17216},
+		{"noCodec", 16384, 0, 256, 2 << 20, 256, 4285696},
+		{"tinyPayload", 1, 0, 256, 22784, 1, 136960},
+		{"encodedLimited", 1, 0, 256, 89, 1, 832},
+		{"lookupMaximum", 1, 0, 1, 89, 256, 832},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -144,7 +138,7 @@ func TestRetainedBudgetBoundaries(t *testing.T) {
 				for index := range entries {
 					payload := min(tc.payload, remaining)
 					entries[index] = Entry{ID: ID{Sequence: uint64(index)},
-						Payload: payloadBuffer[:int(payload)]}
+						Payload: payloadBuffer[:int(payload)], SkipIfWaiting: true}
 					remaining -= payload
 				}
 				allocation, err := queue.validateSubmit(t.Context(), entries)
@@ -233,19 +227,15 @@ func TestFormatWALEnvelope(t *testing.T) {
 }
 
 func TestZeroRuntimeMeansDefaults(t *testing.T) {
-	for _, format := range []Format{FormatV1, FormatV2} {
-		policy := testPolicy()
-		policy.Format = format
-		runtime, err := DefaultRuntime(policy)
-		require.NoError(t, err)
-		queue, _ := openTestQueue(t, Config{Policy: policy})
-		assert.Equal(t, runtime, queue.config.Runtime)
-		assert.Equal(t, runtime.SQLite.WALRefusal, queue.Snapshot().Disk.WALRefusal)
-	}
+	runtime, err := DefaultRuntime(testPolicy())
+	require.NoError(t, err)
+	queue, _ := openTestQueue(t, Config{Policy: testPolicy()})
+	assert.Equal(t, runtime, queue.config.Runtime)
+	assert.Equal(t, runtime.SQLite.WALRefusal, queue.Snapshot().Disk.WALRefusal)
 
 	directory := filepath.Join(t.TempDir(), "queue")
 	partial := RuntimeConfig{SQLite: SQLiteConfig{WALRefusal: walEnvelopeBytes}}
-	_, err := Open(t.Context(), directory, Config{Policy: testPolicy(), Runtime: partial})
+	_, err = Open(t.Context(), directory, Config{Policy: testPolicy(), Runtime: partial})
 	assert.ErrorIs(t, err, ErrInvalidInput)
 	assert.ErrorContains(t, err, "DefaultRuntime")
 	refused := testPolicy()

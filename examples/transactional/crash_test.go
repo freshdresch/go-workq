@@ -39,6 +39,9 @@ func TestWorkerCrashAfterDestinationCommit(t *testing.T) {
 	assert.Equal(t, durable.StatusPending, inspection.Statuses[0].Kind)
 	queue = openRecoveryQueue(t, directory)
 	assertStaleRecoveryToken(t, queue, old.Token)
+	// Two interrupted attempts would otherwise delay the third.
+	_, err = queue.RetryNow(t.Context(), entry.ID)
+	require.NoError(t, err)
 	fresh := receiveRecoveryEntry(t, queue)
 	assert.NotEqual(t, old.Token, fresh.Token)
 	store := openRecoveryStore(t, destination)

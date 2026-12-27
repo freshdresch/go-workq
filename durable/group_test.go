@@ -45,9 +45,6 @@ func runGroup(t *testing.T, queue *Queue, commands ...*command) commandGroup {
 // startClaims records the starts that Receive would have recorded for made-up claims.
 func startClaims(t *testing.T, queue *Queue) {
 	t.Helper()
-	if queue.config.Policy.Format != FormatV2 {
-		return
-	}
 	var deliveries []Delivery
 	for _, held := range queue.claims {
 		if held.used {
@@ -78,6 +75,7 @@ func TestGroupOrderedCapacityAndExactAck(t *testing.T) {
 			runGroup(t, queue, submitCommand(old))
 			token := encodeToken(queue.opened.metadata.uuid, queue.opened.metadata.epoch, old.ID, 1)
 			queue.claims[0] = claim{used: true, acquired: true, delivery: Delivery{ID: old.ID, Token: token}}
+			startClaims(t, queue)
 			ack := &command{kind: ackCommand, tokens: []Token{token}}
 			next := submitCommand(Entry{ID: ID{Sequence: 2}})
 			commands := []*command{ack, next, ack}
@@ -115,7 +113,6 @@ func TestGroupRejectedCommandDoesNotMutate(t *testing.T) {
 	assert.ErrorIs(t, group.commands[1].err, ErrConflict)
 	statuses, err := queue.opened.storage.lookup(
 		t.Context(),
-		queue.config.Policy.Format,
 		[]ID{{Sequence: 1}, {Sequence: 2}, {Sequence: 3}},
 	)
 	require.NoError(t, err)
@@ -297,7 +294,7 @@ func TestGroupRollbackPreservesAcknowledgedClaim(t *testing.T) {
 	assert.Equal(t, token, queue.claims[0].delivery.Token)
 	assert.Equal(t, Count(1), queue.opened.metadata.counts.PendingItems)
 	assert.Equal(t, Bytes(7), queue.opened.metadata.counts.PendingPayload)
-	status, err := queue.opened.storage.lookupID(t.Context(), queue.config.Policy.Format, id)
+	status, err := queue.opened.storage.lookupID(t.Context(), id)
 	require.NoError(t, err)
 	assert.Equal(t, StatusPending, status.Kind)
 	for index := range group.count {
@@ -352,7 +349,7 @@ func TestGroupAutomaticRollbackLeavesUnstartedCommandsNotApplied(t *testing.T) {
 	storedMetadata, err := queue.opened.storage.readMetadata(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, originalMetadata, storedMetadata)
-	statuses, err := queue.opened.storage.lookup(t.Context(), queue.config.Policy.Format, []ID{
+	statuses, err := queue.opened.storage.lookup(t.Context(), []ID{
 		{Sequence: 1}, {Sequence: 2}, {Sequence: 3}, pendingID, retirement,
 	})
 	require.NoError(t, err)

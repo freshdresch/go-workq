@@ -108,10 +108,12 @@ func seedCrashStore(t *testing.T, request crashRequest) [][56]byte {
 	require.NoError(t, err)
 	require.Equal(t, Applied, submitted.Decision)
 	tokens := receiveCrashTokens(t, queue, len(entries))
+	held := tokens
 	if request.Operation == "retire" {
 		result, err := queue.AckBatch(t.Context(), tokens)
 		require.NoError(t, err)
 		require.Equal(t, Applied, result.Decision)
+		held = nil
 	}
 	if request.Operation == "maintain" {
 		result, err := queue.AckBatch(t.Context(), tokens[:1])
@@ -120,6 +122,10 @@ func seedCrashStore(t *testing.T, request crashRequest) [][56]byte {
 		result, err = queue.RetireThrough(t.Context(), [16]byte{9}, request.Seed)
 		require.NoError(t, err)
 		require.Equal(t, Applied, result.Decision)
+		held = tokens[1:]
+	}
+	for _, token := range held {
+		releaseHeld(t, queue, token)
 	}
 	require.NoError(t, queue.Close(t.Context()))
 	wire := make([][56]byte, len(tokens))
@@ -603,6 +609,7 @@ type crashLogicalSnapshot struct {
 	producers []string
 	receipts  []string
 	payloads  []string
+	retention []string
 }
 
 func readCrashLogicalSnapshot(t *testing.T, directory string) crashLogicalSnapshot {
@@ -629,10 +636,15 @@ func readCrashLogicalSnapshot(t *testing.T, directory string) crashLogicalSnapsh
 	 quote(cleanup_needed) FROM producers ORDER BY producer LIMIT 6`)
 	snapshot.receipts = readCrashLogicalRows(t, db, `SELECT
 	 quote(id)||','||quote(digest)||','||quote(state)||','||quote(accept_order)||','||
-	 quote(ack_token) FROM receipts ORDER BY id LIMIT 6`)
+	 quote(ack_token)||','||quote(failed_attempts)||','||quote(max_attempts)||','||
+	 quote(failed_at)||','||quote(state_at)||','||quote(started)||','||quote(accepted_at)||','||
+	 quote(serial_key)||','||quote(priority)||','||quote(absorbs_equal)||','||
+	 quote(limit_number)||','||quote(leaves_key) FROM receipts ORDER BY id LIMIT 6`)
 	snapshot.payloads = readCrashLogicalRows(t, db, `SELECT
 	 quote(id)||','||quote(codec)||','||quote(payload)||','||quote(payload_length)
 	 FROM payloads ORDER BY id LIMIT 6`)
+	snapshot.retention = readCrashLogicalRows(t, db,
+		"SELECT key||','||quote(period) FROM retention ORDER BY key LIMIT 6")
 	return snapshot
 }
 

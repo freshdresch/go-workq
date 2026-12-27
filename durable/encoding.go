@@ -9,7 +9,7 @@ import (
 	"slices"
 )
 
-// These values are storage format identifiers. Renumbering requires a schema migration.
+// These values are part of the storage format.
 const (
 	metaSchema            = 1
 	metaFormat            = 2
@@ -37,11 +37,14 @@ const (
 
 	maxErrorBytes = 900
 
+	storeFormat = "sqlite-wal-v1"
+	// Only development builds wrote this format, so a release must never use the name.
+	developmentFormat = "sqlite-wal-v2"
+
 	schemaVersion     uint64 = 1
 	formatVersion     uint64 = 1
 	accountingVersion uint64 = 1
-	// Both formats use this value, because migration keeps stored digests. Changing it
-	// would make every existing record fail validation.
+	// Changing this would make every stored record fail validation.
 	digestDomain = "workq/durable/sqlite-wal-v1/entry\x00"
 )
 
@@ -102,11 +105,8 @@ func encodeToken(uuid UUID, epoch uint64, id ID, attempt uint64) Token {
 	return token
 }
 
-// storedToken returns what a receipt keeps of token. v2 leaves out what the store already knows.
-func storedToken(format Format, token Token) []byte {
-	if format != FormatV2 {
-		return token.bytes[:]
-	}
+// storedToken returns what a receipt keeps of token. It leaves out what the store already knows.
+func storedToken(token Token) []byte {
 	return slices.Concat(token.bytes[16:24], token.bytes[48:])
 }
 
@@ -157,10 +157,7 @@ func encodePolicy(policy Policy) [56]byte {
 	return encoded
 }
 
-func decodePolicy(format Format, encoded []byte) (Policy, error) {
-	if err := validateFormat(format); err != nil {
-		return Policy{}, err
-	}
+func decodePolicy(encoded []byte) (Policy, error) {
 	if len(encoded) != 56 {
 		return Policy{}, fmt.Errorf("policy length %d: %w", len(encoded), ErrStorage)
 	}
@@ -174,7 +171,7 @@ func decodePolicy(format Format, encoded []byte) (Policy, error) {
 		}
 	}
 	policy := Policy{
-		Format: format, MaxPayload: Bytes(values[0]), MaxCodec: Bytes(values[1]),
+		MaxPayload: Bytes(values[0]), MaxCodec: Bytes(values[1]),
 		MaxPendingItems: Count(values[2]), MaxPendingPayload: Bytes(values[3]),
 		MaxReceipts: Count(values[4]), MaxProducers: Count(values[5]),
 		DatabaseLimit: Bytes(values[6]),
@@ -183,15 +180,4 @@ func decodePolicy(format Format, encoded []byte) (Policy, error) {
 		return Policy{}, fmt.Errorf("stored policy: %w: %v", ErrStorage, err)
 	}
 	return policy, nil
-}
-
-func schemaVersionForFormat(format Format) (uint64, error) {
-	switch format {
-	case FormatV1:
-		return schemaVersion, nil
-	case FormatV2:
-		return 2, nil
-	default:
-		return 0, fmt.Errorf("format %q: %w", format, ErrUnsupported)
-	}
 }

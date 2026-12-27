@@ -22,7 +22,7 @@ func runExample(t *testing.T, args []string, output io.Writer) error {
 	t.Helper()
 	err := run(t.Context(), args, nil, nil, output, io.Discard)
 	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage format unsupported: %v", err)
+		t.Skipf("queue storage unsupported: %v", err)
 	}
 	return err
 }
@@ -59,6 +59,11 @@ func TestStopAfterCommitAndRestart(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, durable.StatusPending, inspection.Statuses[0].Kind)
 	assert.Equal(t, durable.Count(3), inspection.Store.Counts.PendingItems)
+	queue := openRecoveryQueue(t, directory)
+	record, err := queue.LookupRecord(t.Context(), sourceIDs()[0])
+	require.NoError(t, err)
+	assert.Zero(t, record.FailedAttempts, "the attempt was released")
+	require.NoError(t, queue.Close(t.Context()))
 	output.Reset()
 	require.NoError(t, runExample(t, args, &output))
 	assert.Contains(t, output.String(), "attempts=3 commits=2 duplicates=1 acknowledged=3")

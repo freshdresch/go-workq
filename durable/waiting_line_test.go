@@ -127,7 +127,7 @@ func blockedReceive(
 	commands Count,
 ) (queue *Queue, held *command, received <-chan error) {
 	t.Helper()
-	config := v2Config(t, ProcessCrash)
+	config := largeConfig(t, ProcessCrash)
 	config.Runtime.Progress.Commands = commands
 	queue, _ = openTestQueue(t, config)
 	held, err := queue.reserve(t.Context(), &queue.progress, config.Runtime.Progress.Retained, false)
@@ -153,7 +153,7 @@ func TestWaitingAckLeavesRoomForReceive(t *testing.T) {
 		charge   Bytes
 	}{
 		"last slot":   {1, fixedCharge},
-		"last memory": {64, v2Config(t, ProcessCrash).Runtime.Progress.Retained},
+		"last memory": {64, largeConfig(t, ProcessCrash).Runtime.Progress.Retained},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

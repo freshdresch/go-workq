@@ -100,6 +100,8 @@ func TestRefusedAckBatchPreservesBothDestinationResults(t *testing.T) {
 		assertQueueStatus(t, queue, entry.ID, durable.StatusPending)
 	}
 	assertRecoveryDestination(t, destination, 12, expected...)
+	_, err = queue.Release(t.Context(), tokens[0])
+	require.NoError(t, err)
 	require.NoError(t, queue.Close(t.Context()))
 	require.NoError(t, store.Close())
 	queue = openRecoveryQueue(t, directory)

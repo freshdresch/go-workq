@@ -10,12 +10,12 @@
 // Everyone who can open the page sees the texts of errors, which hold whatever the handlers of the
 // application put into them.
 //
-// The page shows a queue that this process has open, and it needs sqlite-wal-v2. The overview
-// reads only [durable.Queue.Snapshot] and [durable.Queue.Limits], so it also works under load and
-// after the queue has stopped. Every other request waits for its turn and then for the queue, for
-// at most 2.5 seconds each. It answers with status 503 if the queue is too busy or has stopped.
-// Only one request at a time has the turn, because its commands run between those of the
-// application. The timeouts of the http.Server must limit slow clients.
+// The page shows a queue that this process has open. The overview reads only
+// [durable.Queue.Snapshot] and [durable.Queue.Limits], so it also works under load and after the
+// queue has stopped. Every other request waits for its turn and then for the queue, for at most 2.5
+// seconds each. It answers with status 503 if the queue is too busy or has stopped. Only one
+// request at a time has the turn, because its commands run between those of the application. The
+// timeouts of the http.Server must limit slow clients.
 //
 // The address of a record is Config.Prefix + "/records/" + ID.String(), so the application can link
 // to it. After the record has finished, the page says so while the queue has its receipt. For a job

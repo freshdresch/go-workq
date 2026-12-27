@@ -31,7 +31,7 @@ def expected_config(policy, batch):
     return {
         "Durability": 0 if policy == "FULL" else 1,
         "Policy": {
-            "Format": "sqlite-wal-v1", "MaxPayload": 4096, "MaxCodec": 16,
+            "MaxPayload": 4096, "MaxCodec": 16,
             "MaxPendingItems": 1024, "MaxPendingPayload": 4 << 20,
             "MaxReceipts": 8192, "MaxProducers": 4, "DatabaseLimit": 1 << 30,
         },
@@ -150,7 +150,7 @@ def validate_report(report, options):
         require(key in report["build"], "missing build." + key)
     exact(report["build"]["GoVersion"], report["go_version"], "build Go version")
     exact(report["build"]["Path"],
-          "github.com/freshdresch/go-data-structures/benchmark/cmd/durable-comparison",
+          "github.com/freshdresch/go-workq/benchmark/cmd/durable-comparison",
           "build path")
     require(type(report["build"]["Main"]) is dict, "build main module")
     require(type(report["build"]["Deps"]) is list, "build dependencies")
@@ -249,6 +249,8 @@ def validate_report(report, options):
         exact(status, {
             "ID": {"Producer": [producer + 1] + [0] * 15, "Sequence": frontier},
             "Kind": 4, "HasRetirement": True, "RetiredThrough": frontier,
+            # The queue has removed the receipts, and with them the times.
+            "AcceptedAt": "0001-01-01T00:00:00Z", "FinishedAt": "0001-01-01T00:00:00Z",
         }, "retirement status")
 
 
@@ -291,6 +293,10 @@ def check_snapshot(snapshot):
     for key in ("Valid", "AllocatedValid", "NativeValid"):
         require(type(snapshot["Disk"][key]) is bool, "disk validity: " + key)
     require(type(snapshot["Disk"]["At"]) is str, "disk timestamp")
+    exact(snapshot["RetentionPaused"], False, "paused retention")
+    for since in (snapshot["BacklogSince"],
+                  *(snapshot["BacklogByPriority"][key] for key in ("High", "Normal", "Low"))):
+        require(type(since) is str, "backlog timestamp")
     cause = snapshot["Cause"]
     exact(cause, {"Operation": 0, "Detail": "", "Truncated": False, "Storage": False,
                   "Maintenance": False, "Exhausted": False}, "terminal cause")

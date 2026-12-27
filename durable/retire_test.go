@@ -28,8 +28,7 @@ func TestRetirementFloorsCapacityAndCleanup(t *testing.T) {
 	retired := &command{kind: retireCommand, retirement: ID{Producer: producer, Sequence: 0}}
 	group := runGroup(t, queue, retired)
 	require.NoError(t, group.commands[0].err)
-	format := config.Policy.Format
-	status, err := queue.opened.storage.lookupID(t.Context(), format, ID{Producer: producer})
+	status, err := queue.opened.storage.lookupID(t.Context(), ID{Producer: producer})
 	require.NoError(t, err)
 	assert.Equal(t, StatusRetired, status.Kind)
 	assert.True(t, status.HasRetirement)
@@ -41,10 +40,11 @@ func TestRetirementFloorsCapacityAndCleanup(t *testing.T) {
 	nextToken := encodeToken(queue.opened.metadata.uuid, queue.opened.metadata.epoch, nextID, 2)
 	queue.claims[1] = claim{used: true, acquired: true,
 		delivery: Delivery{ID: nextID, Token: nextToken}}
+	startClaims(t, queue)
 	group = runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token, nextToken}},
 		&command{kind: retireCommand, retirement: ID{Producer: producer, Sequence: math.MaxUint64}})
 	require.NoError(t, group.commands[1].err)
-	status, err = queue.opened.storage.lookupID(t.Context(), format, id)
+	status, err = queue.opened.storage.lookupID(t.Context(), id)
 	require.NoError(t, err)
 	assert.Equal(t, StatusRetired, status.Kind, "floor overrides retained receipt")
 	assert.Equal(t, Count(2), queue.opened.metadata.counts.Receipts)
@@ -73,6 +73,7 @@ func TestReceiptCapacityReturnsOnlyAfterCleanupCommit(t *testing.T) {
 	runGroup(t, queue, submitCommand(Entry{ID: id}))
 	token := encodeToken(queue.opened.metadata.uuid, queue.opened.metadata.epoch, id, 1)
 	queue.claims[0] = claim{used: true, acquired: true, delivery: Delivery{ID: id, Token: token}}
+	startClaims(t, queue)
 	group := runGroup(t, queue, &command{kind: ackCommand, tokens: []Token{token}},
 		&command{kind: retireCommand, retirement: id}, submitCommand(Entry{ID: ID{Sequence: 1}}))
 	assert.ErrorIs(t, group.commands[2].err, ErrCapacity)
@@ -206,7 +207,7 @@ func TestDeterministicReferenceHistoryAndReopen(t *testing.T) {
 	}
 }
 
-// Each statement moves the only ready record of a v2 offlineFixture to another state.
+// Each statement moves the only ready record of an offlineFixture to another state.
 const (
 	// The far time keeps the dead record from expiring.
 	makeDead = "UPDATE receipts SET state=3,failed_attempts=x'00000001'," +
@@ -221,7 +222,7 @@ const (
 
 func failedRecordFixture(t *testing.T, statement string) (string, Config) {
 	t.Helper()
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	directory := offlineFixture(t, config)
 	editStore(t, directory, statement)
 	return directory, config

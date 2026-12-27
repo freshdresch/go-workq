@@ -23,8 +23,8 @@ type failure struct {
 // [RetryConfig] chooses, or becomes dead if request.Final is set or no attempts remain. A record
 // that [Queue.Cancel] canceled is dropped instead.
 // If the database is almost full, the text of request.Err is replaced by a short note.
-// A repeated Fail returns [ErrStaleToken] even if the first one was applied. Cancellation
-// after handoff can return Unknown. It returns [ErrUnsupported] on sqlite-wal-v1.
+// A repeated Fail returns [ErrStaleToken] even if the first one was applied. Cancellation after
+// handoff can return Unknown.
 func (q *Queue) Fail(ctx context.Context, request FailRequest) (FailResult, error) {
 	refused := FailResult{Decision: NotApplied}
 	if ctx == nil {
@@ -32,9 +32,6 @@ func (q *Queue) Fail(ctx context.Context, request FailRequest) (FailResult, erro
 	}
 	if request.Err == nil {
 		return refused, fmt.Errorf("FailRequest.Err is nil: %w", ErrInvalidInput)
-	}
-	if q.config.Policy.Format != FormatV2 {
-		return refused, ErrUnsupported
 	}
 	if err := cancellation(ctx); err != nil {
 		return refused, err

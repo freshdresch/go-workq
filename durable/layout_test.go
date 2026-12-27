@@ -117,7 +117,7 @@ func TestLayoutMaximumSubmitCopy(t *testing.T) {
 	}
 	maximum, err := maximumSubmitCharge(config.Policy, config.Runtime.Batches)
 	require.NoError(t, err)
-	assert.Equal(t, Bytes(4281728), maximum)
+	assert.Equal(t, Bytes(4318592), maximum)
 	assert.LessOrEqual(t, allocation.charge, maximum)
 	t.Logf("maximum encoded input copy=%d bytes reservation=%d format maximum=%d payload=%d",
 		actual, allocation.charge, maximum, allocation.payload)
@@ -345,9 +345,9 @@ func TestLayoutMaximumSubmitPublicOwnership(t *testing.T) {
 func TestLayoutStartupValidationScratch(t *testing.T) {
 	// Schema and logical validation run sequentially before active pools exist.
 	// Count all expected-field arrays together even though only one is live.
-	expected := strings.Split(strings.TrimSuffix(strings.TrimSpace(schemaDDLV2), ";"), ";")
-	schemaSizes := []int{len(expected) * 16, len(schemaDDLV2), ((len(schemaDDLV2) + 1) / 2) * 16,
-		len(schemaDDLV2), 24, 16, 8, 8, 8, 24, 24, 16, 8}
+	expected := strings.Split(strings.TrimSuffix(strings.TrimSpace(schemaDDL), ";"), ";")
+	schemaSizes := []int{len(expected) * 16, len(schemaDDL), ((len(schemaDDL) + 1) / 2) * 16,
+		len(schemaDDL), 24, 16, 8, 8, 8, 24, 24, 16, 8}
 	for _, statement := range expected {
 		schemaSizes = append(schemaSizes, len(strings.Fields(statement))*16,
 			len(strings.Join(strings.Fields(statement), " ")))
@@ -362,14 +362,14 @@ func TestLayoutStartupValidationScratch(t *testing.T) {
 	// One source and one Scan clone coexist for either column's chunk, which is 32 KiB
 	// for columns up to 512 KiB. Codec and payload hashing are sequential, so their
 	// chunk pairs do not accumulate.
-	// TestFormatV2StreamingAndOfflineOperations checks each column's transfer cap and
+	// TestStreamingAndOfflineOperations checks each column's transfer cap and
 	// separately reports Scan-destination capacities. That observation omits sources.
 	// Small objects use the conservative A bound, including both fixed row layers.
 	// This bounds algorithmic working storage, not GC-retained heap or native memory.
 	logical := Bytes(2 * validationChunkBytes)
 	logicalSizes := []int{
 		24, 32, 8, 56, 8, 24, 32, 8, 56, 8, // receipt and producer source/Scan copies
-		4, 4, 8, 8, 4, 4, 8, 8, // v2 attempt column source/Scan copies
+		4, 4, 8, 8, 4, 4, 8, 8, // attempt column source/Scan copies
 		int(reflect.TypeOf(sha256.New()).Elem().Size()), 32, 32, 8, 8,
 		136, 32, 48, // metadata, counts, decoded policy integers
 		11 * 16, 11 * 16, 2 * 16, 11 * 8, 8 * 24, 2 * 24, 2 * 16, // scan arguments and headers

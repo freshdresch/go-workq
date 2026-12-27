@@ -6,9 +6,10 @@ resource cases and independent review. All 80 production comparison runs passed,
 repetitions per cell and no retries. Final software checks and independent library review also
 passed. Physical power-loss qualification was not performed.
 
-These measurements describe the historical v1 configuration and installed settings below.
-Current v2 policy limits and caller-selected runtime/WAL settings extend configuration support.
-They do not extend these measurements or their qualification claims.
+These measurements describe an earlier development format of the store, with the configuration and
+installed settings below. The present format `sqlite-wal-v1` stores more for each record, and it also
+writes the start and the release of an attempt. These measurements and their qualification claims do
+not cover it.
 
 ## Resource protocol
 

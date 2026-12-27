@@ -47,7 +47,6 @@ func TestValidationCountBoundaries(t *testing.T) {
 func TestValidationChunkHelperBoundaries(t *testing.T) {
 	storage, _ := newTestStore(t)
 	key := encodeID(ID{Sequence: 1})
-	// The helper is exercised directly. These are not larger-record v1 fixtures.
 	for _, length := range []int{0, 1, validationChunkBytes - 1, validationChunkBytes,
 		validationChunkBytes + 1, 2*validationChunkBytes + 7,
 		validationMaxChunks*validationChunkBytes + 1} {
@@ -91,7 +90,7 @@ func TestValidationChunkHelperBoundaries(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestValidationV1PayloadDigest(t *testing.T) {
+func TestValidationLargestRecord(t *testing.T) {
 	config := testConfig(t)
 	directory := filepath.Join(t.TempDir(), "queue")
 	queue, err := Open(t.Context(), directory, config)
@@ -172,7 +171,7 @@ func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
 	const twoMarkers = "; UPDATE meta SET value=x'0000000000000002' WHERE key=15"
 	const makeAcknowledged = makeFinished + ",state=1,ack_token="
 	const noMarkers = "; UPDATE meta SET value=zeroblob(8) WHERE key=15"
-	checkRejectedStatements(t, v2Config(t, Synchronized), []string{
+	checkRejectedStatements(t, largeConfig(t, Synchronized), []string{
 		"UPDATE receipts SET state=4",
 		"UPDATE receipts SET state=5",
 		makeScheduled + ",started=1",
@@ -252,34 +251,46 @@ func TestStoresOfOtherReleasesAreRefusedUnchanged(t *testing.T) {
 	}
 }
 
-func TestLaterSchemaVersionInWALIsRefusedUnchanged(t *testing.T) {
-	config := v2Config(t, Synchronized)
-	directory := offlineFixture(t, config)
-	request := resizeRequest(t, directory)
+func TestUnsupportedStoreInWALIsRefusedUnchanged(t *testing.T) {
+	config := largeConfig(t, Synchronized)
+	created := offlineFixture(t, config)
+	request := resizeRequest(t, created)
 	request.Next.MaxReceipts++
-	opened, err := openOffline(t.Context(), directory)
-	require.NoError(t, err)
-	_, err = opened.storage.conn.ExecContext(t.Context(),
-		"UPDATE meta SET value=x'0000000000000003' WHERE key=?", metaSchema)
-	require.NoError(t, err)
-	files := readFiles(t, directory)
-	require.NoError(t, opened.close())
-	require.NotEmpty(t, files[databaseName+"-wal"])
-	delete(files, databaseName+"-shm")
-	directory = t.TempDir()
-	writeFiles(t, directory, files)
+	original := readFiles(t, created)
+	for statement, text := range map[string]string{
+		"UPDATE meta SET value=x'0000000000000009' WHERE key=1":           "but this build supports 1",
+		"UPDATE meta SET value=CAST('sqlite-wal-v2' AS BLOB) WHERE key=2": "delete its directory",
+		"ALTER TABLE receipts DROP COLUMN accepted_at":                    "restore a backup",
+		"DROP INDEX cleanup_producers":                                    "restore a backup",
+	} {
+		t.Run(statement, func(t *testing.T) {
+			directory := t.TempDir()
+			writeFiles(t, directory, original)
+			opened, err := openOffline(t.Context(), directory)
+			require.NoError(t, err)
+			_, err = opened.storage.conn.ExecContext(t.Context(), statement)
+			require.NoError(t, err)
+			files := readFiles(t, directory)
+			require.NoError(t, opened.close())
+			require.NotEmpty(t, files[databaseName+"-wal"])
+			delete(files, databaseName+"-shm")
+			directory = t.TempDir()
+			writeFiles(t, directory, files)
 
-	_, openErr := Open(t.Context(), directory, config)
-	_, inspectErr := Inspect(t.Context(), directory, nil)
-	_, maintainErr := Maintain(t.Context(), directory)
-	_, resizeErr := Resize(t.Context(), directory, request)
-	_, changeErr := ChangeDurability(t.Context(), directory, Synchronized, ProcessCrash)
-	for _, err := range []error{openErr, inspectErr, maintainErr, resizeErr, changeErr} {
-		assert.ErrorIs(t, err, ErrUnsupported)
+			_, openErr := Open(t.Context(), directory, config)
+			_, inspectErr := Inspect(t.Context(), directory, nil)
+			_, maintainErr := Maintain(t.Context(), directory)
+			_, resizeErr := Resize(t.Context(), directory, request)
+			_, changeErr := ChangeDurability(t.Context(), directory, Synchronized, ProcessCrash)
+			for _, err := range []error{openErr, inspectErr, maintainErr, resizeErr, changeErr} {
+				assert.ErrorIs(t, err, ErrUnsupported)
+				assert.ErrorContains(t, err, text)
+			}
+			after := readFiles(t, directory)
+			delete(after, databaseName+"-shm")
+			assert.Equal(t, files, after)
+		})
 	}
-	after := readFiles(t, directory)
-	delete(after, databaseName+"-shm")
-	assert.Equal(t, files, after)
 }
 
 func checkRejectedStatements(t *testing.T, config Config, statements []string) {
@@ -311,39 +322,14 @@ func TestValidationQueryPlans(t *testing.T) {
 	opened, err := openOffline(t.Context(), directory)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, opened.close()) }()
-	key := encodeID(ID{})
-	for _, query := range []string{codecChunkQuery, payloadChunkQuery} {
-		rows, err := opened.storage.conn.QueryContext(
-			t.Context(),
-			"EXPLAIN QUERY PLAN "+query,
-			1,
-			validationChunkBytes,
-			key[:],
-		)
-		require.NoError(t, err)
-		for rows.Next() {
-			var id, parent, unused int
-			var detail string
-			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-			t.Log(detail)
-			assert.Contains(t, detail, "PRIMARY KEY")
-			assert.NotContains(t, detail, "TEMP B-TREE")
-		}
-		require.NoError(t, rows.Err())
-		require.NoError(t, rows.Close())
-	}
-	openedV2, err := openOffline(t.Context(), offlineFixture(t, v2Config(t, Synchronized)))
-	require.NoError(t, err)
-	defer func() { assert.NoError(t, openedV2.close()) }()
 	for _, test := range []struct {
-		opened      *validatedStore
 		query, want string
 	}{
-		{opened, validationProducersQuery, "SCAN producers"},
-		{opened, receiptQueriesV1.validate, "SCAN receipts"},
-		{openedV2, receiptQueriesV2.validate, "SEARCH failures USING PRIMARY KEY"},
+		{validationProducersQuery, "SCAN producers"},
+		{validationReceiptsQuery, "SCAN receipts"},
+		{validationReceiptsQuery, "SEARCH failures USING PRIMARY KEY"},
 	} {
-		rows, err := test.opened.storage.conn.QueryContext(
+		rows, err := opened.storage.conn.QueryContext(
 			t.Context(),
 			"EXPLAIN QUERY PLAN "+test.query,
 		)

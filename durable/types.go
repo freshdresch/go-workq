@@ -12,16 +12,6 @@ type Bytes uint64
 // Count is a bounded logical item count.
 type Count uint32
 
-// Format identifies a storage and accounting format, [FormatV1] or [FormatV2].
-type Format string
-
-const (
-	// FormatV1 is for stores that must keep that format. It has no retries or delayed work.
-	FormatV1 Format = "sqlite-wal-v1"
-	// FormatV2 is the format for a new store.
-	FormatV2 Format = "sqlite-wal-v2"
-)
-
 // Durability selects the persistence guarantee for ordinary transactions.
 type Durability uint8
 
@@ -103,13 +93,13 @@ type Entry struct {
 	ID      ID
 	Codec   string
 	Payload []byte
-	// MaxAttempts overrides RetryConfig.MaxAttempts for this record. Zero keeps the session's.
-	// A repeated submission keeps the first accepted value. It must be zero on sqlite-wal-v1.
+	// MaxAttempts overrides RetryConfig.MaxAttempts for this record. Zero keeps the session's. A
+	// repeated submission keeps the first accepted value.
 	MaxAttempts Count
 	// Priority chooses among the ready records. It does not interrupt a handler, and it does not
 	// change the order within a SerialKey, so use one priority for each key. A less urgent record
 	// whose turn it is holds back the urgent ones while DeliveryConfig.Retained has no room for it. A
-	// repeated submission keeps the first accepted value. It must be PriorityNormal on sqlite-wal-v1.
+	// repeated submission keeps the first accepted value.
 	Priority Priority
 	// SkipIfWaiting skips the entry if equal work already waits, so that many changes of the same
 	// thing need one record. Equal work has the same Codec, Payload, SerialKey, LeaveKeyWhenDead,
@@ -125,8 +115,7 @@ type Entry struct {
 	// as an idempotency key for the effect, because a later attempt can carry a newer state under the
 	// same ID.
 	//
-	// It must be false with RunAt and on sqlite-wal-v1. A repeated submission keeps the first
-	// accepted value.
+	// It must be false with RunAt. A repeated submission keeps the first accepted value.
 	SkipIfWaiting bool
 	// LeaveKeyWhenDead lets the later records of the SerialKey run once this one is dead, and also if
 	// a crash interrupted its last attempt. It fits if a failed record means nothing for the later
@@ -137,19 +126,18 @@ type Entry struct {
 	// have run. It gets a new place in the order of acceptance, so it also goes behind the ready
 	// records of its priority, which can be a large backlog. If it dies again, it leaves again. Each
 	// record decides for itself, so use the same value for all records of a key. It means nothing
-	// without a SerialKey. A repeated submission keeps the first accepted value. It must be false on
-	// sqlite-wal-v1.
+	// without a SerialKey. A repeated submission keeps the first accepted value.
 	LeaveKeyWhenDead bool
 	// RunAt is the earliest time of the first delivery, rounded up to a millisecond. Zero or a
 	// time that has passed means now. A repeated submission keeps the first accepted value. To
 	// change it, drop the record and submit it under a new ID. A time that 64 bits of milliseconds
-	// cannot hold is refused. It must be zero on sqlite-wal-v1.
+	// cannot hold is refused.
 	RunAt time.Time
 	// SerialKey makes the records with the same key run one at a time, in the order in which the
 	// queue accepted them, whatever their producers. Empty means no key. Each other record of the key
 	// is blocked until the one before it is acknowledged, dropped, or expired, or until that one is
-	// dead with LeaveKeyWhenDead. It must be empty on sqlite-wal-v1. The store keeps only a hash of
-	// the key, which does not hide a key that can be guessed, such as an account number.
+	// dead with LeaveKeyWhenDead. The store keeps only a hash of the key, which does not hide a key
+	// that can be guessed, such as an account number.
 	//
 	// To keep the order of a source, submit the records of a key in one batch, or each one only after
 	// the one before it is Applied. The key of a pending record cannot change, so a repeated
@@ -164,8 +152,7 @@ type Entry struct {
 	SerialKey string
 	// LimitName names the entry of Config.Limits that says how often and how many records with it
 	// start. Empty means no limit. SubmitBatch returns ErrUnknownLimit for a new entry whose limit the
-	// session does not have. A repeated submission keeps the first accepted value. It must be empty on
-	// sqlite-wal-v1.
+	// session does not have. A repeated submission keeps the first accepted value.
 	LimitName string
 }
 
@@ -201,15 +188,10 @@ type Limit struct {
 
 // Policy contains persistent logical limits and the main database cap.
 // In [Open], a zero field means the value that the store holds, and for a new store the default
-// that the field names. A field that is set must match the store. sqlite-wal-v1 has no defaults,
-// so a new store of it needs every field except MaxCodec. Queue.Snapshot shows the values that
-// apply.
-// Select sqlite-wal-v2 for expanded limits and retries.
-// The limits do not promise that the database, the disk, or the memory can hold that much.
-// Changes require exclusive offline ownership through [Resize].
+// that the field names. A field that is set must match the store. Queue.Snapshot shows the values
+// that apply. The limits do not promise that the database, the disk, or the memory can hold that
+// much. Changes require exclusive offline ownership through [Resize].
 type Policy struct {
-	// Format is sqlite-wal-v2 by default.
-	Format Format
 	// MaxPayload is 64 KiB by default.
 	MaxPayload Bytes
 	// MaxCodec is 64 bytes by default.
@@ -219,11 +201,11 @@ type Policy struct {
 	MaxPendingItems Count
 	// MaxPendingPayload bounds the payloads of all pending records together. The default is 1 GiB.
 	MaxPendingPayload Bytes
-	// MaxReceipts counts finished records too. When full, no new work until receipts are removed.
-	// On sqlite-wal-v2, it must hold all pending records, plus those that finish within
-	// Config.ReceiptRetention, 7 days by default. The default of 5,000,000 allows about 8 records a
-	// second on average, and a shorter period allows more. It rises to MaxPendingItems if that is
-	// set higher. Open takes about 5 seconds for each million receipts.
+	// MaxReceipts counts finished records too. When full, no new work until receipts are removed. It
+	// must hold all pending records, plus those that finish within Config.ReceiptRetention, 7 days by
+	// default. The default of 5,000,000 allows about 8 records a second on average, and a shorter
+	// period allows more. It rises to MaxPendingItems if that is set higher. Open takes about 5
+	// seconds for each million receipts.
 	MaxReceipts Count
 	// MaxProducers counts each producer that has a receipt or a retirement floor. The default is
 	// 1,024.
@@ -235,10 +217,9 @@ type Policy struct {
 
 // ResizeRequest identifies the store and complete expected and requested policies.
 // Obtain UUID and Expected from [Inspect]. Every UUID, including zero, is valid.
-// Next must be a complete valid policy. If Next is already stored, Expected need
-// not match. Otherwise the entire stored policy must equal Expected. In both cases,
-// Expected must be a valid policy, and [Resize] must support the change of format from
-// Expected to Next.
+// Next must be a complete valid policy. If Next is already stored, Expected need not match.
+// Otherwise the entire stored policy must equal Expected. In both cases, Expected must be a valid
+// policy.
 type ResizeRequest struct {
 	UUID     UUID
 	Expected Policy
@@ -268,7 +249,7 @@ type Config struct {
 	// RetireThrough gave the producer a floor. Zero keeps the period that the store holds, or 7 days
 	// if no session has set one. A positive value must be at least 1 millisecond, and a negative one
 	// keeps receipts until RetireThrough. Open stores either, and it applies to receipts that already
-	// exist. It must be zero on sqlite-wal-v1.
+	// exist.
 	//
 	// A repeated submission after the removal is new work and runs again, so the period must exceed
 	// the longest outage plus the longest time after which a source can repeat a submission.
@@ -276,17 +257,16 @@ type Config struct {
 	// PauseRetention keeps the session from removing receipts because of their age and from expiring
 	// dead records. Open then stores neither period, even if this Config sets them. Use it in tools,
 	// to rescue records after a long outage, and for the first Open of a restored backup. The periods
-	// still run, so the next session without a pause removes at once whatever came due. It must be
-	// false on sqlite-wal-v1.
+	// still run, so the next session without a pause removes at once whatever came due.
 	PauseRetention bool
 	// Limits holds the limits that Entry.LimitName can name, at most 16. They belong to the session,
 	// so each Open can change them. Records whose limit the session does not have are held back, and a
 	// drain does not wait for them. [Queue.Limits] shows them. To let them run, configure their limit
-	// again, or with Limit.Unlimited. It must be empty on sqlite-wal-v1.
+	// again, or with Limit.Unlimited.
 	Limits []Limit
 }
 
-// RetryConfig controls retries on sqlite-wal-v2. It must be zero on sqlite-wal-v1.
+// RetryConfig controls retries.
 type RetryConfig struct {
 	// MaxAttempts includes the first attempt. Zero means 25. A ready or scheduled record that
 	// has already used up a lowered maximum still gets one more attempt.
@@ -601,8 +581,7 @@ type Record struct {
 	FailedAttempts Count
 	// MaxAttempts is the effective maximum in this session. FailedAttempts can be larger.
 	MaxAttempts Count
-	// AcceptedAt is when the queue first accepted the record. It is zero if that was on
-	// sqlite-wal-v1, which stores no time.
+	// AcceptedAt is when the queue first accepted the record.
 	AcceptedAt time.Time
 	// FailedAt is zero if no attempt failed.
 	FailedAt time.Time
@@ -701,9 +680,9 @@ type StatusKind uint8
 const (
 	// StatusUnknown never appears in a successful Lookup.
 	StatusUnknown StatusKind = iota
-	// StatusAbsent has no receipt and is above any retirement floor. On sqlite-wal-v2, it can also
-	// be finished work whose receipt was removed after Config.ReceiptRetention, 7 days by default, or
-	// an entry that was skipped because of Entry.SkipIfWaiting.
+	// StatusAbsent has no receipt and is above any retirement floor. It can also be finished work
+	// whose receipt was removed after Config.ReceiptRetention, 7 days by default, or an entry that was
+	// skipped because of Entry.SkipIfWaiting.
 	StatusAbsent
 	// StatusPending is accepted work that remains an obligation, including scheduled and blocked
 	// work. LookupRecord tells them apart.
@@ -754,12 +733,11 @@ type Status struct {
 	Kind           StatusKind
 	HasRetirement  bool
 	RetiredThrough uint64
-	// AcceptedAt is when the queue first accepted the record. It is zero for an absent or retired
-	// ID, and for a record that was accepted on sqlite-wal-v1, which stores no time.
+	// AcceptedAt is when the queue first accepted the record. It is zero for an absent or retired ID.
 	AcceptedAt time.Time
-	// FinishedAt is when the record was acknowledged, dropped, or expired. It is zero for any
-	// other Kind and whenever AcceptedAt is. Both times come from the wall clock, so after a clock
-	// step their difference can be wrong or negative.
+	// FinishedAt is when the record was acknowledged, dropped, or expired. It is zero for any other
+	// Kind. Both times come from the wall clock, so after a clock step their difference can be wrong
+	// or negative.
 	FinishedAt time.Time
 }
 
@@ -771,7 +749,7 @@ type Delivery struct {
 	Codec   string
 	Payload []byte
 	Token   Token
-	// Attempt starts at 1. It and MaxAttempts are zero on sqlite-wal-v1.
+	// Attempt starts at 1.
 	Attempt Count
 	// MaxAttempts is the effective maximum in this session. Attempt can be larger after RetryNow or
 	// a lowered maximum, and the record is then dead if this attempt fails.
@@ -783,5 +761,5 @@ type Delivery struct {
 
 // Canceled returns a channel that closes once [Queue.Cancel] has stored its request for the record.
 // Stop the work then, and report the attempt as usual. It stays open if the attempt ends in any
-// other way. It is nil for a zero Delivery and on sqlite-wal-v1, which cannot cancel.
+// other way. It is nil for a zero Delivery.
 func (d Delivery) Canceled() <-chan struct{} { return d.canceled }

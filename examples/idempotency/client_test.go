@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -343,21 +342,7 @@ func TestClientMalformedReceiptLeavesQueuePending(t *testing.T) {
 	t.Parallel()
 	request := adjustmentRequest(1, 3)
 	_, body := splitResultReceipt(t, request)
-	policy := durable.Policy{
-		Format: durable.FormatV1, MaxPayload: 1024, MaxCodec: 64,
-		MaxPendingItems: 16, MaxPendingPayload: 16384,
-		MaxReceipts: 64, MaxProducers: 4, DatabaseLimit: 64 << 20,
-	}
-	queue, err := durable.Open(
-		t.Context(),
-		filepath.Join(t.TempDir(), "queue"),
-		durable.Config{Policy: policy, Durability: durable.Synchronized},
-	)
-	if errors.Is(err, durable.ErrUnsupported) {
-		t.Skipf("queue storage format unsupported: %v", err)
-	}
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })
+	queue := openRecoveryQueue(t, filepath.Join(t.TempDir(), "queue"))
 	entry := durable.Entry{
 		ID:    durable.ID{Producer: request.Key.Producer, Sequence: request.Key.Sequence},
 		Codec: request.Codec, Payload: request.Payload,
@@ -365,11 +350,6 @@ func TestClientMalformedReceiptLeavesQueuePending(t *testing.T) {
 	submitted, err := queue.SubmitBatch(t.Context(), []durable.Entry{entry})
 	require.NoError(t, err)
 	require.Equal(t, durable.Applied, submitted.Decision)
-	ctx, cancel := context.WithTimeout(t.Context(), operationTimeout)
-	defer cancel()
-	deliveries, err := queue.Receive(ctx, 1)
-	require.NoError(t, err)
-	require.Len(t, deliveries, 1)
 	var posts atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
@@ -381,20 +361,13 @@ func TestClientMalformedReceiptLeavesQueuePending(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	client := testAdjustmentClient(t, server.URL)
-	result, applyErr := client.apply(ctx, request)
-	// This is the success-only Ack boundary. A malformed receipt must never cross it.
-	if applyErr == nil {
-		commit, err := queue.AckBatch(ctx, []durable.Token{deliveries[0].Token})
-		require.NoError(t, err)
-		require.Equal(t, durable.Applied, commit.Decision)
-	}
-	assert.ErrorIs(t, applyErr, inventory.ErrUnresolved)
-	assert.Equal(t, inventory.Result{}, result)
+	_, err = work(t.Context(), t.Context(), queue, client, io.Discard, false)
+	assert.ErrorIs(t, err, inventory.ErrUnresolved)
 	assert.Equal(t, int64(maxApplyAttempts), posts.Load())
-	statuses, err := queue.Lookup(ctx, []durable.ID{entry.ID})
+	record, err := queue.LookupRecord(t.Context(), entry.ID)
 	require.NoError(t, err)
-	require.Len(t, statuses, 1)
-	assert.Equal(t, durable.StatusPending, statuses[0].Kind)
+	assert.Equal(t, durable.RecordScheduled, record.State)
+	assert.Equal(t, durable.Count(1), record.FailedAttempts)
 }
 
 func TestClientRejectsWrongWireTypes(t *testing.T) {

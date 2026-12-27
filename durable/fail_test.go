@@ -26,7 +26,7 @@ func retryAfter(delay time.Duration) RetryPolicy {
 
 func retryConfig(t *testing.T, maximum Count, delay time.Duration) Config {
 	t.Helper()
-	config := v2Config(t, Synchronized)
+	config := largeConfig(t, Synchronized)
 	config.Retry = RetryConfig{MaxAttempts: maximum, Policy: retryAfter(delay)}
 	// Only a due record can then wake an idle coordinator in time.
 	config.Runtime.SQLite.CheckpointInterval = time.Hour
@@ -131,25 +131,8 @@ func TestFailCanceledAfterHandoffStillApplies(t *testing.T) {
 }
 
 func TestFailRefusals(t *testing.T) {
-	queue, _ := openTestQueue(t, testConfig(t))
-	_, err := queue.Fail(t.Context(), FailRequest{Err: errWork})
-	assert.ErrorIs(t, err, ErrUnsupported)
-	_, err = queue.LookupRecord(t.Context(), ID{})
-	assert.ErrorIs(t, err, ErrUnsupported)
-	_, err = queue.ListRecords(t.Context(), RecordQuery{List: ListDead})
-	assert.ErrorIs(t, err, ErrUnsupported)
-	_, err = queue.ReadPayload(t.Context(), ID{}, 1)
-	assert.ErrorIs(t, err, ErrUnsupported)
-	_, err = queue.Explain(t.Context(), ID{})
-	assert.ErrorIs(t, err, ErrUnsupported)
-	_, err = queue.RetryNow(t.Context(), ID{})
-	assert.ErrorIs(t, err, ErrUnsupported)
-	_, err = queue.Drop(t.Context(), ID{})
-	assert.ErrorIs(t, err, ErrUnsupported)
-	_, err = queue.Snooze(t.Context(), SnoozeRequest{})
-	assert.ErrorIs(t, err, ErrUnsupported)
-	queue, _ = openTestQueue(t, v2Config(t, Synchronized))
-	_, err = queue.Fail(t.Context(), FailRequest{})
+	queue, _ := openTestQueue(t, largeConfig(t, Synchronized))
+	_, err := queue.Fail(t.Context(), FailRequest{})
 	assert.ErrorIs(t, err, ErrInvalidInput)
 	_, err = queue.Snooze(t.Context(), SnoozeRequest{Delay: -1})
 	assert.ErrorIs(t, err, ErrInvalidInput)
@@ -168,7 +151,7 @@ func TestFailAndAckInOneGroup(t *testing.T) {
 		{"snooze second", [2]commandKind{failCommand, snoozeCommand}, RetryCounts{Scheduled: 1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			queue := groupFixture(t, v2Config(t, Synchronized))
+			queue := groupFixture(t, largeConfig(t, Synchronized))
 			runGroup(t, queue, submitCommand(Entry{}))
 			token := encodeToken(queue.opened.metadata.uuid, 1, ID{}, 1)
 			delivery := Delivery{Token: token, Attempt: 1, MaxAttempts: 2}
@@ -464,7 +447,7 @@ func runAttempt(
 		require.NoError(t, err)
 		require.NoError(t, hookCommits(opened, hook))
 		return func() { assert.NoError(t, opened.close()) },
-			opened.recoverAttempts(t.Context(), v2Config(t, Synchronized))
+			opened.recoverAttempts(t.Context(), largeConfig(t, Synchronized))
 	}
 	queue, err := Open(t.Context(), directory, attemptConfig(t, operation, Synchronized))
 	require.NoError(t, err)
