@@ -12,6 +12,8 @@
 // kind, so that no submission can forget them. [Queue.RelayOutbox] does the same for jobs from an
 // outbox table.
 //
+// [Queue.Schedule] runs a job at each time of a rule, such as every night, also across restarts.
+//
 // # Changing a type
 //
 // Stored jobs outlive a release, so add fields, but do not rename them, reuse their names, or

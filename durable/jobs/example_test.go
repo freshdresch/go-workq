@@ -205,3 +205,42 @@ func Example_server() {
 	// welcomed user 42
 	// <nil> <nil> <nil>
 }
+
+type Cleanup struct{}
+
+func (Cleanup) Kind() string { return "cleanup" }
+
+func ExampleQueue_Schedule() {
+	directory, err := os.MkdirTemp("", "jobs-example-")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.RemoveAll(directory) }()
+
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	logger := slog.New(slog.DiscardHandler)
+	queue, err := jobs.Open(ctx, filepath.Join(directory, "queue"), jobs.Config{
+		OnFailure: jobs.LogFailures(logger),
+		OnScheduleProblem: func(ctx context.Context, problem jobs.ScheduleProblem) {
+			logger.WarnContext(
+				ctx, "schedule", "name", problem.Name, "at", problem.ScheduledAt, "err", problem.Err,
+			)
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	jobs.Handle(queue, func(_ context.Context, job jobs.Job[Cleanup]) error {
+		fmt.Println("cleanup on time:", time.Since(job.ScheduledAt) < time.Hour)
+		stop()
+		return nil
+	})
+	queue.Schedule(jobs.Periodic{
+		Name: "cleanup", Times: jobs.Every(time.Second), Args: Cleanup{}, LatestOnly: true,
+	})
+	if err := errors.Join(queue.Run(ctx), queue.Close()); err != nil {
+		panic(err)
+	}
+	// Output: cleanup on time: true
+}

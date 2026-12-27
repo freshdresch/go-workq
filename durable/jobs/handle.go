@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/freshdresch/go-workq/durable"
 )
@@ -36,6 +37,10 @@ type Job[T Args] struct {
 	// Attempt starts at 1.
 	Attempt     durable.Count
 	MaxAttempts durable.Count
+	// ScheduledAt is the time of a run of a [Queue.Schedule], in time.Local. It is zero for any other
+	// job, also for one with Options.RunAt. A run can come much later than that, such as after a
+	// downtime.
+	ScheduledAt time.Time
 	Args        T
 }
 
@@ -134,6 +139,9 @@ func HandleWith[T Args](
 		run: func(ctx context.Context, delivery durable.Delivery) error {
 			job := Job[T]{
 				ID: delivery.ID, Attempt: delivery.Attempt, MaxAttempts: delivery.MaxAttempts,
+			}
+			if _, at, ok := splitPeriodicID(delivery.ID); ok {
+				job.ScheduledAt = at
 			}
 			if err := decode(delivery.Payload, &job.Args); err != nil {
 				return fmt.Errorf("decode job of kind %q: %w", kind, err)
@@ -252,7 +260,14 @@ func (q *Queue) registered(kind string) (registration, error) {
 // worker.Run on [Queue.Durable] in place of [Queue.Run]. Let that Run return before you call
 // Close, which does not know of it. A job of an unknown kind fails its attempt with
 // [ErrUnknownKind], because a program that knows it can start before the last attempt.
+//
+// Only Queue.Run stores the runs of a [Queue.Schedule]. If Dispatch is called without it, it tells
+// Config.OnScheduleProblem once.
 func (q *Queue) Dispatch(ctx context.Context, delivery durable.Delivery) error {
+	q.warnWithoutRun(ctx)
+	if hash, at, ok := splitPeriodicID(delivery.ID); ok {
+		return q.dispatchRun(ctx, delivery, hash, at)
+	}
 	found, err := q.registered(delivery.Codec)
 	if err != nil {
 		return err

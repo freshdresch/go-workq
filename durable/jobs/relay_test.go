@@ -155,13 +155,15 @@ func TestCloseStopsAllRelays(t *testing.T) {
 			returned = true
 		}}
 		assert.ErrorIs(t, queue.RelayOutbox(t.Context(), config), durable.ErrInvalidInput)
-		failing := &table{rows: []durable.Entry{row(1, "note")}, empty: func() {}, fails: errRefused}
-		finished := make(chan error, 2)
-		for _, source := range []*table{failing, {}} {
+		finished, settled := make(chan error, 2), make(chan struct{})
+		relay := func(source *table) {
 			relayed := config
 			relayed.Source = source
 			go func() { finished <- queue.RelayOutbox(t.Context(), relayed) }()
 		}
+		relay(&table{rows: []durable.Entry{row(2, "note")}, empty: func() { close(settled) }})
+		<-settled // Otherwise, Close could come before this relay.
+		relay(&table{rows: []durable.Entry{row(1, "note")}, empty: func() {}, fails: errRefused})
 		assert.ErrorIs(t, <-reported, errRefused)
 		assert.Panics(t, handleNothing[custom](queue))
 		assert.NoError(t, queue.Close())
