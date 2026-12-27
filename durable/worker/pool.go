@@ -116,8 +116,12 @@ func (p *pool) receive(ctx context.Context) error {
 // release gives back records that no handler has seen.
 func (p *pool) release(ctx context.Context, deliveries []durable.Delivery) error {
 	for _, delivery := range deliveries {
-		if _, err := p.queue.Release(ctx, delivery.Token); err != nil {
+		released, err := p.queue.Release(ctx, delivery.Token)
+		if err != nil {
 			return err
+		}
+		if released.Dropped {
+			p.notify(ctx, delivery, answer{released: true, dropped: true})
 		}
 	}
 	return nil
@@ -137,7 +141,8 @@ func (p *pool) work(ctx context.Context) {
 	finished = true
 }
 
-// outcome is how a handler ended. If stopped is set, a stop had canceled its context by then.
+// outcome is how a handler ended. If stopped is set, a stop had canceled its context by then, and
+// not a Cancel of its record.
 type outcome struct {
 	err     error
 	stopped bool
@@ -154,11 +159,25 @@ func (p *pool) process(ctx context.Context, delivery durable.Delivery) {
 }
 
 func (p *pool) handle(ctx context.Context, delivery durable.Delivery) outcome {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	if isClosed(delivery.Canceled()) {
+		return outcome{err: ErrCanceled}
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	watched := ctx
+	var watcher sync.WaitGroup
+	defer watcher.Wait()
+	defer cancel(nil)
+	watcher.Go(func() {
+		select {
+		case <-delivery.Canceled():
+			cancel(ErrCanceled)
+		case <-watched.Done():
+		}
+	})
 	if p.config.Timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, p.config.Timeout)
-		defer cancel()
+		var stopTimer context.CancelFunc
+		ctx, stopTimer = context.WithTimeout(ctx, p.config.Timeout)
+		defer stopTimer()
 	}
 
 	var err error
@@ -166,7 +185,8 @@ func (p *pool) handle(ctx context.Context, delivery durable.Delivery) outcome {
 		return outcome{err: panicked}
 	}
 	// The handler's own time limit gives DeadlineExceeded instead.
-	return outcome{err: err, stopped: errors.Is(ctx.Err(), context.Canceled)}
+	stopped := errors.Is(ctx.Err(), context.Canceled) && !errors.Is(context.Cause(ctx), ErrCanceled)
+	return outcome{err: err, stopped: stopped}
 }
 
 // catchPanic returns the panic that ended call, or nil if call returned.
@@ -190,8 +210,10 @@ type answer struct {
 	reported error
 	decision durable.Decision
 	released bool
-	failed   durable.FailResult
-	err      error
+	// dropped means that the attempt ended a canceled record.
+	dropped bool
+	failed  durable.FailResult
+	err     error
 }
 
 // settle reports how a handler ended. Its ctx never ends, so a stop cannot leave a result Unknown.
@@ -201,7 +223,8 @@ func (p *pool) settle(ctx context.Context, delivery durable.Delivery, handled ou
 		if result.decision == durable.NotApplied {
 			// In maintenance, the queue still accepts a release, which keeps the attempt from
 			// counting. If it refuses one, it has stopped, and Run returns that error.
-			_, _ = p.queue.Release(ctx, delivery.Token)
+			released, _ := p.queue.Release(ctx, delivery.Token)
+			result.dropped = released.Dropped
 		}
 		p.stopWith(&ResultError{
 			ID:         delivery.ID,
@@ -209,18 +232,33 @@ func (p *pool) settle(ctx context.Context, delivery durable.Delivery, handled ou
 			HandlerErr: result.reported,
 			Err:        result.err,
 		})
+		if result.dropped {
+			p.notify(ctx, delivery, result)
+		}
 		return
 	}
 
 	failed := result.released || result.failed.Decision == durable.Applied
-	if failed && p.config.OnFailure != nil {
-		p.config.OnFailure(ctx, Failure{
-			Delivery: delivery,
-			Err:      result.reported,
-			Released: result.released,
-			Result:   result.failed,
-		})
+	if failed || result.dropped {
+		p.notify(ctx, delivery, result)
 	}
+}
+
+func (p *pool) notify(ctx context.Context, delivery durable.Delivery, result answer) {
+	if p.config.OnFailure == nil {
+		return
+	}
+	failure := Failure{
+		Delivery: delivery,
+		Err:      result.reported,
+		Released: result.released,
+		Dropped:  result.dropped,
+		Result:   result.failed,
+	}
+	if failure.Err == nil {
+		failure.Err = ErrCanceled
+	}
+	p.config.OnFailure(ctx, failure)
 }
 
 // report catches panics, because the methods of the handler's error and the retry policy are
@@ -247,12 +285,15 @@ func (p *pool) send(ctx context.Context, token durable.Token, handled outcome) a
 	if errors.As(handled.err, &snooze) {
 		request := durable.SnoozeRequest{Token: token, Delay: snooze.delay}
 		snoozed, err := p.queue.Snooze(ctx, request)
-		return answer{reported: handled.err, decision: snoozed.Decision, err: err}
+		return answer{
+			reported: handled.err, decision: snoozed.Decision, dropped: snoozed.Dropped, err: err,
+		}
 	}
 	if handled.stopped {
 		released, err := p.queue.Release(ctx, token)
 		return answer{
-			reported: handled.err, decision: released.Decision, released: true, err: err,
+			reported: handled.err, decision: released.Decision, released: true,
+			dropped: released.Dropped, err: err,
 		}
 	}
 	return p.fail(ctx, token, handled.err, false)
@@ -261,5 +302,7 @@ func (p *pool) send(ctx context.Context, token durable.Token, handled outcome) a
 func (p *pool) fail(ctx context.Context, token durable.Token, err error, final bool) answer {
 	request := durable.FailRequest{Token: token, Err: err, Final: final}
 	failed, failErr := p.queue.Fail(ctx, request)
-	return answer{reported: err, decision: failed.Decision, failed: failed, err: failErr}
+	return answer{
+		reported: err, decision: failed.Decision, dropped: failed.Dropped, failed: failed, err: failErr,
+	}
 }

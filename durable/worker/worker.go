@@ -21,7 +21,11 @@ import (
 //
 // The context carries the values of Run's context, but not its cancellation or deadline. It ends
 // when the handler returns. If it ends earlier, its cause is [context.DeadlineExceeded] after
-// Config.Timeout, [ErrStopping] after Config.StopTimeout, or the error of a queue that stopped.
+// Config.Timeout, [ErrStopping] after Config.StopTimeout, [ErrCanceled] after a Cancel of the
+// record, or the error of a queue that stopped. A canceled record does not run again, whatever
+// error the handler returns, but nil still acknowledges it. If the Cancel comes before the call,
+// Run does not call the handler.
+//
 // A handler that ignores its canceled context blocks Run. Run settles the record, so the delivery
 // that the handler gets has no Token.
 type Handler func(ctx context.Context, delivery durable.Delivery) error
@@ -39,27 +43,32 @@ type Config struct {
 	// stop cancels does not count, and one that is canceled at every restart never finishes. A
 	// retry policy that blocks also blocks a stop.
 	StopTimeout time.Duration
-	// OnFailure, if set, is called after a handler failed and the queue stored the result. Calls
-	// can overlap. Its context carries the values of Run's context and never ends, and Run waits
-	// for the call. It misses the attempts that the end of a session interrupted. A panic in it is
-	// not caught. If a dead record must not stop its durable.Entry.SerialKey, set
-	// durable.Entry.LeaveKeyWhenDead, which keeps the record. To give up on the record too, drop it
-	// here. Without that field, a crash before the Drop leaves the key stopped, so also list the dead
-	// records at each start. Do not
-	// wait here for the record that the Drop unblocks. During a drain, it starts only after a
-	// handler that still runs has finished, together with its OnFailure.
+	// OnFailure, if set, is called after a handler failed and the queue stored the result. It is also
+	// called whenever an attempt ended a canceled record, even after a snooze. Calls can overlap. Its
+	// context carries the values of Run's context and never ends, and Run waits for the call. It
+	// misses the attempts that the end of a session interrupted. A panic in it is not caught. If a
+	// dead record must not stop its durable.Entry.SerialKey, set durable.Entry.LeaveKeyWhenDead, which
+	// keeps the record. To give up on the record too, drop it here. Without that field, a crash before
+	// the Drop leaves the key stopped, so also list the dead records at each start. Do not wait here
+	// for the record that the Drop unblocks. During a drain, it starts only after a handler that still
+	// runs has finished, together with its OnFailure.
 	OnFailure func(ctx context.Context, failure Failure)
 }
 
-// Failure describes an attempt that did not succeed. A snoozed attempt is not a failure.
+// Failure describes an attempt that did not succeed. A snoozed attempt is not a failure, unless it
+// ended a canceled record.
 type Failure struct {
 	Delivery durable.Delivery
 	// Err is the handler's error. It is a *PanicError if the handler, a method of its error, or
-	// the retry policy panicked.
+	// the retry policy panicked, and [ErrCanceled] if a canceled record ended without such an error.
 	Err error
 	// Released reports that a stop interrupted the attempt, so it does not count.
 	Released bool
-	// Result says whether the record is dead or when it is retried. It is zero if Released.
+	// Dropped reports that the attempt ended a canceled record, so it does not run again. Check it
+	// first, because Released can be true too.
+	Dropped bool
+	// Result says whether the record is dead or when it is retried. It is zero if Released and after
+	// a snooze.
 	Result durable.FailResult
 }
 

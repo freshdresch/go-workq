@@ -404,14 +404,31 @@ func TestAbortCancelsHandler(t *testing.T) {
 }
 
 func TestMaintenanceReleasesSucceededRecord(t *testing.T) {
+	for _, canceled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canceled=%t", canceled), func(t *testing.T) {
+			testMaintenanceRelease(t, canceled)
+		})
+	}
+}
+
+func testMaintenanceRelease(t *testing.T, canceled bool) {
 	t.Parallel()
 	config := queueConfig(t, durable.FormatV2)
 	config.Retry.MaxAttempts = 1
 	config.Runtime.SQLite.CheckpointTrigger, config.Runtime.SQLite.WALRefusal = 1, 512<<10
 	queue := openQueue(t, config, 1)
+	var failures []worker.Failure
 	err := worker.Run(t.Context(), queue, worker.Config{
 		Workers: 1,
-		Handler: func(ctx context.Context, _ durable.Delivery) error {
+		OnFailure: func(_ context.Context, failure worker.Failure) {
+			failures = append(failures, failure)
+		},
+		Handler: func(ctx context.Context, delivery durable.Delivery) error {
+			want := durable.ErrMaintenanceRequired
+			if canceled {
+				cancelJob(ctx, t, queue, delivery.ID)
+				want = worker.ErrCanceled
+			}
 			large := make([]durable.Entry, 60)
 			for index := range large {
 				large[index] = durable.Entry{ID: recordID(index + 2), Payload: make([]byte, 16<<10)}
@@ -419,7 +436,7 @@ func TestMaintenanceReleasesSucceededRecord(t *testing.T) {
 			_, err := queue.SubmitBatch(t.Context(), large)
 			assert.NoError(t, err)
 			<-ctx.Done()
-			assert.ErrorIs(t, context.Cause(ctx), durable.ErrMaintenanceRequired)
+			assert.ErrorIs(t, context.Cause(ctx), want)
 			return nil
 		},
 	})
@@ -431,6 +448,13 @@ func TestMaintenanceReleasesSucceededRecord(t *testing.T) {
 	assert.NoError(t, result.HandlerErr)
 	assert.Zero(t, recordOf(t, queue, 1).FailedAttempts)
 	assert.Zero(t, queue.Snapshot().Delivery.Held, "the record was released")
+	if !canceled {
+		assert.Empty(t, failures)
+		return
+	}
+	require.Len(t, failures, 1)
+	assert.True(t, failures[0].Dropped)
+	assert.ErrorIs(t, failures[0].Err, worker.ErrCanceled)
 }
 
 func TestBadRecordsDoNotStopRun(t *testing.T) {
