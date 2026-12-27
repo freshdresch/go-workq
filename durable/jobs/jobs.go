@@ -25,9 +25,10 @@ const (
 
 // Config configures [Open].
 type Config struct {
-	// OnFailure is called after a job failed and the queue stored the result. It is required, so that
-	// failures cannot go unnoticed. [LogFailures] returns one that logs. Calls can overlap, and
-	// Queue.Run waits for them. See worker.Config.OnFailure for the failures that it misses.
+	// OnFailure is called after a job failed or was canceled while its function ran, and the queue
+	// stored the result. It is required, so that failures cannot go unnoticed. [LogFailures] returns
+	// one that logs. Calls can overlap, and Queue.Run waits for them. See worker.Config.OnFailure for
+	// the failures that it misses.
 	OnFailure func(ctx context.Context, failure worker.Failure)
 	// OnScheduleProblem is called when a schedule does not do what it should, such as after a time was
 	// skipped. It is required for [Queue.Schedule]. Calls can overlap, and Queue.Run waits for them.
