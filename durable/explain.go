@@ -255,7 +255,7 @@ func (q *Queue) withReasonLocked(explanation Explanation, record Record) Explana
 }
 
 // longestHeld returns the record that has been held the longest among those with the limit of a
-// ready record.
+// ready record, unless that is the record itself.
 func (q *Queue) longestHeld(record Record) (ID, bool) {
 	if record.State != RecordReady || record.LimitName == "" {
 		return ID{}, false
@@ -263,7 +263,7 @@ func (q *Queue) longestHeld(record Record) (ID, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	index := q.longestHeldLocked(q.groupNamed(record.LimitName).number)
-	if index < 0 {
+	if index < 0 || q.claims[index].delivery.ID == record.ID {
 		return ID{}, false
 	}
 	return q.claims[index].delivery.ID, true

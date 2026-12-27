@@ -818,6 +818,7 @@ func TestExplainLimitedRecords(t *testing.T) {
 		receiveSequence(t, queue, 1)
 		time.Sleep(5 * time.Second)
 		held := receiveSequence(t, queue, 3)
+		checkReason(t, queue, 3, ReasonHeld, "held by a caller since 00:00 UTC")
 		checkReason(t, queue, 2, ReasonLimited,
 			`ready since 00:00 UTC, but its limit "rate" allows the next start in 55s`)
 		checkReason(t, queue, 4, ReasonLimited, "ready since 00:00 UTC, "+
