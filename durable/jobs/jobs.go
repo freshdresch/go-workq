@@ -29,6 +29,12 @@ type Config struct {
 	// failures cannot go unnoticed. [LogFailures] returns one that logs. Calls can overlap, and
 	// Queue.Run waits for them. See worker.Config.OnFailure for the failures that it misses.
 	OnFailure func(ctx context.Context, failure worker.Failure)
+	// OnScheduleProblem is called when a schedule does not do what it should, such as after a time was
+	// skipped. It is required for [Queue.Schedule]. Calls can overlap, and Queue.Run waits for them.
+	// The context ends with the attempt that found the problem, or with Run. The call must return
+	// soon, because the queue may store no other runs meanwhile and does not report the times that it
+	// skips then. It must not call Close, and a panic in it can end the program.
+	OnScheduleProblem func(ctx context.Context, problem ScheduleProblem)
 	// Workers is the number of functions that run at the same time. Zero means 16. Unless you set
 	// Store.Runtime, Open makes room for that many jobs of the largest size that the store allows, and
 	// returns [durable.ErrInvalidInput] if several need more than the 512 MiB of
@@ -46,6 +52,7 @@ type Config struct {
 	// Store configures the durable queue. Its zero value is a good start. It cannot select
 	// sqlite-wal-v1, which records no failures, or keep receipts forever, because generated IDs are
 	// never retired. Policy.MaxProducers must be at least 2, one for generated IDs and one for keys.
+	// Schedules need a third one, and a ReceiptRetention of at least 1 hour.
 	Store durable.Config
 }
 
@@ -56,10 +63,20 @@ type Queue struct {
 	maxKind durable.Bytes
 	ids     generatedIDs
 	running atomic.Bool
+	// onProblem is nil without a Config.OnScheduleProblem.
+	onProblem func(ctx context.Context, problem ScheduleProblem)
+	// warned is set once a Dispatch without Run was reported.
+	warned atomic.Bool
 
 	mu    sync.Mutex
 	kinds map[string]registration
-	// sealed is why Handle is too late, or empty.
+	// schedules has the hash of the name as its key.
+	schedules map[uint64]*schedule
+	// began is the wall clock at the start of the last Run, or at Open before that.
+	began time.Time
+	// storing is nil unless Run stores the runs of schedules.
+	storing *storing
+	// sealed is why Handle and Schedule are too late, or empty.
 	sealed string
 	closed bool
 	active map[*activeCall]struct{}
@@ -99,10 +116,13 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 	}
 
 	queue := &Queue{
-		durable: store,
-		maxKind: store.Snapshot().Store.Policy.MaxCodec,
-		kinds:   make(map[string]registration),
-		active:  make(map[*activeCall]struct{}),
+		durable:   store,
+		maxKind:   store.Snapshot().Store.Policy.MaxCodec,
+		onProblem: config.OnScheduleProblem,
+		kinds:     make(map[string]registration),
+		schedules: make(map[uint64]*schedule),
+		began:     wallClock(),
+		active:    make(map[*activeCall]struct{}),
 	}
 	queue.ids.start()
 	queue.worker = worker.Config{
@@ -194,8 +214,9 @@ func orDefault(limit, fallback time.Duration) time.Duration {
 }
 
 // Durable returns the queue below, such as for its Snapshot, or to retry and drop dead jobs. Never
-// call its RetireThrough with the producer of a Submission or of [KeyID], because that is permanent
-// and [Open] then refuses the store for good. Receipts of jobs go by their age.
+// call its RetireThrough with the producer of a Submission, of [KeyID], or of [PeriodicID], because
+// that is permanent, and [Open] or [Queue.Run] then refuses the store for good. Receipts of jobs go
+// by their age.
 func (q *Queue) Durable() *durable.Queue { return q.durable }
 
 // ErrRunning identifies a call of [Queue.Run] while another one is active.
@@ -204,6 +225,11 @@ var ErrRunning = errors.New("another call of Run is active")
 // Run runs jobs until ctx is canceled or [Queue.Close] is called, and then returns nil once all
 // functions have returned. Otherwise, its results are those of worker.Run. While one call runs,
 // another one returns [ErrRunning].
+//
+// Run also stores the runs of each [Queue.Schedule], until the queue accepts no more records. With
+// schedules, it returns [durable.ErrInvalidInput] for a store with a MaxProducers below 3 or a
+// ReceiptRetention below 1 hour, and [durable.ErrRetired] if RetireThrough gave the producer of the
+// runs a floor. At its end, it can wait up to 10 seconds for a run that is being stored.
 func (q *Queue) Run(ctx context.Context) error {
 	ctx, end, err := q.begin(ctx, "Run")
 	if err != nil {
@@ -214,7 +240,7 @@ func (q *Queue) Run(ctx context.Context) error {
 		return ErrRunning
 	}
 	defer q.running.Store(false)
-	return worker.Run(ctx, q.durable, q.worker)
+	return q.runWithSchedules(ctx)
 }
 
 // begin returns a context that Close cancels. Close then waits for the call of end.
@@ -245,9 +271,10 @@ func (q *Queue) end(call *activeCall) {
 // Close stops each [Queue.Run] and [Queue.RelayOutbox] that is active, waits for them, and closes
 // the store. Running functions get Config.StopTimeout to finish, and a relay needs up to about 20
 // seconds if its source and its OnProblem are slow. Do not call Close from a function of a job,
-// from either OnFailure or OnProblem, or from the source of a relay, because it would wait for
-// itself. A function that ignores its canceled context blocks Close for as long as it runs, and so
-// does a source or an OnProblem that does. Later calls return the same result.
+// from either OnFailure, OnProblem, or OnScheduleProblem, or from the source of a relay, because it
+// would wait for itself. A function that ignores its canceled context blocks Close for as long as
+// it runs, and so does a source or a callback that does. Storing a run of a schedule can take up
+// to 10 seconds. Later calls return the same result.
 func (q *Queue) Close() error {
 	q.mu.Lock()
 	q.closed, q.sealed = true, cmp.Or(q.sealed, "Close")

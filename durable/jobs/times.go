@@ -1,0 +1,164 @@
+package jobs
+
+import (
+	"errors"
+	"fmt"
+	"runtime/debug"
+	"time"
+
+	"github.com/freshdresch/go-workq/durable/worker"
+)
+
+// Times is the rule for the times of a [Periodic]. [Every] and [Daily] return one, and the
+// schedules of github.com/robfig/cron/v3 are others. A cron expression without CRON_TZ means local
+// time.
+//
+// A rule describes a fixed set of times in whole seconds. If Next(a) is t, then Next(b) is t for
+// each b from a up to, but not including, t. The times must not depend on the moment of the call,
+// as those of @every in a cron expression do. Use Every instead.
+type Times interface {
+	// Next returns the first time after the given one, or zero if there is none. It must support
+	// concurrent calls and return soon, because Queue.Run and Queue.Close wait for it. The queue
+	// always passes a time in time.Local.
+	Next(after time.Time) time.Time
+}
+
+type every struct{ seconds int64 }
+
+// Every returns the multiples of interval since midnight UTC on January 1, 1970. Every(time.Hour)
+// thus has each full hour in UTC, a restart does not move the times, and a whole week falls on a
+// Thursday. Every panics unless interval is a whole number of seconds and at least one.
+func Every(interval time.Duration) Times {
+	if interval < time.Second || interval%time.Second != 0 {
+		panic(fmt.Sprintf("jobs: Every(%v), use a whole number of seconds, at least one", interval))
+	}
+	return every{seconds: int64(interval / time.Second)}
+}
+
+func (e every) Next(after time.Time) time.Time {
+	seconds := after.Unix()
+	sinceLast := seconds % e.seconds
+	if sinceLast < 0 {
+		sinceLast += e.seconds
+	}
+	return time.Unix(seconds-sinceLast+e.seconds, 0).In(after.Location())
+}
+
+type daily struct {
+	hour, minute int
+	location     *time.Location
+}
+
+// Daily returns one time for each day in location. If a change of the clocks skips the time, it is
+// the first moment after the gap, and a date that does not exist has none. If a day has the time
+// twice, it is the first one. Daily panics if hour is not from 0 to 23, if minute is not from 0 to
+// 59, and if location is nil.
+func Daily(hour, minute int, location *time.Location) Times {
+	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
+		panic(fmt.Sprintf("jobs: Daily(%d, %d) is not a time of day", hour, minute))
+	}
+	if location == nil {
+		panic("jobs: Daily with a nil location")
+	}
+	return daily{hour: hour, minute: minute, location: location}
+}
+
+func (d daily) Next(after time.Time) time.Time {
+	year, month, day := after.In(d.location).Date()
+	// After a gap across midnight, the time of yesterday can still be ahead.
+	for date := day - 1; ; date++ {
+		next, exists := d.on(year, month, date)
+		if exists && next.After(after) {
+			return next
+		}
+	}
+}
+
+// on returns the first moment of the date at which the clocks show the time or a later one.
+func (d daily) on(year int, month time.Month, day int) (first time.Time, exists bool) {
+	// Clock readings are written as if they were in UTC, so that they can be compared.
+	wanted := time.Date(year, month, day, d.hour, d.minute, 0, 0, time.UTC)
+	midnight := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+
+	// No zone is a whole day away from UTC, so the search starts before the time.
+	period := wanted.Add(-24 * time.Hour).In(d.location)
+	before := offsetOf(period)
+	for {
+		start, end := period.ZoneBounds()
+		offset := offsetOf(period)
+		moment := wanted.Add(-offset)
+		if !end.IsZero() && !moment.Before(end) {
+			period, before = end, offset
+			continue
+		}
+		if start.IsZero() || !moment.Before(start) {
+			return moment.In(d.location), true
+		}
+
+		gapStart, gapEnd := start.Add(before).UTC(), start.Add(offset).UTC()
+		skipped := !gapStart.After(midnight) && !gapEnd.Before(midnight.Add(24*time.Hour))
+		return start, !skipped
+	}
+}
+
+func offsetOf(moment time.Time) time.Duration {
+	_, seconds := moment.Zone()
+	return time.Duration(seconds) * time.Second
+}
+
+// nextTime asks a rule and refuses an answer that breaks the contract. A panic of the rule becomes
+// an error.
+func nextTime(times Times, after time.Time) (next time.Time, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			panicked := &worker.PanicError{Value: value, Stack: debug.Stack()}
+			next, err = time.Time{}, fmt.Errorf("Times.Next after %v: %w", after, panicked)
+		}
+	}()
+	next = times.Next(after.Local())
+	if next.IsZero() {
+		return time.Time{}, nil
+	}
+	if reason := unusable(next, after); reason != nil {
+		return time.Time{}, fmt.Errorf("Times.Next after %v returned %v: %w", after, next, reason)
+	}
+	return time.Unix(next.Unix(), 0), nil
+}
+
+func unusable(next, after time.Time) error {
+	if !next.After(after) {
+		return errors.New("the time is not later")
+	}
+	if next.Nanosecond() != 0 {
+		return errors.New("the time has a fraction of a second")
+	}
+	if seconds := next.Unix(); seconds < 0 || seconds > maxSeconds {
+		return errors.New("the time does not fit into an ID")
+	}
+	return nil
+}
+
+// checkRule asks for the time after a moment, and again from two moments just before that time.
+func checkRule(times Times, after time.Time) error {
+	next, err := nextTime(times, after)
+	if err != nil || next.IsZero() {
+		return err
+	}
+	for _, ahead := range []time.Duration{time.Second, time.Nanosecond} {
+		later := next.Add(-ahead)
+		if later.Before(after) {
+			continue
+		}
+		again, err := nextTime(times, later)
+		if err != nil {
+			return err
+		}
+		if !again.Equal(next) {
+			return fmt.Errorf(
+				"Times.Next returned %v after %v, but %v after %v, so its times are not fixed",
+				next, after, again, later,
+			)
+		}
+	}
+	return nil
+}

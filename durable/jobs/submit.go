@@ -20,10 +20,11 @@ import (
 const answerTimeout = 10 * time.Second
 
 // The store holds these producers, so they must never change. Each producer counts toward
-// MaxProducers, so all jobs share two.
+// MaxProducers, so all jobs share two, and the runs of all schedules a third.
 var (
 	generatedProducer = durable.ProducerID("go-workq/durable/jobs: generated")
 	keyProducer       = durable.ProducerID("go-workq/durable/jobs: key")
+	periodicProducer  = durable.ProducerID("go-workq/durable/jobs: periodic")
 )
 
 // generatedIDs starts at a random number in each session. It does not use the clock, so that jobs
