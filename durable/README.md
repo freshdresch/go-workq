@@ -230,7 +230,7 @@ To use your own bytes and IDs in place of types, read [use your own bytes and ID
 
 - [Retry failed work](#retry-failed-work) and handle dead records
 - [Receipts and capacity](#receipts-and-capacity), before you use the queue in production
-- [Run work later](#run-work-later) or on a schedule
+- [Run work later](#run-work-later), or [on a schedule](#run-a-periodic-job)
 - [Run records in order](#run-records-in-order), one at a time for each key
 - [Set priorities](#set-priorities), so that urgent records do not wait for the others
 - [Limit how often records start](#limit-how-often-records-start), such as those that call one API
@@ -629,6 +629,59 @@ A due record that is older than the ones of its priority that are now being deli
 
 ### Run a periodic job
 
+With typed jobs, give the queue a schedule after you register the function and before you call `Run`:
+
+```go
+queue, err := jobs.Open(ctx, directory, jobs.Config{
+    OnFailure: jobs.LogFailures(logger),
+    OnScheduleProblem: func(ctx context.Context, problem jobs.ScheduleProblem) {
+        logger.WarnContext(
+            ctx, "schedule", "name", problem.Name, "at", problem.ScheduledAt, "err", problem.Err,
+        )
+    },
+})
+if err != nil {
+    return err
+}
+jobs.Handle(queue, buildReport)
+queue.Schedule(jobs.Periodic{
+    Name:  "nightly-report",
+    Times: jobs.Daily(3, 0, time.UTC),
+    Args:  Report{},
+})
+```
+
+**The next run is always in the queue, so a restart or a crash does not lose it.** It is a scheduled job, and the [status page](operations.md#show-a-status-page) shows it. A run is a job like any other, with retries and a time limit. It has the maximum of attempts, the priority, and the limit [of its kind](#set-the-limit-of-a-kind).
+
+| Rule | Times |
+| --- | --- |
+| `jobs.Every(15*time.Minute)` | Multiples of the interval since midnight UTC on January 1, 1970, here at 0, 15, 30, and 45 minutes past each hour. A restart does not move them. |
+| `jobs.Daily(3, 0, location)` | Once a day. If a change of the clocks skips the time, the run is at the first moment after the gap. If a day has the time twice, the run is at the first one. |
+| a schedule of [`robfig/cron`](https://pkg.go.dev/github.com/robfig/cron/v3), such as from `cron.ParseStandard("CRON_TZ=UTC 0 9 * * MON")` | Those of the expression. Without `CRON_TZ`, it means local time. When the clocks change, this library skips a time that does not exist, and runs twice at one that repeats. `Schedule` refuses `@every`, because its times depend on the moment of the start. Use `jobs.Every`. |
+
+You can write a rule of your own with one method, `Next(after time.Time) time.Time`. It must return soon, because a stop of the queue waits for it.
+
+- **After a downtime, a schedule runs once, late, and not once for each missed time.** If the program ended up to an hour before a run and stayed down past the next one, two runs are late. `job.ScheduledAt` is the planned time, so a function can skip a run that comes too late. The first start runs nothing at once.
+- **By default, runs are independent and can overlap**, which fits a report for each day. For a function that does all work that there is, such as a cleanup, set `LatestOnly`. A run then does nothing while another one of the schedule is running, or once a later one has started. **Set it for a frequent schedule**, because failed runs otherwise pile up. With the default retries, a job that runs every second and always fails fills a queue of 100,000 records in about 28 hours. Also when all goes well, `jobs.Every(time.Second)` leaves about 600,000 [receipts](#receipts-and-capacity) in 7 days.
+- A run that must not overlap with other jobs can submit an ordinary job with a [`SerialKey`](#run-records-in-order). A schedule has no such key, because its next run would hold the key until its time.
+- **A new release applies to runs that are already stored.** They call the function and use the `Args` that the program has now. If a schedule is gone, or a stored run that is still ahead does not fit its new times, the run finishes without a call. The options of the kind stay as stored. If you remove a limit, a stored run that names it [waits until the limit is configured again](#limit-how-often-records-start), while the schedule goes on.
+- Do not change the name of a schedule, because the queue knows it only by its name.
+
+`OnScheduleProblem` tells you what `OnFailure` cannot, because no function failed:
+
+| `problem.Err` matches | Meaning | What to do |
+| --- | --- | --- |
+| `jobs.ErrSkippedRun` | A time passed without a call, because an earlier run waits for a worker or for its limit, or with `LatestOnly` because another run is still running | If it happens often, the job takes longer than its interval, or it hangs. |
+| `jobs.ErrStaleRun` | A stored run did not fit the schedules of this program and was finished | Nothing, after a change of a schedule. Otherwise, another program or an older release used this store. |
+| an error without a `problem.Name` | `Dispatch` was called without the `Run` of the typed queue, so nothing stores the runs | Call `Run`. |
+| any other error | The queue could not store a run, such as with `durable.ErrCapacity`, or the rule gave no time at the start or one that cannot be used. The queue tries again after at most a minute. | Remove the cause. No further runs of this schedule are stored until then. |
+
+In `OnFailure`, `queue.PeriodicRun(failure.Delivery.ID)` returns the name of the schedule and the time of the run. `jobs.PeriodicID(name, at)` returns the ID, such as for `Lookup`. **The ID is the same in every store**, so services that send it to one destination as an idempotency key need different names for their schedules.
+
+Schedules need a `MaxProducers` of at least 3 and a `Config.ReceiptRetention` of at least 1 hour, which the defaults meet. A finished run can run again if it ran before its time, such as through `RetryNow`, and its receipt is removed before that time. Only `Run` of the typed queue stores the runs, and not `worker.Run`.
+
+### Run a periodic job without typed jobs
+
 Use one producer for each schedule and the time of the run as the sequence. Submitting the same run twice then changes nothing. This function serves a schedule with a run at every full hour in UTC:
 
 ```go
@@ -664,15 +717,10 @@ func runSchedule(queue *durable.Queue, work worker.Handler) worker.Handler {
 }
 ```
 
-`ErrStopped` means that the queue accepts no more records in this session. The run does its work anyway, because the next start of the application submits the next run. **Do not snooze the run after `ErrStopped`.** The error does not go away after `StopAdmission`, and a drain waits for a run that has already failed once, so the drain would never end.
-
-After any other error, the run does not start its work and waits for a short time. Unlike a failure, a snooze uses up no attempt. If the error lasts, such as `ErrCapacity` from a full `MaxReceipts`, the run is snoozed again and again, and the schedule does no work until you remove the cause. The run never becomes dead, and `OnFailure` does not report a snooze, so log the error and raise an alert for it.
-
-If the application was down or the run was snoozed, the run does its work late. It has submitted the first run after the current time, so the runs that were missed are skipped.
-
-`submitNextRun` never submits a run whose time has passed, so a late retry cannot repeat a finished run. A finished run can still be submitted again if its receipt is removed before the time of the run. That needs a run that ended early, through `RetryNow` or `Drop`, or a clock that moved back. **`Config.ReceiptRetention`, 7 days by default, must be longer than the time between two runs plus the longest step by which the clock can move back.** Set a longer period for a weekly or a monthly schedule. If you use `RetryNow` on several future runs in a row, add the time between two runs for each one.
-
-A function that also submits missed runs needs a longer period than the default, because a late retry can then submit a run that finished long ago. The period must exceed the longest time from the first to the last attempt of one run, about 20 days with the default retries, plus the longest outage.
+- **Do not snooze the run after `ErrStopped`.** The queue accepts no more records in this session, and a drain would wait for the snoozed run forever. The run does its work, and the next start of the application submits the next run.
+- After any other error, the run waits and does no work. If the error lasts, such as `ErrCapacity`, the schedule stands still, and `OnFailure` does not report a snooze. Log the error and raise an alert for it.
+- After a downtime, the run does its work late, and the runs that were missed are skipped.
+- **`Config.ReceiptRetention`, 7 days by default, must be longer than the time between two runs plus the longest step by which the clock can move back.** Otherwise, a run that ended early, through `RetryNow` or `Drop`, can be submitted again. A function that also submits missed runs needs a period above the longest time from the first to the last attempt of a run, about 20 days with the default retries, plus the longest outage.
 
 ## Run records in order
 
