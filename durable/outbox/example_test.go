@@ -181,7 +181,7 @@ func ExampleRun() {
 	if err := shipOrders(); err != nil {
 		fmt.Println(err)
 	}
-	// Output:
+	// Unordered output:
 	// ship-v1 book
 	// ship-v1 lamp
 	// review-v1 42 on time: true
@@ -236,15 +236,19 @@ func shipOrders() (err error) {
 	if err := store.AskForReview(ctx, "42", reviewAt); err != nil {
 		return err
 	}
+	handled := 0
 	return worker.Run(ctx, queue, worker.Config{
 		Workers: 1,
 		Handler: func(_ context.Context, delivery durable.Delivery) error {
 			fmt.Printf("%s %s", delivery.Codec, delivery.Payload)
 			if delivery.Codec == "review-v1" {
 				fmt.Print(" on time: ", !time.Now().Before(delivery.RunAt))
-				stop()
 			}
 			fmt.Println()
+			handled++
+			if handled == 3 {
+				stop()
+			}
 			return nil
 		},
 	})
