@@ -414,7 +414,10 @@ func TestASetThatLosesTheRace(t *testing.T) {
 		}, []string{"30: run 21 x"}},
 		"to a removal": {everyMinute, func(_ *program, queue *jobs.Queue) {
 			queue.RemoveSchedule("report")
-		}, []string{`26: "report" of "note" at 26: skipped run`, "30: run 20 x"}},
+		}, []string{
+			`26: "report" of "note" at 26: skipped run`,
+			`30: "report" of "note" at 27: skipped run`, "30: run 20 x",
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
