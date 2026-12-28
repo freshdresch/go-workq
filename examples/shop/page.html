@@ -49,9 +49,9 @@ code { font-size: .875rem; }
 
 <h2>Payment API</h2>
 <div class="facts">
-<div class="panel"><span class="quiet">Calls in the last second</span><strong>{{.Payments.LastSecond}}</strong><span class="quiet">at most {{.Payments.MostInASecond}} so far, and it allows {{.Allowed}}</span></div>
+<div class="panel"><span class="quiet">Calls in the last second</span><strong>{{.Payments.CallsInLastSecond}}</strong><span class="quiet">at most {{.Payments.MostInASecond}} so far, and it allows {{.Allowed}}</span></div>
 <div class="panel"><span class="quiet">Calls at the same time</span><strong>{{.Payments.Running}}</strong><span class="quiet">at most {{.Payments.MostRunning}} so far, and the queue starts at most {{.MaxRunning}}</span></div>
-<div class="panel"><span class="quiet">Calls since the start</span><strong>{{.Payments.Calls}}</strong><span class="quiet">the limit is {{.Starts}} a second, and {{.AtOnce}} at once after a pause</span></div>
+<div class="panel"><span class="quiet">Calls since the start</span><strong>{{.Payments.Calls}}</strong><span class="quiet">the limit is {{.Starts}} a second, and {{.Burst}} at once after a pause</span></div>
 <div class="panel"><span class="quiet">Sales report</span>{{with .Report}}<strong>{{money .Cents}}</strong><span class="quiet">from {{.Orders}} paid orders</span>{{else}}<strong>–</strong><span class="quiet">not ready yet</span>{{end}}</div>
 </div>
 

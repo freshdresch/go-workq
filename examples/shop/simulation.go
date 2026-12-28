@@ -33,15 +33,22 @@ type paymentAPI struct {
 }
 
 type paymentStats struct {
-	Calls, LastSecond, MostInASecond int
-	Running, MostRunning             int
+	Calls             int
+	CallsInLastSecond int
+	MostInASecond     int
+	Running           int
+	MostRunning       int
 }
 
 func (p *paymentAPI) charge(ctx context.Context, key string, charged order) error {
-	call, lastSecond := p.begin()
+	call, callsInLastSecond := p.begin()
 	defer p.end()
+
 	// The numbers are arbitrary. They make a demonstration that repeats.
-	slow, busy, lost := call%6 == 2, call%9 == 4, call%13 == 6
+	slow := call%6 == 2
+	busy := call%9 == 4
+	connectionLost := call%13 == 6
+
 	delay := 150 * time.Millisecond
 	if slow {
 		delay = 2 * time.Second
@@ -49,8 +56,9 @@ func (p *paymentAPI) charge(ctx context.Context, key string, charged order) erro
 	if err := pause(ctx, delay); err != nil {
 		return err
 	}
+
 	switch {
-	case busy || lastSecond > allowedPerSecond:
+	case busy || callsInLastSecond > allowedPerSecond:
 		return errTooManyRequests
 	case charged.Card == refusedCard:
 		return errCardRefused
@@ -60,13 +68,13 @@ func (p *paymentAPI) charge(ctx context.Context, key string, charged order) erro
 		ctx, "INSERT INTO charges(idempotency_key,order_number) VALUES(?,?) ON CONFLICT DO NOTHING",
 		key, charged.Number,
 	)
-	if err == nil && lost {
+	if err == nil && connectionLost {
 		return errConnectionLost
 	}
 	return err
 }
 
-func (p *paymentAPI) begin() (call, lastSecond int) {
+func (p *paymentAPI) begin() (call, callsInLastSecond int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.recent = append(p.recent, time.Now())
@@ -74,7 +82,7 @@ func (p *paymentAPI) begin() (call, lastSecond int) {
 	p.stats.Calls++
 	p.stats.Running++
 	p.stats.MostRunning = max(p.stats.MostRunning, p.stats.Running)
-	return p.stats.Calls, p.stats.LastSecond
+	return p.stats.Calls, p.stats.CallsInLastSecond
 }
 
 func (p *paymentAPI) end() {
@@ -83,7 +91,7 @@ func (p *paymentAPI) end() {
 	p.stats.Running--
 }
 
-func (p *paymentAPI) read() paymentStats {
+func (p *paymentAPI) snapshot() paymentStats {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.countRecentLocked()
@@ -93,7 +101,7 @@ func (p *paymentAPI) read() paymentStats {
 func (p *paymentAPI) countRecentLocked() {
 	old := func(at time.Time) bool { return time.Since(at) > time.Second }
 	p.recent = slices.DeleteFunc(p.recent, old)
-	p.stats.LastSecond = len(p.recent)
+	p.stats.CallsInLastSecond = len(p.recent)
 	p.stats.MostInASecond = max(p.stats.MostInASecond, len(p.recent))
 }
 
