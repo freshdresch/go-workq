@@ -61,13 +61,27 @@ func (p *program) note(format string, values ...any) {
 	p.events <- fmt.Sprintf("%v: ", p.minute(time.Now())) + fmt.Sprintf(format, values...)
 }
 
+// seen returns the events in order. A run and a report of the schedule at the same moment come from
+// two goroutines in no fixed order, so it puts the report first.
 func (p *program) seen() []string {
 	synctest.Wait()
 	var lines []string
 	for range len(p.events) {
-		lines = append(lines, <-p.events)
+		line := <-p.events
+		position := len(lines)
+		for isReport(line) && position > 0 && isRunAtSameMoment(lines[position-1], line) {
+			position--
+		}
+		lines = slices.Insert(lines, position, line)
 	}
 	return lines
+}
+
+func isReport(line string) bool { return strings.Contains(line, `: "`) }
+
+func isRunAtSameMoment(earlier, line string) bool {
+	moment, _, _ := strings.Cut(line, ": ")
+	return strings.HasPrefix(earlier, moment+": ") && !isReport(earlier)
 }
 
 // start opens the store and runs it with what setup registers. The result stops it.
@@ -294,8 +308,9 @@ func TestADroppedRunDoesNotStopItsSchedule(t *testing.T) {
 		time.Sleep(8 * time.Hour)
 		stop()
 		assert.Equal(t, []string{
-			"60: run 60", `360: "report" of "note" at 360: skipped run`, "660: run 240",
-		}, p.seen()[:3])
+			"60: run 60", `360: "report" of "note" at 360: skipped run`,
+			`660: "report" of "note" at 420: skipped run`, "660: run 240",
+		}, p.seen()[:4])
 	})
 }
 
