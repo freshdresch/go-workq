@@ -893,10 +893,10 @@ Set `FreeSerialKeyWhenDead` if the later records of a key should run even though
 
 ```go
 entry := durable.Entry{
-    ID:               durable.ID{Producer: source, Sequence: number},
-    SerialKey:        "customer-" + customer,
+    ID:                    durable.ID{Producer: source, Sequence: number},
+    SerialKey:             "customer-" + customer,
     FreeSerialKeyWhenDead: true,
-    Payload:          order,
+    Payload:               order,
 }
 ```
 

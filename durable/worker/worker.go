@@ -52,9 +52,8 @@ type Config struct {
 	// dead record must not stop its durable.Entry.SerialKey, set
 	// durable.Entry.FreeSerialKeyWhenDead, which keeps the record. To give up on the record too, drop
 	// it here. Without that field, a crash before the Drop leaves the key stopped, so also list the
-	// dead records at each start. Do not wait here
-	// for the record that the Drop unblocks. During a drain, it starts only after a handler that still
-	// runs has finished, together with its OnFailure.
+	// dead records at each start. Do not wait here for the record that the Drop unblocks. During a
+	// drain, it starts only after a handler that still runs has finished, together with its OnFailure.
 	OnFailure func(ctx context.Context, failure Failure)
 	// OnAttempt, if set, is called once for each attempt whose handler was called and whose result the
 	// queue stored, also for a successful one, such as to measure it. It has the context of OnFailure.
