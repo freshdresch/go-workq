@@ -402,7 +402,11 @@ func TestAChangeWhileDispatchAsksTheRule(t *testing.T) {
 
 // TestASetThatLosesTheRace changes the schedule while another set asks its old rule.
 func TestASetThatLosesTheRace(t *testing.T) {
-	const freeAt = 30
+	const (
+		freeAt = 30
+		// runTime keeps two waiting runs from starting at the same moment.
+		runTime = "100ms"
+	)
 	everyMinute := jobs.Every(time.Minute)
 	for name, tc := range map[string]struct {
 		times jobs.Times
@@ -411,10 +415,13 @@ func TestASetThatLosesTheRace(t *testing.T) {
 	}{
 		"to another set": {jobs.Every(time.Hour), func(p *program, queue *jobs.Queue) {
 			p.set(queue, p.dates(21), note{"other"})
-		}, []string{"30: run 21 x"}},
+		}, []string{"30: run 21 100ms"}},
 		"to a removal": {everyMinute, func(_ *program, queue *jobs.Queue) {
 			queue.RemoveSchedule("report")
-		}, []string{`26: "report" of "note" at 26: skipped run`, "30: run 20 x"}},
+		}, []string{
+			`26: "report" of "note" at 26: skipped run`,
+			`30: "report" of "note" at 27: skipped run`, "30: run 20 100ms",
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -431,11 +438,11 @@ func TestASetThatLosesTheRace(t *testing.T) {
 						p.sleepUntil(25.5)
 					}
 					return tc.times.Next(after)
-				}}, note{"x"})
+				}}, note{runTime})
 				p.sleepUntil(20.1)
 				slow.Store(true)
 				var losing sync.WaitGroup
-				losing.Go(func() { p.set(queue, tc.times, note{"x"}) })
+				losing.Go(func() { p.set(queue, tc.times, note{runTime}) })
 				synctest.Wait()
 				tc.act(p, queue)
 				losing.Wait()
