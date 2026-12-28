@@ -551,7 +551,10 @@ func TestOtherSubmissionErrorEndsRun(t *testing.T) {
 	source := &table{rows: rows(1, 2)}
 	source.onSettle = func(context.Context, []outbox.Result) error { return errSource }
 	var problems []outbox.ProblemKind
-	err = outbox.Run(t.Context(), queue, outbox.Config{
+	// A relay that takes the error for one of the row repeats Settle until the end of ctx.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	err = outbox.Run(ctx, queue, outbox.Config{
 		Source: source, OnProblem: func(_ context.Context, problem outbox.Problem) {
 			problems = append(problems, problem.Kind)
 		},
