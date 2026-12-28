@@ -190,7 +190,7 @@ Each metric has the label `queue`. Times are in seconds, and sizes in bytes.
 - The times of the backlog leave out the records that `BacklogSince` [leaves out](#monitor-the-queue). The waits in `workq_attempt_wait_seconds` cover them, once they run.
 - **The histograms hold all outcomes, so many fast failures lower the percentiles.** Look at the share of failures beside them. Their longest bucket ends at 1 hour.
 - A record that was released keeps the time at which it became ready. Its next wait in `workq_attempt_wait_seconds` therefore includes the first attempt, and after a restart, `workq_ready_since_timestamp_seconds` can be old for a moment.
-- A run of a [schedule](README.md#run-a-periodic-job) that was skipped or is stale counts as acknowledged, with a duration near zero. If a new release changes the kind of a schedule, the runs that were stored before count under the old kind.
+- A run of a [schedule](README.md#run-a-periodic-job) that was skipped or is stale counts as acknowledged, with a duration near zero. If a new release or `SetSchedule` changes the kind of a schedule, the runs that were stored before count under the old kind.
 - A kind can come from outside, so the number of its series is bounded. After 100 kinds that are not expected, further ones count as `_other`. Each kind has about 45 series.
 - A name of a kind or a limit that is not valid UTF-8, or that begins with a quotation mark, is quoted as in Go, such as `"\xff"`.
 

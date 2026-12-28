@@ -15,11 +15,14 @@ import (
 //
 // A rule describes a fixed set of times in whole seconds. If Next(a) is t, then Next(b) is t for
 // each b from a up to, but not including, t. The times must not depend on the moment of the call,
-// as those of @every in a cron expression do. Use Every instead.
+// as those of @every in a cron expression do. Use Every instead. While runs of past times can still
+// wait or retry, the rule must keep those times, or such a run can finish without a call. So a list
+// of dates must not lose its past dates at once.
 type Times interface {
 	// Next returns the first time after the given one, or zero if there is none. It must support
-	// concurrent calls and return soon, because Queue.Run and Queue.Close wait for it. The queue
-	// always passes a time in time.Local.
+	// concurrent calls and return soon, because Queue.Run and Queue.Close wait for it. It must not
+	// call the queue, and it can still be called for a moment after a change. The queue always passes
+	// a time in time.Local.
 	Next(after time.Time) time.Time
 }
 

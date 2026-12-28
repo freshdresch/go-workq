@@ -38,7 +38,7 @@ type Job[T Args] struct {
 	// Attempt starts at 1.
 	Attempt     durable.Count
 	MaxAttempts durable.Count
-	// ScheduledAt is the time of a run of a [Queue.Schedule], in time.Local. It is zero for any other
+	// ScheduledAt is the time of a run of a schedule, in time.Local. It is zero for any other
 	// job, also for one with Options.RunAt. A run can come much later than that, such as after a
 	// downtime.
 	ScheduledAt time.Time
@@ -269,7 +269,7 @@ func (q *Queue) registered(kind string) (registration, error) {
 // Close, which does not know of it. A job of an unknown kind fails its attempt with
 // [ErrUnknownKind], because a program that knows it can start before the last attempt.
 //
-// Only Queue.Run stores the runs of a [Queue.Schedule]. If Dispatch is called without it, it tells
+// Only Queue.Run stores the runs of schedules. If Dispatch is called without it, it tells
 // Config.OnScheduleProblem once.
 func (q *Queue) Dispatch(ctx context.Context, delivery durable.Delivery) error {
 	q.warnWithoutRun(ctx)

@@ -19,24 +19,26 @@ const (
 	maxSeconds  = 1<<secondsBits - 1
 )
 
-// Periodic is a schedule for [Queue.Schedule]. Each of its times has a run, which is a job. The
-// maximum of attempts, the priority, and the limit of the runs are those of the kind, from
-// [HandleWith]. A schedule that needs others needs a kind of its own.
+// Periodic is a schedule for [Queue.Schedule] and [Queue.SetSchedule]. Each of its times has a run,
+// which is a job. The maximum of attempts, the priority, and the limit of the runs are those of the
+// kind, from [HandleWith]. A schedule that needs others needs a kind of its own.
 type Periodic struct {
 	// Name identifies the schedule in the store, so do not change it. A run whose name has no schedule
-	// anymore finishes without a call. See [PeriodicID] for services that share a destination.
+	// anymore finishes without a call. All schedules share one set of names, so give those that come
+	// from operators a prefix. See [PeriodicID] for services that share a destination.
 	Name string
-	// Times is the rule for the times of the runs, such as [Daily] or [Every].
+	// Times is the rule for the times of the runs, such as [Daily] or [Every]. The queue does not
+	// store it.
 	Times Times
-	// Args is the data of each run. Schedule encodes it once, and a new release also applies to the
-	// runs that an older one stored.
+	// Args is the data of each run. Schedule and SetSchedule encode it once, and the present Args also
+	// apply to the runs that were stored with other ones.
 	Args Args
 	// LatestOnly is for a function that does all work that there is, such as a cleanup. An attempt
 	// then finishes without a call if another run of the schedule is running, which
 	// Config.OnScheduleProblem gets as [ErrSkippedRun], or if a later run has started at its time or
-	// after it since [Queue.Run] began. So runs do not overlap, and old failures do not repeat the
-	// work. If the run that is running fails for good, or read its data before new work came, that
-	// work waits for the next time.
+	// after it since [Queue.Run] began, also across changes of the schedule. So runs do not overlap,
+	// and old failures do not repeat the work. If the run that is running fails for good, or read its
+	// data before new work came, that work waits for the next time.
 	//
 	// Without LatestOnly, each run is independent, such as for a report about each day. Runs can then
 	// overlap.
@@ -47,16 +49,17 @@ type Periodic struct {
 type ScheduleProblem struct {
 	// ID is that of the run, or zero if the problem is not about one run.
 	ID durable.ID
-	// Name is empty for a run whose schedule is gone, because the ID holds only a hash of it, and for
-	// a problem of the whole queue.
+	// Name is empty for a run whose schedule this program never had, because the ID holds only a hash
+	// of it, and for a problem of the whole queue. A removed schedule still has its name.
 	Name string
 	// ScheduledAt is the time of the run in time.Local, or zero if the problem is not about one run.
 	ScheduledAt time.Time
-	// Kind is that of the schedule, or the stored one for a run whose schedule is gone.
+	// Kind is that of the schedule, or the stored one for a run without a schedule.
 	Kind string
 	// Err is [ErrSkippedRun], [ErrStaleRun], or why the queue did not store a run or could not use the
-	// answer of Times, and the queue tries both again. It also reports a rule that has no time at the
-	// start, and once that Dispatch was called without [Queue.Run]. Match it with errors.Is.
+	// answer of Times, and the queue tries both again. It also reports a rule that has no time when
+	// the schedule starts, and once that Dispatch was called without [Queue.Run]. Match it with
+	// errors.Is.
 	Err error
 }
 
@@ -65,7 +68,8 @@ var (
 	// started yet, or with Periodic.LatestOnly because another one was still running.
 	ErrSkippedRun = errors.New("skipped run")
 	// ErrStaleRun identifies a stored run that finished without a call, because the program has no
-	// schedule with its name, or because its time does not belong to the schedule anymore.
+	// schedule with its name, such as after [Queue.RemoveSchedule], or because its time does not
+	// belong to the schedule anymore, such as after [Queue.SetSchedule] with other Times.
 	ErrStaleRun = errors.New("stale run")
 
 	errNotRunning = errors.New(
@@ -122,6 +126,9 @@ type nameState struct {
 // now, with the Args that it has now, while the maximum of attempts, the priority, and the limit
 // stay as stored. A run that is still ahead when Run starts finishes without a call if its time no
 // longer belongs to the schedule. Config.OnScheduleProblem then gets [ErrStaleRun].
+//
+// Schedule is for the schedules in the source code. [Queue.SetSchedule] changes them while the
+// program runs, and returns an error for a mistake in the input.
 //
 // Schedule panics if the name is empty or repeated, if the kind has no function, if Submit would
 // refuse Args, if Times is nil or breaks its contract, without a Config.OnScheduleProblem, and
@@ -263,8 +270,9 @@ func splitPeriodicID(id durable.ID) (hash uint64, at time.Time, ok bool) {
 	return id.Sequence >> secondsBits, time.Unix(int64(id.Sequence&maxSeconds), 0), true
 }
 
-// PeriodicRun is the inverse of [PeriodicID] for the schedules of this program, such as to name the
-// one that failed in Config.OnFailure. The time is in time.Local. ok is false for any other job.
+// PeriodicRun is the inverse of [PeriodicID] for the schedules that this program has or has
+// removed, such as to name the one that failed in Config.OnFailure. The time is in time.Local. ok
+// is false for any other job.
 func (q *Queue) PeriodicRun(id durable.ID) (name string, at time.Time, ok bool) {
 	hash, at, ok := splitPeriodicID(id)
 	if !ok {

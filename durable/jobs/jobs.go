@@ -35,10 +35,11 @@ type Config struct {
 	// A run of a schedule that OnScheduleProblem reports as skipped or stale counts as acknowledged.
 	OnAttempt func(ctx context.Context, attempt worker.Attempt)
 	// OnScheduleProblem is called when a schedule does not do what it should, such as after a time was
-	// skipped. It is required for [Queue.Schedule]. Calls can overlap, and Queue.Run waits for them.
-	// The context ends with the attempt that found the problem, or with Run. The call must return
-	// soon, because the queue may store no other runs meanwhile and does not report the times that it
-	// skips then. It must not call Close, and a panic in it can end the program.
+	// skipped. It is required for [Queue.Schedule] and [Queue.SetSchedule]. Calls can overlap, and
+	// Queue.Run waits for them. The context ends with the attempt that found the problem, or with Run.
+	// The call must return soon, because the queue may store no other runs meanwhile and does not
+	// report the times that it skips then. It can change schedules, but it must not call Close, and a
+	// panic in it can end the program.
 	OnScheduleProblem func(ctx context.Context, problem ScheduleProblem)
 	// Workers is the number of functions that run at the same time. Zero means 16. Unless you set
 	// Store.Runtime, Open makes room for that many jobs of the largest size that the store allows, and
@@ -57,7 +58,7 @@ type Config struct {
 	// Store configures the durable queue. Its zero value is a good start. It cannot keep receipts
 	// forever, because generated IDs are never retired. Policy.MaxProducers must be at least 2, one
 	// for generated IDs and one for keys. Schedules need a third one, and a ReceiptRetention of at
-	// least 1 hour.
+	// least 1 hour, or Run and SetSchedule return an error.
 	Store durable.Config
 }
 
@@ -79,7 +80,7 @@ type Queue struct {
 	kinds map[string]registration
 	// names has the hash of the name as its key.
 	names map[uint64]*nameState
-	// storing is nil unless Run stores the runs of schedules.
+	// storing is nil unless Run is active and there is an onProblem.
 	storing *storing
 	// sealed is why Handle and Schedule are too late, or empty.
 	sealed string
@@ -223,10 +224,12 @@ var ErrRunning = errors.New("another call of Run is active")
 // functions have returned. Otherwise, its results are those of worker.Run. While one call runs,
 // another one returns [ErrRunning].
 //
-// Run also stores the runs of each [Queue.Schedule], until the queue accepts no more records. With
-// schedules, it returns [durable.ErrInvalidInput] for a store with a MaxProducers below 3 or a
-// ReceiptRetention below 1 hour, and [durable.ErrRetired] if RetireThrough gave the producer of the
-// runs a floor. At its end, it can wait up to 10 seconds for a run that is being stored.
+// Run also stores the runs of the schedules from [Queue.Schedule] and [Queue.SetSchedule], until
+// the queue accepts no more records. Set those that are not in the source code before Run, because
+// a stored run that comes due without its schedule finishes without a call. With schedules, it
+// returns [durable.ErrInvalidInput] for a store with a MaxProducers below 3 or a ReceiptRetention
+// below 1 hour, and [durable.ErrRetired] if RetireThrough gave the producer of the runs a floor. At
+// its end, it can wait up to 10 seconds for a run that is being stored.
 func (q *Queue) Run(ctx context.Context) error {
 	ctx, end, err := q.begin(ctx, "Run")
 	if err != nil {

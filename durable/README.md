@@ -647,7 +647,7 @@ A due record that is older than the ones of its priority that are now being deli
 
 ### Run a periodic job
 
-With typed jobs, give the queue a schedule after you register the function and before you call `Run`:
+With typed jobs, give the queue a schedule after you register the function and before you call `Run`. To change it later, see [Change schedules while the program runs](#change-schedules-while-the-program-runs).
 
 ```go
 queue, err := jobs.Open(ctx, directory, jobs.Config{
@@ -682,7 +682,7 @@ You can write a rule of your own with one method, `Next(after time.Time) time.Ti
 - **After a downtime, a schedule runs once, late, and not once for each missed time.** If the program ended up to an hour before a run and stayed down past the next one, two runs are late. `job.ScheduledAt` is the planned time, so a function can skip a run that comes too late. The first start runs nothing at once.
 - **By default, runs are independent and can overlap**, which fits a report for each day. For a function that does all work that there is, such as a cleanup, set `LatestOnly`. A run then does nothing while another one of the schedule is running, or once a later one has started. **Set it for a frequent schedule**, because failed runs otherwise pile up. With the default retries, a job that runs every second and always fails fills a queue of 100,000 records in about 28 hours. Also when all goes well, `jobs.Every(time.Second)` leaves about 600,000 [receipts](#receipts-and-capacity) in 7 days.
 - A run that must not overlap with other jobs can submit an ordinary job with a [`SerialKey`](#run-records-in-order). A schedule has no such key, because its next run would hold the key until its time.
-- **A new release applies to runs that are already stored.** They call the function and use the `Args` that the program has now. If a schedule is gone, or a stored run that is still ahead does not fit its new times, the run finishes without a call. The options of the kind stay as stored. If you remove a limit, a stored run that names it [waits until the limit is configured again](#limit-how-often-records-start), while the schedule goes on.
+- **A new release applies to runs that are already stored.** They call the function and use the `Args` that the schedule has now. If a schedule is gone, or a stored run that is still ahead does not fit its new times, the run finishes without a call. The options of the kind stay as stored. If you remove a limit, a stored run that names it [waits until the limit is configured again](#limit-how-often-records-start), while the schedule goes on.
 - Do not change the name of a schedule, because the queue knows it only by its name.
 
 `OnScheduleProblem` tells you what `OnFailure` cannot, because no function failed:
@@ -690,13 +690,102 @@ You can write a rule of your own with one method, `Next(after time.Time) time.Ti
 | `problem.Err` matches | Meaning | What to do |
 | --- | --- | --- |
 | `jobs.ErrSkippedRun` | A time passed without a call, because an earlier run waits for a worker or for its limit, or with `LatestOnly` because another run is still running | If it happens often, the job takes longer than its interval, or it hangs. |
-| `jobs.ErrStaleRun` | A stored run did not fit the schedules of this program and was finished | Nothing, after a change of a schedule. Otherwise, another program or an older release used this store. |
+| `jobs.ErrStaleRun` | A stored run did not fit the schedules of this program and was finished | Nothing, after a schedule was changed or removed. Otherwise, the program did not set the schedule before `Run`, or another program or an older release used this store. |
 | an error without a `problem.Name` | `Dispatch` was called without the `Run` of the typed queue, so nothing stores the runs | Call `Run`. |
-| any other error | The queue could not store a run, such as with `durable.ErrCapacity`, or the rule gave no time at the start or one that cannot be used. The queue tries again after at most a minute. | Remove the cause. No further runs of this schedule are stored until then. |
+| any other error | The queue could not store a run, such as with `durable.ErrCapacity`, or the rule gave no time when the schedule started or one that cannot be used. The queue tries again after at most a minute. | Remove the cause. No further runs of this schedule are stored until then. |
 
 In `OnFailure`, `queue.PeriodicRun(failure.Delivery.ID)` returns the name of the schedule and the time of the run. `jobs.PeriodicID(name, at)` returns the ID, such as for `Lookup`. **The ID is the same in every store**, so services that send it to one destination as an idempotency key need different names for their schedules.
 
 Schedules need a `MaxProducers` of at least 3 and a `Config.ReceiptRetention` of at least 1 hour, which the defaults meet. A finished run can run again if it ran before its time, such as through `RetryNow`, and its receipt is removed before that time. Only `Run` of the typed queue stores the runs, and not `worker.Run`.
+
+### Change schedules while the program runs
+
+When operators edit the schedules, such as in an admin page or a table, change them without a restart. `queue.SetSchedule(ctx, periodic)` adds a schedule or replaces the one with the same name, `queue.RemoveSchedule(name)` removes one, and `queue.Schedules()` returns the names. All three also work before `Run` and from a function of a job. Make the changes from one goroutine, because concurrent ones take effect in no promised order.
+
+**The queue does not store the schedules, so after a restart, set them again before you call `Run`.** Otherwise, a stored run that comes due finishes without a call, also the late run after a downtime.
+
+This example reads a table with cron expressions. `readSchedules` returns its rows, and only once it has read all of them without an error:
+
+```go
+const operatorPrefix = "operator/"
+
+func setFromRow(ctx context.Context, queue *jobs.Queue, row scheduleRow) error {
+    times, err := cron.ParseStandard(row.expression)
+    if err != nil {
+        return err
+    }
+    return queue.SetSchedule(ctx, jobs.Periodic{
+        Name: operatorPrefix + row.name, Times: times, Args: AllReports{},
+    })
+}
+
+// applyTable gives the queue the schedules of the table. Call it before Run and after each change.
+func applyTable(
+    ctx context.Context,
+    queue *jobs.Queue,
+    db *sql.DB,
+    logger *slog.Logger,
+) error {
+    table, err := readSchedules(ctx, db)
+    if err != nil {
+        return err // Part of a table must not remove the other schedules.
+    }
+
+    inTable := make(map[string]bool)
+    for _, row := range table {
+        inTable[operatorPrefix+row.name] = true
+        if err := setFromRow(ctx, queue, row); err != nil {
+            logger.WarnContext(ctx, "schedule refused", "name", row.name, "err", err)
+        }
+    }
+
+    for _, name := range queue.Schedules() {
+        if strings.HasPrefix(name, operatorPrefix) && !inTable[name] {
+            queue.RemoveSchedule(name)
+        }
+    }
+    return nil
+}
+```
+
+- **Give the names of operators a prefix**, because all schedules share one set of names. Without one, a row can replace a schedule from the source code.
+- **You can set all rows again and again.** If the next two times stay the same, the times count as unchanged, and only the `Args`, the function, and `LatestOnly` are replaced. They apply at once, also to stored runs and to retries.
+- **If the times change, the schedule starts again from now**, as after a restart of the program. A stored run of the old times that is still ahead finishes without a call when it comes due, and `OnScheduleProblem` gets `jobs.ErrStaleRun`. One that is late still runs, and the schedule stores no further run until then. If that run is stuck, such as behind a limit, free the schedule with `queue.Durable().Drop(ctx, jobs.PeriodicID(name, at))`.
+- To replace a schedule, call only `SetSchedule`. If you remove it first, a run that comes due in between is lost.
+- After `RemoveSchedule` has returned, no run of the schedule calls its function. Functions that are running go on.
+- Check a value from a table before you pass it to `jobs.Every` or `jobs.Daily`, because they panic for one that is out of range.
+- A rule that is a list of dates must keep its past dates while their runs can still wait or retry. Otherwise, such a run can finish without a call.
+- Each change of the times can leave two runs of the old times in the store until they come due, and they count toward `MaxPendingItems`. To move a single job again and again, use [`Submit` with `Options.RunAt`](#run-work-later) and not a schedule.
+- `SetSchedule` asks the old rule, too, so a schedule whose rule hangs can only be removed.
+
+After an error, `SetSchedule` has changed nothing, and an old schedule with the name goes on:
+
+| The error matches | Meaning |
+| --- | --- |
+| `durable.ErrInvalidInput` | A mistake for which `Schedule` panics, such as an empty name, a rule that breaks its contract, or no `OnScheduleProblem`, or a store with a `MaxProducers` below 3 or a `ReceiptRetention` below 1 hour. Rarely, the name shares a hash with another one that the queue has had since `Open`, and a different name then helps. |
+| `jobs.ErrUnknownKind` | The kind has no function. Register it before `Run`. |
+| `durable.ErrRetired` | `RetireThrough` was called for the producer of the runs. |
+| `durable.ErrStopped` or the error of `ctx` | The queue accepts no more records, or the context ended. |
+
+**Do not make a schedule for each of thousands of customers.** One goroutine stores the runs of all schedules, one after the other, and the first runs of 1,000 schedules take about 3 seconds on a Mac. Use one schedule whose function submits a job for each customer. The key makes a retry safe:
+
+```go
+// submitReports is the function of one schedule that serves all customers.
+func submitReports(
+    ctx context.Context,
+    queue *jobs.Queue,
+    run jobs.Job[AllReports],
+    customers []string,
+) error {
+    for _, customer := range customers {
+        options := jobs.Options{Key: run.ID.String() + "/" + customer}
+        if _, err := queue.SubmitWith(ctx, CustomerReport{Customer: customer}, options); err != nil {
+            return err
+        }
+    }
+    return nil
+}
+```
 
 ### Run a periodic job without typed jobs
 
