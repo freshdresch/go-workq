@@ -74,7 +74,7 @@ func openCloseGateInventory(t *testing.T, path string) (*Store, *closeGateConn) 
 	require.NoError(t, err)
 	store := &Store{db: db, conn: conn, receiptLimit: 2, failed: make(chan struct{})}
 	t.Cleanup(func() { assert.NoError(t, store.Close()) })
-	require.NoError(t, store.configureAndInitialize(t.Context(), false))
+	require.NoError(t, store.initialize(t.Context(), false))
 	return store, connector.conn
 }
 
@@ -221,7 +221,7 @@ func TestStoreCancellationCleanupJoinsBeforeClose(t *testing.T) {
 	require.NoError(t, err)
 	store := &Store{db: db, conn: conn, receiptLimit: 2, failed: make(chan struct{})}
 	t.Cleanup(func() { assert.NoError(t, store.Close()) })
-	require.NoError(t, store.configureAndInitialize(t.Context(), false))
+	require.NoError(t, store.initialize(t.Context(), false))
 	rollbackStarted, release := make(chan struct{}), make(chan struct{})
 	releaseRollback := sync.OnceFunc(func() { close(release) })
 	defer releaseRollback()

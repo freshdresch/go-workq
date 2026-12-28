@@ -17,17 +17,20 @@ var ErrConflict = errors.New("inventory identity conflict")
 // ErrCapacity means the receipt limit refuses a new key without removing old receipts.
 var ErrCapacity = errors.New("inventory receipt capacity reached")
 
-// ErrUnresolved means no usable outcome was established. Retain the original request.
+// ErrUnresolved means that the caller cannot know the outcome. [Store.Apply] says what to do then.
 var ErrUnresolved = errors.New("inventory outcome unresolved")
 
-// Result is the original committed result. Duplicate describes this observation only.
+// Result is the result of the first Apply of a request, which every repeat gets too.
 type Result struct {
+	// AdjustmentID is the encoded Key.
 	AdjustmentID string
-	Quantity     int64
-	Duplicate    bool
+	// Quantity is the one right after the adjustment, not the current one.
+	Quantity int64
+	// Duplicate means that an earlier Apply had already made the change.
+	Duplicate bool
 }
 
-// Receipt binds a complete key and exact request bytes to their original committed result.
+// Receipt records an applied request and its result.
 type Receipt struct {
 	Key     Key
 	Codec   string
@@ -41,14 +44,14 @@ type Inventory struct {
 	Adjustments int64
 }
 
-// Store owns one dedicated SQLite connection. Calls are serialized and safe for concurrent use.
-// A commit or rollback error permanently fences the connection until owner Close and fresh Open.
-// Cancellation keeps cleanup with the caller and can wait for native SQL to finish.
-// A cancellation observed before commit rolls back. A successful commit remains success.
-// The zero value is invalid. Owners must join callers before Close.
+// Store is an inventory in a SQLite database. Calls are safe for concurrent use and run one at a
+// time. A canceled call still waits for SQLite to finish, and a change that is already committed
+// counts as success. Call Close after all other calls have returned.
 type Store struct {
 	failed chan struct{}
 
+	// opMu is held for a whole operation, so also during the unexported methods below. Open does
+	// not need it, because nobody else has the Store yet.
 	opMu         sync.Mutex
 	db           *sql.DB
 	conn         *sql.Conn
@@ -58,21 +61,17 @@ type Store struct {
 	closeErr     error
 
 	// Tests set these before concurrent use. Hooks cannot replace SQL or clear failure.
-	stageHook        func(applyStage)
-	observeCommit    func(error) error
-	observeAdmission func()
+	stageHook  func(applyStage)
+	commitHook func(error) error
+	lockHook   func()
 }
 
-// Open opens an inventory database in a private operator-owned directory.
-// It requires cgo and refuses unsupported builds before touching the filesystem.
-// Only an exclusively created path is initialized. Existing files must contain the complete schema.
-// With valid input, cancellation visible at entry returns before filesystem work, so a healthy
-// retry can initialize a fresh path. Failure after creation starts can leave the database and WAL.
-// Open never deletes or reinitializes an incomplete destination. Preserve it for investigation.
-// Use a fresh path only with authoritative proof of failed first initialization and no prior
-// effects. Otherwise recover receipts and business state together, preserving original source
-// identities and bytes. An error, file size, or missing tables alone does not prove it was unused.
-// The caller must keep path outside its queue directory and must Close the returned Store.
+// Open opens the inventory at path, or creates it if no file exists. It needs cgo. The path must be
+// outside the queue directory, and receiptLimit must be the one that the database was created with.
+//
+// If Open fails while it creates the database, it can leave an incomplete file, which every later
+// Open refuses. Do not delete such a file unless you know that it was never used, because its
+// receipts keep an adjustment from being applied twice.
 func Open(ctx context.Context, path string, receiptLimit int) (*Store, error) {
 	if !sqliteAvailable {
 		return nil, errors.New("inventory requires a cgo-enabled SQLite build")
@@ -86,6 +85,7 @@ func Open(ctx context.Context, path string, receiptLimit int) (*Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -95,6 +95,7 @@ func Open(ctx context.Context, path string, receiptLimit int) (*Store, error) {
 		return nil, fmt.Errorf("resolve database parent: %w", err)
 	}
 	absolute = filepath.Join(parent, filepath.Base(absolute))
+
 	created := false
 	file, err := os.OpenFile(absolute, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err == nil {
@@ -114,10 +115,14 @@ func Open(ctx context.Context, path string, receiptLimit int) (*Store, error) {
 			return nil, errors.New("existing inventory database must be a nonempty regular file")
 		}
 	}
+
 	address := url.URL{Scheme: "file", Path: absolute}
 	options := url.Values{
-		"_journal_mode": {"WAL"}, "_synchronous": {"FULL"},
-		"_busy_timeout": {"250"}, "_foreign_keys": {"on"}, "_txlock": {"immediate"},
+		"_journal_mode": {"WAL"},
+		"_synchronous":  {"FULL"},
+		"_busy_timeout": {"250"},
+		"_foreign_keys": {"on"},
+		"_txlock":       {"immediate"},
 	}
 	address.RawQuery = options.Encode()
 	db, err := sql.Open("sqlite3", address.String())
@@ -130,30 +135,34 @@ func Open(ctx context.Context, path string, receiptLimit int) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
+
 	store := &Store{
-		db: db, conn: conn, receiptLimit: receiptLimit, failed: make(chan struct{}),
+		failed:       make(chan struct{}),
+		db:           db,
+		conn:         conn,
+		receiptLimit: receiptLimit,
 	}
-	if err := store.configureAndInitialize(ctx, created); err != nil {
+	if err := store.initialize(ctx, created); err != nil {
 		return nil, errors.Join(err, store.Close())
 	}
 	return store, nil
 }
 
-// Failed returns a stable channel closed once when transaction outcome or cleanup is uncertain.
-// Closure asks the owner to stop and join callers before Close.
-// Normal Close does not signal failure.
+// Failed returns a channel that closes when a transaction failed in a way that leaves its outcome
+// unknown. Apply, Lookup, and Snapshot then always return [ErrUnresolved], so stop, call Close, and
+// open the inventory again. A normal Close does not close the channel.
 func (s *Store) Failed() <-chan struct{} {
 	return s.failed
 }
 
 func (s *Store) lockOperation() {
-	if s.observeAdmission != nil {
-		s.observeAdmission()
+	if s.lockHook != nil {
+		s.lockHook()
 	}
 	s.opMu.Lock()
 }
 
-func (s *Store) check(ctx context.Context) error {
+func (s *Store) checkUsable(ctx context.Context) error {
 	if s.failure != nil {
 		return fmt.Errorf("store requires close and reopen: %w", s.failure)
 	}
@@ -163,6 +172,7 @@ func (s *Store) check(ctx context.Context) error {
 	return ctx.Err()
 }
 
+// poison makes every later call fail with the first err.
 func (s *Store) poison(err error) error {
 	if s.failure == nil {
 		s.failure = fmt.Errorf("%w: %w", ErrUnresolved, err)
@@ -171,22 +181,22 @@ func (s *Store) poison(err error) error {
 	return s.failure
 }
 
+// rollback returns cause, or ErrUnresolved if the rollback fails.
 func (s *Store) rollback(tx *sql.Tx, cause error) error {
 	if err := tx.Rollback(); err != nil {
-		// Cleanup uncertainty replaces definitive rejection semantics. Keep the
-		// earlier cause in diagnostics without exposing its sentinel to callers.
+		// The change may still be there, so errors.Is must not find a cause such as ErrRejected,
+		// which promises that nothing changed.
 		return s.poison(fmt.Errorf("rollback after %v: %w", cause, err))
 	}
 	return cause
 }
 
-// begin requires exclusive operation ownership, or an unpublished Store during initialization.
-// The caller must end the returned transaction before releasing that ownership.
 func (s *Store) begin(ctx context.Context) (*sql.Tx, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Request cancellation must not transfer native cleanup to database/sql's awaitDone.
+	// If ctx could end the transaction, database/sql would roll it back in another goroutine, which
+	// could still use the connection after Close returned.
 	tx, err := s.conn.BeginTx(context.WithoutCancel(ctx), nil)
 	if err != nil {
 		if sqliteBusy(err) {
@@ -200,13 +210,14 @@ func (s *Store) begin(ctx context.Context) (*sql.Tx, error) {
 	return tx, nil
 }
 
+// commit rolls back instead if ctx has ended.
 func (s *Store) commit(ctx context.Context, tx *sql.Tx) error {
 	if err := ctx.Err(); err != nil {
 		return s.rollback(tx, err)
 	}
 	err := tx.Commit()
-	if s.observeCommit != nil {
-		err = errors.Join(err, s.observeCommit(err))
+	if s.commitHook != nil {
+		err = errors.Join(err, s.commitHook(err))
 	}
 	if err != nil {
 		return s.poison(fmt.Errorf("commit: %w", err))
@@ -214,8 +225,7 @@ func (s *Store) commit(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// Close releases the dedicated connection and database after all callers have joined.
-// It waits for native cleanup and returns the retained closure result on repeated calls.
+// Close closes the database. A repeated call returns the same result.
 func (s *Store) Close() error {
 	s.lockOperation()
 	defer s.opMu.Unlock()

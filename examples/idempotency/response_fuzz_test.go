@@ -21,9 +21,9 @@ func FuzzReceiptResponse(f *testing.F) {
 	}
 	key, err := request.Key.Encode()
 	require.NoError(f, err)
-	envelope := successEnvelope{
+	envelope := receiptResponse{
 		State: "succeeded", Key: key, Codec: request.Codec, Request: request.Payload,
-		Result: resultEnvelope{AdjustmentID: key, Quantity: 0},
+		Result: receiptResult{AdjustmentID: key, Quantity: 0},
 	}
 	encoded, err := json.Marshal(envelope)
 	require.NoError(f, err)
@@ -55,7 +55,7 @@ func FuzzReceiptResponse(f *testing.F) {
 	wrongKey.Key = "other"
 	wrongPayload := envelope
 	wrongPayload.Request = []byte("other")
-	for _, changed := range []successEnvelope{wrongKey, wrongPayload} {
+	for _, changed := range []receiptResponse{wrongKey, wrongPayload} {
 		body, err := json.Marshal(changed)
 		require.NoError(f, err)
 		_, err = decodeReceiptResponse(body)
@@ -116,7 +116,7 @@ func FuzzReceiptResponse(f *testing.F) {
 			assert.ErrorIs(t, matchErr, inventory.ErrUnresolved)
 			return
 		}
-		var independent successEnvelope
+		var independent receiptResponse
 		require.NoError(t, json.Unmarshal(body, &independent))
 		assert.Equal(t, independent.State, receipt.State)
 		assert.Equal(t, independent.Key, receipt.Key)
@@ -134,7 +134,7 @@ func FuzzReceiptResponse(f *testing.F) {
 			assert.Equal(t, key, result.AdjustmentID)
 			assert.False(t, result.Duplicate)
 		}
-		canonical, err := json.Marshal(successEnvelope(receipt))
+		canonical, err := json.Marshal(receipt)
 		require.NoError(t, err)
 		reparsed, err := decodeReceiptResponse(canonical)
 		if len(canonical) > maxResponseBytes {
@@ -171,11 +171,11 @@ func FuzzStateResponse(f *testing.F) {
 	for _, state := range []string{
 		"malformed", "conflict", "rejected", "capacity", "unresolved", "absent",
 	} {
-		body, err := json.Marshal(stateEnvelope{State: state})
+		body, err := json.Marshal(stateResponse{State: state})
 		require.NoError(f, err)
 		f.Add(body)
 	}
-	valid, err := json.Marshal(stateEnvelope{State: "conflict"})
+	valid, err := json.Marshal(stateResponse{State: "conflict"})
 	require.NoError(f, err)
 	padded := append(bytes.Clone(valid), bytes.Repeat([]byte(" "), maxResponseBytes-len(valid))...)
 	f.Add(padded)
@@ -191,7 +191,7 @@ func FuzzStateResponse(f *testing.F) {
 	} {
 		envelope, err := decodeStateResponse([]byte(body))
 		require.Error(f, err, "malformed seed %q", body)
-		require.Equal(f, stateEnvelope{}, envelope)
+		require.Equal(f, stateResponse{}, envelope)
 		f.Add([]byte(body))
 	}
 	f.Fuzz(func(t *testing.T, body []byte) {
@@ -207,10 +207,10 @@ func FuzzStateResponse(f *testing.F) {
 			assert.ErrorIs(t, responseError(http.MethodPost, tc.status, body), want)
 		}
 		if decodeErr != nil {
-			assert.Equal(t, stateEnvelope{}, envelope)
+			assert.Equal(t, stateResponse{}, envelope)
 			return
 		}
-		var independent stateEnvelope
+		var independent stateResponse
 		require.NoError(t, json.Unmarshal(body, &independent))
 		assert.Equal(t, independent, envelope)
 		canonical, err := json.Marshal(envelope)
@@ -218,7 +218,7 @@ func FuzzStateResponse(f *testing.F) {
 		reparsed, err := decodeStateResponse(canonical)
 		if len(canonical) > maxResponseBytes {
 			assert.Error(t, err)
-			assert.Equal(t, stateEnvelope{}, reparsed)
+			assert.Equal(t, stateResponse{}, reparsed)
 			return
 		}
 		require.NoError(t, err)
@@ -232,7 +232,7 @@ func FuzzStateResponse(f *testing.F) {
 			}
 			rejected, err := decodeStateResponse([]byte(malformed))
 			assert.Error(t, err)
-			assert.Equal(t, stateEnvelope{}, rejected)
+			assert.Equal(t, stateResponse{}, rejected)
 		}
 	})
 }

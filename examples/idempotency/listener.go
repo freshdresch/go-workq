@@ -1,4 +1,3 @@
-// Idempotency demonstrates an HTTP destination with durable inventory receipts.
 package main
 
 import (
@@ -9,23 +8,25 @@ import (
 
 const maxLiveConnections = 8
 
-type connectionListener struct {
+// limitedListener closes each connection above maxLiveConnections at once.
+type limitedListener struct {
 	net.Listener
 	slots chan struct{}
 }
 
-func listenLoopback(ctx context.Context) (*connectionListener, error) {
+func listenLoopback(ctx context.Context) (*limitedListener, error) {
 	var config net.ListenConfig
 	listener, err := config.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
-	return &connectionListener{
-		Listener: listener, slots: make(chan struct{}, maxLiveConnections),
+	return &limitedListener{
+		Listener: listener,
+		slots:    make(chan struct{}, maxLiveConnections),
 	}, nil
 }
 
-func (l *connectionListener) Accept() (net.Conn, error) {
+func (l *limitedListener) Accept() (net.Conn, error) {
 	for {
 		conn, err := l.Listener.Accept()
 		if err != nil {
@@ -35,7 +36,7 @@ func (l *connectionListener) Accept() (net.Conn, error) {
 		case l.slots <- struct{}{}:
 			return &limitedConnection{Conn: conn, release: func() { <-l.slots }}, nil
 		default:
-			// An excess connection owns no slot or business operation.
+			// It took no slot, so there is none to give back.
 			_ = conn.Close()
 		}
 	}

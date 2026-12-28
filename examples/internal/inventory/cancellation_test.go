@@ -178,7 +178,7 @@ func openCancellationStore(t *testing.T, path string) (*Store, *cancellationConn
 	seed := openInventory(t, path, 2)
 	require.NoError(t, seed.Close())
 	store, connector := unpublishedCancellationStore(t, path)
-	require.NoError(t, store.configureAndInitialize(t.Context(), false))
+	require.NoError(t, store.initialize(t.Context(), false))
 	connector.conn.commits.Store(0)
 	return store, connector
 }
@@ -314,7 +314,7 @@ func TestStoreCancellationInitializationFinalRowsClose(t *testing.T) {
 			native.finalQuery = "SELECT count(*) FROM receipts WHERE result_quantity IS NULL"
 			native.cancelRows = cancel
 			initialize := func() error {
-				if err := store.configureAndInitialize(ctx, created); err != nil {
+				if err := store.initialize(ctx, created); err != nil {
 					return errors.Join(err, store.Close())
 				}
 				return nil
@@ -516,7 +516,7 @@ func TestStoreCleanupFailureFencesWaitingOperations(t *testing.T) {
 	}
 	admitted := make(chan struct{}, 1)
 	var admissions atomic.Int64
-	store.observeAdmission = func() {
+	store.lockHook = func() {
 		if admissions.Add(1) > 1 {
 			admitted <- struct{}{}
 		}
@@ -551,7 +551,7 @@ func TestStoreCleanupFailureFencesWaitingOperations(t *testing.T) {
 	for _, waiter := range waiters {
 		assert.ErrorIs(t, healthResult(t, waiter), ErrUnresolved)
 	}
-	store.observeAdmission = nil
+	store.lockHook = nil
 	for _, operation := range healthOperations(t, store) {
 		assert.ErrorIs(t, operation.call(t.Context()), ErrUnresolved, operation.name)
 		assert.ErrorIs(t, operation.call(ctx), ErrUnresolved, operation.name)

@@ -78,7 +78,7 @@ if err != nil {
 return nil
 ```
 
-The [complete worker](../examples/transactional/worker.go) adds bounded retries and Ack reconciliation. The owner keeps a separate bounded Ack lifetime available after worker cancellation so a known success can still be recorded. A returned error leaves responsibility with that owner. It never authorizes an unguarded second inventory update.
+The [complete worker](../examples/transactional/worker.go) adds bounded retries of `Store.Apply`. It does not resolve an unknown Ack itself, because the next run either finds the record acknowledged, or receives it again and gets the saved result. The owner keeps a separate bounded Ack lifetime available after worker cancellation so a known success can still be recorded. A returned error leaves responsibility with that owner. It never authorizes an unguarded second inventory update.
 
 An uncertain destination commit requires authoritative recovery with the same key and bytes. In this example, a commit or cleanup error marks the Store failed before releasing its connection. Waiting and later operations cannot reuse it. The owner stops, joins its workers, closes the Store, and opens a fresh Store on the next command invocation. A new immediate transaction can then recover a matching receipt or perform the still-owed atomic operation. A failed lookup proves neither success nor absence.
 
@@ -88,7 +88,7 @@ An uncertain destination commit requires authoritative recovery with the same ke
 
 The [HTTP client](../examples/idempotency/client.go) sends `POST /adjustments` with the canonical key in `Idempotency-Key`, the codec in `X-Adjustment-Codec`, and the original payload body. The [server](../examples/idempotency/server.go) uses the same atomic inventory transaction. `GET /adjustments/{key}` reads a persisted receipt in an authoritative transaction.
 
-A successful reply includes the key, codec, exact original request, adjustment ID, and original result. The client checks this binding and the result shape before permitting Ack. A 2xx status alone does not establish success. A POST can return either a newly committed or a saved receipt. The remote example reports `post_successes` and `lookup_recoveries`, not a count of new commits inferred from POST replies. The persistent adjustment count measures committed business effects.
+A successful reply includes the key, codec, exact original request, adjustment ID, and original result. The client checks this binding and the result shape before permitting Ack. A 2xx status alone does not establish success. A POST can return either a newly committed or a saved receipt, and the header `Idempotent-Replayed` marks a saved one. The remote example reports the two as `applied` and `already_applied`, and a receipt that only a GET found as `found_by_lookup`. The persistent adjustment count measures committed business effects.
 
 If a reply is lost, malformed, mismatched, canceled, or uncertain, keep the queue entry pending. Query the same key or retry the identical POST within the destination's contract. A matching successful receipt permits Ack. A rejection or conflict stops for application or operator action. A 503 or transport error remains unresolved.
 

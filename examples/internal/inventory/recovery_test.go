@@ -24,7 +24,7 @@ func TestStoreUnknownCommitRecovery(t *testing.T) {
 			request := testRequest(1, 3)
 			unknown := errors.New("commit observation lost")
 			observed := false
-			store.observeCommit = func(err error) error {
+			store.commitHook = func(err error) error {
 				observed = true
 				if committed {
 					assert.NoError(t, err, "success must follow a real commit")
@@ -106,7 +106,7 @@ func rolledBackCommitObservation(t *testing.T, store *Store, request Request) er
 func TestCommitObservationCannotClearFailure(t *testing.T) {
 	t.Parallel()
 	store := openInventory(t, inventoryPath(t), 1)
-	store.observeCommit = func(error) error { return nil }
+	store.commitHook = func(error) error { return nil }
 	store.opMu.Lock()
 	defer store.opMu.Unlock()
 	tx, err := store.begin(t.Context())
