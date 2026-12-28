@@ -223,7 +223,7 @@
 <p class="big">{{.Sentence}}</p>
 {{- if .Blocked}}<p>The record that holds the serial key: {{template "id" ($.Link .Head.ID)}}</p>{{end}}
 {{- if .LongestHeld.State}}<p>The record of the limit that has been held the longest: {{template "id" ($.Link .LongestHeld.ID)}}</p>{{end}}
-{{- if .LeftKey}}<p>It has left its serial key, so the other records with the key can run. A retry puts it at the end of their line.</p>
+{{- if .FreedKey}}<p>It has freed its serial key, so the other records with the key can run. A retry puts it at the end of their line.</p>
 {{- else if .Record.StopsKey}}<p>It stops its serial key. No other record with the key runs until this one is retried and acknowledged, is dropped, or expires.</p>
 {{- else if .Record.Blocking}}<p>Other records with the same serial key wait for this one.</p>{{end}}
 </section>

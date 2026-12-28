@@ -21,9 +21,9 @@ const recordColumns = `SELECT r.id,r.state,r.failed_attempts,r.max_attempts,r.fa
  r.state_at,r.accepted_at,r.priority,f.error,
  (SELECT CAST(name AS TEXT) FROM limits l WHERE l.number=r.limit_number),
  (SELECT codec FROM payloads p WHERE p.id=r.id),
- r.state<>6 AND (r.state<>3 OR r.leaves_key=0) AND EXISTS(SELECT 1 FROM receipts b
+ r.state<>6 AND (r.state<>3 OR r.frees_serial_key=0) AND EXISTS(SELECT 1 FROM receipts b
  WHERE b.serial_key=r.serial_key AND b.accept_order>r.accept_order AND ` + inLineOfKey + `),
- r.leaves_key,r.state=3 AND r.leaves_key=0 AND r.serial_key IS NOT NULL,r.started=2
+ r.frees_serial_key,r.state=3 AND r.frees_serial_key=0 AND r.serial_key IS NOT NULL,r.started=2
  FROM receipts r LEFT JOIN failures f ON f.id=r.id`
 
 const lookupRecordQuery = recordColumns + ` WHERE r.id=? AND r.state IN (0,2,3,6) LIMIT 1`
@@ -150,8 +150,8 @@ func (s *store) readPayload(ctx context.Context, id ID, limit Bytes) (_ Payload,
 
 // RetryNow makes a scheduled or dead record ready and keeps its failed attempts and last error. A
 // record with no attempts left runs once more and keeps its maximum. At the largest count of failed
-// attempts, RetryNow returns [ErrCapacity]. A dead record with Entry.LeaveKeyWhenDead gets a new
-// place in the order of acceptance, so it goes to the end of the line of its key and behind the
+// attempts, RetryNow returns [ErrCapacity]. A dead record with Entry.FreeSerialKeyWhenDead gets a
+// new place in the order of acceptance, so it goes to the end of the line of its key and behind the
 // ready records of its priority. It is blocked while other records of the key wait or run, and it
 // then does not expire. This can return [ErrExhausted]. A ready or held record, and a blocked one
 // that was retried like this, is Applied without a change. Any other blocked record returns
@@ -166,7 +166,7 @@ func (q *Queue) RetryNow(ctx context.Context, id ID) (CommitResult, error) {
 // Drop gives up on a pending record that no caller holds. To also stop one that a caller holds, use
 // [Queue.Cancel]. Drop deletes the payload and the error, and keeps the receipt, so submitting the
 // same entry again changes nothing. After Applied, no Receive returns the record. If the record
-// blocked another one, that one takes its place. A dead record that has left its key blocks none.
+// blocked another one, that one takes its place. A dead record that has freed its key blocks none.
 // If submissions were skipped because of the record, Drop withdraws them too. A dropped or expired
 // record is Applied without a change. A record that a caller holds or that was acknowledged returns
 // [ErrConflict], a retired one [ErrRetired], and an absent one [ErrNotFound]. Cancellation after
@@ -281,7 +281,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 	var id, failed, maximum, failedAt, stateAt, acceptedAt []byte
 	var codec sql.RawBytes
 	var state int
-	var blocking, leaves, stops, canceled bool
+	var blocking, freesKey, stops, canceled bool
 	var priority Priority
 	var text, limit sql.NullString
 	err := rows.Scan(
@@ -297,7 +297,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 		&limit,
 		&codec,
 		&blocking,
-		&leaves,
+		&freesKey,
 		&stops,
 		&canceled,
 	)
@@ -306,17 +306,17 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 	}
 	// Validation already checked the state and these lengths.
 	record := Record{
-		State:            RecordReady,
-		Codec:            string(codec),
-		Priority:         priority,
-		LimitName:        limit.String,
-		Blocking:         blocking,
-		LeaveKeyWhenDead: leaves,
-		StopsKey:         stops,
-		Canceled:         canceled,
-		FailedAttempts:   Count(binary.BigEndian.Uint32(failed)),
-		MaxAttempts:      cmp.Or(Count(binary.BigEndian.Uint32(maximum)), sessionMaximum),
-		LastError:        text.String,
+		State:                 RecordReady,
+		Codec:                 string(codec),
+		Priority:              priority,
+		LimitName:             limit.String,
+		Blocking:              blocking,
+		FreeSerialKeyWhenDead: freesKey,
+		StopsKey:              stops,
+		Canceled:              canceled,
+		FailedAttempts:        Count(binary.BigEndian.Uint32(failed)),
+		MaxAttempts:           cmp.Or(Count(binary.BigEndian.Uint32(maximum)), sessionMaximum),
+		LastError:             text.String,
 	}
 	since, err := decodeTime(stateAt)
 	if err != nil {
@@ -427,7 +427,7 @@ func (q *Queue) applyRetryNow(
 	}
 
 	retried := receiptReady
-	if state == receiptDead && record.leaves {
+	if state == receiptDead && record.freesKey {
 		// Later records may have run, or one may run now, so its old place is gone.
 		metadata.lastOrder, err = nextIdentity(metadata.lastOrder)
 		if err != nil {
@@ -579,14 +579,14 @@ func (s *store) readWaiting(ctx context.Context, id ID, state int) (waitingRecor
 	var failed, key []byte
 	err := s.conn.QueryRowContext(
 		ctx,
-		`SELECT accept_order,failed_attempts,serial_key,leaves_key,priority,limit_number,started
+		`SELECT accept_order,failed_attempts,serial_key,frees_serial_key,priority,limit_number,started
  FROM receipts WHERE id=?`,
 		record.id,
 	).Scan(
 		&record.order,
 		&failed,
 		&key,
-		&record.leaves,
+		&record.freesKey,
 		&record.priority,
 		&record.limit,
 		&record.started,

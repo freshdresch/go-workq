@@ -25,8 +25,8 @@ func (p recordPage) Sentence() string {
 func (p recordPage) Dead() bool    { return p.Record.State == durable.RecordDead }
 func (p recordPage) Blocked() bool { return p.Reason == durable.ReasonBlocked }
 
-func (p recordPage) LeftKey() bool {
-	return p.Dead() && p.Record.LeaveKeyWhenDead
+func (p recordPage) FreedKey() bool {
+	return p.Dead() && p.Record.FreeSerialKeyWhenDead
 }
 
 // MayRetry leaves out the states in which RetryNow does nothing or is refused.

@@ -14,7 +14,7 @@ These calls show the state of the queue. `Snapshot` returns cached counts for th
 | `Store.Retries.Scheduled` | Scheduled records with a failed attempt |
 | `Store.Delayed` | Scheduled records that never failed |
 | `Store.Blocked` | Records that wait for an earlier one with the same `SerialKey` |
-| `Store.StoppedKeys` | Keys that a dead record [stops](README.md#run-records-in-order). Alert when it rises above zero, because the later records of these keys do not run. `StopsKey` is true for the dead records that cause it. Records with [`LeaveKeyWhenDead`](README.md#let-later-records-run) do not count. |
+| `Store.StoppedKeys` | Keys that a dead record [stops](README.md#run-records-in-order). Alert when it rises above zero, because the later records of these keys do not run. `StopsKey` is true for the dead records that cause it. Records with [`FreeSerialKeyWhenDead`](README.md#let-later-records-run) do not count. |
 | `Store.ReceiptRetention`, `Store.DeadRetention` | [The stored periods](README.md#how-the-store-keeps-the-periods), negative for forever |
 | `RetentionPaused` | The session applies neither period. A service should not run this way for long. |
 | `OpenedAt` | When the session began |

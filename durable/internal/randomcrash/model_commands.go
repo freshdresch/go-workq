@@ -35,7 +35,7 @@ func (m *model) apply(run *command, state recordState, now int64) []recordState 
 		state.seen = observation{
 			kind: state.kind, variant: state.variant, failed: state.failed, maximum: state.maximum,
 			due: state.due, ready: state.ready, endedAt: state.endedAt, failure: state.failure,
-			limit: state.limit, leaves: state.leaves, cancel: state.cancel,
+			limit: state.limit, freesKey: state.freesKey, cancel: state.cancel,
 		}
 		return []recordState{state.returns(applied)}
 	}
@@ -76,7 +76,7 @@ func (m *model) applySubmit(run *command, state recordState, now int64) []record
 
 	stored := recordState{
 		variant: variant, maximum: run.Maximums[run.index], limit: limit,
-		leaves: run.Leave[run.index], done: state.done, outcome: applied,
+		freesKey: run.FreesKey[run.index], done: state.done, outcome: applied,
 	}
 	runAt := run.RunAt[run.index]
 	due := exactly((runAt + 999_999) / 1e6)
@@ -177,11 +177,11 @@ func applyRetryNow(run *command, state recordState) []recordState {
 	case ready, taken, held:
 		return []recordState{state.returns(applied)}
 	case scheduled, dead:
-		left := state.left()
+		freed := state.freedKey()
 		state.kind, state.due, state.endedAt = ready, dueTime{}, 0
 		state.ready.at = run.from()
 		nexts := []recordState{state.returns(applied)}
-		if left { // checkKeys and checkAlone require that the right one of the two happened.
+		if freed { // checkKeys and checkAlone require that the right one of the two happened.
 			state.kind = blocked
 			nexts = append(nexts, state.returns(applied))
 		}

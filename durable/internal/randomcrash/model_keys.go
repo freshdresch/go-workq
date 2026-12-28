@@ -10,19 +10,19 @@ import (
 	"github.com/freshdresch/go-workq/durable"
 )
 
-// left reports whether a record has given up its key.
-func (s recordState) left() bool { return s.kind == dead && s.leaves }
+// freedKey reports whether a record has freed its key.
+func (s recordState) freedKey() bool { return s.kind == dead && s.freesKey }
 
 // stops reports whether a record of a key holds back all later ones until someone acts.
-func (s recordState) stops(key string) bool { return key != "" && s.kind == dead && !s.leaves }
+func (s recordState) stops(key string) bool { return key != "" && s.kind == dead && !s.freesKey }
 
 // inLine reports whether a pending record of a key takes part in its order.
-func inLine(state recordState) bool { return state.kind.pending() && !state.left() }
+func inLine(state recordState) bool { return state.kind.pending() && !state.freedKey() }
 
 // leads reports whether a record of a key is in front of all others in the line.
 func leads(state recordState) bool { return inLine(state) && state.kind != blocked }
 
-// checkSerial requires that every earlier record of the key had ended or left it when ref
+// checkSerial requires that every earlier record of the key had ended or freed it when ref
 // was delivered.
 func (m *model) checkSerial(ref recordRef, at int64) {
 	key := m.session.job(ref, 0).key
@@ -80,7 +80,7 @@ func (m *model) checkKeys(store *storeCopy) {
 			m.fail("%v: expected the key %q and the priority %d, but the store holds %+v",
 				ref, key, priority, stored)
 		}
-		if stored.key == nil || stored.left() {
+		if stored.key == nil || stored.freedKey() {
 			continue
 		}
 		if order, ok := first[string(stored.key)]; !ok || stored.order < order {
@@ -88,7 +88,7 @@ func (m *model) checkKeys(store *storeCopy) {
 		}
 	}
 	for ref, stored := range store.records {
-		if stored.key == nil || stored.left() {
+		if stored.key == nil || stored.freedKey() {
 			continue
 		}
 		leading := first[string(stored.key)]
@@ -105,7 +105,7 @@ type moveWindow struct {
 
 // findMoves runs before the model reads the events, because the order that the store holds after
 // the session is the last one. It takes only calls into account that can have found a record dead
-// that leaves its key.
+// that frees its key.
 func (r *round) findMoves(before *storeCopy, events []Event) {
 	r.moves = map[recordRef]moveWindow{}
 	results, failures := map[int32]Event{}, map[int32]Event{}
@@ -117,9 +117,9 @@ func (r *round) findMoves(before *storeCopy, events []Event) {
 			failures[event.Serial] = event
 		}
 	}
-	leaves, died := map[recordRef]bool{}, map[recordRef]bool{}
+	freesKey, died := map[recordRef]bool{}, map[recordRef]bool{}
 	for ref, stored := range before.records {
-		leaves[ref] = stored.leaves
+		freesKey[ref] = stored.freesKey
 		died[ref] = stored.state == storedDead || stored.started
 	}
 	for _, event := range events {
@@ -130,7 +130,7 @@ func (r *round) findMoves(before *storeCopy, events []Event) {
 		switch event.Command {
 		case "submit":
 			for i, ref := range event.Records {
-				leaves[ref] = leaves[ref] || event.Leave[i]
+				freesKey[ref] = freesKey[ref] || event.FreesKey[i]
 			}
 		case "fail":
 			unknown := !returned || result.Decision == durable.Unknown
@@ -140,7 +140,7 @@ func (r *round) findMoves(before *storeCopy, events []Event) {
 			died[event.Records[0]] = died[event.Records[0]] || !known || reported.Dead
 		case "retrynow":
 			ref := event.Records[0]
-			if !leaves[ref] || !died[ref] || result.Decision == durable.NotApplied {
+			if !freesKey[ref] || !died[ref] || result.Decision == durable.NotApplied {
 				continue
 			}
 			window, again := r.moves[ref]
@@ -188,7 +188,7 @@ type certainMove struct {
 
 func (m *model) startMove(event Event, rec *recordModel) {
 	ref := event.Records[0]
-	if len(rec.commands) == 0 && every(rec.states, recordState.left) {
+	if len(rec.commands) == 0 && every(rec.states, recordState.freedKey) {
 		m.moving[event.Serial] = certainMove{ref: ref, at: event.Time}
 	}
 }
@@ -218,7 +218,7 @@ func (m *model) finishMove(event Event) {
 	if alone {
 		head = "an empty line"
 	}
-	m.round.saw("RetryNow after leaving, with " + head)
+	m.round.saw("RetryNow after freeing the key, with " + head)
 }
 
 // checkMoves requires that a retried record went behind all that were accepted before the call.

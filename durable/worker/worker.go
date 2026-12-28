@@ -49,11 +49,11 @@ type Config struct {
 	// called whenever an attempt ended a canceled record, even after a snooze. Calls can overlap. Its
 	// context carries the values of Run's context and never ends, and Run waits for the call. It
 	// misses the attempts that the end of a session interrupted. A panic in it is not caught. If a
-	// dead record must not stop its durable.Entry.SerialKey, set durable.Entry.LeaveKeyWhenDead, which
-	// keeps the record. To give up on the record too, drop it here. Without that field, a crash before
-	// the Drop leaves the key stopped, so also list the dead records at each start. Do not wait here
-	// for the record that the Drop unblocks. During a drain, it starts only after a handler that still
-	// runs has finished, together with its OnFailure.
+	// dead record must not stop its durable.Entry.SerialKey, set
+	// durable.Entry.FreeSerialKeyWhenDead, which keeps the record. To give up on the record too, drop
+	// it here. Without that field, a crash before the Drop leaves the key stopped, so also list the
+	// dead records at each start. Do not wait here for the record that the Drop unblocks. During a
+	// drain, it starts only after a handler that still runs has finished, together with its OnFailure.
 	OnFailure func(ctx context.Context, failure Failure)
 	// OnAttempt, if set, is called once for each attempt whose handler was called and whose result the
 	// queue stored, also for a successful one, such as to measure it. It has the context of OnFailure.

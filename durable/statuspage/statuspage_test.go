@@ -1125,12 +1125,12 @@ func TestStoppedQueue(t *testing.T) {
 	assert.Contains(t, body, "Nothing was changed.")
 }
 
-func TestDeadRecordThatLeftItsKey(t *testing.T) {
+func TestDeadRecordThatFreedItsKey(t *testing.T) {
 	t.Parallel()
 	queue := open(t, nil)
-	kill(t, queue, 1, 1, durable.Entry{SerialKey: "a", LeaveKeyWhenDead: true})
+	kill(t, queue, 1, 1, durable.Entry{SerialKey: "a", FreeSerialKeyWhenDead: true})
 	kill(t, queue, 3, 1, durable.Entry{SerialKey: "alone"})
-	kill(t, queue, 4, 1, durable.Entry{SerialKey: "b", LeaveKeyWhenDead: true})
+	kill(t, queue, 4, 1, durable.Entry{SerialKey: "b", FreeSerialKeyWhenDead: true})
 	kill(t, queue, 6, 1, durable.Entry{})
 	submit(t, queue, 2, 1, durable.Entry{SerialKey: "a"})
 	submit(t, queue, 5, 1, durable.Entry{SerialKey: "b"})
@@ -1140,8 +1140,8 @@ func TestDeadRecordThatLeftItsKey(t *testing.T) {
 	assert.NotContains(t, list, "ready at once")
 	assert.Contains(t, page.get(recordPath(3), http.StatusOK), "It stops its serial key.")
 	assert.Contains(t, page.get("/", http.StatusOK), "Stopped keys: 1")
-	const left = "It has left its serial key"
-	assert.Contains(t, page.get(recordPath(1), http.StatusOK), left)
+	const freed = "It has freed its serial key"
+	assert.Contains(t, page.get(recordPath(1), http.StatusOK), freed)
 	assert.NotContains(t, page.get(recordPath(2), http.StatusOK), "serial key")
 	bodies := []string{
 		page.change(recordPath(1)+"/retry", shown("dead 1")),
@@ -1151,6 +1151,6 @@ func TestDeadRecordThatLeftItsKey(t *testing.T) {
 		assert.Contains(t, bodies[index], "1 record will run again.")
 		body := page.get(recordPath(sequence), http.StatusOK)
 		assert.Contains(t, body, "Blocked by")
-		assert.NotContains(t, body, left)
+		assert.NotContains(t, body, freed)
 	}
 }

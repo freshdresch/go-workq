@@ -614,11 +614,11 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 					}
 					if key := random.IntN(6); key < 3 {
 						entries[index].SerialKey = fmt.Sprint(key)
-						entries[index].LeaveKeyWhenDead = random.IntN(2) == 0
+						entries[index].FreeSerialKeyWhenDead = random.IntN(2) == 0
 					} else if key == 3 {
 						// Nothing then blocks a retry.
 						entries[index].SerialKey = fmt.Sprint("own", total)
-						entries[index].LeaveKeyWhenDead = true
+						entries[index].FreeSerialKeyWhenDead = true
 					}
 					total++
 				}

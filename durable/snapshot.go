@@ -23,9 +23,10 @@ type StoreInfo struct {
 	// Blocked counts the records that wait for an earlier one with the same Entry.SerialKey.
 	// Counts.PendingItems includes them.
 	Blocked Count
-	// StoppedKeys counts the keys whose first record is dead and does not leave them, also if no
+	// StoppedKeys counts the keys whose first record is dead and does not free them, also if no
 	// other record waits yet. Nothing of such a key runs, so alert if this is above zero. A dead
-	// record with Entry.LeaveKeyWhenDead does not count. Record.StopsKey is true for the ones that do.
+	// record with Entry.FreeSerialKeyWhenDead does not count. Record.StopsKey is true for the ones
+	// that do.
 	StoppedKeys Count
 	// RecordLimit is the part of Policy.DatabaseLimit that new records can use now, without the
 	// reserve for finishing work and for error texts. It is zero if the reserve is larger. Compare it

@@ -263,8 +263,8 @@ func TestOptionsOfKinds(t *testing.T) {
 		{jobs.KindOptions{MaxAttempts: 3}, jobs.KindOptions{MaxAttempts: 4}},
 		{jobs.KindOptions{Priority: 1}, jobs.KindOptions{Priority: -1}},
 		{jobs.KindOptions{LimitName: "api"}, jobs.KindOptions{LimitName: "free"}},
-		{jobs.KindOptions{LeaveKeyWhenDead: true}, jobs.KindOptions{LeaveKeyWhenDead: true}},
-		{jobs.KindOptions{}, jobs.KindOptions{LeaveKeyWhenDead: true}},
+		{jobs.KindOptions{FreeSerialKeyWhenDead: true}, jobs.KindOptions{FreeSerialKeyWhenDead: true}},
+		{jobs.KindOptions{}, jobs.KindOptions{FreeSerialKeyWhenDead: true}},
 	} {
 		t.Run(fmt.Sprintf("%+v", tc.kind), func(t *testing.T) {
 			t.Parallel()
@@ -272,7 +272,7 @@ func TestOptionsOfKinds(t *testing.T) {
 			keyed := jobs.Options{SerialKey: "key"}
 			own := keyed
 			own.MaxAttempts, own.Priority = tc.own.MaxAttempts, tc.own.Priority
-			own.LimitName, own.LeaveKeyWhenDead = tc.own.LimitName, tc.own.LeaveKeyWhenDead
+			own.LimitName, own.FreeSerialKeyWhenDead = tc.own.LimitName, tc.own.FreeSerialKeyWhenDead
 			submissions, err := queue.SubmitBatch(t.Context(), []jobs.Request{
 				{Args: note{}, Options: keyed},
 				{Args: note{}, Options: own},
@@ -299,7 +299,7 @@ func TestOptionsOfKinds(t *testing.T) {
 					require.NoError(t, err)
 					assert.Equal(t, want, jobs.KindOptions{
 						MaxAttempts: record.MaxAttempts, Priority: record.Priority,
-						LimitName: record.LimitName, LeaveKeyWhenDead: record.LeaveKeyWhenDead,
+						LimitName: record.LimitName, FreeSerialKeyWhenDead: record.FreeSerialKeyWhenDead,
 					}, "job %d", index)
 				}
 			}

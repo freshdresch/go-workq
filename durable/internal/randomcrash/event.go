@@ -85,7 +85,7 @@ type Event struct {
 	Began    int64            `json:",omitempty"` // when the call began
 	Since    []int64          `json:",omitempty"` // of each record, or the times of one
 	Stops    []bool           `json:",omitempty"` // of each record
-	Leave    []bool           `json:",omitempty"` // of each entry with a key, or each record
+	FreesKey []bool           `json:",omitempty"` // of each entry with a key, or each record
 	Dropped  bool             `json:",omitempty"` // of the end of an attempt, or of a Failure
 	Canceled []bool           `json:",omitempty"` // of each record
 	Cause    string           `json:",omitempty"` // "canceled" for worker.ErrCanceled

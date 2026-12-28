@@ -11,7 +11,7 @@ import (
 const recoveryBatch = 256
 
 const recoverQuery = `SELECT limit_number,priority,accept_order,id,failed_attempts,max_attempts,
- serial_key,leaves_key,started=2 FROM receipts
+ serial_key,frees_serial_key,started=2 FROM receipts
  WHERE state=0 AND started IN (1,2) AND (limit_number,priority,accept_order,id)>(?,?,?,?)
  ORDER BY limit_number,priority,accept_order,id LIMIT ?`
 
@@ -107,7 +107,7 @@ func (s *store) findInterrupted(
 			&failed,
 			&maximum,
 			&key,
-			&record.leaves,
+			&record.freesKey,
 			&record.canceled,
 		)
 		if err != nil {

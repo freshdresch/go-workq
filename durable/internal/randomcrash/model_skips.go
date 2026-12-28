@@ -96,7 +96,7 @@ func (m *model) observe(ref recordRef, rec *recordModel) {
 			watched.seen[ref][recordState{
 				kind: state.kind, variant: state.variant, failed: state.failed,
 				maximum: state.maximum, due: state.due,
-				spent: state.spent, limit: state.limit, leaves: state.leaves,
+				spent: state.spent, limit: state.limit, freesKey: state.freesKey,
 			}] = struct{}{}
 		}
 	}
@@ -104,17 +104,17 @@ func (m *model) observe(ref recordRef, rec *recordModel) {
 
 // wanted is an entry for which a submission looks for equal work.
 type wanted struct {
-	ref     recordRef
-	variant int
-	limit   limitID
-	leaves  bool
-	maximum int
+	ref      recordRef
+	variant  int
+	limit    limitID
+	freesKey bool
+	maximum  int
 }
 
 func (w *watch) wanted(i int) wanted {
 	return wanted{
 		ref: w.Records[i], variant: w.Variants[i], limit: limitID(w.Limits[i]),
-		leaves: w.Leave[i], maximum: w.Maximums[i],
+		freesKey: w.FreesKey[i], maximum: w.Maximums[i],
 	}
 }
 
@@ -130,8 +130,8 @@ func (m *model) refusal(ref recordRef, state recordState, entry wanted) string {
 		return "with another limit"
 	case state.maximum != entry.maximum:
 		return "with another maximum"
-	case state.leaves != entry.leaves:
-		return "with another choice to leave the key"
+	case state.freesKey != entry.freesKey:
+		return "with another choice to free the key"
 	case state.kind == held || state.kind == taken:
 		return "held"
 	case state.kind == dead:
@@ -243,7 +243,7 @@ func (m *model) absorbs(watched *watch, earlier, later int) bool {
 	have := watched.wanted(earlier)
 	state := recordState{
 		kind: ready, variant: uint8(have.variant), limit: have.limit,
-		maximum: have.maximum, leaves: have.leaves,
+		maximum: have.maximum, freesKey: have.freesKey,
 	}
 	return m.refusal(have.ref, state, watched.wanted(later)) == ""
 }

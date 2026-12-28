@@ -147,7 +147,7 @@ func (c *child) usualEntry(ref recordRef, variant int) durable.Entry {
 func (e *Event) addEntry(ref recordRef, variant int, limit limitID, entry durable.Entry) {
 	e.Records, e.Variants = append(e.Records, ref), append(e.Variants, variant)
 	e.Limits = append(e.Limits, int(limit))
-	e.Leave = append(e.Leave, entry.LeaveKeyWhenDead && entry.SerialKey != "")
+	e.FreesKey = append(e.FreesKey, entry.FreeSerialKeyWhenDead && entry.SerialKey != "")
 	e.Maximums = append(e.Maximums, int(entry.MaxAttempts))
 	e.RunAt = append(e.RunAt, nanos(entry.RunAt))
 	e.Sizes = append(e.Sizes, int64(len(entry.Payload)))
@@ -229,14 +229,14 @@ func (c *child) submit(rng *rand.Rand) {
 // varyEntry sets what a repeated submission of a record can change without a conflict.
 func (c *child) varyEntry(rng *rand.Rand, entry *durable.Entry, ref recordRef, variant int) {
 	entry.MaxAttempts = durable.Count(max(0, rng.IntN(6)-2))
-	if c.session.Keys > 0 { // More records then die, and leave their key or stop it.
+	if c.session.Keys > 0 { // More records then die, and free their key or stop it.
 		entry.MaxAttempts = pick[durable.Count](rng, 0, 1, 1, 1, 2, 3)
 	}
-	leaves := c.session.usualLeave(ref, variant)
+	freesKey := c.session.usuallyFreesKey(ref, variant)
 	if c.session.Keys > 0 && rng.IntN(10) == 0 {
-		leaves = !leaves
+		freesKey = !freesKey
 	}
-	entry.LeaveKeyWhenDead = leaves
+	entry.FreeSerialKeyWhenDead = freesKey
 	if rng.IntN(3) == 0 && !entry.SkipIfWaiting {
 		entry.RunAt = time.Now().Add(time.Duration(rng.IntN(400)-50) * time.Millisecond)
 		if rng.IntN(40) == 0 {
@@ -499,7 +499,7 @@ func (c *child) lookupRecord(ctx context.Context, ref recordRef) {
 		}
 		result.Held, result.Blocking = found.Held, found.Blocking
 		result.Priority = int(found.Priority)
-		result.Leave, result.Stops = []bool{found.LeaveKeyWhenDead}, []bool{found.StopsKey}
+		result.FreesKey, result.Stops = []bool{found.FreeSerialKeyWhenDead}, []bool{found.StopsKey}
 		result.Canceled = []bool{found.Canceled}
 		result.Limits = []int{int(limitNamed(found.LimitName))}
 		result.Times = [][2]int64{{millis(found.AcceptedAt), millis(found.FailedAt)}}
@@ -587,7 +587,7 @@ func (c *child) takeDead(rng *rand.Rand) (ref recordRef, ok bool) {
 // afterDeath does what an operator or OnFailure can do. The caller must not hold the lock of ref.
 func (c *child) afterDeath(rng *rand.Rand, ref recordRef) {
 	c.noteDead(ref)
-	if c.session.usualLeave(ref, 0) {
+	if c.session.usuallyFreesKey(ref, 0) {
 		if command := pick(rng, "retrynow", "retrynow", "drop", "", "", ""); command != "" {
 			c.change(rng, command, ref)
 		}

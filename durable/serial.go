@@ -47,20 +47,21 @@ func (k serialKey) encoded() []byte {
 }
 
 // inLineOfKey is the condition of the index key_order. It leaves out finished records, which keep
-// no key, and dead ones that have left it. Each query of a key needs exactly this text. SQLite
-// would otherwise read the whole table, and could take a record that has left for the head.
-const inLineOfKey = "serial_key IS NOT NULL AND (state<>3 OR leaves_key=0)"
+// no key, and dead ones that have freed it. Each query of a key needs exactly this text. SQLite
+// would otherwise read the whole table, and could take a record that has freed its key for the
+// head.
+const inLineOfKey = "serial_key IS NOT NULL AND (state<>3 OR frees_serial_key=0)"
 
 // keyChoice is what a record has to do with its serial key.
 type keyChoice struct {
 	key serialKey
-	// leaves means that the record gives up the key when it dies.
-	leaves bool
+	// freesKey means that the record frees its key when it dies.
+	freesKey bool
 }
 
 // stopped is the number of keys that the record stops while it is dead.
 func (c keyChoice) stopped() Count {
-	if c.key == (serialKey{}) || c.leaves {
+	if c.key == (serialKey{}) || c.freesKey {
 		return 0
 	}
 	return 1
@@ -100,7 +101,7 @@ type promotions struct {
 
 // promoteNext must follow the statement that ended a record with key or made it dead. It does
 // nothing for the zero key, if no record waits, or if the key still has a head, such as a dead one
-// that does not leave it.
+// that does not free it.
 func (p *promotions) promoteNext(
 	ctx context.Context,
 	storage *store,

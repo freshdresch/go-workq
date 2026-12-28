@@ -87,12 +87,12 @@ type teaShop struct {
 func (s *teaShop) handleJobs() {
 	// No payment can forget the limit, and a dead one does not stop later orders of the customer.
 	jobs.HandleWith(s.queue, s.charge, jobs.KindOptions{
-		LimitName: paymentLimit, MaxAttempts: chargeAttempts, LeaveKeyWhenDead: true,
+		LimitName: paymentLimit, MaxAttempts: chargeAttempts, FreeSerialKeyWhenDead: true,
 	})
 	jobs.HandleWith(s.queue, s.sendReceipt, jobs.KindOptions{Priority: durable.PriorityHigh})
 	// A report that fails for good must not stop the next one for long.
 	jobs.HandleWith(s.queue, s.rebuildReport, jobs.KindOptions{
-		Priority: durable.PriorityLow, MaxAttempts: 3, LeaveKeyWhenDead: true,
+		Priority: durable.PriorityLow, MaxAttempts: 3, FreeSerialKeyWhenDead: true,
 	})
 	s.attempts.Expect(s.queue.Kinds()...)
 }

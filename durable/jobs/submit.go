@@ -52,7 +52,7 @@ func KeyID(kind, key string) durable.ID {
 }
 
 // Options apply to one job. The zero value sets none. MaxAttempts, Priority, LimitName, and
-// LeaveKeyWhenDead win over those of the kind, which apply if they are zero. See
+// FreeSerialKeyWhenDead win over those of the kind, which apply if they are zero. See
 // [KindOptions] for what a submission can therefore not do.
 type Options struct {
 	// Key makes a submission safe to repeat, because the ID is that of [KeyID]. While the queue has
@@ -88,10 +88,10 @@ type Options struct {
 	// SerialKey makes the jobs with the same key run one at a time and in order, as in
 	// [durable.Entry].
 	SerialKey string
-	// LeaveKeyWhenDead lets the later jobs of the SerialKey run once this one is dead, as in
+	// FreeSerialKeyWhenDead lets the later jobs of the SerialKey run once this one is dead, as in
 	// [durable.Entry]. Do not set it if they build on the result of this one. False means the
 	// option of the kind.
-	LeaveKeyWhenDead bool
+	FreeSerialKeyWhenDead bool
 	// LimitName names the entry of Config.Store.Limits that says how often and how many jobs with it
 	// start, as in [durable.Entry]. Empty means the limit of the kind.
 	LimitName string
@@ -235,16 +235,16 @@ func (q *Queue) newEntry(request Request) (durable.Entry, error) {
 		id = q.ids.next()
 	}
 	return found.options.entryWithDefaults(durable.Entry{
-		ID:               id,
-		Codec:            kind,
-		Payload:          payload,
-		MaxAttempts:      options.MaxAttempts,
-		Priority:         options.Priority,
-		SkipIfWaiting:    options.SkipIfWaiting,
-		RunAt:            options.RunAt,
-		SerialKey:        options.SerialKey,
-		LeaveKeyWhenDead: options.LeaveKeyWhenDead,
-		LimitName:        options.LimitName,
+		ID:                    id,
+		Codec:                 kind,
+		Payload:               payload,
+		MaxAttempts:           options.MaxAttempts,
+		Priority:              options.Priority,
+		SkipIfWaiting:         options.SkipIfWaiting,
+		RunAt:                 options.RunAt,
+		SerialKey:             options.SerialKey,
+		FreeSerialKeyWhenDead: options.FreeSerialKeyWhenDead,
+		LimitName:             options.LimitName,
 	}), nil
 }
 

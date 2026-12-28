@@ -51,8 +51,9 @@ const receiptsDDL = `CREATE TABLE receipts (
   CONSTRAINT absorbs_equal_flag CHECK(typeof(absorbs_equal)='integer' AND absorbs_equal IN (0,1)),
  limit_number INTEGER NOT NULL
   CONSTRAINT limit_range CHECK(typeof(limit_number)='integer' AND limit_number BETWEEN 0 AND 254),
- leaves_key INTEGER NOT NULL
-  CONSTRAINT leaves_key_flag CHECK(typeof(leaves_key)='integer' AND leaves_key IN (0,1)),
+ frees_serial_key INTEGER NOT NULL
+  CONSTRAINT frees_serial_key_flag
+   CHECK(typeof(frees_serial_key)='integer' AND frees_serial_key IN (0,1)),
  CONSTRAINT token_shape
   CHECK(ack_token IS NULL OR (typeof(ack_token)='blob' AND length(ack_token)=16)),
  CONSTRAINT token_of_ack CHECK(state<>1 OR ack_token IS NOT NULL),
@@ -66,7 +67,7 @@ const receiptsDDL = `CREATE TABLE receipts (
   typeof(serial_key)='blob' AND length(serial_key)=16 AND serial_key<>zeroblob(16))),
  CONSTRAINT absorbs_equal_use CHECK(absorbs_equal=0 OR (failed_attempts IS NOT NULL AND state<>3)),
  CONSTRAINT limit_use CHECK(limit_number=0 OR failed_attempts IS NOT NULL),
- CONSTRAINT leaves_key_use CHECK(leaves_key=0 OR serial_key IS NOT NULL)
+ CONSTRAINT frees_serial_key_use CHECK(frees_serial_key=0 OR serial_key IS NOT NULL)
 ) WITHOUT ROWID;
 `
 
@@ -122,7 +123,8 @@ const schemaDDL = metadataDDL + producersDDL + receiptsDDL + payloadsDDL + failu
 	retentionDDL + limitsDDL + receiptIndexDDL + cleanupDDL
 
 // withoutChoices clears what a finished record has no use for, which keeps its receipt small.
-const withoutChoices = `serial_key=NULL,priority=0,absorbs_equal=0,limit_number=0,leaves_key=0`
+const withoutChoices = `serial_key=NULL,priority=0,absorbs_equal=0,limit_number=0,` +
+	`frees_serial_key=0`
 
 func (s *store) createSchema(ctx context.Context) error {
 	if _, err := s.conn.ExecContext(ctx, schemaDDL); err != nil {

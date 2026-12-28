@@ -17,9 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func leaving(sequence uint64, key string) Entry {
+func freeing(sequence uint64, key string) Entry {
 	entry := keyed(sequence, key)
-	entry.LeaveKeyWhenDead = true
+	entry.FreeSerialKeyWhenDead = true
 	return entry
 }
 
@@ -39,10 +39,10 @@ func checkCounts(t *testing.T, queue *Queue, directory string) {
 
 type deathCase struct {
 	death, next, end string
-	leaves           bool
+	freesKey         bool
 }
 
-func TestDeadRecordLeavesOrStopsItsKey(t *testing.T) {
+func TestDeadRecordFreesOrStopsItsKey(t *testing.T) {
 	for _, test := range []deathCase{
 		{"final", "ready", "drop", true},
 		{"last attempt", "scheduled", "expire", true},
@@ -57,7 +57,7 @@ func TestDeadRecordLeavesOrStopsItsKey(t *testing.T) {
 }
 
 func testDeath(t *testing.T, test deathCase) {
-	death, next, leaves := test.death, test.next, test.leaves
+	death, next, freesKey := test.death, test.next, test.freesKey
 	config := retryConfig(t, 1, time.Hour)
 	if death == "final" {
 		config.Retry.MaxAttempts = 0
@@ -67,7 +67,7 @@ func testDeath(t *testing.T, test deathCase) {
 	queue, err := Open(t.Context(), directory, config)
 	require.NoError(t, err)
 	first, second := keyed(0, "a"), keyed(1, "a")
-	first.LeaveKeyWhenDead = leaves
+	first.FreeSerialKeyWhenDead = freesKey
 	want := RecordReady
 	if next == "scheduled" {
 		second.RunAt = time.Now().Add(3 * day)
@@ -87,7 +87,7 @@ func testDeath(t *testing.T, test deathCase) {
 	}
 
 	stopped := Count(1)
-	if leaves {
+	if freesKey {
 		stopped = 0
 	} else {
 		want = RecordBlocked
@@ -95,8 +95,8 @@ func testDeath(t *testing.T, test deathCase) {
 	assert.Equal(t, stopped, queue.Snapshot().Store.StoppedKeys)
 	record, err := queue.LookupRecord(t.Context(), first.ID)
 	require.NoError(t, err)
-	assert.Equal(t, []bool{leaves, !leaves}, []bool{record.LeaveKeyWhenDead, record.StopsKey})
-	assert.Equal(t, !leaves && next != "absent", record.Blocking)
+	assert.Equal(t, []bool{freesKey, !freesKey}, []bool{record.FreeSerialKeyWhenDead, record.StopsKey})
+	assert.Equal(t, !freesKey && next != "absent", record.Blocking)
 	if next != "absent" {
 		assert.Equal(t, want, recordState(t, queue, 1))
 	}
@@ -109,8 +109,8 @@ func testDeath(t *testing.T, test deathCase) {
 	require.NoError(t, err)
 	assert.Equal(t, stopped, queue.Snapshot().Store.StoppedKeys)
 
-	// The end of a record that has left does not disturb the one that runs.
-	runs := leaves && next == "ready"
+	// The end of a record that has freed its key does not disturb the one that runs.
+	runs := freesKey && next == "ready"
 	if runs {
 		receiveSequence(t, queue, 1)
 	}
@@ -131,7 +131,7 @@ func testDeath(t *testing.T, test deathCase) {
 }
 
 func TestRetryGoesToTheEndOfTheLine(t *testing.T) {
-	for _, head := range []string{"none", "loaded", "held", "scheduled", "dead", "left"} {
+	for _, head := range []string{"none", "loaded", "held", "scheduled", "dead", "freed"} {
 		t.Run(head, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { testRetryBehind(t, head) })
 		})
@@ -141,15 +141,15 @@ func TestRetryGoesToTheEndOfTheLine(t *testing.T) {
 func testRetryBehind(t *testing.T, head string) {
 	config := retryConfig(t, 0, time.Hour)
 	queue := openInBubble(t, config)
-	first := leaving(0, "a")
+	first := freeing(0, "a")
 	first.SkipIfWaiting, first.Payload = true, []byte("work")
 	submitEntries(t, queue, first)
 	failOne(t, queue, FailRequest{Final: true})
 	var held Delivery
-	behind := head != "none" && head != "left"
+	behind := head != "none" && head != "freed"
 	if head != "none" {
 		second := keyed(1, "a")
-		second.LeaveKeyWhenDead = head == "left"
+		second.FreeSerialKeyWhenDead = head == "freed"
 		submitEntries(t, queue, second)
 	}
 	switch head {
@@ -157,7 +157,7 @@ func testRetryBehind(t *testing.T, head string) {
 		held = receiveSequence(t, queue, 1)
 	case "scheduled":
 		failOne(t, queue, FailRequest{})
-	case "dead", "left":
+	case "dead", "freed":
 		failOne(t, queue, FailRequest{Final: true})
 	}
 	if behind {
@@ -203,7 +203,7 @@ func testRetryBehind(t *testing.T, head string) {
 		if sequence == 0 {
 			assert.Equal(t, Count(2), delivery.Attempt)
 			_, err := queue.Fail(t.Context(), FailRequest{Token: delivery.Token, Err: errWork, Final: true})
-			require.NoError(t, err, "it leaves again")
+			require.NoError(t, err, "it frees its key again")
 			continue
 		}
 		ackOne(t, queue, delivery)
@@ -215,7 +215,7 @@ func testRetryBehind(t *testing.T, head string) {
 
 func TestRetryOfAScheduledRecordKeepsItsPlace(t *testing.T) {
 	queue, _ := openTestQueue(t, retryConfig(t, 0, time.Hour))
-	submitEntries(t, queue, leaving(0, "a"), keyed(1, "a"))
+	submitEntries(t, queue, freeing(0, "a"), keyed(1, "a"))
 	failOne(t, queue, FailRequest{})
 	require.NoError(t, errorOf(queue.RetryNow(t.Context(), ID{})))
 	require.Equal(t, RecordReady, recordState(t, queue, 0))
@@ -223,22 +223,22 @@ func TestRetryOfAScheduledRecordKeepsItsPlace(t *testing.T) {
 	receiveSequence(t, queue, 1)
 }
 
-func TestChoiceToLeaveBelongsToTheFirstSubmission(t *testing.T) {
+func TestChoiceToFreeTheKeyBelongsToTheFirstSubmission(t *testing.T) {
 	queue, _ := openTestQueue(t, retryConfig(t, 0, time.Hour))
-	submitEntries(t, queue, leaving(0, "a"), keyed(1, "a"), leaving(2, ""))
-	submitEntries(t, queue, keyed(0, "a"), leaving(1, "a"))
+	submitEntries(t, queue, freeing(0, "a"), keyed(1, "a"), freeing(2, ""))
+	submitEntries(t, queue, keyed(0, "a"), freeing(1, "a"))
 	for sequence, want := range []bool{true, false, false} {
 		record, err := queue.LookupRecord(t.Context(), ID{Sequence: uint64(sequence)})
 		require.NoError(t, err)
-		assert.Equal(t, want, record.LeaveKeyWhenDead, "record %d", sequence)
+		assert.Equal(t, want, record.FreeSerialKeyWhenDead, "record %d", sequence)
 	}
 }
 
 func TestEqualWorkOfAKeyMakesTheSameChoice(t *testing.T) {
 	queue, _ := openTestQueue(t, retryConfig(t, 0, time.Hour))
-	entry := func(sequence uint64, key string, leaves bool) Entry {
+	entry := func(sequence uint64, key string, freesKey bool) Entry {
 		equal := flagged(sequence, "work")
-		equal.SerialKey, equal.LeaveKeyWhenDead = key, leaves
+		equal.SerialKey, equal.FreeSerialKeyWhenDead = key, freesKey
 		return equal
 	}
 	assert.Equal(t, []SkippedEntry{skipped(2, 1)}, submitFlagged(t, queue,
@@ -252,7 +252,7 @@ func TestEqualWorkOfAKeyMakesTheSameChoice(t *testing.T) {
 
 func TestRetriesAndSubmissionsShareACommit(t *testing.T) {
 	queue := groupFixture(t, retryConfig(t, 0, 0))
-	runGroup(t, queue, submitCommand(leaving(0, "a"), leaving(1, "b")))
+	runGroup(t, queue, submitCommand(freeing(0, "a"), freeing(1, "b")))
 	_, err := queue.opened.storage.conn.ExecContext(t.Context(),
 		"UPDATE receipts SET state=3,failed_attempts=x'00000001',failed_at=state_at")
 	require.NoError(t, err)
@@ -260,7 +260,7 @@ func TestRetriesAndSubmissionsShareACommit(t *testing.T) {
 
 	group := runGroup(t, queue,
 		&command{kind: retryNowCommand, id: ID{Sequence: 0}},
-		submitCommand(leaving(2, "a")),
+		submitCommand(freeing(2, "a")),
 		&command{kind: retryNowCommand, id: ID{Sequence: 1}},
 	)
 	for _, command := range group.commands {
@@ -276,7 +276,7 @@ func TestRetriesAndSubmissionsShareACommit(t *testing.T) {
 
 func TestRetryNeedsANumberOfTheOrder(t *testing.T) {
 	queue := groupFixture(t, retryConfig(t, 0, 0))
-	submission := submitCommand(leaving(0, "a"))
+	submission := submitCommand(freeing(0, "a"))
 	runGroup(t, queue, submission)
 	_, err := queue.opened.storage.conn.ExecContext(t.Context(),
 		"UPDATE receipts SET state=3,failed_attempts=x'00000001',failed_at=state_at")
@@ -288,7 +288,7 @@ func TestRetryNeedsANumberOfTheOrder(t *testing.T) {
 	assert.Equal(t, RetryCounts{Dead: 1}, queue.opened.metadata.retries)
 }
 
-func TestFullDatabaseRetriesRecordsThatLeft(t *testing.T) {
+func TestFullDatabaseRetriesRecordsThatFreedTheirKeys(t *testing.T) {
 	config := retryConfig(t, 0, time.Hour)
 	config.Durability = ProcessCrash
 	config.Policy.DatabaseLimit = 1 << 20
