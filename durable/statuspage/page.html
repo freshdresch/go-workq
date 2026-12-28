@@ -103,7 +103,7 @@
 <thead><tr><th scope="col">Priority</th><th scope="col">A record waits since</th></tr></thead>
 <tbody>
 {{- range .Backlog}}
-<tr><th scope="row">{{.Priority}}</th><td>{{if $.DeliveryStopped}}not in this session{{else if .Since.IsZero}}<span class="quiet">no backlog</span>{{else}}{{template "when" (when $.Now .Since)}}{{end}}</td></tr>
+<tr><th scope="row">{{.Priority}}</th><td>{{if $.Body.DeliveryStopped}}not in this session{{else if .Since.IsZero}}<span class="quiet">no backlog</span>{{else}}{{template "when" (when $.Now .Since)}}{{end}}</td></tr>
 {{- end}}
 </tbody>
 </table>
