@@ -212,7 +212,6 @@ func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command,
 		q.groupOf(slot.limit).startLocked(now)
 		deliveries = append(deliveries, slot.delivery)
 		slot.delivery.Payload = nil
-		slot.delivery.Codec = ""
 	}
 	q.cacheStateLocked()
 	// Fewer loaded records leave a smaller share to the lower lanes. The handoff below wakes the

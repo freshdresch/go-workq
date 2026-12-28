@@ -546,7 +546,7 @@ If the queue itself stops, because of `Close`, `Abort`, a fault, or [maintenance
 
 After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead. `worker.Final` makes it dead at once.
 
-To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries.
+To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. `FailedAttempt.Codec` tells it what kind of work failed, and for a typed job, it is the kind. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries.
 
 If you lower the maximum of the session, a ready or scheduled record that has already used it up still gets one more attempt, and is dead if that attempt fails. In that attempt, `Delivery.Attempt` is larger than `Delivery.MaxAttempts`. A record with its own maximum keeps it. Raising the maximum does not revive dead records. Call `RetryNow` for each one before it [expires](#handle-dead-records).
 

@@ -238,7 +238,10 @@ func TestRetryPolicyRules(t *testing.T) {
 		return delays[len(asked)-1]
 	})
 	queue, _ = openTestQueue(t, config)
-	submitSequences(t, queue, 3)
+	submitEntries(
+		t, queue, Entry{Codec: "a"}, Entry{ID: ID{Sequence: 1}, Codec: "b"},
+		Entry{ID: ID{Sequence: 2}, Codec: "c"},
+	)
 
 	_, err := queue.Fail(t.Context(), FailRequest{Err: errWork})
 	assert.ErrorIs(t, err, ErrStaleToken)
@@ -264,8 +267,8 @@ func TestRetryPolicyRules(t *testing.T) {
 	assert.WithinRange(t, result.RetryAt,
 		before.Add(900*time.Millisecond), time.Now().Add(1101*time.Millisecond))
 	assert.Equal(t, []FailedAttempt{
-		{ID: held.ID, Attempt: 1, MaxAttempts: 2, Err: errWork},
-		{ID: other.ID, Attempt: 1, MaxAttempts: 2, Err: errWork},
+		{ID: held.ID, Codec: "b", Attempt: 1, MaxAttempts: 2, Err: errWork},
+		{ID: other.ID, Codec: "c", Attempt: 1, MaxAttempts: 2, Err: errWork},
 	}, asked)
 }
 

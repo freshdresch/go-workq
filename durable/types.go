@@ -303,6 +303,8 @@ type RetryPolicy interface {
 // FailedAttempt describes the failure that a RetryPolicy chooses a delay for.
 type FailedAttempt struct {
 	ID ID
+	// Codec is that of the entry. For a job of a typed handler, it names the kind.
+	Codec string
 	// Attempt starts at 1.
 	Attempt     Count
 	MaxAttempts Count
