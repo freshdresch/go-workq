@@ -86,9 +86,11 @@ type Event struct {
 	Since    []int64          `json:",omitempty"` // of each record, or the times of one
 	Stops    []bool           `json:",omitempty"` // of each record
 	FreesKey []bool           `json:",omitempty"` // of each entry with a key, or each record
-	Dropped  bool             `json:",omitempty"` // of the end of an attempt, or of a Failure
 	Canceled []bool           `json:",omitempty"` // of each record
 	Cause    string           `json:",omitempty"` // "canceled" for worker.ErrCanceled
+
+	// WasCanceled says that an attempt that ended, or that of a Failure, was of a canceled record.
+	WasCanceled bool `json:",omitempty"`
 
 	Explained  *Explained           `json:",omitempty"`
 	Snapshot   *durable.Snapshot    `json:",omitempty"`

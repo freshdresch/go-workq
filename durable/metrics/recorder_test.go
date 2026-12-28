@@ -29,7 +29,7 @@ func recorded(recorder *metrics.Recorder) metrics.Source {
 func TestRecorderCountsByKindAndOutcome(t *testing.T) {
 	t.Parallel()
 	var recorder metrics.Recorder
-	recorder.Expect("mail", "report")
+	recorder.AddKinds("mail", "report")
 	for _, attempt := range []worker.Attempt{
 		attemptOf("mail", worker.OutcomeAcknowledged, 5*time.Millisecond, 6*time.Millisecond),
 		attemptOf("mail", worker.OutcomeRetried, -time.Hour, time.Second),
@@ -37,13 +37,13 @@ func TestRecorderCountsByKindAndOutcome(t *testing.T) {
 	} {
 		recorder.Record(t.Context(), attempt)
 	}
-	recorder.Expect("mail") // A second call keeps the counts.
+	recorder.AddKinds("mail") // A second call keeps the counts.
 
 	page := scrape(t, recorded(&recorder))
 	want := samples{}
 	for _, kind := range []string{"mail", "report"} {
 		for _, outcome := range []string{
-			"acknowledged", "retried", "dead", "snoozed", "released", "dropped",
+			"acknowledged", "retried", "dead", "snoozed", "released", "canceled",
 		} {
 			want[fmt.Sprintf(`kind="%s",outcome="%s"`, kind, outcome)] = 0
 		}
@@ -68,7 +68,7 @@ func TestRecorderCountsByKindAndOutcome(t *testing.T) {
 func TestRecorderBoundsTheKinds(t *testing.T) {
 	t.Parallel()
 	var recorder metrics.Recorder
-	recorder.Expect("first", "second")
+	recorder.AddKinds("first", "second")
 	var workers sync.WaitGroup
 	for range 8 {
 		workers.Go(func() {
@@ -80,7 +80,7 @@ func TestRecorderBoundsTheKinds(t *testing.T) {
 		})
 	}
 	workers.Wait()
-	// A job really named _other counts with the others.
+	// A kind really named _other counts with the others.
 	recorder.Record(t.Context(), attemptOf("_other", worker.OutcomeDead, 0, 0))
 
 	dead := func() samples {
@@ -97,7 +97,7 @@ func TestRecorderBoundsTheKinds(t *testing.T) {
 	assert.Equal(t, float64(8), counts[`kind="second"`])
 	assert.Equal(t, float64(8*200+1), counts[`kind="_other"`])
 
-	recorder.Expect("kind-0", "late")
+	recorder.AddKinds("kind-0", "late")
 	recorder.Record(t.Context(), attemptOf("in the place of kind-0", worker.OutcomeDead, 0, 0))
 	counts = dead()
 	assert.Len(t, counts, 2+100+1+2)

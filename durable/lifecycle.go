@@ -84,11 +84,25 @@ func (q *Queue) cutoffLocked() {
 }
 
 // Stopping closes after a terminal cutoff. Resource ownership lasts until Done.
+// Close, Abort, a fault, and maintenance cause it, and [Queue.Err] then returns the reason.
 func (q *Queue) Stopping() <-chan struct{} { return q.stopping }
+
+// Err returns nil until Stopping closes, also after StopDelivery alone. Then it returns the error
+// that Receive returns too, which matches [ErrStopped] and, except after a plain Close, the cause.
+func (q *Queue) Err() error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	select {
+	case <-q.stopping:
+		return errors.Join(ErrStopped, q.terminal)
+	default:
+		return nil
+	}
+}
 
 // DeliveryStopped closes once Receive takes no more records, because of StopDelivery, Close, Abort,
 // a fault, or maintenance. A Receive that already took records can still return them. Except
-// after StopDelivery, Stopping closes too.
+// after StopDelivery, Stopping closes too, and [Queue.Err] returns the reason.
 func (q *Queue) DeliveryStopped() <-chan struct{} { return q.noDelivery }
 
 // Done closes after the coordinator releases the connection and directory lock.

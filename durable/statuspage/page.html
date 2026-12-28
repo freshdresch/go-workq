@@ -40,8 +40,8 @@
 {{- else if .Retried}}<p>{{.Retried}} records will run again.</p>{{end}}
 {{- if and .Dropped $.Problem}}<p>The queue confirmed the drop, but this page cannot show the record.</p>
 {{- else if .Dropped}}<p>The record was dropped.</p>{{end}}
-{{- if and .Canceled $.Problem}}<p>The queue confirmed that the job is canceled, but this page cannot show the record.</p>
-{{- else if .Canceled}}<p>The job was canceled.</p>{{end}}
+{{- if and .Canceled $.Problem}}<p>The queue confirmed that the record is canceled, but this page cannot show it.</p>
+{{- else if .Canceled}}<p>The record was canceled.</p>{{end}}
 {{- if eq .Changed 1}}<p>1 record is no longer as the page showed it, so this request did nothing to it. An earlier click or someone else may have changed it.</p>
 {{- else if .Changed}}<p>{{.Changed}} records are no longer as the page showed them, so this request did nothing to them. An earlier click or someone else may have changed them.</p>{{end}}
 {{- if .HasUnknown}}<p><strong>Unknown result.</strong> The queue did not confirm the change to {{template "id" ($.Link .Unknown)}}. It may still happen. Look at the record before you try again.</p>{{end}}
@@ -231,7 +231,7 @@
 {{if and $.Changes (not .Record.Canceled)}}
 <div class="actions">
 {{- if .Record.Held}}
-<a class="button" href="{{$.RecordPath .Record.ID}}/cancel" aria-label="Cancel this job: record {{.Record.ID}}">Cancel this job…</a>
+<a class="button" href="{{$.RecordPath .Record.ID}}/cancel" aria-label="Cancel this record: {{.Record.ID}}">Cancel this record…</a>
 {{- else}}
 {{- if .MayRetry}}
 <form action="{{$.RecordPath .Record.ID}}/retry" method="post">
@@ -329,7 +329,7 @@
 <p class="id-line"><span class="id"><span>{{printf "%x" .ID.Producer}}/</span><wbr>{{.ID.Sequence}}</span></p>
 <section class="state alert">
 <p class="big">This cannot be undone.</p>
-<p>The queue asks the function of this job to stop. The function can still finish its work, and then the job counts as finished. In any other case, the queue deletes the payload and the last error once the function returns. The job does not run again.
+<p>The queue asks the function that works on this record to stop. The function can still finish its work, and then the record counts as finished. In any other case, the queue deletes the payload and the last error once the function returns. The record does not run again.
 {{- if .Blocking}} The next record with the same serial key can run after that.{{end}} If submissions were skipped because this record was waiting, they are canceled too.</p>
 </section>
 <dl>
@@ -341,7 +341,7 @@
 <div class="actions">
 <form action="{{$.RecordPath .ID}}/cancel" method="post">
 <input type="hidden" name="shown" value="{{shown .}}">
-<button class="danger" aria-label="Cancel this job: {{.ID}}">Cancel this job</button>
+<button class="danger" aria-label="Cancel this record: {{.ID}}">Cancel this record</button>
 </form>
 <a class="button" href="{{$.RecordPath .ID}}">Let it run</a>
 </div>

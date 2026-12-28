@@ -108,7 +108,7 @@ func (s *teaShop) registerHandlers() {
 	jobs.HandleWith(s.queue, s.rebuildReport, jobs.KindOptions{
 		Priority: durable.PriorityLow, MaxAttempts: 3, FreeSerialKeyWhenDead: true,
 	})
-	s.attempts.Expect(s.queue.Kinds()...)
+	s.attempts.AddKinds(s.queue.Kinds()...)
 }
 
 // place stores an order and its job in one transaction, so there is never one without the other. It

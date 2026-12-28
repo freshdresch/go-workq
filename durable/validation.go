@@ -22,9 +22,10 @@ type storeMetadata struct {
 	lastOrder  uint64
 	counts     StoreCounts
 	// Startup validation counts these, because the metadata table cannot store them.
-	retries          RetryCounts
-	delayed, blocked Count
-	stoppedKeys      Count
+	retries     RetryCounts
+	scheduled   Count
+	blocked     Count
+	stoppedKeys Count
 	// limited has the counts of each limit by its number, and none at zero.
 	limited   [maxStoredLimits + 1]limitCounts
 	retention retentionPeriods
@@ -70,24 +71,25 @@ func (m storeMetadata) info() StoreInfo {
 	retention := m.effectiveRetention()
 	return StoreInfo{
 		UUID: m.uuid, Epoch: m.epoch, Policy: m.policy, Durability: m.durability,
-		Counts: m.counts, Retries: m.retries, Delayed: m.delayed,
+		Counts: m.counts, Retries: m.retries, Scheduled: m.scheduled,
 		Blocked: m.blocked, StoppedKeys: m.stoppedKeys, RecordLimit: m.recordLimit(),
 		ReceiptRetention: retention.receipts, DeadRetention: retention.dead,
 	}
 }
 
-// deliverableItems is what a drain waits for, besides delayed records that are due.
+// deliverableItems is what a drain waits for, besides the due ones of m.scheduled.
 func (m storeMetadata) deliverableItems() Count {
-	return m.counts.PendingItems - m.retries.Dead - m.delayed - m.blocked
+	return m.counts.PendingItems - m.retries.Dead - m.scheduled - m.blocked
 }
 
 type recordCounts struct {
 	StoreCounts
-	retries          RetryCounts
-	delayed, blocked Count
-	stoppedKeys      Count
-	limits           []storedLimit
-	limited          [maxStoredLimits + 1]limitCounts
+	retries     RetryCounts
+	scheduled   Count
+	blocked     Count
+	stoppedKeys Count
+	limits      []storedLimit
+	limited     [maxStoredLimits + 1]limitCounts
 	// interrupted is set when a record has an unresolved attempt.
 	interrupted bool
 }
@@ -499,7 +501,7 @@ func (s *store) validateRecordsObserved(
 			case state == receiptScheduled && attempts.anyFailed():
 				counts.retries.Scheduled++
 			case state == receiptScheduled:
-				counts.delayed++
+				counts.scheduled++
 			}
 		}
 		counts.Receipts, err = validationCount(counts.Receipts, 1, metadata.policy.MaxReceipts)

@@ -85,7 +85,7 @@ func (m *model) checkReport(call, event Event) (failed int) {
 	failed = attempt.Attempt - 1
 	fits := false
 	switch {
-	case event.Dropped:
+	case event.WasCanceled:
 		fits = !event.Dead && event.At == 0 && how != "ack"
 		m.outcomes.failures.maybe++ // The report can have been a release or a snooze.
 	case event.Final:
@@ -101,8 +101,8 @@ func (m *model) checkReport(call, event Event) (failed int) {
 	}
 	if !fits && !m.mayRefuse() {
 		m.fail("%v: after a handler that must %s, OnFailure got attempt=%d dead=%t released=%t "+
-			"dropped=%t retryAt=%d%s", call.Records[0], how, event.Attempt, event.Dead, event.Final,
-			event.Dropped, event.At, m.history(call.Records[0]))
+			"canceled=%t retryAt=%d%s", call.Records[0], how, event.Attempt, event.Dead, event.Final,
+			event.WasCanceled, event.At, m.history(call.Records[0]))
 	}
 	return failed
 }

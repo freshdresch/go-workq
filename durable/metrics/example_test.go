@@ -38,7 +38,7 @@ func Example() {
 		log.Fatal(err)
 	}
 	jobs.Handle(queue, func(context.Context, jobs.Job[welcomeEmail]) error { return nil })
-	recorder.Expect(queue.Kinds()...)
+	recorder.AddKinds(queue.Kinds()...)
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", metrics.NewHandler(metrics.Source{
 		Name: "shop", Queue: queue.Durable(), Recorder: &recorder,
@@ -67,6 +67,6 @@ func Example() {
 	// workq_attempts_total{queue="shop",kind="welcome_email",outcome="dead"} 0
 	// workq_attempts_total{queue="shop",kind="welcome_email",outcome="snoozed"} 0
 	// workq_attempts_total{queue="shop",kind="welcome_email",outcome="released"} 0
-	// workq_attempts_total{queue="shop",kind="welcome_email",outcome="dropped"} 0
+	// workq_attempts_total{queue="shop",kind="welcome_email",outcome="canceled"} 0
 	// <nil>
 }

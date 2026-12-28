@@ -30,7 +30,7 @@ func TestFirstRunWaitsForRunAt(t *testing.T) {
 		checkRecord(t, queue, Record{
 			State: RecordScheduled, MaxAttempts: 25, DueAt: ceilMillis(near), RunAt: ceilMillis(near),
 		})
-		assert.Equal(t, Count(1), queue.Snapshot().Store.Delayed)
+		assert.Equal(t, Count(1), queue.Snapshot().Store.Scheduled)
 
 		delivery := receiveOne(t, queue)
 		assert.True(t, near.Equal(time.Now()))
@@ -39,7 +39,7 @@ func TestFirstRunWaitsForRunAt(t *testing.T) {
 		record, err := queue.LookupRecord(t.Context(), ID{})
 		require.NoError(t, err)
 		assert.Equal(t, ceilMillis(near), record.ReadyAt, "a moved record keeps its due time")
-		assert.Zero(t, queue.Snapshot().Store.Delayed)
+		assert.Zero(t, queue.Snapshot().Store.Scheduled)
 
 		// Reopening schedules the held records again after about a second.
 		later := time.Now().Add(100 * time.Millisecond)
@@ -151,7 +151,7 @@ func TestRunAtRefusals(t *testing.T) {
 	assert.Equal(t, time.Unix(math.MaxInt64/1000, 0), record.DueAt)
 }
 
-func TestDelayedRecordIsNoFailureUntilItFails(t *testing.T) {
+func TestScheduledRecordIsNoFailureUntilItFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		config := retryConfig(t, 0, 50*time.Millisecond)
 		queue, directory := openTestQueue(t, config)
@@ -171,7 +171,7 @@ func TestDelayedRecordIsNoFailureUntilItFails(t *testing.T) {
 		_, err = queue.AckBatch(t.Context(), []Token{delivery.Token})
 		require.NoError(t, err)
 		_, err = queue.Receive(t.Context(), 1)
-		assert.ErrorIs(t, err, ErrDrained, "a drain does not wait for a delayed record")
+		assert.ErrorIs(t, err, ErrDrained, "a drain does not wait for a scheduled first attempt")
 		require.NoError(t, queue.Close(t.Context()))
 
 		request := resizeRequest(t, directory)
@@ -180,7 +180,7 @@ func TestDelayedRecordIsNoFailureUntilItFails(t *testing.T) {
 		require.NoError(t, err)
 		inspection, err := Inspect(t.Context(), directory, nil)
 		require.NoError(t, err)
-		assert.Equal(t, Count(1), inspection.Store.Delayed)
+		assert.Equal(t, Count(1), inspection.Store.Scheduled)
 		assert.Equal(t, RetryCounts{}, inspection.Store.Retries)
 	})
 }

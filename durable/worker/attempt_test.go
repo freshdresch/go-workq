@@ -65,9 +65,9 @@ func TestHooksForEachEndOfAnAttempt(t *testing.T) {
 		{"panics slowly", false, func() error { time.Sleep(slow); panic("broken") },
 			worker.OutcomeRetried},
 		{"snoozes", false, func() error { return worker.Snooze(time.Hour) }, worker.OutcomeSnoozed},
-		{"canceled and fails", true, func() error { return errRefused }, worker.OutcomeDropped},
+		{"canceled and fails", true, func() error { return errRefused }, worker.OutcomeCanceled},
 		{"canceled and snoozes", true, func() error { return worker.Snooze(0) },
-			worker.OutcomeDropped},
+			worker.OutcomeCanceled},
 		{"canceled and succeeds", true, func() error { return nil }, worker.OutcomeAcknowledged},
 	}
 	kindOf := func(id durable.ID) int { return int(id.Sequence-1) % len(kinds) }

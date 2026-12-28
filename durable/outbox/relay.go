@@ -34,14 +34,10 @@ func (r *relay) stopped(ctx context.Context) (bool, error) {
 	}
 	// Close also stops admission, so read this first to not take a Close for a StopAdmission.
 	admissionStopped := r.queue.Snapshot().AdmissionStopped
-	select {
-	case <-r.queue.Stopping():
-		// Once Stopping is closed, Receive takes no record and returns the queue's error at once.
-		_, err := r.queue.Receive(context.WithoutCancel(ctx), 1)
+	if err := r.queue.Err(); err != nil {
 		return true, err
-	default:
-		return admissionStopped, nil
 	}
+	return admissionStopped, nil
 }
 
 func (r *relay) wait(ctx context.Context, length pause) {

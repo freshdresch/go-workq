@@ -363,7 +363,7 @@ func (s *validatedStore) validate(
 	if err != nil {
 		return recordCounts{}, err
 	}
-	metadata.retries, metadata.delayed = counts.retries, counts.delayed
+	metadata.retries, metadata.scheduled = counts.retries, counts.scheduled
 	metadata.blocked, metadata.limited = counts.blocked, counts.limited
 	metadata.stoppedKeys = counts.stoppedKeys
 	s.limits = counts.limits

@@ -559,7 +559,7 @@ func TestCancelOfAHeldRecord(t *testing.T) {
 			changes = append(changes, change)
 		},
 	})
-	const button, state = "Cancel this job…", "canceled, ends when its function returns"
+	const button, state = "Cancel this record…", "canceled, ends when its function returns"
 	target := recordPath(1) + "/cancel"
 	assert.NotContains(t, page.get(recordPath(1), http.StatusOK), button)
 	page.get(target, http.StatusSeeOther)
@@ -575,7 +575,7 @@ func TestCancelOfAHeldRecord(t *testing.T) {
 	assert.Contains(t, question, `value="ready 0"`)
 
 	body = page.change(target, shown("ready 0"))
-	assert.Contains(t, body, "The job was canceled.")
+	assert.Contains(t, body, "The record was canceled.")
 	assert.Contains(t, body, state)
 	assert.NotContains(t, body, button)
 	assert.NotContains(t, body, "Drop…")
@@ -586,7 +586,7 @@ func TestCancelOfAHeldRecord(t *testing.T) {
 	_, err := queue.Release(t.Context(), held.Token)
 	require.NoError(t, err)
 	body = page.get(recordPath(1)+"?canceled=1", http.StatusOK)
-	assert.Contains(t, body, "The job was canceled.")
+	assert.Contains(t, body, "The record was canceled.")
 	assert.Contains(t, body, "Dropped.")
 	assert.Contains(t, page.change(target, shown("ready 0")), "no longer as the page showed it")
 	require.Len(t, changes, 2)
@@ -598,7 +598,7 @@ func TestCancelOfAHeldRecord(t *testing.T) {
 	_, err = queue.AckBatch(t.Context(), []durable.Token{receive(t, queue).Token})
 	require.NoError(t, err)
 	body = page.get(recordPath(2)+"?canceled=1", http.StatusOK)
-	assert.NotContains(t, body, "The job was canceled.", "the function finished its work")
+	assert.NotContains(t, body, "The record was canceled.", "the function finished its work")
 }
 
 type unreadForm struct{ t *testing.T }

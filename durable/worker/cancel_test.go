@@ -57,7 +57,7 @@ func TestHandlerThatCancelsItsOwnRecord(t *testing.T) {
 				},
 				OnFailure: func(_ context.Context, failure worker.Failure) {
 					failures++
-					assert.True(t, failure.Dropped)
+					assert.True(t, failure.Canceled)
 					assert.False(t, failure.Released || failure.Result.Dead)
 					if tc.wantErr != nil {
 						assert.ErrorIs(t, failure.Err, tc.wantErr)
@@ -109,7 +109,7 @@ func TestCancelBesideAStop(t *testing.T) {
 			}))
 			require.Len(t, failures, 1)
 			assert.ErrorIs(t, failures[0].Err, tc.want)
-			assert.True(t, failures[0].Dropped)
+			assert.True(t, failures[0].Canceled)
 			assert.Equal(t, tc.released, failures[0].Released)
 			assert.Equal(t, durable.StatusDropped, statusOf(t, queue, 1))
 		})
