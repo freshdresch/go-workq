@@ -30,8 +30,12 @@ Outcomes.Dead checked, exact false
 Outcomes.Dead checked, exact true
 Outcomes.Dropped checked, exact false
 Outcomes.Dropped checked, exact true
+Outcomes.Expired checked, exact false
+Outcomes.Expired checked, exact true
 Outcomes.Failures checked, exact false
 Outcomes.Failures checked, exact true
+Outcomes.ReceiptsRemoved checked, exact false
+Outcomes.ReceiptsRemoved checked, exact true
 Outcomes.Skipped checked, exact false
 Outcomes.Skipped checked, exact true
 Queue.Limits compared
@@ -68,7 +72,6 @@ canceled attempts that ended with release
 canceled attempts that ended with snooze
 channels compared, closed false
 channels compared, closed true
-deliveries beside a loaded record of another priority
 deliveries in the order of acceptance
 deliveries that arrived with a closed channel
 deliveries that were alone
@@ -143,6 +146,8 @@ submissions with code="maint"
 submissions with code="retired"
 submissions with code="stopped"
 submissions with code="unknownlimit"
+ten deliveries in a row of high and other records
+ten deliveries in a row of normal and low records
 times that a session reached MaxRunning
 times that a session reached a rate
 unknown limits without equal waiting work

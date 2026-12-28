@@ -38,7 +38,11 @@ func (m *model) event(event Event) {
 		if !event.Snapshot.DeliveryStopped {
 			m.fail("Snapshot does not show that delivery stopped")
 		}
-	case "quiet", "settle", "slow", "drained", "nodrain", "abort", "snapshot":
+	case "stopdelivery":
+		m.stopsDelivery = true
+	case "abort", "close":
+		m.closing = true
+	case "quiet", "settle", "slow", "drained", "nodrain", "snapshot":
 		// Other checks look for them.
 	case "since":
 		m.noteSince(event)
@@ -66,6 +70,9 @@ func (m *model) receiveReturned(event Event) {
 		m.checkDrained(max(m.receiving[event.Serial], m.stopping), event.Time)
 	}
 	delete(m.receiving, event.Serial)
+	if event.Code == "stopped" && !m.closing && !m.stopsDelivery && !m.mayRefuse() {
+		m.fail("a Receive returned ErrStopped before anything stopped it: %s", event.Text)
+	}
 	switch event.Code {
 	case "stopped", "maint", "other":
 		m.receiveStop = true
@@ -90,9 +97,6 @@ func (m *model) delivered(event Event) {
 	if m.undelivered > 0 && event.Began > m.undelivered {
 		m.fail("%v was delivered by a Receive after StopDelivery", ref)
 	}
-	if m.staged {
-		m.checkOrder(event)
-	}
 	m.checkSerial(ref, event.Time)
 	rec := m.rec(ref)
 	m.closure(ref, rec, event.Time)
@@ -110,6 +114,9 @@ func (m *model) delivered(event Event) {
 	})
 	if event.Closed[0] {
 		m.round.saw("deliveries that arrived with a closed channel")
+	}
+	if m.staged {
+		m.checkOrder(event)
 	}
 	m.taken[event.Serial] = event
 	m.noteStart(event, rec)
@@ -190,12 +197,29 @@ func (m *model) called(event Event) {
 		m.reports[event.Serial] = event
 		m.noteHandled(event)
 	case "retire":
-		m.running[event.Serial] = &command{Event: event}
 		through := event.Records[0]
+		m.running[event.Serial] = &command{Event: event, known: m.knowsProducer(through.Producer)}
 		m.round.maybeFloor[through.Producer] = append(
 			m.round.maybeFloor[through.Producer], int64(through.Sequence),
 		)
 	}
+}
+
+// knowsProducer reports whether the store certainly has a producer and keeps it.
+func (m *model) knowsProducer(producer int) bool {
+	if _, retires := m.floors[producer]; retires {
+		return true
+	}
+	if m.session.Retention > 0 {
+		return false
+	}
+	isStored := func(state recordState) bool { return state.kind != absent }
+	for ref, rec := range m.records {
+		if ref.Producer == producer && every(rec.states, isStored) {
+			return true
+		}
+	}
+	return false
 }
 
 // forgetOld bounds the Unknown commands, because each one can double the number of states. A state
@@ -283,6 +307,11 @@ func (m *model) returned(event Event) {
 	if event.Code == "maint" && !m.mayRefuse() {
 		m.fail("%v: %s needed maintenance: %s", call.Records, call.Command, event.Text)
 	}
+	mayStop := m.closing || m.mayRefuse() || call.Command == "submit" && m.stopping > 0
+	if event.Code == "stopped" && !mayStop {
+		m.fail("%v: %s returned ErrStopped before anything stopped it: %s",
+			call.Records, call.Command, event.Text)
+	}
 	why := fmt.Sprintf("%s returned decision=%d code=%q", call.Command, event.Decision, event.Code)
 	switch event.Code {
 	case "storage", "other", "invalid", "unsupported":
@@ -294,8 +323,9 @@ func (m *model) returned(event Event) {
 
 	targets := m.targets(call)
 	refusal, refused := refusals[event.Code]
-	explained := refusal == refusedCapacity ||
-		call.Command == "retire" && refusal != refusedConflict
+	// checkRefusal compares a refused submission with the limits.
+	explained := refusal == refusedCapacity &&
+		(call.Command == "submit" || call.Command == "retire" && !started.known)
 	for _, ref := range targets {
 		if m.settle(ref, call, event, why) {
 			explained = true
@@ -390,23 +420,25 @@ func onlyReads(command string) bool {
 	return command == "lookup" || command == "record" || command == "payload"
 }
 
+// drainAwaits reports whether a drain waits for a record in this state at a time in ns.
+func (m *model) drainAwaits(state recordState, at int64) bool {
+	switch state.kind {
+	case held:
+		return true
+	case ready, taken:
+		return state.cancel == notCanceled && m.session.starts(state.limit)
+	case scheduled:
+		return m.session.starts(state.limit) &&
+			(state.failed > 0 || state.due.exact && state.due.at < at/1e6)
+	}
+	return false
+}
+
 // checkDrained requires that nothing was left to run when a Receive returned ErrDrained, which it
 // decided between two times. A command that returned Unknown before has taken effect by then, or
 // never will.
 func (m *model) checkDrained(from, to int64) {
 	m.round.saw("calls of Receive that returned ErrDrained")
-	runs := func(state recordState) bool {
-		switch state.kind {
-		case held:
-			return true
-		case ready, taken:
-			return state.cancel == notCanceled && m.session.starts(state.limit)
-		case scheduled:
-			return m.session.starts(state.limit) &&
-				(state.failed > 0 || state.due.exact && state.due.at < from/1e6)
-		}
-		return false
-	}
 	for ref, rec := range m.records {
 		m.closure(ref, rec, to)
 		rec.remove(func(_ int, run *command) bool {
@@ -414,7 +446,7 @@ func (m *model) checkDrained(from, to int64) {
 		})
 		if rec.touched < from && len(rec.commands) == 0 {
 			m.keep(ref, rec, "Receive returned ErrDrained", func(state *recordState) bool {
-				return !runs(*state)
+				return !m.drainAwaits(*state, from)
 			})
 		}
 	}

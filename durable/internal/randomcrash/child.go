@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"os"
@@ -24,7 +25,7 @@ type attempt struct {
 	token    int32 // names the attempt in the log
 }
 
-// child runs one session. It panics if it cannot go on, which the parent reports with the stack.
+// child runs one session.
 type child struct {
 	session Session
 	queue   *durable.Queue
@@ -54,9 +55,12 @@ type child struct {
 	budgets  map[limitID]int64
 }
 
+// must ends the child like an error of runChild does, which the parent takes for a problem of this
+// program.
 func must(err error) {
 	if err != nil {
-		panic(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }
 
@@ -225,13 +229,18 @@ func (c *child) work(rng *rand.Rand) {
 	}
 
 	running.stopProducers()
-	closeErr := c.queue.Close(context.Background())
+	closeErr := c.close(context.Background())
 	running.stopConsumers()
 	running.producers.Wait()
 	running.consumers.Wait()
 	c.logChannels()
 	snapshot := c.queue.Snapshot()
 	c.log(Event{Kind: "end", Snapshot: &snapshot, Code: code(closeErr), Text: text(closeErr)})
+}
+
+func (c *child) close(ctx context.Context) error {
+	c.log(Event{Kind: "close"})
+	return c.queue.Close(ctx)
 }
 
 // cutOff ends a session while other goroutines still use it. The final Close reports the result.
@@ -243,16 +252,17 @@ func (c *child) cutOff(running *workers, rng *rand.Rand) {
 		c.log(Event{Kind: "abort"})
 		c.queue.Abort(errors.New("model abort"))
 	case "close":
-		_ = c.queue.Close(context.Background())
+		_ = c.close(context.Background())
 	case "closecanceled":
 		limit := time.Duration(rng.IntN(5_000)) * time.Microsecond
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
-		_ = c.queue.Close(ctx)
+		_ = c.close(ctx)
 	case "cancel":
 		running.stopConsumers()
 		running.consumers.Wait()
 	case "stopdelivery":
+		c.log(Event{Kind: "stopdelivery"})
 		c.queue.StopDelivery()
 		c.logSnapshot("deliverystopped")
 		running.consumers.Wait()

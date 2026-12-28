@@ -163,11 +163,14 @@ func (m *model) checkOutcomes(shown durable.OutcomeStats) {
 		{"Skipped", shown.Skipped, m.outcomes.skipped},
 		{"Canceled", shown.Canceled, m.canceledTally()},
 	} {
-		least, most := each.bounds.sure, each.bounds.sure+each.bounds.maybe
-		if int(each.counted) < least || int(each.counted) > most {
-			m.fail("Outcomes.%s is %d, but the results show %d to %d",
-				each.name, each.counted, least, most)
-		}
-		m.round.saw(fmt.Sprintf("Outcomes.%s checked, exact %t", each.name, least == most))
+		m.checkOutcome(each.name, each.counted, each.bounds)
 	}
+}
+
+func (m *model) checkOutcome(name string, counted uint64, bounds tally) {
+	least, most := bounds.sure, bounds.sure+bounds.maybe
+	if int(counted) < least || int(counted) > most {
+		m.fail("Outcomes.%s is %d, but the results show %d to %d", name, counted, least, most)
+	}
+	m.round.saw(fmt.Sprintf("Outcomes.%s checked, exact %t", name, least == most))
 }

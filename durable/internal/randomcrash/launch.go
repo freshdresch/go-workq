@@ -26,7 +26,7 @@ func (r *round) launch(
 	ctx context.Context,
 	session *Session,
 	killAfter time.Duration,
-) (events []Event, killed bool) {
+) (events []Event, killed bool, err error) {
 	name := filepath.Join(r.dir, fmt.Sprintf("%03d", r.sessions))
 	session.Log = name + ".log"
 	raw, err := json.MarshalIndent(session, "", " ")
@@ -34,21 +34,22 @@ func (r *round) launch(
 		err = os.WriteFile(name+".json", raw, 0600)
 	}
 	if err != nil {
-		r.model.fail("this program cannot write a session: %v", err)
-		return nil, false
+		return nil, false, fmt.Errorf("write a session: %w", err)
 	}
 
 	var output bytes.Buffer
 	child := exec.Command(r.executable, "-child", name+".json")
 	child.Stdout, child.Stderr = &output, &output
+	// Ctrl-C then reaches only the parent.
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	_, err = child.StdinPipe() // The child ends when this pipe closes, also if this process dies.
 	if err == nil {
 		err = child.Start()
 	}
 	if err != nil {
-		r.model.fail("this program cannot start a child: %v", err)
-		return nil, false
+		return nil, false, fmt.Errorf("start a child: %w", err)
 	}
+	start := time.Now()
 	if session.Offline == "" && r.rng.IntN(6) == 0 {
 		r.rival(session, child.Process)
 	}
@@ -56,20 +57,31 @@ func (r *round) launch(
 	killed, err = await(ctx, child, killAfter)
 	text := output.String()
 	broken := strings.Contains(text, "DATA RACE") || strings.Contains(text, "panic:")
+	var exit *exec.ExitError
 	switch {
+	case broken:
+		r.fail("the child failed, with the error %v:\n%s", err, text[:min(len(text), 6000)])
 	case ctx.Err() != nil:
+		r.overdue = time.Since(start) > overdueAfter
 	case errors.Is(err, errHangs):
-		r.model.fail("the session did not end:\n%s", text)
-	case err != nil || broken:
-		r.model.fail("the child failed, with the error %v:\n%s", err, text[:min(len(text), 6000)])
+		r.fail("the session did not end:\n%s", text)
+	case errors.As(err, &exit) && exit.ExitCode() == 1: // The queue itself ends no process.
+		return nil, false, fmt.Errorf("session %d: %s", r.sessions, text)
+	case err != nil:
+		r.fail("the child failed, with the error %v:\n%s", err, text[:min(len(text), 6000)])
 	}
-	r.removeOldLogs()
+	if err := r.removeOldLogs(); err != nil {
+		return nil, false, fmt.Errorf("remove an old log: %w", err)
+	}
 	events, err = readLog(session.Log)
 	if err != nil {
-		r.model.fail("this program cannot read a log: %v", err)
+		return nil, false, fmt.Errorf("read a log: %w", err)
 	}
-	return events, killed
+	return events, killed, nil
 }
+
+// overdueAfter is far beyond the time of any session.
+const overdueAfter = time.Minute
 
 var errHangs = errors.New("the child did not end")
 
@@ -126,14 +138,15 @@ func (r *round) rival(session *Session, child *os.Process) {
 	}
 }
 
-func (r *round) removeOldLogs() {
-	if r.sessions <= oldLogs || len(r.model.violations) > 0 {
-		return
+func (r *round) removeOldLogs() error {
+	if r.sessions <= oldLogs || r.failed() {
+		return nil
 	}
 	old := filepath.Join(r.dir, fmt.Sprintf("%03d", r.sessions-oldLogs))
 	for _, path := range []string{old + ".log", old + ".json"} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			r.model.fail("this program cannot remove an old log: %v", err)
+			return err
 		}
 	}
+	return nil
 }

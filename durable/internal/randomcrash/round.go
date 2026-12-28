@@ -5,12 +5,15 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/mattn/go-sqlite3"
 
 	"github.com/freshdresch/go-workq/durable"
 )
@@ -45,6 +48,9 @@ type round struct {
 	rated        map[limitID][]*limitedStart // all starts that count for a rate
 
 	clock *wallClock
+
+	failures []string // violations that no step of the wall clock can cause
+	overdue  bool     // An interruption came while a session ran for much too long.
 
 	sessions, kills, calls, deliveries int
 	covered                            map[string]int
@@ -95,7 +101,14 @@ func (r *round) summary() string {
 	)
 }
 
-func (r *round) run(ctx context.Context) {
+func (r *round) fail(format string, args ...any) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+}
+
+func (r *round) failed() bool { return len(r.failures)+len(r.model.violations) > 0 }
+
+// run returns an error for a problem of this program, and none for a violation.
+func (r *round) run(ctx context.Context) error {
 	watching, stop := context.WithCancel(ctx)
 	defer stop()
 	go r.clock.watch(watching)
@@ -103,19 +116,21 @@ func (r *round) run(ctx context.Context) {
 	start := time.Now()
 	store := &storeCopy{producers: map[int]bool{}}
 	for !r.settling {
+		var err error
 		r.settling = time.Since(start) >= roundTime
 		r.sessions++
 		r.saw("sessions")
 		if !r.settling && r.rng.IntN(4) == 0 {
-			store = r.offline(ctx, store)
+			store, err = r.offline(ctx, store)
 		} else {
-			store = r.online(ctx, store)
+			store, err = r.online(ctx, store)
 		}
-		if ctx.Err() != nil || r.clock.step() != 0 || len(r.model.violations) > 0 {
-			return
+		if err != nil || ctx.Err() != nil || r.clock.step() != 0 || r.failed() {
+			return err
 		}
 		r.adopt(store)
 	}
+	return nil
 }
 
 func (r *round) randomPolicy() durable.Policy {
@@ -230,13 +245,15 @@ func (r *round) newSession(offline string) *Session {
 		Run:  time.Duration(20+rng.IntN(500)) * time.Millisecond,
 		End: pick(
 			rng, "kill", "kill", "kill", "kill",
-			"abort", "close", "closecanceled", "cancel", "stopdelivery", "drain", "drain", "quiet",
+			"abort", "close", "closecanceled", "cancel", "stopdelivery",
+			"drain", "drain", "drain", "drain", "quiet",
 		),
 		Submitters: pick(rng, 1, 2, 4), Consumers: pick(rng, 1, 2, 4),
 		Worker: rng.IntN(3) == 0, Peek: rng.IntN(4) > 0, Cancels: pick(rng, 0, 5, 15, 40),
 		Offline: offline,
 	}
-	stages := r.keys > 0 && rng.IntN(4) == 0 || len(r.limits) > 0 && rng.IntN(6) == 0
+	stages := r.keys > 0 && rng.IntN(4) == 0 || len(r.limits) > 0 && rng.IntN(6) == 0 ||
+		r.priorities && rng.IntN(8) == 0
 	if stages {
 		session.End = "stage"
 	}
@@ -293,17 +310,20 @@ func (r *round) killTime(session *Session) time.Duration {
 	return session.Run/2 + time.Duration(30+r.rng.IntN(700))*time.Millisecond
 }
 
-func (r *round) online(ctx context.Context, before *storeCopy) *storeCopy {
+func (r *round) online(ctx context.Context, before *storeCopy) (*storeCopy, error) {
 	session := r.newSession("")
 	session.Limits = r.sessionLimits()
 	periods := r.choosePeriods(session)
 	r.model.session = session
 	r.rivalWon = false
-	events, killed := r.launch(ctx, session, r.killTime(session))
+	events, killed, err := r.launch(ctx, session, r.killTime(session))
+	if err != nil {
+		return nil, err
+	}
 	r.countEnd(session, events, killed)
-	after := r.readStore()
+	after, err := r.readStore()
 	if after == nil {
-		return nil
+		return nil, err
 	}
 
 	r.noteOrders(before, after, events)
@@ -325,9 +345,9 @@ func (r *round) online(ctx context.Context, before *storeCopy) *storeCopy {
 	r.model.compare(after, time.Now().UnixNano())
 	r.model.checkBounds()
 	if len(r.model.violations) == 0 {
-		r.checkEnding(after, session, events)
+		r.checkEnding(before, after, session, events)
 	}
-	return after
+	return after, nil
 }
 
 func (r *round) countEnd(session *Session, events []Event, killed bool) {
@@ -418,9 +438,9 @@ func (r *round) replay(
 	}
 }
 
-func (r *round) offline(ctx context.Context, before *storeCopy) *storeCopy {
+func (r *round) offline(ctx context.Context, before *storeCopy) (*storeCopy, error) {
 	if !before.exists {
-		return before
+		return before, nil
 	}
 	rng, m := r.rng, r.model
 	session := r.newSession(
@@ -442,15 +462,18 @@ func (r *round) offline(ctx context.Context, before *storeCopy) *storeCopy {
 		killAfter = time.Duration(rng.IntN(60_000)) * time.Microsecond
 	}
 	m.session = session
-	events, killed := r.launch(ctx, session, killAfter)
+	events, killed, err := r.launch(ctx, session, killAfter)
+	if err != nil {
+		return nil, err
+	}
 	r.saw("offline " + session.Offline)
 	if killed {
 		r.kills++
 		r.saw("kills of an offline operation")
 	}
-	after := r.readStore()
+	after, err := r.readStore()
 	if after == nil {
-		return nil
+		return nil, err
 	}
 
 	if after.periods != r.periods {
@@ -463,7 +486,7 @@ func (r *round) offline(ctx context.Context, before *storeCopy) *storeCopy {
 	if returned := find(events, "offlined"); returned != nil {
 		r.checkOffline(before, after, session, *returned)
 	}
-	return after
+	return after, nil
 }
 
 // adopt takes the settings that the store holds, which a killed Resize may have changed.
@@ -473,11 +496,29 @@ func (r *round) adopt(store *storeCopy) {
 	}
 }
 
-func (r *round) readStore() *storeCopy {
-	store, err := r.copyStore()
+// readStore returns nil without an error for a damaged store.
+func (r *round) readStore() (*storeCopy, error) {
+	exists, err := r.copyFiles()
 	if err != nil {
-		r.model.fail("the store is damaged: %v", err)
-		return nil
+		return nil, fmt.Errorf("copy the store: %w", err)
 	}
-	return store
+	store, err := r.readCopy(exists)
+	var failed sqlite3.Error
+	if errors.As(err, &failed) && isOurs(failed.Code) {
+		return nil, fmt.Errorf("read the copy of the store: %w", err)
+	}
+	if err != nil {
+		r.fail("the store is damaged: %v", err)
+		return nil, nil
+	}
+	return store, nil
+}
+
+// isOurs reports whether SQLite had a problem with the new copy that damage does not cause.
+func isOurs(code sqlite3.ErrNo) bool {
+	switch code {
+	case sqlite3.ErrFull, sqlite3.ErrIoErr, sqlite3.ErrCantOpen, sqlite3.ErrNomem:
+		return true
+	}
+	return false
 }

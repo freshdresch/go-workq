@@ -178,11 +178,11 @@ type Explained struct {
 	Canceled, Unnamed bool
 }
 
-func (c *child) explain(ref recordRef) durable.Reason {
+func (c *child) explain(ref recordRef) {
 	began := time.Now().UnixNano()
 	found, err := c.queue.Explain(context.Background(), ref.durableID())
 	if err != nil && !errors.Is(err, durable.ErrNotFound) {
-		return durable.ReasonUnknown
+		return // The session ended.
 	}
 	explained := &Explained{
 		Reason: found.Reason, Cause: found.LimitCause, Next: nanos(found.NextStart),
@@ -201,14 +201,25 @@ func (c *child) explain(ref recordRef) durable.Reason {
 		Kind: "explain", Records: []recordRef{ref}, Began: began, Code: code(err),
 		Explained: explained,
 	})
-	return found.Reason
 }
 
-// receiveInOrder submits records without a key or a limit, mostly urgent ones, and receives them
-// one by one. Before each call, it logs whether the next record of each priority is loaded.
+// receiveInOrder submits records without a key or a limit, more of the urgent ones, and receives
+// them one by one. Before each call, it logs whether the next record of each priority is loaded.
 func (c *child) receiveInOrder(rng *rand.Rand) {
+	start := time.Now()
+	for { // A long backlog would keep the new records from loading.
+		if time.Since(start) > 2*time.Second {
+			return
+		}
+		taken, err := c.receiveFor(20*time.Millisecond, int(c.session.Runtime.Delivery.ReceiveItems))
+		if err != nil {
+			break // Nothing is left that can start now, or the session ended.
+		}
+		c.acknowledge(taken)
+	}
+
 	waiting := map[durable.Priority][]recordRef{}
-	for range 20 {
+	for batches, records := 0, 0; batches < 60 && records < 60; batches++ {
 		event, entries := c.plainBatch(rng)
 		if len(entries) == 0 {
 			continue
@@ -225,15 +236,16 @@ func (c *child) receiveInOrder(rng *rand.Rand) {
 		if err != nil {
 			continue
 		}
+		records += len(entries)
 		for i, ref := range event.Records {
 			waiting[entries[i].Priority] = append(waiting[entries[i].Priority], ref)
 		}
 	}
 
-	for {
+	for time.Since(start) < 5*time.Second {
 		for _, line := range waiting {
-			for try := 0; len(line) > 0 && try < 5 && c.explain(line[0]) != durable.ReasonLoaded; try++ {
-				time.Sleep(time.Millisecond)
+			if len(line) > 0 {
+				c.explain(line[0])
 			}
 		}
 		taken, err := c.receiveFor(40*time.Millisecond, 1)
@@ -253,12 +265,16 @@ func (c *child) receiveInOrder(rng *rand.Rand) {
 func (c *child) plainBatch(rng *rand.Rand) (event Event, entries []durable.Entry) {
 	event.Command = "submit"
 	size := 0
-	for range min(c.session.Runtime.Batches.SubmitItems, 8) {
+	for range 50 { // Most records of a round can have a key.
+		if len(entries) == int(min(c.session.Runtime.Batches.SubmitItems, 8)) {
+			break
+		}
 		producer := rng.IntN(len(c.newest))
 		ref := recordRef{producer, c.newest[producer].Add(1)}
 		entry := c.usualEntry(ref, 0)
-		rare := entry.Priority != durable.PriorityHigh && c.session.Priorities && rng.IntN(3) > 0
-		if entry.SerialKey != "" || entry.SkipIfWaiting || rare {
+		// A third of the normal records and two thirds of the low ones are left out.
+		left := c.session.Priorities && rng.IntN(3) > int(entry.Priority-durable.PriorityLow)
+		if entry.SerialKey != "" || entry.SkipIfWaiting || left {
 			continue
 		}
 		size += entryOverhead + len(entry.Codec) + len(entry.Payload)

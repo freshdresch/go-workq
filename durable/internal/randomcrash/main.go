@@ -71,17 +71,38 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return errors.Join(err, os.RemoveAll(dir))
 		}
-		current.run(ctx)
+		runErr := current.run(ctx)
+		moved := current.clock.step()
+		violations := current.failures
+		if moved == 0 {
+			violations = append(violations, current.model.violations...)
+		}
+		if len(violations) > 0 {
+			logger.Printf("round %d: %s", number, current.summary())
+			// The first violation often causes the later ones.
+			for _, violation := range violations[:min(3, len(violations))] {
+				logger.Print(violation)
+			}
+			return fmt.Errorf("violation in session %d, files kept in %s", current.sessions, roundDir)
+		}
+		if runErr != nil {
+			err := fmt.Errorf("this program has a problem in round %d: %w", number, runErr)
+			return errors.Join(err, os.RemoveAll(dir))
+		}
+		if current.overdue {
+			return fmt.Errorf("interrupted while session %d had run for more than %v, files kept in %s",
+				current.sessions, overdueAfter, roundDir)
+		}
 		if ctx.Err() != nil {
 			logger.Printf("interrupted, no violation in %d complete rounds", judged)
 			return os.RemoveAll(dir)
 		}
-		if moved := current.clock.step(); moved != 0 {
+		if err := os.RemoveAll(roundDir); err != nil {
+			return err
+		}
+		if moved != 0 {
 			logger.Printf("round %d: not judged, because the wall clock moved by %v", number, moved)
 			unjudged++
-			if err := os.RemoveAll(roundDir); err != nil {
-				return err
-			}
 			continue
 		}
 
@@ -89,16 +110,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		judged++
 		for what, count := range current.covered {
 			covered[what] += count
-		}
-		if violations := current.model.violations; len(violations) > 0 {
-			// The first violation often causes the later ones.
-			for _, violation := range violations[:min(3, len(violations))] {
-				logger.Print(violation)
-			}
-			return fmt.Errorf("violation in session %d, files kept in %s", current.sessions, roundDir)
-		}
-		if err := os.RemoveAll(roundDir); err != nil {
-			return err
 		}
 	}
 

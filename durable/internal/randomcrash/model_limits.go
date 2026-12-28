@@ -362,9 +362,13 @@ func (m *model) checkNextStart(id limitID, stats durable.LimitStats, event Event
 }
 
 func (m *model) checkExplain(event Event) {
-	m.closureAll(event.Time)
 	ref, why := event.Records[0], event.Explained
 	rec := m.rec(ref)
+	m.closure(ref, rec, event.Time)
+	unlimited := every(rec.states, func(state recordState) bool { return state.limit == noLimit })
+	if event.Code != "notfound" && (why.Reason != durable.ReasonLoaded || !unlimited) {
+		m.closureAll(event.Time) // The other records are then part of the reason.
+	}
 	if event.Code == "notfound" {
 		m.keep(ref, rec, "Explain found no pending record", func(state *recordState) bool {
 			return !state.kind.pending()
@@ -424,7 +428,10 @@ func (m *model) explains(event Event, state recordState) bool {
 		return false
 	}
 	limit, configured := m.session.limit(state.limit)
-	certain, possible := m.holding(state.limit)
+	var certain, possible []*limitedStart
+	if state.limit != noLimit {
+		certain, possible = m.holding(state.limit)
+	}
 	full := limit.MaxRunning > 0 && len(certain) >= int(limit.MaxRunning)
 	switch why.Reason {
 	case durable.ReasonLoaded, durable.ReasonReady, durable.ReasonMemory:

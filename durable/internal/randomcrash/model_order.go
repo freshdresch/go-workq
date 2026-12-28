@@ -16,39 +16,43 @@ type order struct {
 	lines map[durable.Priority][]recordRef
 	// loaded has those of lines that Explain found loaded since the last delivery.
 	loaded map[recordRef]bool
-	high   share
-	normal share // of the deliveries that high records leave
+	high   turns // of high records and all others
+	normal turns // of normal and low records, without the high ones
 }
 
 func newOrder() order {
 	return order{lines: map[durable.Priority][]recordRef{}, loaded: map[recordRef]bool{}}
 }
 
-// share counts the deliveries of one priority, and those of lower ones that came although a record
-// of the priority was loaded. Nine of ten go to the priority.
-type share struct {
-	all, lower int
-	row        int // how many the priority got one after the other while lower ones were loaded
-	wasLower   bool
-}
+// turns has the last deliveries, at most ten, for which records of two sides were certainly loaded.
+// True stands for the lower side.
+type turns []bool
 
-// add counts a delivery and reports whether it fits. otherWaits means that a record of the other
-// side was certainly loaded too.
-func (s *share) add(isLower, otherWaits bool) (fits bool) {
-	if isLower && !otherWaits {
-		s.row, s.wasLower = 0, false
-		return true
+// countTurn requires that one of ten deliveries in a row goes to the lower side. Where one side was
+// perhaps not loaded, the count begins again.
+func (m *model) countTurn(event Event, sides string, last *turns, isLower, otherLoaded bool) {
+	const window = 10
+	if !otherLoaded {
+		*last = nil
+		return
 	}
-	inRow := s.wasLower && isLower
-	s.all, s.row, s.wasLower = s.all+1, s.row+1, isLower
-	if isLower {
-		s.lower++
+	*last = append(*last, isLower)
+	if len(*last) < window {
+		return
 	}
-	if isLower || !otherWaits {
-		s.row = 0
+	*last = (*last)[len(*last)-window:]
+
+	m.round.saw("ten deliveries in a row of " + sides)
+	lower := 0
+	for _, wasLower := range *last {
+		if wasLower {
+			lower++
+		}
 	}
-	// The documentation does not say with which of ten deliveries the count begins.
-	return !inRow && s.lower <= (s.all+9)/10+1 && s.row <= 18
+	if lower != 1 {
+		m.fail("the lower side got %d of the ten deliveries in a row of %s that end with %v: %v",
+			lower, sides, event.Records[0], *last)
+	}
 }
 
 // lineUp notes the records that a submission stored.
@@ -95,27 +99,22 @@ func (m *model) checkOrder(event Event) {
 	}
 	defer m.leaveLine(ref)
 	limited := some(m.rec(ref).states, func(state recordState) bool { return state.limit != noLimit })
-	if limited {
-		return // The shares then also apply among the records of the limit.
+	if limited { // It can have had the turn of another priority.
+		m.order.high, m.order.normal = nil, nil
+		return
 	}
-	fits := true
-	lowerLoaded := isLoaded[durable.PriorityNormal] || isLoaded[durable.PriorityLow]
+
+	const highSides, normalSides = "high and other records", "normal and low records"
+	highLoaded, normalLoaded := isLoaded[durable.PriorityHigh], isLoaded[durable.PriorityNormal]
+	lowLoaded := isLoaded[durable.PriorityLow]
 	switch priority {
 	case durable.PriorityHigh:
-		fits = m.order.high.add(false, lowerLoaded)
+		m.countTurn(event, highSides, &m.order.high, false, normalLoaded || lowLoaded)
 	case durable.PriorityNormal:
-		fits = m.order.high.add(true, isLoaded[durable.PriorityHigh]) &&
-			m.order.normal.add(false, isLoaded[durable.PriorityLow])
+		m.countTurn(event, highSides, &m.order.high, true, highLoaded)
+		m.countTurn(event, normalSides, &m.order.normal, false, lowLoaded)
 	case durable.PriorityLow:
-		fits = m.order.high.add(true, isLoaded[durable.PriorityHigh]) &&
-			m.order.normal.add(true, isLoaded[durable.PriorityNormal])
-	}
-	if len(isLoaded) > 1 || len(isLoaded) == 1 && !isLoaded[priority] {
-		m.round.saw("deliveries beside a loaded record of another priority")
-	}
-	if !fits {
-		m.fail("%v with the priority %v was delivered although %v were loaded, after the shares "+
-			"%+v of high and %+v of normal records%s", ref, priority, m.order.loaded,
-			m.order.high, m.order.normal, m.history(ref))
+		m.countTurn(event, highSides, &m.order.high, true, highLoaded)
+		m.countTurn(event, normalSides, &m.order.normal, true, normalLoaded)
 	}
 }

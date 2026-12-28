@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/freshdresch/go-workq/durable"
-
-	_ "github.com/mattn/go-sqlite3"
 )
 
 const (
@@ -85,8 +83,8 @@ type storeCopy struct {
 	pages     int64
 	free      int64
 
-	pending, retrying, delayed, dead, blocked, stoppedKeys, canceled int
-	bytes, canceledBytes                                             int64
+	pending, retrying, delayed, dead, blocked, stoppedKeys, started, canceled int
+	bytes, canceledBytes                                                      int64
 }
 
 func (s *storeCopy) policy() durable.Policy {
@@ -116,37 +114,43 @@ func copyFile(from, to string) error {
 	return os.WriteFile(to, raw, 0600)
 }
 
-// copyStore copies the files first, so that looking does not change the store that a kill left.
-func (r *round) copyStore() (*storeCopy, error) {
+const databaseName = "queue.sqlite3"
+
+// copyFiles copies the files first, so that looking does not change the store that a kill left.
+func (r *round) copyFiles() (exists bool, err error) {
+	dir := filepath.Join(r.dir, "copy")
+	if err := os.RemoveAll(dir); err != nil {
+		return false, err
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return false, err
+	}
+	for _, name := range []string{databaseName, databaseName + "-wal"} {
+		err := copyFile(filepath.Join(r.storeDir, name), filepath.Join(dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return false, err
+		}
+		exists = true
+	}
+	return exists, nil
+}
+
+func (r *round) readCopy(exists bool) (*storeCopy, error) {
 	store := &storeCopy{
+		exists:  exists,
 		records: map[recordRef]storedRecord{}, floors: map[int]int64{},
 		producers: map[int]bool{}, meta: map[int][]byte{}, limits: map[int]limitID{},
 	}
-	dir := filepath.Join(r.dir, "copy")
-	if err := os.RemoveAll(dir); err != nil {
-		return nil, err
-	}
-	if err := os.Mkdir(dir, 0700); err != nil {
-		return nil, err
-	}
-	const name = "queue.sqlite3"
-	err := copyFile(filepath.Join(r.storeDir, name), filepath.Join(dir, name))
-	if errors.Is(err, os.ErrNotExist) {
+	if !exists {
 		return store, nil
 	}
+	db, err := sql.Open("sqlite3", "file:"+filepath.Join(r.dir, "copy", databaseName)+"?mode=rw")
 	if err != nil {
 		return nil, err
 	}
-	err = copyFile(filepath.Join(r.storeDir, name+"-wal"), filepath.Join(dir, name+"-wal"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-
-	db, err := sql.Open("sqlite3", "file:"+filepath.Join(dir, name)+"?mode=rw")
-	if err != nil {
-		return nil, err
-	}
-	store.exists = true
 	return store, errors.Join(r.readTables(store, db), db.Close())
 }
 
@@ -311,6 +315,9 @@ func (s *storeCopy) count(stored storedRecord) {
 	if stored.pending() {
 		s.pending++
 		s.bytes += stored.size
+	}
+	if stored.started {
+		s.started++
 	}
 	if stored.canceled {
 		s.canceled++
