@@ -78,7 +78,8 @@ type Options struct {
 	// to handle that.
 	Key string
 	// RunAt is the earliest time of the first attempt, as in [durable.Entry]. Job.ScheduledAt has it
-	// in every attempt.
+	// in every attempt. With a SerialKey, the job holds back the later ones of the key until then. To
+	// avoid that, submit a job without a SerialKey, whose function submits the real one.
 	RunAt time.Time
 	// MaxAttempts replaces the maximum of the kind or of the session, as in [durable.Entry]. Zero
 	// means that of the kind.

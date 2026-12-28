@@ -8,6 +8,13 @@ The supported deployment scope is Linux on local ext4 and macOS on local APFS, o
 
 The connection sets `fullfsync`, which also covers checkpoints, before it switches a new database to WAL, and it reads it back. On macOS, SQLite then syncs its files with `F_FULLFSYNC`, which also flushes the drive's cache. The queue itself syncs its directories the same way. On Linux, the setting has no effect. `Synchronized` syncs the WAL this way at each commit. `ProcessCrash` commits do not sync, except that the first commit after a checkpoint syncs the WAL header. In that mode, the setting therefore changes only the checkpoints and those header syncs. If `F_FULLFSYNC` fails for any reason, including an I/O error, SQLite falls back to a plain `fsync` and does not report the failure. On an Apple M3 Pro with its internal APFS drive, the median time to submit one 256-byte record with `Synchronized` was 4.0 ms with this setting and 1.3 ms without it, over 600 submissions each.
 
+On the same model, macOS 26 and `GOMAXPROCS=4`, callers submitted 256-byte records without a pause for 2 seconds, one record for each call, into a new store with the default limits and without workers. Each setting ran three times, with other programs at a load average of about 2:
+
+| Callers | `Synchronized`, records per second | `ProcessCrash`, records per second |
+| ---: | --- | --- |
+| 1 | 251, 259, 268 | 5,703, 7,861, 8,039 |
+| 16 | 2,181, 2,219, 2,294 | 13,584, 13,596, 13,746 |
+
 `Close` syncs all data in both modes, except after an abort or a fault, or if another reader blocks its final checkpoint. With `ProcessCrash`, a successful call still promises nothing about a power loss before that. SQLite hides some errors at close, but that does not weaken a commit that `Synchronized` confirmed, or a successful `Inspect`.
 
 ## Dependencies and build flags

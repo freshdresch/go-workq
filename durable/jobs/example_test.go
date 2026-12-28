@@ -18,6 +18,7 @@ import (
 
 	"github.com/freshdresch/go-workq/durable"
 	"github.com/freshdresch/go-workq/durable/jobs"
+	"github.com/freshdresch/go-workq/durable/worker"
 )
 
 type WelcomeEmail struct {
@@ -117,6 +118,146 @@ func Example_submitFromAJob() {
 	fmt.Println(queue.Run(ctx), queue.Close())
 	// Output:
 	// invoice for order 123 in USD
+	// <nil> <nil>
+}
+
+// DeadJob is a job that alerts somebody about another job.
+type DeadJob struct {
+	ID string `json:"id"`
+}
+
+func (DeadJob) Kind() string { return "dead_job" }
+
+// reportDead submits one alert for each death of a job, however often it is called for it.
+func reportDead(
+	ctx context.Context,
+	queue *jobs.Queue,
+	id durable.ID,
+	kind string,
+	attempts durable.Count,
+) error {
+	if kind == (DeadJob{}).Kind() {
+		return nil // An alert that fails must not cause another one.
+	}
+	key := fmt.Sprintf("%s/%d", id, attempts)
+	_, err := queue.SubmitWith(ctx, DeadJob{ID: id.String()}, jobs.Options{Key: key})
+	if errors.Is(err, durable.ErrConflict) {
+		return nil // An earlier release has reported it with other JSON.
+	}
+	return err
+}
+
+// reportDeadJobs also finds the jobs that died without a call of OnFailure.
+func reportDeadJobs(ctx context.Context, queue *jobs.Queue) error {
+	dead := durable.RecordQuery{List: durable.ListDead}
+	for record, err := range queue.Durable().Records(ctx, dead) {
+		if err != nil {
+			return err
+		}
+		err := reportDead(ctx, queue, record.ID, record.Codec, record.FailedAttempts)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func openWithAlerts(ctx context.Context, directory string) (*jobs.Queue, error) {
+	logger := slog.New(slog.DiscardHandler)
+	logFailure := jobs.LogFailures(logger)
+	var queue *jobs.Queue
+	queue, err := jobs.Open(ctx, directory, jobs.Config{
+		OnFailure: func(ctx context.Context, failure worker.Failure) {
+			logFailure(ctx, failure)
+			if !failure.Result.Dead {
+				return
+			}
+			delivery := failure.Delivery
+			err := reportDead(ctx, queue, delivery.ID, delivery.Codec, delivery.Attempt)
+			if err != nil {
+				logger.ErrorContext(ctx, "dead job not reported", "err", err)
+			}
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	jobs.HandleWith(queue, func(context.Context, jobs.Job[WelcomeEmail]) error {
+		return errors.New("no such address")
+	}, jobs.KindOptions{MaxAttempts: 1})
+	jobs.Handle(queue, func(ctx context.Context, job jobs.Job[DeadJob]) error {
+		id, err := durable.ParseID(job.Args.ID)
+		if err != nil {
+			return jobs.Final(err)
+		}
+		record, err := queue.Durable().LookupRecord(ctx, id)
+		if errors.Is(err, durable.ErrNotFound) {
+			return nil // Somebody has dropped the job, or a retry has succeeded.
+		}
+		if err != nil {
+			return err
+		}
+		if record.State != durable.RecordDead {
+			return nil // Somebody has retried the job.
+		}
+		fmt.Printf("alert: %s is dead: %s\n", record.Codec, record.LastError)
+		return nil
+	})
+	return queue, nil
+}
+
+// Of the two jobs, one fails, and the last attempt of the other one ends with the session, as in a
+// crash. Each causes one alert.
+func Example_deadJobs() {
+	directory, err := os.MkdirTemp("", "jobs-example-")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.RemoveAll(directory) }()
+	ctx := context.Background()
+	queue, err := openWithAlerts(ctx, filepath.Join(directory, "queue"))
+	if err != nil {
+		panic(err)
+	}
+	if _, err := queue.Submit(ctx, WelcomeEmail{UserID: 1}); err != nil {
+		panic(err)
+	}
+	running, stop := context.WithCancel(ctx)
+	stopped := make(chan error, 1)
+	go func() { stopped <- queue.Run(running) }()
+	for queue.Durable().Snapshot().Outcomes.Acks == 0 { // The alert is the first Ack.
+		time.Sleep(time.Millisecond)
+	}
+	stop()
+	if err := <-stopped; err != nil {
+		panic(err)
+	}
+	if _, err := queue.Submit(ctx, WelcomeEmail{UserID: 2}); err != nil {
+		panic(err)
+	}
+	if _, err := queue.Durable().Receive(ctx, 1); err != nil {
+		panic(err)
+	}
+	if err := queue.Close(); err != nil {
+		panic(err)
+	}
+
+	queue, err = openWithAlerts(ctx, filepath.Join(directory, "queue"))
+	if err != nil {
+		panic(err)
+	}
+	for range 2 {
+		// A service logs this error and goes on, because the queue can be full.
+		if err := reportDeadJobs(ctx, queue); err != nil {
+			panic(err)
+		}
+	}
+	queue.Durable().StopAdmission()
+	fmt.Println(queue.Run(ctx), queue.Close())
+	// Output:
+	// alert: welcome_email is dead: no such address
+	// alert: welcome_email is dead: attempt interrupted
 	// <nil> <nil>
 }
 

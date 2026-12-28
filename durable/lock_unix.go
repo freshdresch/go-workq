@@ -134,7 +134,7 @@ func acquireDirectoryMode(
 	if create && errors.Is(err, syscall.EEXIST) {
 		owner.lock, err = openOwnedFile(filepath.Join(canonical, "LOCK"), syscall.O_RDWR, 0)
 		if errors.Is(err, syscall.ENOENT) {
-			return nil, ErrInUse // An Open that was refused has just removed this LOCK.
+			return nil, inUse(canonical) // An Open that was refused has just removed this LOCK.
 		}
 	}
 	if !create && errors.Is(err, syscall.ENOENT) {
@@ -153,7 +153,7 @@ func acquireDirectoryMode(
 func (o *directoryOwner) lockExclusive() error {
 	err := syscall.Flock(int(o.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
-		return ErrInUse
+		return inUse(o.path)
 	}
 	if err != nil {
 		return &os.PathError{Op: "lock", Path: o.lock.Name(), Err: err}
@@ -162,9 +162,13 @@ func (o *directoryOwner) lockExclusive() error {
 		return err
 	}
 	if verifyOwnedDescriptor(o.lock, filepath.Join(o.path, "LOCK")) != nil {
-		return ErrInUse
+		return inUse(o.path)
 	}
 	return nil
+}
+
+func inUse(directory string) error {
+	return fmt.Errorf("queue directory %q: %w", directory, ErrInUse)
 }
 
 func ensureDirectory(path string) error {

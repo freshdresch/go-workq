@@ -118,9 +118,11 @@ type Entry struct {
 	// It must be false with RunAt. A repeated submission keeps the first accepted value.
 	SkipIfWaiting bool
 	// FreeSerialKeyWhenDead lets the later records of the SerialKey run once this one is dead, and
-	// also if a crash interrupted its last attempt. It fits if a failed record means nothing for the
-	// later ones, such as for the orders of one customer. It does not fit if a later record builds on
-	// an earlier one, such as the steps of a process or the changes of a balance.
+	// also if a crash interrupted its last attempt. Until then, its retries hold the key, about 20
+	// days by default, so also set a low MaxAttempts if the later ones must run sooner. It fits if a
+	// failed record means nothing for the later ones, such as for the orders of one customer. It
+	// does not fit if a later record builds on an earlier one, such as the steps of a process or the
+	// changes of a balance.
 	//
 	// RetryNow then puts the dead record at the end of the line of its key, because later records may
 	// have run. It gets a new place in the order of acceptance, so it also goes behind the ready
@@ -305,7 +307,7 @@ type RetryPolicy interface {
 // FailedAttempt describes the failure that a RetryPolicy chooses a delay for.
 type FailedAttempt struct {
 	ID ID
-	// Codec is that of the entry. For a job of a typed handler, it names the kind.
+	// Codec is that of the entry. For a job of a typed handler, it names the kind that was stored.
 	Codec string
 	// Attempt starts at 1.
 	Attempt     Count
