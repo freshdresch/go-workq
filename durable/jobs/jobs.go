@@ -7,20 +7,15 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/freshdresch/go-workq/durable"
+	"github.com/freshdresch/go-workq/durable/internal/defaults"
+	"github.com/freshdresch/go-workq/durable/internal/deliveries"
 	"github.com/freshdresch/go-workq/durable/worker"
-)
-
-const (
-	defaultWorkers     = 16
-	defaultTimeout     = time.Minute
-	defaultStopTimeout = 20 * time.Second
 )
 
 // Config configures [Open].
@@ -47,9 +42,8 @@ type Config struct {
 	// durable.Config.Deliveries. With a Store.Runtime, its Delivery must have the room, or fewer
 	// functions run.
 	Workers int
-	// Timeout cancels the context of each attempt after this long. Zero means 1 minute, while the
-	// zero of worker.Config means no limit, as a negative value does here. A longer one needs a
-	// longer StopTimeout.
+	// Timeout cancels the context of each attempt after this long. Zero means 1 minute, and a
+	// negative value means no limit. A longer one needs a longer StopTimeout.
 	Timeout time.Duration
 	// StopTimeout is how long a stop waits before it cancels running functions. Zero means 20
 	// seconds, and a negative value means no limit. It should exceed the normal time of a job,
@@ -105,11 +99,18 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 	if err := validate(config); err != nil {
 		return nil, err
 	}
-	config.Workers = cmp.Or(config.Workers, defaultWorkers)
-	if config.Store.Runtime == (durable.RuntimeConfig{}) {
-		config.Store.Deliveries = max(config.Store.Deliveries, durable.Count(config.Workers))
+	config.Workers = cmp.Or(config.Workers, defaults.Workers)
+	// durable.Open refuses negative Deliveries.
+	workersNeedRoom := config.Store.Runtime == (durable.RuntimeConfig{}) &&
+		config.Store.Deliveries >= 0 && config.Workers > config.Store.Deliveries
+	if workersNeedRoom {
+		config.Store.Deliveries = config.Workers
 	}
 	store, err := durable.Open(ctx, directory, config.Store)
+	var refused *deliveries.Error
+	if workersNeedRoom && errors.As(err, &refused) {
+		return nil, fmt.Errorf("room for %d workers: %w", config.Workers, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -129,8 +130,8 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 	queue.worker = worker.Config{
 		Workers:     config.Workers,
 		Handler:     queue.Dispatch,
-		Timeout:     defaultOrNoLimit(config.Timeout, defaultTimeout),
-		StopTimeout: defaultOrNoLimit(config.StopTimeout, defaultStopTimeout),
+		Timeout:     config.Timeout,
+		StopTimeout: config.StopTimeout,
 		OnFailure:   config.OnFailure,
 		OnAttempt:   config.OnAttempt,
 	}
@@ -143,7 +144,7 @@ func validate(config Config) error {
 			"Config.OnFailure is required, for example LogFailures(logger): %w", durable.ErrInvalidInput,
 		)
 	}
-	if config.Workers < 0 || uint64(config.Workers) > math.MaxUint32 {
+	if config.Workers < 0 {
 		return fmt.Errorf("%d workers: %w", config.Workers, durable.ErrInvalidInput)
 	}
 	if config.Store.Policy.MaxProducers != 0 {
@@ -202,15 +203,6 @@ func checkRetirement(ctx context.Context, store *durable.Queue, producers ...[16
 		}
 	}
 	return nil
-}
-
-// defaultOrNoLimit returns fallback for zero, and zero, which means no limit to a worker, for a
-// negative limit.
-func defaultOrNoLimit(limit, fallback time.Duration) time.Duration {
-	if limit == 0 {
-		return fallback
-	}
-	return max(limit, 0)
 }
 
 // Durable returns the queue below, such as for its Snapshot, or to retry and drop dead jobs. Never

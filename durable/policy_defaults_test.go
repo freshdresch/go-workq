@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"math"
 	"path/filepath"
 	"testing"
 
@@ -20,6 +21,8 @@ func openedPolicy(t *testing.T, directory string, config Config) Policy {
 	require.NoError(t, err)
 	assert.Equal(t, queue.Snapshot().Store.Policy, queue.config.Policy)
 	runtime, err := DefaultRuntime(queue.config.Policy)
+	require.NoError(t, err)
+	runtime, err = runtime.withInternalSettings(queue.config.Policy)
 	require.NoError(t, err)
 	assert.Equal(t, runtime, queue.config.Runtime)
 	require.NoError(t, queue.Close(t.Context()))
@@ -68,7 +71,7 @@ func TestDeliveriesFitTheStoredPolicy(t *testing.T) {
 	openedPolicy(t, directory, Config{Policy: stored})
 	record, err := deliveryCharge(stored.MaxPayload, defaultPolicy.MaxCodec)
 	require.NoError(t, err)
-	for deliveries, want := range map[Count]Bytes{1: record, 15: 15 * record} {
+	for deliveries, want := range map[int]Bytes{1: record, 15: 15 * record} {
 		queue, err := Open(t.Context(), directory, Config{Deliveries: deliveries})
 		require.NoError(t, err)
 		assert.Equal(t, want, queue.Snapshot().Delivery.RetainedLimit)
@@ -76,9 +79,43 @@ func TestDeliveriesFitTheStoredPolicy(t *testing.T) {
 	}
 	runtime, err := DefaultRuntime(stored)
 	require.NoError(t, err)
-	for _, config := range []Config{{Deliveries: 16}, {Deliveries: 1, Runtime: runtime}} {
+	for _, config := range []Config{
+		{Deliveries: 16}, {Deliveries: 1, Runtime: runtime}, {Deliveries: -1},
+		{Deliveries: math.MinInt}, {Deliveries: 1<<30 + 1}, {Deliveries: math.MaxInt - math.MaxUint32},
+	} {
 		_, err = Open(t.Context(), directory, config)
-		assert.ErrorIs(t, err, ErrInvalidInput)
+		assert.ErrorIs(t, err, ErrInvalidInput, "%d deliveries", config.Deliveries)
+	}
+}
+
+func TestDefaultRuntimeOfALargerPolicyHasNoHiddenEffect(t *testing.T) {
+	t.Parallel()
+	const largePayload = 4 << 20
+	larger, err := DefaultRuntime(Policy{MaxPayload: largePayload})
+	require.NoError(t, err)
+	for name, clearFields := range map[string]func(*RuntimeConfig){
+		"unchanged": func(*RuntimeConfig) {},
+		"zeroed": func(runtime *RuntimeConfig) {
+			runtime.Ordinary, runtime.Progress = CommandBudget{}, CommandBudget{}
+			runtime.Batches, runtime.Group = BatchLimits{}, GroupConfig{}
+			runtime.SQLite = SQLiteConfig{}
+			runtime.Delivery.Items, runtime.Delivery.Retained = 0, 0
+			runtime.Delivery.ReceiveItems = 0
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			given := larger
+			clearFields(&given)
+			directory := filepath.Join(t.TempDir(), "queue")
+			queue, err := Open(t.Context(), directory, Config{Runtime: given})
+			require.NoError(t, err)
+			settings := queue.config.Runtime
+			assert.Equal(t, maintenanceConfig{256, 64 << 10, 8}, settings.maintenance)
+			assert.Equal(t, Count(256), settings.Delivery.scanRows)
+			assert.Less(t, settings.Delivery.readScratch, Bytes(largePayload))
+			require.NoError(t, queue.Close(t.Context()))
+		})
 	}
 }
 
@@ -99,7 +136,6 @@ func TestZeroPolicyFieldsKeepStoredValues(t *testing.T) {
 	// These settings fit the smallest payload, but not the stored one.
 	small, err := DefaultRuntime(Policy{MaxPayload: 1})
 	require.NoError(t, err)
-	small.Delivery.ReadScratch = 4 << 10
 	_, err = Open(t.Context(), directory, Config{Runtime: small})
 	assert.ErrorIs(t, err, ErrInvalidInput)
 	after := readFiles(t, directory)

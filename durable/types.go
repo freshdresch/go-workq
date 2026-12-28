@@ -174,8 +174,8 @@ type Limit struct {
 	Starts Count
 	// Per is one second by default. It must be zero without Starts.
 	Per time.Duration
-	// Burst is how many records can start at once after a pause. Zero means one if Per / Starts is a
-	// second or longer. Otherwise, it means the starts of a tenth of a second, and at least two. With
+	// Burst is how many records can start at once after a pause. Zero means one if Per / Starts is
+	// 200 ms or longer. Otherwise, it means the starts of a tenth of a second, and at least two. With
 	// a Burst of one, two starts are never closer together than Per / Starts, but each delay of the
 	// queue lowers the rate a little. It must be zero without Starts. Burst times Per / Starts can be
 	// at most 64 years, also for the default Burst.
@@ -229,6 +229,15 @@ type ResizeRequest struct {
 	Next     Policy
 }
 
+// DurabilityRequest identifies the store and its expected and requested durability.
+// Obtain UUID and Expected from [Inspect]. Every UUID, including zero, is valid.
+// If Next is already stored, Expected need not match.
+type DurabilityRequest struct {
+	UUID     UUID
+	Expected Durability
+	Next     Durability
+}
+
 // Config separates persistent policy from per-session resources.
 // The zero Config opens any store with [Synchronized] durability, and creates one with the defaults
 // of Policy. Durability and each field of Policy that is set must match the store. The other fields
@@ -244,8 +253,9 @@ type Config struct {
 	// Deliveries is how many records callers want to hold at once, such as the number of workers.
 	// Open then makes room for that many of the largest records that the policy allows. It returns
 	// ErrInvalidInput if several of them need more than 512 MiB in all, at about twice the size of
-	// each payload. Zero means the room of DefaultRuntime. It must be zero if Runtime is set.
-	Deliveries Count
+	// each payload. Zero means the room of DefaultRuntime, and a negative value returns
+	// ErrInvalidInput. It must be zero if Runtime is set.
+	Deliveries int
 	Retry      RetryConfig
 	// ReceiptRetention is how long the receipt of an acknowledged, dropped, or expired record
 	// stays. The queue then removes it, and the producer with its last receipt, unless
@@ -286,7 +296,8 @@ type RetryConfig struct {
 
 // RetryPolicy chooses how long a failed record waits. It must support concurrent calls.
 // Zero retries at once, and a negative delay selects the default. It is not asked about an
-// attempt that Open found unresolved, or about a failure that makes the record dead.
+// attempt that Open found unresolved, or about a failure that makes the record dead. It can be
+// asked about a record that was canceled, and its answer then changes nothing.
 type RetryPolicy interface {
 	RetryDelay(attempt FailedAttempt) time.Duration
 }
@@ -294,6 +305,8 @@ type RetryPolicy interface {
 // FailedAttempt describes the failure that a RetryPolicy chooses a delay for.
 type FailedAttempt struct {
 	ID ID
+	// Codec is that of the entry. For a job of a typed handler, it names the kind.
+	Codec string
 	// Attempt starts at 1.
 	Attempt     Count
 	MaxAttempts Count
@@ -312,13 +325,18 @@ func (DefaultRetryPolicy) RetryDelay(attempt FailedAttempt) time.Duration {
 // It does not bound caller storage, native SQLite allocations, or total process memory. Limit the
 // number of concurrent callers, because each waiting call holds memory outside these budgets.
 type RuntimeConfig struct {
-	Ordinary    CommandBudget
-	Progress    CommandBudget
-	Batches     BatchLimits
-	Group       GroupConfig
-	Delivery    DeliveryConfig
-	Maintenance MaintenanceConfig
-	SQLite      SQLiteConfig
+	// Ordinary is for SubmitBatch, RetryNow, Drop, Cancel, and the calls that read records: Lookup,
+	// LookupRecord, Explain, ListRecords, and ReadPayload.
+	Ordinary CommandBudget
+	// Progress is for Receive, AckBatch, Fail, Snooze, Release, and RetireThrough, so that work can
+	// finish while Ordinary is full.
+	Progress CommandBudget
+	Batches  BatchLimits
+	Group    GroupConfig
+	Delivery DeliveryConfig
+	SQLite   SQLiteConfig
+
+	maintenance maintenanceConfig
 }
 
 // CommandBudget bounds outstanding commands and their retained inputs/results. Callers that find no
@@ -348,7 +366,7 @@ type GroupConfig struct {
 	MaxDelay time.Duration
 }
 
-// DeliveryConfig bounds claims, receive descriptors, and one read scratch buffer.
+// DeliveryConfig bounds the records that are loaded or held.
 // Items can be at most 2^30. Raising Retained lets more large records be held at once.
 type DeliveryConfig struct {
 	Items    Count
@@ -356,15 +374,19 @@ type DeliveryConfig struct {
 	// ReceiveItems is the most records that one Receive returns. It can exceed Batches.AckItems,
 	// and the caller must then acknowledge a full batch in parts.
 	ReceiveItems Count
-	ScanRows     Count
-	ReadScratch  Bytes
+
+	// scanRows is the most rows that one dispatch reads.
+	scanRows Count
+	// readScratch follows the policy of the store.
+	readScratch Bytes
 }
 
-// MaintenanceConfig bounds receipt cleanup work and its service interval.
-type MaintenanceConfig struct {
-	CleanupRows     Count
-	CleanupEncoded  Bytes
-	MaxCommandTurns Count
+// maintenanceConfig bounds one turn that removes receipts of retired producers.
+type maintenanceConfig struct {
+	cleanupRows    Count
+	cleanupEncoded Bytes
+	// maxCommandTurns is how many turns of commands can come before one of the maintenance.
+	maxCommandTurns Count
 }
 
 // SQLiteConfig requests finite pager resources and checkpoint scheduling.

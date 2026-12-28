@@ -54,6 +54,7 @@ go_library(
     importpath = "github.com/freshdresch/go-workq/durable",
     visibility = ["//visibility:public"],
     deps = [
+        "//durable/internal/deliveries",
         "@com_github_mattn_go_sqlite3//:go-sqlite3",
     ],
 )

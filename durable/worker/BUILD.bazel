@@ -9,7 +9,10 @@ go_library(
     ],
     importpath = "github.com/freshdresch/go-workq/durable/worker",
     visibility = ["//visibility:public"],
-    deps = ["//durable"],
+    deps = [
+        "//durable",
+        "//durable/internal/defaults",
+    ],
 )
 
 go_test(

@@ -212,8 +212,11 @@ func changePolicyImage(
 		}
 		return nil
 	}}
+	request := DurabilityRequest{
+		UUID: UUID(boundary.Metadata[metaUUID]), Expected: ProcessCrash, Next: Synchronized,
+	}
 	result, err := changeDurabilityObserved(
-		ctx, boundary.Manifest.Root, ProcessCrash, Synchronized, observer,
+		ctx, boundary.Manifest.Root, request, observer,
 	)
 	require.True(t, observed)
 	if mode == "commit-sync" {

@@ -343,7 +343,7 @@ func queueImageChild(t *testing.T, mode string) {
 	config.Runtime.Group.MaxDelay = 0
 	config.Runtime.Group.Commands = 2
 	// The tested group and its predecessor cannot trigger retirement cleanup.
-	config.Runtime.Maintenance.MaxCommandTurns = 8
+	config.Runtime.maintenance.maxCommandTurns = 8
 	operation := strings.Split(mode, "/")[1]
 	var epoch uint64
 	var uuid UUID
@@ -364,7 +364,9 @@ func queueImageChild(t *testing.T, mode string) {
 			if operation == "downgrade" {
 				next = ProcessCrash
 			}
-			result, err := ChangeDurability(t.Context(), root, config.Durability, next)
+			result, err := ChangeDurability(t.Context(), root, DurabilityRequest{
+				UUID: uuid, Expected: config.Durability, Next: next,
+			})
 			require.NoError(t, err)
 			require.Equal(t, Applied, result.Decision)
 		}

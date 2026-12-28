@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -158,13 +159,17 @@ func TestOpenRefusesUnsuitableConfigAndStores(t *testing.T) {
 	t.Parallel()
 	valid := jobs.Config{OnFailure: jobs.LogFailures(slog.New(slog.DiscardHandler))}
 	valid.Store.Durability = durable.ProcessCrash
-	noFailures, noWorkers, one, forever := valid, valid, valid, valid
+	noFailures, noWorkers, manyWorkers, noDeliveries := valid, valid, valid, valid
+	one, forever := valid, valid
 	noFailures.OnFailure = nil
-	noWorkers.Workers = -1
+	noWorkers.Workers, manyWorkers.Workers = -1, math.MaxInt
+	noDeliveries.Store.Deliveries = -1
 	one.Store.Policy.MaxProducers = 1
 	forever.Store.ReceiptRetention = -1
 	directory := filepath.Join(t.TempDir(), "queue")
-	for _, config := range []jobs.Config{noFailures, noWorkers, one, forever} {
+	for _, config := range []jobs.Config{
+		noFailures, noWorkers, manyWorkers, noDeliveries, one, forever,
+	} {
 		_, err := jobs.Open(t.Context(), directory, config)
 		assert.ErrorIs(t, err, durable.ErrInvalidInput)
 		assert.NoDirExists(t, directory)
@@ -198,6 +203,30 @@ func TestOpenRefusesUnsuitableConfigAndStores(t *testing.T) {
 		_, err = jobs.Open(t.Context(), directory, valid)
 		assert.ErrorIs(t, err, durable.ErrRetired)
 	}
+}
+
+func TestOpenNamesTheWorkersThatNeedRoom(t *testing.T) {
+	t.Parallel()
+	directory := filepath.Join(t.TempDir(), "queue")
+	config := jobs.Config{OnFailure: jobs.LogFailures(slog.New(slog.DiscardHandler))}
+	config.Store.Policy.MaxPayload = 32 << 20
+	for _, workers := range []int{0, 5000, math.MaxInt} {
+		config.Workers = workers
+		_, err := jobs.Open(t.Context(), directory, config)
+		require.ErrorIs(t, err, durable.ErrInvalidInput)
+		assert.ErrorContains(t, err, fmt.Sprintf("room for %d workers: ", cmp.Or(workers, 16)))
+	}
+
+	config.Workers, config.Store.Deliveries = 1, 5000
+	_, err := jobs.Open(t.Context(), directory, config)
+	require.ErrorIs(t, err, durable.ErrInvalidInput)
+	assert.NotContains(t, err.Error(), "workers", "the caller chose the deliveries")
+
+	config = jobs.Config{OnFailure: config.OnFailure}
+	config.Store.Policy.DatabaseLimit = 1
+	_, err = jobs.Open(t.Context(), directory, config)
+	require.ErrorIs(t, err, durable.ErrInvalidInput)
+	assert.NotContains(t, err.Error(), "workers", "another mistake")
 }
 
 func TestDefaultWorkersAndTimeouts(t *testing.T) {

@@ -458,21 +458,28 @@ func TestPeriodicIDs(t *testing.T) {
 	at := time.Unix(1_800_000_000, 0)
 	id := jobs.PeriodicID("report", at.Add(time.Millisecond).UTC())
 	// Stored IDs depend on this value, so a change would repeat runs.
-	assert.Equal(t, "71d070a145a38200105096c9e65f3760/9538221041559130624", id.String())
+	assert.Equal(t, "71d070a145a38200105096c9e65f3760/9538221050149065216", id.String())
 	name, found, ok := queue.PeriodicRun(id)
 	assert.True(t, ok)
 	assert.Equal(t, "report", name)
 	assert.Equal(t, at, found)
+	// 32 bits of seconds would end in 2106.
+	for _, late := range []time.Time{time.Unix(1<<32+1, 0), time.Unix(1<<33-1, 0)} {
+		name, found, ok = queue.PeriodicRun(jobs.PeriodicID("report", late))
+		assert.True(t, ok)
+		assert.Equal(t, "report", name)
+		assert.Equal(t, late, found)
+	}
 	for _, other := range []durable.ID{jobs.PeriodicID("other", at), jobs.KeyID("note", "report")} {
 		_, _, ok = queue.PeriodicRun(other)
 		assert.False(t, ok)
 	}
 }
 
-// These two names have the same first 29 bits in SHA-256.
+// These two names have the same first 31 bits in SHA-256.
 const (
-	firstOfSameHash  = "report-25421"
-	secondOfSameHash = "report-26912"
+	firstOfSameHash  = "report-14219"
+	secondOfSameHash = "report-55428"
 )
 
 type changing struct{}
@@ -492,6 +499,11 @@ func TestSchedulePanicsForMistakes(t *testing.T) {
 	first, second := valid, valid
 	first.Name, second.Name = firstOfSameHash, secondOfSameHash
 	queue.Schedule(first)
+	for _, name := range []string{"report-25421", "report-26912"} { // Only 29 bits are the same.
+		similar := valid
+		similar.Name = name
+		queue.Schedule(similar)
+	}
 
 	large := strings.Repeat("x", 1<<16)
 	with := func(change func(*jobs.Periodic)) jobs.Periodic {

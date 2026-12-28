@@ -80,7 +80,8 @@ func (q *Queue) retryDelay(request FailRequest) time.Duration {
 	delay := time.Duration(-1)
 	if policy := q.config.Retry.Policy; policy != nil {
 		delay = policy.RetryDelay(FailedAttempt{
-			ID: id, Attempt: current.Attempt, MaxAttempts: current.MaxAttempts, Err: request.Err,
+			ID: id, Codec: current.Codec, Err: request.Err,
+			Attempt: current.Attempt, MaxAttempts: current.MaxAttempts,
 		})
 	}
 	if delay < 0 {

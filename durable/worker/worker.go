@@ -5,6 +5,7 @@
 package worker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/freshdresch/go-workq/durable"
+	"github.com/freshdresch/go-workq/durable/internal/defaults"
 )
 
 // Handler processes one attempt. Returning nil acknowledges the record, even if ctx has ended.
@@ -38,19 +40,20 @@ type Handler func(ctx context.Context, delivery durable.Delivery) error
 
 // Config configures [Run].
 type Config struct {
-	// Workers is the number of concurrent handler calls. It must be positive. The queue can keep fewer
+	// Workers is the number of concurrent handler calls. Zero means 16. The queue can keep fewer
 	// busy, so set durable.Config.Deliveries to the workers of all calls of Run together.
 	Workers int
 
 	Handler Handler
 
-	// Timeout cancels the handler's context after this long. Zero means no limit.
+	// Timeout cancels the handler's context after this long. Zero means 1 minute, and a negative value
+	// means no limit. A longer one needs a longer StopTimeout.
 	Timeout time.Duration
 
-	// StopTimeout is how long a stop waits before it cancels running handlers. Zero waits for as
-	// long as they run. It should exceed the normal time of a handler, because an attempt that a
-	// stop cancels does not count, and one that is canceled at every restart never finishes. A
-	// retry policy that blocks also blocks a stop.
+	// StopTimeout is how long a stop waits before it cancels running handlers. Zero means 20 seconds,
+	// and a negative value means no limit. It should exceed the normal time of a handler, because an
+	// attempt that a stop cancels does not count, and one that is canceled at every restart never
+	// finishes. A retry policy that blocks also blocks a stop.
 	StopTimeout time.Duration
 
 	// OnFailure, if set, is called after a handler failed and the queue stored the result. It is also
@@ -70,6 +73,18 @@ type Config struct {
 	// which takes no new record until it returns. If both are called, OnFailure comes first. It misses
 	// the attempts of each [*ResultError].
 	OnAttempt func(ctx context.Context, attempt Attempt)
+}
+
+const (
+	defaultTimeout     = time.Minute
+	defaultStopTimeout = 20 * time.Second
+)
+
+func (c Config) withDefaults() Config {
+	c.Workers = cmp.Or(c.Workers, defaults.Workers)
+	c.Timeout = cmp.Or(c.Timeout, defaultTimeout)
+	c.StopTimeout = cmp.Or(c.StopTimeout, defaultStopTimeout)
+	return c
 }
 
 // Outcome is how an attempt ended.
@@ -164,6 +179,7 @@ func Run(ctx context.Context, queue *durable.Queue, config Config) error {
 	if err := validate(ctx, queue, config); err != nil {
 		return err
 	}
+	config = config.withDefaults()
 
 	receiving, stopReceiving := context.WithCancel(ctx)
 	handling, cancelHandlers := context.WithCancelCause(context.WithoutCancel(ctx))
@@ -205,14 +221,8 @@ func validate(ctx context.Context, queue *durable.Queue, config Config) error {
 	if config.Handler == nil {
 		return fmt.Errorf("nil handler: %w", durable.ErrInvalidInput)
 	}
-	if config.Workers <= 0 {
+	if config.Workers < 0 {
 		return fmt.Errorf("%d workers: %w", config.Workers, durable.ErrInvalidInput)
-	}
-	if config.Timeout < 0 {
-		return fmt.Errorf("timeout %v: %w", config.Timeout, durable.ErrInvalidInput)
-	}
-	if config.StopTimeout < 0 {
-		return fmt.Errorf("stop timeout %v: %w", config.StopTimeout, durable.ErrInvalidInput)
 	}
 	return nil
 }

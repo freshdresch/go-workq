@@ -101,7 +101,7 @@ func TestOfflineOperationsKeepPeriods(t *testing.T) {
 
 	_, err := Maintain(t.Context(), directory)
 	require.NoError(t, err)
-	_, err = ChangeDurability(t.Context(), directory, Synchronized, ProcessCrash)
+	_, err = ChangeDurability(t.Context(), directory, durabilityRequest(t, directory, ProcessCrash))
 	require.NoError(t, err)
 	request := resizeRequest(t, directory)
 	request.Next.MaxReceipts++

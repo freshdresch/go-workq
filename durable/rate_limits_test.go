@@ -74,7 +74,8 @@ func TestLimitSettings(t *testing.T) {
 		{Limit{Starts: 1000}, time.Millisecond, time.Second, 100},
 		{Limit{Starts: 1000, Per: time.Minute, Burst: 7}, 60 * time.Millisecond, time.Minute, 7},
 		{Limit{Starts: 1, Per: day}, day, day, 1},
-		{Limit{Starts: 2}, time.Second / 2, time.Second, 2},
+		{Limit{Starts: 5}, 200 * time.Millisecond, time.Second, 1},
+		{Limit{Starts: 6}, 166_666_667, time.Second, 2},
 		{Limit{Starts: 1000, Per: 1}, 1, 1, math.MaxUint32},
 	} {
 		test.limit.Name = "api"
@@ -149,8 +150,23 @@ func runLimited(
 	return starts
 }
 
+func TestDefaultBurstOfASlowRateStartsNoTwoAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := openInBubble(t, limitedConfig(t, Limit{Name: "api", Starts: 2}))
+		submitMany(t, queue, 0, 20, limitedEntry(0, "api"))
+		starts := runLimited(t, queue, 4, 1200*time.Millisecond, 0, func(delivery Delivery) error {
+			return errorOf(queue.AckBatch(t.Context(), []Token{delivery.Token}))
+		})
+		require.Len(t, starts.times, 3, "starts at 0, 0.5, and 1 seconds")
+		for index, start := range starts.times[1:] {
+			assert.GreaterOrEqual(t, start.Sub(starts.times[index]), 500*time.Millisecond)
+		}
+		require.NoError(t, queue.Close(t.Context()))
+	})
+}
+
 func TestRateIsReachedAndNeverExceeded(t *testing.T) {
-	for _, rate := range []Count{1, 10, 19, 100, 1000} {
+	for _, rate := range []Count{1, 2, 5, 10, 19, 100, 1000} {
 		for _, hard := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d/hard=%t", rate, hard), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
@@ -639,7 +655,7 @@ func TestLimitsShowTheValuesThatApply(t *testing.T) {
 		time.Sleep(time.Minute)
 		receiveSequence(t, queue, 1)
 		stats := queue.Limits()[0]
-		assert.Equal(t, Limit{Name: "api", Starts: 2, Per: time.Second, Burst: 2}, stats.Limit)
+		assert.Equal(t, Limit{Name: "api", Starts: 2, Per: time.Second, Burst: 1}, stats.Limit)
 		assert.Equal(t, started.Round(0), stats.HeldSince)
 		assert.Equal(t, []Count{2, 2}, []Count{stats.Held, stats.Ready})
 		require.NoError(t, queue.Close(t.Context()))
@@ -663,7 +679,7 @@ func TestLoadingDoesNotOutlastTheDelayOfAGroup(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				config := limitedConfig(t, Limit{Name: "api", Starts: 1000})
-				config.Runtime.Delivery.ScanRows = 1
+				config.Runtime.Delivery.scanRows = 1
 				config.Runtime.Group.MaxDelay = 5 * time.Millisecond / 2
 				queue := groupFixture(t, config)
 				var entries []Entry
@@ -693,7 +709,9 @@ func TestLoadingDoesNotOutlastTheDelayOfAGroup(t *testing.T) {
 
 func TestRecordsOfAnUnknownLimitAreHeldBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		config := limitedConfig(t, Limit{Name: "old", Starts: 5}, Limit{Name: "kept", MaxRunning: 1})
+		config := limitedConfig(
+			t, Limit{Name: "old", Starts: 5, Burst: 2}, Limit{Name: "kept", MaxRunning: 1},
+		)
 		config.Retry.Policy = retryAfter(time.Minute)
 		queue := openInBubble(t, config)
 		for sequence := range uint64(3) {

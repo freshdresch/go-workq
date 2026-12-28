@@ -420,9 +420,9 @@ func (c *child) offline() {
 		result.Decision = resized.Decision
 	case "durability":
 		var changed durable.CommitResult
-		changed, err = durable.ChangeDurability(
-			ctx, session.Dir, session.Durability, session.NextDurability,
-		)
+		changed, err = durable.ChangeDurability(ctx, session.Dir, durable.DurabilityRequest{
+			UUID: session.UUID, Expected: session.Durability, Next: session.NextDurability,
+		})
 		result.Decision = changed.Decision
 	}
 	result.Code, result.Text = code(err), text(err)

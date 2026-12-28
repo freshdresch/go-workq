@@ -500,7 +500,7 @@ The first row that applies decides what happens to the record. If it was [cancel
 | returned an error after a stop had canceled its context | is [released](#stop-the-workers), so it is ready again and the attempt does not count |
 | returned any other error | failed this attempt, and [waits for a retry or is dead](#retry-failed-work) |
 
-The context of a handler ends after `Timeout`, and when someone [cancels](#cancel-a-record) the record. If the handler returns an ordinary error after `Timeout`, the attempt failed, so a record that always takes too long becomes dead. The context also ends when the handler returns. Work that must outlive the handler needs a context of its own.
+The context of a handler ends after `Timeout`, which is 1 minute by default, and when someone [cancels](#cancel-a-record) the record. If the handler returns an ordinary error after `Timeout`, the attempt failed, so a record that always takes too long becomes dead. The context also ends when the handler returns. Work that must outlive the handler needs a context of its own.
 
 Return `worker.Snooze(retryAfter)` when the work cannot run yet, such as when a service asks you to wait. The record keeps its number of failed attempts and its last error, and nothing limits how often you can snooze it.
 
@@ -529,7 +529,7 @@ config.Runtime = runtime
 
 ### Stop the workers
 
-To stop one `Run`, cancel its `ctx`. To stop every `Run` on the queue for the rest of the session, call `StopDelivery`. In both cases, `Run` takes no new records and waits for the running handlers. After `StopTimeout`, it cancels their contexts with the cause `worker.ErrStopping`. Without a `StopTimeout`, it waits for as long as they run.
+To stop one `Run`, cancel its `ctx`. To stop every `Run` on the queue for the rest of the session, call `StopDelivery`. In both cases, `Run` takes no new records and waits for the running handlers. After `StopTimeout`, it cancels their contexts with the cause `worker.ErrStopping`. It is 20 seconds by default. With a negative `StopTimeout`, `Run` waits for as long as they run.
 
 **Close the queue only after `Run` returns, and pass a new context to `Close`.** If `Close`, `Abort`, or a fault ends the session first, the queue refuses to release an interrupted attempt, and the next `Open` counts it as failed. A canceled context, such as the `ctx` that stopped `Run`, can turn `Close` into an `Abort`.
 
@@ -546,7 +546,7 @@ If the queue itself stops, because of `Close`, `Abort`, a fault, or [maintenance
 
 After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead. `worker.Final` makes it dead at once.
 
-To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries.
+To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. `FailedAttempt.Codec` tells it what kind of work failed, and for a typed job, it is the kind. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries.
 
 If you lower the maximum of the session, a ready or scheduled record that has already used it up still gets one more attempt, and is dead if that attempt fails. In that attempt, `Delivery.Attempt` is larger than `Delivery.MaxAttempts`. A record with its own maximum keeps it. Raising the maximum does not revive dead records. Call `RetryNow` for each one before it [expires](#handle-dead-records).
 
@@ -981,7 +981,7 @@ entry := durable.Entry{
 | Field | Meaning |
 | --- | --- |
 | `Starts` | How many records start in each `Per`, which is one second by default |
-| `Burst` | How many can start at once after a pause. The default is one if `Per / Starts` is a second or longer. Otherwise, it is the starts of a tenth of a second, and at least two. |
+| `Burst` | How many can start at once after a pause. The default is one if `Per / Starts` is 200 ms or longer, so for at most 5 starts a second. Otherwise, it is the starts of a tenth of a second, and at least two. |
 | `MaxRunning` | How many records callers can hold at once |
 | `Unlimited` | Lifts the limit. The other numbers must then be zero. |
 
@@ -989,9 +989,9 @@ entry := durable.Entry{
 
 A record that waits for its limit takes no worker and no memory of the queue, and other records go on. Within a limit, the [priorities](#set-priorities) and their shares apply as usual, and retried records get one start in ten. With a slow limit and a long backlog, a retry can therefore wait for ten other starts. `RetryNow` does not go past a limit. **A record that waits for its limit also holds up the later records of its [`SerialKey`](#run-records-in-order),** whatever their limit. If its limit is not configured, they wait until it is.
 
-- **With a `Burst` of one, two starts are never closer together than `Per / Starts`,** but the rate stays a little below the limit, because each delay of the queue is lost. A larger burst makes up for delays.
+- **With a `Burst` of one, two starts are never closer together than `Per / Starts`,** but the rate stays a little below the limit, because each delay of the queue is lost. In a [measurement](PROFILE.md#retries), a limit of 5 a second lost 1%, and 10% to 20% while other records used all the places of `Delivery.Items`. If the full rate matters more than the distance between two starts, set a `Burst` of two, which makes up for delays.
 - **A restart gives no new burst and takes no start away.** The store keeps the state of each rate, so a limit of one start a day also works in a service that restarts every hour. If the wall clock jumps forward between two sessions, one more burst can start. If it jumps back, the limit waits for at most `Burst` times `Per / Starts`. After a machine has slept, a limit can wait longer than it must, by the time of the sleep, until the next restart.
-- **`MaxRunning` counts records and not handlers.** It counts from `Receive` until the Ack, `Fail`, `Snooze`, or `Release`. A handler that hangs therefore keeps its place, also after a [`Cancel`](#cancel-a-record), and one that still runs after its session has ended does not count. `worker.Run` cancels each attempt after its `Timeout`.
+- **`MaxRunning` counts records and not handlers.** It counts from `Receive` until the Ack, `Fail`, `Snooze`, or `Release`. A handler that hangs therefore keeps its place, also after a [`Cancel`](#cancel-a-record), and one that still runs after its session has ended does not count. `worker.Run` cancels each attempt after its `Timeout`, unless that is negative.
 - Each queue counts on its own. If two queues call one API, give each a share.
 - The records that wait count toward `MaxPendingItems`, so a long line for one API can fill the queue for all others. A [drain](#stop-the-workers) waits for them too, until the last one has started.
 

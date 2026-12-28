@@ -55,7 +55,7 @@ func (q *Queue) coordinate() {
 			q.closeDeliveryLocked()
 		}
 		pool, slot := q.nextLocked()
-		if slot == nil || commandTurns >= q.config.Runtime.Maintenance.MaxCommandTurns {
+		if slot == nil || commandTurns >= q.config.Runtime.maintenance.maxCommandTurns {
 			// One batch of each in a turn starves none of them, nor the commands.
 			expired := q.maintainLocked(ctx, q.expiryDue(time.Now()), q.expireDeadRecords)
 			cleanupDue := q.opened.metadata.counts.CleanupMarkers > 0
@@ -130,7 +130,7 @@ func (q *Queue) coordinate() {
 					}
 					q.finishLocked(command.pool, command.slot, command.result, nil, command.err)
 				}
-				if commandTurns < q.config.Runtime.Maintenance.MaxCommandTurns {
+				if commandTurns < q.config.Runtime.maintenance.maxCommandTurns {
 					commandTurns++
 				}
 				continue
@@ -168,7 +168,7 @@ func (q *Queue) coordinate() {
 			q.deliveryDirty = true
 		}
 		q.finishLocked(pool, slot, result, statuses, err)
-		if commandTurns < q.config.Runtime.Maintenance.MaxCommandTurns {
+		if commandTurns < q.config.Runtime.maintenance.maxCommandTurns {
 			commandTurns++
 		}
 	}

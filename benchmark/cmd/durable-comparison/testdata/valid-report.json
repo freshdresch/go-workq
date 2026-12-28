@@ -43,14 +43,7 @@
       "Delivery": {
         "Items": 256,
         "Retained": 4194304,
-        "ReceiveItems": 1,
-        "ScanRows": 256,
-        "ReadScratch": 32768
-      },
-      "Maintenance": {
-        "CleanupRows": 256,
-        "CleanupEncoded": 65536,
-        "MaxCommandTurns": 8
+        "ReceiveItems": 1
       },
       "SQLite": {
         "WALRefusal": 67108864,

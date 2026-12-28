@@ -50,10 +50,7 @@ func TestConfigRelationsBeforeOpening(t *testing.T) {
 		{"group operations", func(cfg *Config) { cfg.Runtime.Group.Operations = 255 }},
 		{"group bytes", func(cfg *Config) { cfg.Runtime.Group.Encoded = 1 << 20 }},
 		{"delivery record", func(cfg *Config) { cfg.Runtime.Delivery.Retained = 16384 }},
-		{"read scratch", func(cfg *Config) { cfg.Runtime.Delivery.ReadScratch = 16384 }},
 		{"receive count", func(cfg *Config) { cfg.Runtime.Delivery.Items = 31 }},
-		{"cleanup record", func(cfg *Config) { cfg.Runtime.Maintenance.CleanupEncoded = 1 }},
-		{"zero service", func(cfg *Config) { cfg.Runtime.Maintenance.MaxCommandTurns = 0 }},
 		{"cache", func(cfg *Config) { cfg.Runtime.SQLite.Cache = 1 }},
 		{"mmap", func(cfg *Config) { cfg.Runtime.SQLite.Mmap = math.MaxUint64 }},
 		{"trigger", func(cfg *Config) { cfg.Runtime.SQLite.CheckpointTrigger = 0 }},
@@ -169,9 +166,6 @@ func TestConfigExactRelationBoundaries(t *testing.T) {
 		{"delivery record", func(cfg *Config) {
 			cfg.Runtime.Delivery.Retained = 33488
 		}, func(cfg *Config) { cfg.Runtime.Delivery.Retained-- }},
-		{"read scratch", func(cfg *Config) {
-			cfg.Runtime.Delivery.ReadScratch = 17664
-		}, func(cfg *Config) { cfg.Runtime.Delivery.ReadScratch-- }},
 		{"progress ack", func(cfg *Config) {
 			cfg.Runtime.Progress.Retained = 58624
 		}, func(cfg *Config) { cfg.Runtime.Progress.Retained-- }},
@@ -185,9 +179,6 @@ func TestConfigExactRelationBoundaries(t *testing.T) {
 			cfg.Runtime.Batches.SubmitEncoded = 89
 			cfg.Runtime.Group.Encoded = 56 * 256
 		}, func(cfg *Config) { cfg.Runtime.Group.Encoded-- }},
-		{"cleanup record", func(cfg *Config) {
-			cfg.Runtime.Maintenance.CleanupEncoded = 147
-		}, func(cfg *Config) { cfg.Runtime.Maintenance.CleanupEncoded-- }},
 		{"receive items", func(cfg *Config) {
 			cfg.Runtime.Delivery.ReceiveItems = 256
 		}, func(cfg *Config) { cfg.Runtime.Delivery.Items-- }},
@@ -228,6 +219,8 @@ func TestFormatWALEnvelope(t *testing.T) {
 
 func TestZeroRuntimeMeansDefaults(t *testing.T) {
 	runtime, err := DefaultRuntime(testPolicy())
+	require.NoError(t, err)
+	runtime, err = runtime.withInternalSettings(testPolicy())
 	require.NoError(t, err)
 	queue, _ := openTestQueue(t, Config{Policy: testPolicy()})
 	assert.Equal(t, runtime, queue.config.Runtime)

@@ -111,6 +111,8 @@ func (q *Queue) Done() <-chan struct{} { return q.done }
 // Abort requests terminal shutdown without a new explicit checkpoint. Executing
 // storage finishes at a safe boundary. Wait joins and returns the terminal cause.
 // Attempts still held count as failed, as for [Queue.Close]. The queue keeps cause in full.
+// A nil cause stands for [ErrStopped]. Only the first cause counts, and an Abort of a closed queue
+// does nothing.
 func (q *Queue) Abort(cause error) {
 	if cause == nil {
 		cause = ErrStopped
@@ -155,6 +157,8 @@ func (q *Queue) Wait() error {
 //
 // Close returns every error that it can observe. SQLite hides some errors at close, and a canceled
 // ctx can hide an SQL error, so cancellation alone does not prove that the storage is healthy.
+//
+// A later call waits for the end of the queue too, and returns the same result.
 func (q *Queue) Close(ctx context.Context) error {
 	if ctx == nil {
 		return errNilContext

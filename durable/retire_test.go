@@ -15,8 +15,8 @@ func TestRetirementFloorsCapacityAndCleanup(t *testing.T) {
 	config.Policy.MaxReceipts = 2
 	config.Policy.MaxPendingItems = 2
 	config.Policy.MaxProducers = 1
-	config.Runtime.Maintenance.CleanupRows = 1
-	config.Runtime.Maintenance.CleanupEncoded = 147
+	config.Runtime.maintenance.cleanupRows = 1
+	config.Runtime.maintenance.cleanupEncoded = 147
 	queue := groupFixture(t, config)
 	var producer [16]byte
 	for index := range producer {
@@ -103,7 +103,7 @@ func (o cleanupObservation) BeforeExecute() { o.counts <- o.queue.opened.metadat
 
 func TestContinuousBarriersReceiveBoundedCleanupService(t *testing.T) {
 	config := testConfig(t)
-	config.Runtime.Maintenance.MaxCommandTurns = 3
+	config.Runtime.maintenance.maxCommandTurns = 3
 	queue, _ := openTestQueue(t, config)
 	queue.StopDelivery()
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -139,7 +139,7 @@ func TestContinuousBarriersReceiveBoundedCleanupService(t *testing.T) {
 	}
 	for index := range barriers {
 		observed := <-counts
-		if index >= int(config.Runtime.Maintenance.MaxCommandTurns) {
+		if index >= int(config.Runtime.maintenance.maxCommandTurns) {
 			assert.Zero(t, observed.CleanupMarkers, "barrier %d", index)
 		}
 	}
@@ -310,7 +310,7 @@ func TestDroppedAndExpiredReceiptsAreCleanedUp(t *testing.T) {
 				"NULL,NULL,NULL,NULL,state_at,NULL,accepted_at,NULL,0,0,0,0,NULL FROM receipts"+
 				"; UPDATE meta SET value=zeroblob(8) WHERE key IN (10,11)"+
 				"; UPDATE meta SET value=x'0000000000000002' WHERE key IN (9,12)")
-			config.Runtime.Maintenance.CleanupRows = 1
+			config.Runtime.maintenance.cleanupRows = 1
 			inspection, err := Inspect(t.Context(), directory, []ID{{Sequence: 1}})
 			require.NoError(t, err)
 			assert.Equal(t, kind, inspection.Statuses[0].Kind)
@@ -320,7 +320,7 @@ func TestDroppedAndExpiredReceiptsAreCleanedUp(t *testing.T) {
 			_, err = queue.RetireThrough(t.Context(), [16]byte{}, 1)
 			require.NoError(t, err)
 			// Ordered Lookups give the coordinator the turns that cleanup needs.
-			for range 3 * config.Runtime.Maintenance.MaxCommandTurns {
+			for range 3 * queue.config.Runtime.maintenance.maxCommandTurns {
 				_, err := queue.Lookup(t.Context(), nil)
 				require.NoError(t, err)
 			}

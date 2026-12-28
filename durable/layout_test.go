@@ -226,7 +226,6 @@ func TestLayoutMaximumDeliveryWindow(t *testing.T) {
 	assert.Equal(t, 256*deliveryBase, queue.deliveryRetained)
 	for _, slot := range queue.claims {
 		assert.Nil(t, slot.delivery.Payload)
-		assert.Empty(t, slot.delivery.Codec)
 	}
 	queue.mu.Unlock()
 	tokens := make([]Token, len(deliveries))

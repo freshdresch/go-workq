@@ -13,9 +13,10 @@ import (
 )
 
 // The sequence of a run has a hash of the name in its upper bits, and the time in Unix seconds in
-// its lower ones. The store holds these IDs, so the layout must never change.
+// its lower ones, which reach the year 2242. The store holds these IDs, so the layout must never
+// change.
 const (
-	secondsBits = 35
+	secondsBits = 33
 	maxSeconds  = 1<<secondsBits - 1
 )
 
@@ -124,18 +125,19 @@ type nameState struct {
 // limit, and Config.OnScheduleProblem then gets [ErrSkippedRun]. Job.ScheduledAt is the time of a
 // run, so a function can skip one that comes too late.
 //
-// A run is a job with the retries and the time limit of any other, and a dead one does not stop its
-// schedule. A stored run is only a marker for its time. It calls the function that the schedule has
-// now, with the Args that it has now, while the maximum of attempts, the priority, and the limit
-// stay as stored. A run that is still ahead when Run starts finishes without a call if its time no
-// longer belongs to the schedule. Config.OnScheduleProblem then gets [ErrStaleRun].
+// A run is a job with the retries and the time limit of any other, and a dead one does not stop
+// its schedule. A stored run is only a marker for its time. It calls the function that the
+// schedule has now, with the Args that it has now, while the maximum of attempts, the priority,
+// the limit, and the kind in durable.FailedAttempt.Codec stay as stored. A run that is still ahead
+// when Run starts finishes without a call if its time no longer belongs to the schedule.
+// Config.OnScheduleProblem then gets [ErrStaleRun].
 //
 // Schedule is for the schedules in the source code. [Queue.SetSchedule] changes them while the
 // program runs, and returns an error for a mistake in the input.
 //
 // Schedule panics if the name is empty or repeated, if the kind has no function, if Submit would
 // refuse Args, if Times is nil or breaks its contract, without a Config.OnScheduleProblem, and
-// after Run, RelayOutbox, or Close. It also panics if two names have the same hash of 29 bits, and
+// after Run, RelayOutbox, or Close. It also panics if two names have the same hash of 31 bits, and
 // another name then helps.
 func (q *Queue) Schedule(periodic Periodic) {
 	added, err := q.newSchedule(periodic)
@@ -269,7 +271,7 @@ func hashName(name string) uint64 {
 
 // PeriodicID returns the ID that the run of a schedule has, such as for Lookup of [Queue.Durable]
 // or for a link to its status page. It does not say whether the queue has such a run. It drops a
-// fraction of a second of at, which must be a time from 1970 on.
+// fraction of a second of at, which must be a time from 1970 to 2241.
 //
 // The ID is the same in every store. If the queues of several services give their IDs to one
 // destination as idempotency keys, use different names.

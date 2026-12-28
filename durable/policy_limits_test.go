@@ -103,12 +103,10 @@ func TestPolicyDefaultRuntimePreservesCountsAndTuning(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, original.SQLite, larger.SQLite)
 	assert.Equal(t, original.Progress, larger.Progress)
-	assert.Equal(t, original.Maintenance, larger.Maintenance)
 	assert.Equal(t, original.Batches.SubmitItems, larger.Batches.SubmitItems)
 	assert.Equal(t, original.Delivery.Items, larger.Delivery.Items)
 	assert.Equal(t, original.Ordinary.Commands, larger.Ordinary.Commands)
 	assert.Greater(t, larger.Batches.SubmitEncoded, original.Batches.SubmitEncoded)
 	assert.Greater(t, larger.Ordinary.Retained, original.Ordinary.Retained)
-	assert.Greater(t, larger.Delivery.ReadScratch, original.Delivery.ReadScratch)
 	assert.Greater(t, larger.Delivery.Retained, original.Delivery.Retained)
 }

@@ -22,11 +22,12 @@ import (
 // happen after two changes that leave the next two times as they are, such as on a Monday from
 // weekdays to daily and a week later back, for the run of Sunday.
 type Times interface {
-	// Next returns the first time after the given one, or zero if there is none. It must support
-	// concurrent calls and return soon, because Queue.Run and Queue.Close wait for it. One that hangs
-	// stops the storing for all schedules, without a report, until it returns or the program restarts,
-	// also after a removal of its schedule. Next must not call the queue, and it can still be called
-	// for a moment after a change. The queue always passes a time in time.Local.
+	// Next returns the first time after the given one, from 1970 to 2241. Zero means that no
+	// further run comes. It must support concurrent calls and return soon, because Queue.Run and
+	// Queue.Close wait for it. One that hangs stops the storing for all schedules, without a
+	// report, until it returns or the program restarts, also after a removal of its schedule. Next
+	// must not call the queue, and it can still be called for a moment after a change. The queue
+	// always passes a time in time.Local.
 	Next(after time.Time) time.Time
 }
 
@@ -170,7 +171,7 @@ func checkUsable(next, after time.Time) error {
 		return errors.New("the time has a fraction of a second")
 	}
 	if seconds := next.Unix(); seconds < 0 || seconds > maxSeconds {
-		return errors.New("the time does not fit into an ID")
+		return errors.New("the time must be from 1970 to 2241")
 	}
 	return nil
 }

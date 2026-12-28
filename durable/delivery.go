@@ -212,7 +212,6 @@ func (q *Queue) acquireLocked(limit int) (deliveries []Delivery, start *command,
 		q.groupOf(slot.limit).startLocked(now)
 		deliveries = append(deliveries, slot.delivery)
 		slot.delivery.Payload = nil
-		slot.delivery.Codec = ""
 	}
 	q.cacheStateLocked()
 	// Fewer loaded records leave a smaller share to the lower lanes. The handoff below wakes the
@@ -313,7 +312,7 @@ func (q *Queue) dispatch(ctx context.Context) error {
 // loadDeliveries loads records until the claims, the space, the records, or its turn runs out.
 func (q *Queue) loadDeliveries(ctx context.Context) error {
 	q.waitsForMemory = false
-	for range q.config.Runtime.Delivery.ScanRows {
+	for range q.config.Runtime.Delivery.scanRows {
 		q.mu.Lock()
 		if q.deliveryStopped {
 			q.mu.Unlock()
@@ -430,7 +429,7 @@ func (q *Queue) loadDelivery(
 	if err != nil {
 		return false, errors.Join(ErrStorage, err)
 	}
-	if scratch > q.config.Runtime.Delivery.ReadScratch {
+	if scratch > q.config.Runtime.Delivery.readScratch {
 		return false, ErrStorage
 	}
 	charge, err := deliveryCharge(Bytes(payloadLength), Bytes(codecLength))

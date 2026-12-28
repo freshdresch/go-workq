@@ -87,10 +87,10 @@ func expandedRuntime(t *testing.T) Config {
 		Commands: 65, Operations: 513, Encoded: 4 << 20, MaxDelay: 11 * time.Millisecond,
 	}
 	config.Runtime.Delivery = DeliveryConfig{
-		Items: 513, ReceiveItems: 513, ScanRows: 513, Retained: 8 << 20, ReadScratch: 64 << 10,
+		Items: 513, ReceiveItems: 513, scanRows: 513, Retained: 8 << 20,
 	}
-	config.Runtime.Maintenance = MaintenanceConfig{
-		CleanupRows: 513, CleanupEncoded: 128 << 10, MaxCommandTurns: 9,
+	config.Runtime.maintenance = maintenanceConfig{
+		cleanupRows: 513, cleanupEncoded: 128 << 10, maxCommandTurns: 9,
 	}
 	config.Runtime.SQLite.Cache = 65 << 20
 	config.Runtime.SQLite.Mmap = 257 << 20
@@ -172,7 +172,6 @@ func TestRuntimeRepresentationBoundaries(t *testing.T) {
 	config.Runtime.SQLite.CheckpointInterval = math.MaxInt64
 	config.Runtime.SQLite.WALRefusal = math.MaxInt64
 	config.Runtime.Group.MaxDelay = math.MaxInt64
-	config.Runtime.Maintenance.CleanupEncoded = math.MaxUint64
 	require.NoError(t, validateConfig(config))
 	config.Runtime.Delivery.Items = 1 << 30
 	require.NoError(t, validateConfig(config))
@@ -231,13 +230,13 @@ func TestRuntimeCleanupChunks(t *testing.T) {
 			switch mode {
 			case "all":
 				// The row quota leaves room to delete the receipt above the floor by mistake.
-				config.Runtime.Maintenance.CleanupRows = 514
-				config.Runtime.Maintenance.CleanupEncoded = math.MaxUint64
+				config.Runtime.maintenance.cleanupRows = 514
+				config.Runtime.maintenance.cleanupEncoded = math.MaxUint64
 			case "rows":
-				config.Runtime.Maintenance.CleanupRows = 300
+				config.Runtime.maintenance.cleanupRows = 300
 				expected = 213
 			case "encoded":
-				config.Runtime.Maintenance.CleanupEncoded = 26 + 300*121
+				config.Runtime.maintenance.cleanupEncoded = 26 + 300*121
 				expected = 213
 			}
 			queue := retiredChunkFixture(t, config)
@@ -426,8 +425,5 @@ func TestRuntimeFullCountValidationWithoutAllocation(t *testing.T) {
 	config.Runtime.Group.Commands = math.MaxUint32
 	config.Runtime.Group.Operations = math.MaxUint32
 	config.Runtime.Group.Encoded = 1 << 50
-	config.Runtime.Delivery.ScanRows = math.MaxUint32
-	config.Runtime.Maintenance.CleanupRows = math.MaxUint32
-	config.Runtime.Maintenance.MaxCommandTurns = math.MaxUint32
 	require.NoError(t, validateConfig(config))
 }

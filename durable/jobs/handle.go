@@ -291,6 +291,9 @@ func unknownKindError(kind string) error {
 // Close, which does not know of it. A job of an unknown kind fails its attempt with
 // [ErrUnknownKind], because a program that knows it can start before the last attempt.
 //
+// The workers, the timeouts, and the callbacks for failures and attempts of [Config] do not come
+// along, so set them in the worker.Config too.
+//
 // Only Queue.Run stores the runs of schedules. If Dispatch is called without it, it tells
 // Config.OnScheduleProblem once.
 func (q *Queue) Dispatch(ctx context.Context, delivery durable.Delivery) error {
