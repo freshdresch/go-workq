@@ -384,4 +384,6 @@ func TestPlanWithRulesThatMisbehave(t *testing.T) {
 		return after.Truncate(time.Second).Add(time.Hour)
 	})
 	assert.ErrorContains(t, checkRule(everyFromNow, time.Now()), "not fixed", "like @every 1h of cron")
+	tooFar := rule(func(time.Time) time.Time { return time.Unix(maxSeconds+1, 0) })
+	assert.ErrorContains(t, checkRule(tooFar, time.Now()), "from 1970 to 2241")
 }

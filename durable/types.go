@@ -296,7 +296,8 @@ type RetryConfig struct {
 
 // RetryPolicy chooses how long a failed record waits. It must support concurrent calls.
 // Zero retries at once, and a negative delay selects the default. It is not asked about an
-// attempt that Open found unresolved, or about a failure that makes the record dead.
+// attempt that Open found unresolved, or about a failure that makes the record dead. It can be
+// asked about a record that was canceled, and its answer then changes nothing.
 type RetryPolicy interface {
 	RetryDelay(attempt FailedAttempt) time.Duration
 }

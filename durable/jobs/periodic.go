@@ -125,11 +125,12 @@ type nameState struct {
 // limit, and Config.OnScheduleProblem then gets [ErrSkippedRun]. Job.ScheduledAt is the time of a
 // run, so a function can skip one that comes too late.
 //
-// A run is a job with the retries and the time limit of any other, and a dead one does not stop its
-// schedule. A stored run is only a marker for its time. It calls the function that the schedule has
-// now, with the Args that it has now, while the maximum of attempts, the priority, and the limit
-// stay as stored. A run that is still ahead when Run starts finishes without a call if its time no
-// longer belongs to the schedule. Config.OnScheduleProblem then gets [ErrStaleRun].
+// A run is a job with the retries and the time limit of any other, and a dead one does not stop
+// its schedule. A stored run is only a marker for its time. It calls the function that the
+// schedule has now, with the Args that it has now, while the maximum of attempts, the priority,
+// the limit, and the kind in durable.FailedAttempt.Codec stay as stored. A run that is still ahead
+// when Run starts finishes without a call if its time no longer belongs to the schedule.
+// Config.OnScheduleProblem then gets [ErrStaleRun].
 //
 // Schedule is for the schedules in the source code. [Queue.SetSchedule] changes them while the
 // program runs, and returns an error for a mistake in the input.
