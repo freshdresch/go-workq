@@ -10,8 +10,10 @@ import (
 const contentType = "text/plain; version=0.0.4; charset=utf-8"
 
 // NewHandler returns a handler that answers each request with the present values of the sources, in
-// the text format of Prometheus. It panics like [Collect]. It is cheap, so a program that closes
-// its queue and opens it again builds it for each request, with the present queue or nil.
+// the text format of Prometheus. It panics like [Collect].
+//
+// If the program can close its queue and open it again, call NewHandler for each request, with the
+// present queue or nil. The call is cheap.
 //
 // The page has no sign-in. It shows the names of kinds and limits.
 func NewHandler(sources ...Source) http.Handler {

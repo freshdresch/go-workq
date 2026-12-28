@@ -21,12 +21,16 @@ import (
 // A call of runtime.Goexit fails it too, and stops Run.
 //
 // The context carries the values of Run's context, but not its cancellation or deadline. It ends
-// when the handler returns. If it ends earlier, its cause is [context.DeadlineExceeded] after
-// Config.Timeout, [ErrStopping] after Config.StopTimeout, [ErrCanceled] after a Cancel of the
-// record, or the error of a queue that stopped. A canceled record does not run again, whatever
-// error the handler returns. Returning nil still acknowledges it, unless the queue needs
-// maintenance and refuses the Ack. If the Cancel comes before the call, Run does not call the
-// handler.
+// when the handler returns. If it ends earlier, [context.Cause] returns:
+//
+//   - [context.DeadlineExceeded] after Config.Timeout
+//   - [ErrStopping] after Config.StopTimeout
+//   - [ErrCanceled] after a Cancel of the record
+//   - the error of the queue if it stopped
+//
+// A canceled record does not run again, whatever error the handler returns. Returning nil still
+// acknowledges it, unless the queue needs maintenance and refuses the Ack. If the Cancel comes
+// before the call, Run does not call the handler.
 //
 // A handler that ignores its canceled context blocks Run. Run settles the record, so the delivery
 // that the handler gets has no Token.
@@ -37,24 +41,28 @@ type Config struct {
 	// Workers is the number of concurrent handler calls. It must be positive. The queue can keep fewer
 	// busy, so set durable.Config.Deliveries to the workers of all calls of Run together.
 	Workers int
+
 	Handler Handler
+
 	// Timeout cancels the handler's context after this long. Zero means no limit.
 	Timeout time.Duration
+
 	// StopTimeout is how long a stop waits before it cancels running handlers. Zero waits for as
 	// long as they run. It should exceed the normal time of a handler, because an attempt that a
 	// stop cancels does not count, and one that is canceled at every restart never finishes. A
 	// retry policy that blocks also blocks a stop.
 	StopTimeout time.Duration
+
 	// OnFailure, if set, is called after a handler failed and the queue stored the result. It is also
-	// called whenever an attempt ended a canceled record, even after a snooze. Calls can overlap. Its
-	// context carries the values of Run's context and never ends, and Run waits for the call. It
-	// misses the attempts that the end of a session interrupted. A panic in it is not caught. If a
-	// dead record must not stop its durable.Entry.SerialKey, set
-	// durable.Entry.FreeSerialKeyWhenDead, which keeps the record. To give up on the record too, drop
-	// it here. Without that field, a crash before the Drop leaves the key stopped, so also list the
-	// dead records at each start. Do not wait here for the record that the Drop unblocks. During a
-	// drain, it starts only after a handler that still runs has finished, together with its OnFailure.
+	// called whenever an attempt ended a canceled record, even after a snooze. It misses the attempts
+	// that the end of a session interrupted. Its context carries the values of Run's context and
+	// never ends, and Run waits for the call. Calls can overlap, and a panic in it is not caught.
+	//
+	// It can drop a dead record, such as to let the later records of its durable.Entry.SerialKey run.
+	// The section "Let later records run" of durable/README.md in the repository shows how, and what
+	// else that needs.
 	OnFailure func(ctx context.Context, failure Failure)
+
 	// OnAttempt, if set, is called once for each attempt whose handler was called and whose result the
 	// queue stored, also for a successful one, such as to measure it. It has the context of OnFailure.
 	// Calls can overlap, and a panic in it is not caught. It runs in the goroutine of the worker,
@@ -109,9 +117,9 @@ func (o Outcome) String() string {
 // Attempt describes a call of a handler whose result the queue stored.
 type Attempt struct {
 	Delivery durable.Delivery
-	// Started is when Run called the handler, and Duration is how long the call took, without the time
-	// to store its result.
-	Started  time.Time
+	// Started is when Run called the handler.
+	Started time.Time
+	// Duration is how long the call took, without the time to store its result.
 	Duration time.Duration
 	Outcome  Outcome
 	// Err is nil for OutcomeAcknowledged. For OutcomeSnoozed, it is the handler's error, and otherwise
@@ -138,10 +146,11 @@ type Failure struct {
 
 // Run processes records until a stop, and returns once all its handlers have returned. It
 // returns nil after ctx is canceled, after StopDelivery, and when the queue is drained after
-// StopAdmission. After a nil, the queue is drained only if ctx.Err is nil and the channel from
-// DeliveryStopped is open. If the queue stops, Run cancels the handlers and returns the queue's
-// error. The error also holds a [*ResultError] for each result that the queue did not confirm.
-// [ResultErrors] returns them.
+// StopAdmission. To find out whether a nil means that the queue is drained, check that ctx.Err is
+// nil and that the channel from DeliveryStopped is open.
+//
+// If the queue stops, Run cancels the handlers and returns the queue's error. The error also holds
+// a [*ResultError] for each result that the queue did not confirm. [ResultErrors] returns them.
 //
 // A canceled ctx only stops new work. Running handlers continue until Config.StopTimeout. A
 // drain waits for scheduled retries, which can take days.
@@ -165,18 +174,23 @@ func Run(ctx context.Context, queue *durable.Queue, config Config) error {
 		stopReceiving:  stopReceiving,
 		cancelHandlers: cancelHandlers,
 	}
-	var workers, watcher sync.WaitGroup
+
+	var workers sync.WaitGroup
 	for range config.Workers {
 		workers.Go(func() { p.work(handling) })
 	}
-	watcher.Go(func() { p.watch(receiving, handling) })
+	var watcher sync.WaitGroup
+	watcher.Go(func() { p.cancelHandlersOnStop(receiving, handling) })
 
 	receiveErr := p.receive(receiving)
 	stopReceiving()
+
 	close(p.deliveries)
 	workers.Wait()
+	// Until all handlers have returned, the watcher must still be able to cancel them.
 	cancelHandlers(nil)
 	watcher.Wait()
+
 	return errors.Join(queue.Err(), receiveErr, errors.Join(p.errs...))
 }
 

@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	// maxOtherKinds bounds the series, because a kind can come from outside.
-	maxOtherKinds = 100
-	otherKind     = "_other"
+	// maxUnexpectedKinds bounds the series, because a kind can come from outside.
+	maxUnexpectedKinds = 100
+	// otherKind counts the attempts of all further kinds.
+	otherKind = "_other"
 )
 
 // upperBounds are in seconds.
@@ -29,32 +30,37 @@ var upperBounds = [...]float64{
 type Recorder struct {
 	mu    sync.Mutex
 	kinds map[string]*kindStats
-	// others counts the kinds in the map that are neither from AddKinds nor otherKind.
-	others int
+	// unexpected counts the kinds in the map that are neither from AddKinds nor otherKind.
+	unexpected int
 }
 
 type kindStats struct {
-	name           string
-	fromAddKinds   bool
-	outcomes       [worker.OutcomeCanceled + 1]uint64
-	duration, wait histogram
+	// name is the codec of the records.
+	name         string
+	fromAddKinds bool
+	outcomes     [worker.OutcomeCanceled + 1]uint64
+	duration     histogram
+	wait         histogram
 }
 
 // histogram counts each observation in one bucket. The last one is for those above all bounds.
 type histogram struct {
 	buckets [len(upperBounds) + 1]uint64
-	seconds float64
+	sum     float64
 }
 
 func (h *histogram) add(duration time.Duration) {
 	seconds := duration.Seconds()
 	index, _ := slices.BinarySearch(upperBounds[:], seconds)
 	h.buckets[index]++
-	h.seconds += seconds
+	h.sum += seconds
 }
 
 func (h *histogram) sample() Sample {
-	sample := Sample{Sum: h.seconds, Buckets: make([]Bucket, len(upperBounds))}
+	sample := Sample{
+		Sum:     h.sum,
+		Buckets: make([]Bucket, len(upperBounds)),
+	}
 	for index, bound := range upperBounds {
 		sample.Count += h.buckets[index]
 		sample.Buckets[index] = Bucket{UpperBound: bound, Count: sample.Count}
@@ -74,7 +80,7 @@ func (r *Recorder) Record(_ context.Context, attempt worker.Attempt) {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	kind := r.kindLocked(attempt.Delivery.Codec)
+	kind := r.findOrAddLocked(attempt.Delivery.Codec)
 	kind.outcomes[outcome]++
 	kind.duration.add(attempt.Duration)
 	kind.wait.add(wait)
@@ -92,20 +98,23 @@ func (r *Recorder) AddKinds(kinds ...string) {
 		case found == nil:
 			found = r.addLocked(name)
 		case !found.fromAddKinds && name != otherKind:
-			r.others--
+			// It no longer takes the place of an unexpected kind.
+			r.unexpected--
 		}
 		found.fromAddKinds = true
 	}
 }
 
-func (r *Recorder) kindLocked(name string) *kindStats {
+// findOrAddLocked returns otherKind for a new kind once there are maxUnexpectedKinds.
+func (r *Recorder) findOrAddLocked(name string) *kindStats {
 	if found := r.kinds[name]; found != nil {
 		return found
 	}
-	if r.others < maxOtherKinds && name != otherKind {
-		r.others++
+	if r.unexpected < maxUnexpectedKinds && name != otherKind {
+		r.unexpected++
 		return r.addLocked(name)
 	}
+
 	if found := r.kinds[otherKind]; found != nil {
 		return found
 	}

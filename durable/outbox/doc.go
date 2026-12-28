@@ -9,7 +9,10 @@
 //
 // # Rules for the application
 //
-// The package cannot check these rules. Breaking one can lose, repeat, or reorder records.
+// The package cannot check the rules under the headings below. Breaking one can lose, repeat, or
+// reorder records.
+//
+// # Rows
 //
 //   - Write the row and the change in one transaction. Otherwise, a crash can keep only one of
 //     them.
@@ -22,19 +25,33 @@
 //   - Never change a row after its commit, except for its mark, and return the stored codec,
 //     payload, and serial key from Unsettled. If a new release encoded them differently, the queue
 //     would refuse a row whose record it already has.
+//   - If you use durable.Entry.RunAt, store the time in the row, and return the same one each time.
+//     The queue keeps the first one that it gets, and a time made from the clock in Unsettled can
+//     differ after a crash.
+//
+// # Database
+//
 //   - Have the database sync its commits. Otherwise, a power loss can keep the record and lose the
 //     change. In SQLite, use WAL with synchronous=FULL, because the driver mattn/go-sqlite3
 //     selects NORMAL by default. On macOS, also set fullfsync, or the data can stay in the cache
 //     of the drive. In Postgres, synchronous_commit must not be off.
+//   - Put constraints into the schema, so that Unsettled can decode every row. A row that it
+//     cannot decode stops the relay.
+//
+// # Queues and relays
+//
 //   - Relay each row to one queue only, with one relay at a time for each table. Two queues would
 //     both run a record, because each has its own receipts, and two relays can reorder rows. Only
 //     one process can open a queue, so processes that share a table have different queues, and the
 //     table needs a column that names the queue. A lock in the database does not replace the
 //     column, because a process that takes over the lock has another queue and would run the
 //     unsettled rows again.
-//   - If you use durable.Entry.RunAt, store the time in the row, and return the same one each time.
-//     The queue keeps the first one that it gets, and a time made from the clock in Unsettled can
-//     differ after a crash.
+//   - If urgent rows must not wait behind the backlog of the table, use a table and a Run for each
+//     priority. The tables can share a queue, but each needs its own producer, and the order of a
+//     serial key does not hold across tables.
+//
+// # Order
+//
 //   - If you use durable.Entry.SerialKey, return the rows of each key in the right order. In
 //     SQLite, numbers from an insert follow the commits, because there is only one writer. In
 //     Postgres, they do not. There, first lock what the key stands for, such as the row of the
@@ -43,10 +60,21 @@
 //     them out of order.
 //   - Select unsettled rows by their mark, never by a number above the last one, because a row
 //     with a lower number can commit later.
+//
+// # Refused rows
+//
 //   - Keep refused rows, and raise an alert. A refusal depends on the queue as it is now, such as
 //     on its MaxPayload. [Result] says what to do for each reason. A refused row does not stop the
 //     later rows of its serial key. To stop there instead, return an error from Settle for it,
 //     which stops the whole relay.
+//   - Do not call RetireThrough with a number at or above that of a row that is unsettled or that
+//     an open transaction can still commit, because the queue then refuses the row.
+//
+// # Retention and restores
+//
+//   - Set durable.Config.ReceiptRetention, 7 days by default, longer than the database can be away
+//     after a crash. If a row is settled only after the receipt of its record is gone, the record
+//     runs again.
 //   - Mark settled rows with the time, and keep them until they are older than the oldest backup of
 //     the queue that you would restore. After a restore of the queue, make the rows unsettled again
 //     that were settled since the backup, because the queue does not have their records. Allow for
@@ -54,14 +82,4 @@
 //   - After a restore of the application's database, expect repeated records. Rows that are
 //     unsettled in the backup are submitted again under their old IDs, and their records run again
 //     if the receipts are gone. The queue also keeps records whose change the restore removed.
-//   - Do not call RetireThrough with a number at or above that of a row that is unsettled or that
-//     an open transaction can still commit, because the queue then refuses the row.
-//   - Set durable.Config.ReceiptRetention, 7 days by default, longer than the database can be away
-//     after a crash. If a row is settled only after the receipt of its record is gone, the record
-//     runs again.
-//   - Put constraints into the schema, so that Unsettled can decode every row. A row that it
-//     cannot decode stops the relay.
-//   - If urgent rows must not wait behind the backlog of the table, use a table and a Run for each
-//     priority. The tables can share a queue, but each needs its own producer, and the order of a
-//     serial key does not hold across tables.
 package outbox

@@ -43,13 +43,13 @@ type ResultError struct {
 
 // Error describes the record, what the handler returned, and why the result is not confirmed.
 func (e *ResultError) Error() string {
-	outcome := "success"
+	handled := "success"
 	if e.HandlerErr != nil {
-		outcome = fmt.Sprintf("failure (%v)", e.HandlerErr)
+		handled = fmt.Sprintf("failure (%v)", e.HandlerErr)
 	}
 	return fmt.Sprintf(
 		"%s of record %x/%d not confirmed (%s): %v",
-		outcome, e.ID.Producer, e.ID.Sequence, e.Decision, e.Err,
+		handled, e.ID.Producer, e.ID.Sequence, e.Decision, e.Err,
 	)
 }
 

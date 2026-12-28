@@ -926,6 +926,8 @@ func dropDead(queue *durable.Queue) func(context.Context, worker.Failure) {
 
 A crash between the failure and the drop leaves the record dead, and without `FreeSerialKeyWhenDead` also its key stopped. So does an attempt that was interrupted and that `Open` counts as the last one, because `OnFailure` does not see it. List the dead records at each start, and drop them there too.
 
+Do not wait in `OnFailure` for the record that the drop unblocks. During a drain, it starts only after a handler that still runs has finished, together with its `OnFailure`.
+
 ## Set priorities
 
 Set `Priority` to have urgent records delivered before the others:
