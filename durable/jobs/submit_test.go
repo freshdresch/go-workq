@@ -103,6 +103,27 @@ func TestCancelAtEveryMoment(t *testing.T) {
 	}
 }
 
+func TestScheduledAtIsTheRunAtOfAJob(t *testing.T) {
+	t.Parallel()
+	queue := open(t, jobs.Config{})
+	ran := collect(queue)
+	planned := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+	want := map[durable.ID]time.Time{}
+	for _, options := range []jobs.Options{{}, {RunAt: planned.UTC()}} {
+		submission, err := queue.SubmitWith(t.Context(), note{"text"}, options)
+		require.NoError(t, err)
+		want[submission.ID] = options.RunAt
+	}
+
+	drain(t, queue)
+	for id, at := range want {
+		job, _ := ran.Load(id)
+		scheduledAt := job.(jobs.Job[note]).ScheduledAt
+		assert.True(t, at.Equal(scheduledAt), "%v, but %v", scheduledAt, at)
+		assert.True(t, at.IsZero() || scheduledAt.Location() == time.Local)
+	}
+}
+
 func TestCanceledSubmissionsRunOnce(t *testing.T) {
 	t.Parallel()
 	config := jobs.Config{}

@@ -367,6 +367,8 @@ func (q *Queue) dispatchRun(
 
 	delivery.Codec = present.entry.Codec
 	delivery.Payload = bytes.Clone(present.entry.Payload)
+	// Someone can submit or dispatch a run without its time, but its ID always has it.
+	delivery.RunAt = at
 	return present.run(ctx, delivery)
 }
 

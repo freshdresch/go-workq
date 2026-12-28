@@ -77,7 +77,8 @@ type Options struct {
 	// between two attempts, the second one gets ErrConflict. The example SubmitFromAJob shows how
 	// to handle that.
 	Key string
-	// RunAt is the earliest time of the first attempt, as in [durable.Entry].
+	// RunAt is the earliest time of the first attempt, as in [durable.Entry]. Job.ScheduledAt has it
+	// in every attempt.
 	RunAt time.Time
 	// MaxAttempts replaces the maximum of the kind or of the session, as in [durable.Entry]. Zero
 	// means that of the kind.

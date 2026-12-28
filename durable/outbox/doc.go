@@ -32,6 +32,9 @@
 //     table needs a column that names the queue. A lock in the database does not replace the
 //     column, because a process that takes over the lock has another queue and would run the
 //     unsettled rows again.
+//   - If you use durable.Entry.RunAt, store the time in the row, and return the same one each time.
+//     The queue keeps the first one that it gets, and a time made from the clock in Unsettled can
+//     differ after a crash.
 //   - If you use durable.Entry.SerialKey, return the rows of each key in the right order. In
 //     SQLite, numbers from an insert follow the commits, because there is only one writer. In
 //     Postgres, they do not. There, first lock what the key stands for, such as the row of the

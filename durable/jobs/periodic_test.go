@@ -434,6 +434,20 @@ func TestDispatchWithoutRunIsReportedOnce(t *testing.T) {
 	})
 }
 
+func TestADispatchedRunHasTheTimeOfItsID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newProgram(t)
+		queue := openIn(t, p.directory, p.config)
+		p.each(time.Hour, note{"x"}, false)(queue)
+		id := jobs.PeriodicID("report", p.began.Add(2*time.Hour))
+		for _, runAt := range []time.Time{{}, p.began} {
+			delivery := durable.Delivery{ID: id, Attempt: 1, RunAt: runAt}
+			require.NoError(t, queue.Dispatch(t.Context(), delivery))
+		}
+		assert.Equal(t, []string{"0: run 120 x", "0: run 120 x"}, p.seen()[1:])
+	})
+}
+
 func TestPeriodicIDs(t *testing.T) {
 	t.Parallel()
 	queue := open(t, jobs.Config{

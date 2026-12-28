@@ -38,9 +38,10 @@ type Job[T Args] struct {
 	// Attempt starts at 1.
 	Attempt     durable.Count
 	MaxAttempts durable.Count
-	// ScheduledAt is the time of a run of a schedule, in time.Local. It is zero for any other
-	// job, also for one with Options.RunAt. A run can come much later than that, such as after a
-	// downtime.
+	// ScheduledAt is the time for which the job was planned, in time.Local: Options.RunAt, the RunAt
+	// of an outbox row, or the time of a run of a schedule, which [Queue.PeriodicRun] recognizes. It
+	// is zero for a job without one. An attempt can come much later, such as after a downtime, and
+	// after RetryNow also earlier. A repeated submission keeps the first time.
 	ScheduledAt time.Time
 	Args        T
 }
@@ -121,8 +122,8 @@ func HandleWith[T Args](
 			job := Job[T]{
 				ID: delivery.ID, Attempt: delivery.Attempt, MaxAttempts: delivery.MaxAttempts,
 			}
-			if _, at, ok := splitPeriodicID(delivery.ID); ok {
-				job.ScheduledAt = at
+			if !delivery.RunAt.IsZero() {
+				job.ScheduledAt = delivery.RunAt.Local()
 			}
 			if err := decode(delivery.Payload, &job.Args); err != nil {
 				return fmt.Errorf("decode job of kind %q: %w", kind, err)
