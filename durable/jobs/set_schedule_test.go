@@ -200,6 +200,8 @@ func TestSettingTheSameScheduleAgainAndAgainChangesNothing(t *testing.T) {
 		changeAt    = 24 * time.Second
 		busyUntil   = 45 * time.Second
 		end         = 70 * time.Second
+		// runTime keeps two waiting runs from starting at the same moment, in no fixed order.
+		runTime = "100ms"
 	)
 	for name, tc := range map[string]struct {
 		busy  bool
@@ -223,7 +225,7 @@ func TestSettingTheSameScheduleAgainAndAgainChangesNothing(t *testing.T) {
 							p.set(queue, &rule{func(after time.Time) time.Time {
 								time.Sleep(tc.delay)
 								return jobs.Every(interval).Next(after)
-							}}, note{"x"})
+							}}, note{runTime})
 							time.Sleep(min(pauseOfLoop, until-time.Since(p.began)))
 						}
 					}
