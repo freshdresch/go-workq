@@ -41,9 +41,9 @@ func (q *Queue) deleteRetiredReceipts(ctx context.Context) (storeMetadata, error
 	copy(lower[:16], producer)
 	copy(upper[:16], producer)
 	copy(upper[16:], floor)
-	limits := q.config.Runtime.Maintenance
+	limits := q.config.Runtime.maintenance
 	// A finished receipt occupies at most 121 encoded bytes, plus 26 for its marker.
-	remaining := min(Bytes(limits.CleanupRows), (limits.CleanupEncoded-26)/121)
+	remaining := min(Bytes(limits.cleanupRows), (limits.cleanupEncoded-26)/121)
 	for remaining > 0 {
 		limit := int(min(remaining, 256))
 		count, err := q.deleteRetiredReceiptChunk(ctx, lower, upper, limit)

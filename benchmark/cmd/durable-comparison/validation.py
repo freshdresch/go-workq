@@ -47,10 +47,6 @@ def expected_config(policy, batch):
             },
             "Delivery": {
                 "Items": 256, "Retained": 4 << 20, "ReceiveItems": batch,
-                "ScanRows": 256, "ReadScratch": 32 << 10,
-            },
-            "Maintenance": {
-                "CleanupRows": 256, "CleanupEncoded": 64 << 10, "MaxCommandTurns": 8,
             },
             "SQLite": {
                 "Cache": 64 << 20, "Mmap": 256 << 20, "CheckpointTrigger": 16 << 20,

@@ -321,13 +321,18 @@ func (DefaultRetryPolicy) RetryDelay(attempt FailedAttempt) time.Duration {
 // It does not bound caller storage, native SQLite allocations, or total process memory. Limit the
 // number of concurrent callers, because each waiting call holds memory outside these budgets.
 type RuntimeConfig struct {
-	Ordinary    CommandBudget
-	Progress    CommandBudget
-	Batches     BatchLimits
-	Group       GroupConfig
-	Delivery    DeliveryConfig
-	Maintenance MaintenanceConfig
-	SQLite      SQLiteConfig
+	// Ordinary is for SubmitBatch, RetryNow, Drop, Cancel, and the calls that read records: Lookup,
+	// LookupRecord, Explain, ListRecords, and ReadPayload.
+	Ordinary CommandBudget
+	// Progress is for Receive, AckBatch, Fail, Snooze, Release, and RetireThrough, so that work can
+	// finish while Ordinary is full.
+	Progress CommandBudget
+	Batches  BatchLimits
+	Group    GroupConfig
+	Delivery DeliveryConfig
+	SQLite   SQLiteConfig
+
+	maintenance maintenanceConfig
 }
 
 // CommandBudget bounds outstanding commands and their retained inputs/results. Callers that find no
@@ -357,7 +362,7 @@ type GroupConfig struct {
 	MaxDelay time.Duration
 }
 
-// DeliveryConfig bounds claims, receive descriptors, and one read scratch buffer.
+// DeliveryConfig bounds the records that are loaded or held.
 // Items can be at most 2^30. Raising Retained lets more large records be held at once.
 type DeliveryConfig struct {
 	Items    Count
@@ -365,15 +370,18 @@ type DeliveryConfig struct {
 	// ReceiveItems is the most records that one Receive returns. It can exceed Batches.AckItems,
 	// and the caller must then acknowledge a full batch in parts.
 	ReceiveItems Count
-	ScanRows     Count
-	ReadScratch  Bytes
+
+	// scanRows is the most rows that one dispatch reads.
+	scanRows    Count
+	readScratch Bytes
 }
 
-// MaintenanceConfig bounds receipt cleanup work and its service interval.
-type MaintenanceConfig struct {
-	CleanupRows     Count
-	CleanupEncoded  Bytes
-	MaxCommandTurns Count
+// maintenanceConfig bounds one turn that removes receipts of retired producers.
+type maintenanceConfig struct {
+	cleanupRows    Count
+	cleanupEncoded Bytes
+	// maxCommandTurns is how many turns of commands can come before one of the maintenance.
+	maxCommandTurns Count
 }
 
 // SQLiteConfig requests finite pager resources and checkpoint scheduling.

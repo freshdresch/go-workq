@@ -343,7 +343,7 @@ func queueImageChild(t *testing.T, mode string) {
 	config.Runtime.Group.MaxDelay = 0
 	config.Runtime.Group.Commands = 2
 	// The tested group and its predecessor cannot trigger retirement cleanup.
-	config.Runtime.Maintenance.MaxCommandTurns = 8
+	config.Runtime.maintenance.maxCommandTurns = 8
 	operation := strings.Split(mode, "/")[1]
 	var epoch uint64
 	var uuid UUID

@@ -109,14 +109,8 @@ func defaultRuntime(policy Policy, deliveries Count) (RuntimeConfig, error) {
 		Batches: BatchLimits{
 			SubmitItems: 256, SubmitEncoded: 2 << 20, AckItems: 256, LookupItems: 256,
 		},
-		Group: GroupConfig{Commands: 64, Operations: 256, Encoded: 2 << 20},
-		Delivery: DeliveryConfig{
-			Items: 256, Retained: 4 << 20, ReceiveItems: 32,
-			ScanRows: 256, ReadScratch: 32 << 10,
-		},
-		Maintenance: MaintenanceConfig{
-			CleanupRows: 256, CleanupEncoded: 64 << 10, MaxCommandTurns: 8,
-		},
+		Group:    GroupConfig{Commands: 64, Operations: 256, Encoded: 2 << 20},
+		Delivery: DeliveryConfig{Items: 256, Retained: 4 << 20, ReceiveItems: 32},
 		SQLite: SQLiteConfig{
 			Cache: 64 << 20, Mmap: 256 << 20, CheckpointTrigger: maxCheckpointTrigger,
 			CheckpointInterval: time.Second, BusyTimeout: 5 * time.Second,
@@ -139,10 +133,6 @@ func defaultRuntime(policy Policy, deliveries Count) (RuntimeConfig, error) {
 	if err != nil {
 		return RuntimeConfig{}, err
 	}
-	scratch, err := deliveryScratchCharge(policy.MaxPayload, policy.MaxCodec)
-	if err != nil {
-		return RuntimeConfig{}, err
-	}
 	runtime.Ordinary.Retained = max(runtime.Ordinary.Retained, submit, lookup)
 	runtime.Group.Encoded = max(runtime.Group.Encoded, runtime.Batches.SubmitEncoded)
 	// The policy bounds the charge of a record far below the overflow of this product.
@@ -156,11 +146,29 @@ func defaultRuntime(policy Policy, deliveries Count) (RuntimeConfig, error) {
 	}
 	runtime.Delivery.Items = max(runtime.Delivery.Items, deliveries)
 	runtime.Delivery.Retained = max(runtime.Delivery.Retained, delivery, room)
-	runtime.Delivery.ReadScratch = max(runtime.Delivery.ReadScratch, scratch)
+	runtime, err = runtime.withInternalSettings(policy)
+	if err != nil {
+		return RuntimeConfig{}, err
+	}
 	if err := validateConfig(Config{Policy: policy, Runtime: runtime}); err != nil {
 		return RuntimeConfig{}, err
 	}
 	return runtime, nil
+}
+
+// withInternalSettings sets what a caller cannot. A caller can use the result of DefaultRuntime for
+// another policy, or a RuntimeConfig of its own.
+func (r RuntimeConfig) withInternalSettings(policy Policy) (RuntimeConfig, error) {
+	scratch, err := deliveryScratchCharge(policy.MaxPayload, policy.MaxCodec)
+	if err != nil {
+		return RuntimeConfig{}, err
+	}
+	r.Delivery.scanRows = cmp.Or(r.Delivery.scanRows, 256)
+	r.Delivery.readScratch = max(cmp.Or(r.Delivery.readScratch, 32<<10), scratch)
+	r.maintenance.cleanupRows = cmp.Or(r.maintenance.cleanupRows, 256)
+	r.maintenance.cleanupEncoded = cmp.Or(r.maintenance.cleanupEncoded, 64<<10)
+	r.maintenance.maxCommandTurns = cmp.Or(r.maintenance.maxCommandTurns, 8)
+	return r, nil
 }
 
 func validatePolicy(policy Policy) error {
@@ -261,11 +269,6 @@ func validateConfig(config Config) error {
 		{"Delivery.Items", Bytes(runtime.Delivery.Items)},
 		{"Delivery.Retained", runtime.Delivery.Retained},
 		{"Delivery.ReceiveItems", Bytes(runtime.Delivery.ReceiveItems)},
-		{"Delivery.ScanRows", Bytes(runtime.Delivery.ScanRows)},
-		{"Delivery.ReadScratch", runtime.Delivery.ReadScratch},
-		{"Maintenance.CleanupRows", Bytes(runtime.Maintenance.CleanupRows)},
-		{"Maintenance.CleanupEncoded", runtime.Maintenance.CleanupEncoded},
-		{"Maintenance.MaxCommandTurns", Bytes(runtime.Maintenance.MaxCommandTurns)},
 	} {
 		if setting.value == 0 {
 			return fmt.Errorf(
@@ -298,10 +301,6 @@ func validateConfig(config Config) error {
 	if err != nil {
 		return err
 	}
-	deliveryScratch, err := deliveryScratchCharge(config.Policy.MaxPayload, config.Policy.MaxCodec)
-	if err != nil {
-		return err
-	}
 	const largestRecord = "a record of MaxPayload and MaxCodec"
 	operations := max(runtime.Batches.SubmitItems, runtime.Batches.AckItems)
 	for _, setting := range []struct {
@@ -311,7 +310,6 @@ func validateConfig(config Config) error {
 	}{
 		{"Batches.SubmitEncoded", runtime.Batches.SubmitEncoded, 88 + record, largestRecord},
 		{"Delivery.Retained", runtime.Delivery.Retained, deliveryRetained, largestRecord},
-		{"Delivery.ReadScratch", runtime.Delivery.ReadScratch, deliveryScratch, largestRecord},
 		{"Delivery.Items", Bytes(runtime.Delivery.Items), Bytes(runtime.Delivery.ReceiveItems),
 			"Delivery.ReceiveItems"},
 		{"Ordinary.Retained", runtime.Ordinary.Retained, submitRetained, "a full batch to submit"},
@@ -322,8 +320,6 @@ func validateConfig(config Config) error {
 		{"Group.Encoded", runtime.Group.Encoded, maximumSubmit, "a full batch to submit"},
 		{"Group.Encoded", runtime.Group.Encoded, 56 * Bytes(runtime.Batches.AckItems),
 			"Batches.AckItems"},
-		{"Maintenance.CleanupEncoded", runtime.Maintenance.CleanupEncoded, 24 + 32 + 1 + 8 + 56 + 26,
-			"one receipt"},
 	} {
 		if setting.value < setting.least {
 			return fmt.Errorf(
@@ -378,6 +374,11 @@ func (c Config) forPolicy(policy Policy) (Config, error) {
 		}
 		c.Runtime = runtime
 	}
+	runtime, err := c.Runtime.withInternalSettings(policy)
+	if err != nil {
+		return Config{}, err
+	}
+	c.Runtime = runtime
 	if c.Runtime.SQLite.WALRefusal == 0 {
 		c.Runtime.SQLite.WALRefusal = walEnvelopeBytes
 	}
@@ -448,7 +449,7 @@ func runtimeWorkingCharge(runtime RuntimeConfig) (Bytes, error) {
 	}
 	total := working
 	for _, budget := range []Bytes{runtime.Ordinary.Retained, runtime.Progress.Retained,
-		runtime.Delivery.Retained, runtime.Delivery.ReadScratch} {
+		runtime.Delivery.Retained, runtime.Delivery.readScratch} {
 		sum, err := checkedAdd(total, budget)
 		if err != nil {
 			return 0, err

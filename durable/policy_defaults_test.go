@@ -82,6 +82,22 @@ func TestDeliveriesFitTheStoredPolicy(t *testing.T) {
 	}
 }
 
+func TestOpenSetsWhatARuntimeOfTheCallerCannot(t *testing.T) {
+	t.Parallel()
+	complete, err := DefaultRuntime(Policy{})
+	require.NoError(t, err)
+	given := complete
+	given.Delivery = DeliveryConfig{
+		Items: 256, Retained: complete.Delivery.Retained, ReceiveItems: 32,
+	}
+	given.maintenance = maintenanceConfig{}
+	directory := filepath.Join(t.TempDir(), "queue")
+	queue, err := Open(t.Context(), directory, Config{Runtime: given})
+	require.NoError(t, err)
+	assert.Equal(t, complete, queue.config.Runtime)
+	require.NoError(t, queue.Close(t.Context()))
+}
+
 func TestZeroPolicyFieldsKeepStoredValues(t *testing.T) {
 	t.Parallel()
 	stored := largePolicy()
@@ -99,7 +115,6 @@ func TestZeroPolicyFieldsKeepStoredValues(t *testing.T) {
 	// These settings fit the smallest payload, but not the stored one.
 	small, err := DefaultRuntime(Policy{MaxPayload: 1})
 	require.NoError(t, err)
-	small.Delivery.ReadScratch = 4 << 10
 	_, err = Open(t.Context(), directory, Config{Runtime: small})
 	assert.ErrorIs(t, err, ErrInvalidInput)
 	after := readFiles(t, directory)

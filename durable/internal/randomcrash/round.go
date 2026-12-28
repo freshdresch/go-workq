@@ -227,11 +227,6 @@ func (r *round) setSmallBudgets(runtime *durable.RuntimeConfig) {
 	delivery.Items = pick[durable.Count](rng, 1, 2, 5, 20, 64)
 	delivery.ReceiveItems = min(delivery.Items, pick[durable.Count](rng, 1, 3, 32))
 	delivery.Retained = largestDelivery(r.policy) * pick[durable.Bytes](rng, 1, 2, 10)
-	delivery.ScanRows = pick[durable.Count](rng, 1, 3, 256)
-
-	runtime.Maintenance.CleanupRows = pick[durable.Count](rng, 1, 10, 256)
-	runtime.Maintenance.CleanupEncoded = pick[durable.Bytes](rng, 147, 5000, 64<<10)
-	runtime.Maintenance.MaxCommandTurns = pick[durable.Count](rng, 1, 8)
 }
 
 func (r *round) newSession(offline string) *Session {

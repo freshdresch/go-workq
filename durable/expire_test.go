@@ -26,7 +26,7 @@ func setDeadAge(t *testing.T, directory string, from ID, age time.Duration) {
 // passMaintenanceTurn returns after expiry has had a turn, if the session allows one.
 func passMaintenanceTurn(t *testing.T, queue *Queue) {
 	t.Helper()
-	for range queue.config.Runtime.Maintenance.MaxCommandTurns + 1 {
+	for range queue.config.Runtime.maintenance.maxCommandTurns + 1 {
 		_, err := queue.Lookup(t.Context(), nil)
 		require.NoError(t, err)
 	}
@@ -197,7 +197,7 @@ func TestCloseLeavesExpiredRecords(t *testing.T) {
 func TestExpiryAndCleanupShareATurnBetweenCommands(t *testing.T) {
 	config := retryConfig(t, 0, time.Hour)
 	config.Retry.DeadRetention = time.Millisecond
-	config.Runtime.Maintenance.MaxCommandTurns = 2
+	config.Runtime.maintenance.maxCommandTurns = 2
 	queue, _ := openTestQueue(t, config)
 	hookQueueCommits(t, queue, outlastRetention)
 	submitSequences(t, queue, 1)
@@ -236,7 +236,7 @@ func TestCommandsRunBetweenExpiryBatches(t *testing.T) {
 	const total = 513 // Two full batches and one more record.
 	config := largeConfig(t, Synchronized)
 	config.PauseRetention = true
-	config.Runtime.Maintenance.MaxCommandTurns = 1
+	config.Runtime.maintenance.maxCommandTurns = 1
 	queue, directory := openTestQueue(t, config)
 	submitSequences(t, queue, total)
 	require.NoError(t, queue.Close(t.Context()))

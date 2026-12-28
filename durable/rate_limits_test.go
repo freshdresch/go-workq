@@ -679,7 +679,7 @@ func TestLoadingDoesNotOutlastTheDelayOfAGroup(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				config := limitedConfig(t, Limit{Name: "api", Starts: 1000})
-				config.Runtime.Delivery.ScanRows = 1
+				config.Runtime.Delivery.scanRows = 1
 				config.Runtime.Group.MaxDelay = 5 * time.Millisecond / 2
 				queue := groupFixture(t, config)
 				var entries []Entry

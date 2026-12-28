@@ -48,7 +48,7 @@ func TestPrioritiesShareAFullLoad(t *testing.T) {
 		t.Run(fmt.Sprint(test.claims), func(t *testing.T) {
 			t.Parallel()
 			config := claimsConfig(t, test.claims)
-			config.Runtime.Delivery.ScanRows = test.scanRows
+			config.Runtime.Delivery.scanRows = test.scanRows
 			queue, _ := openTestQueue(t, config)
 			submitPriority(t, queue, PriorityHigh, 0, 256)
 			submitPriority(t, queue, PriorityNormal, 1000, 40)
@@ -597,7 +597,7 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 			largest, err := deliveryCharge(config.Policy.MaxPayload, 0)
 			require.NoError(t, err)
 			config.Runtime.Delivery.Retained = 2 * largest
-			config.Runtime.Delivery.ScanRows = 3
+			config.Runtime.Delivery.scanRows = 3
 			limits := []string{"", "running", "rate"}
 			config.Limits = []Limit{
 				{Name: "running", MaxRunning: 2}, {Name: "rate", Starts: 1000, MaxRunning: 3},
