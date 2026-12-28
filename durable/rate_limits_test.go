@@ -170,7 +170,7 @@ func TestRateIsReachedAndNeverExceeded(t *testing.T) {
 		for _, hard := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d/hard=%t", rate, hard), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					limit := Limit{Name: "api", Starts: rate}
+					limit := Limit{Name: "api", Starts: rate, Per: time.Second}
 					config := limitedConfig(t, limit)
 					length := max(1500*time.Second/time.Duration(rate), 2*time.Second)
 					commit, workers := time.Duration(0), 32
@@ -212,7 +212,12 @@ func TestRateIsReachedAndNeverExceeded(t *testing.T) {
 					require.NoError(t, err)
 					reached := float64(len(starts.times)-int(settings.Burst)) / length.Seconds()
 					t.Logf("%.1f%% of %d a second", 100*reached/float64(rate), rate)
-					assert.GreaterOrEqual(t, reached, 0.95*float64(rate)-1/length.Seconds())
+					possible := float64(rate)
+					if settings.Burst == 1 {
+						// Nothing makes up for a start that waits for a commit.
+						possible = 1 / (limit.Per/time.Duration(rate) + commit).Seconds()
+					}
+					assert.GreaterOrEqual(t, reached, 0.95*possible-1/length.Seconds())
 					require.NoError(t, queue.Close(t.Context()))
 				})
 			})
