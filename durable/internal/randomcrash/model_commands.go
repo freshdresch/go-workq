@@ -18,7 +18,7 @@ func (m *model) apply(run *command, state recordState, now int64) []recordState 
 	case "ack", "release", "snooze", "fail":
 		nexts = m.applyEnd(run, state)
 	case "retrynow":
-		nexts = applyRetryNow(state)
+		nexts = applyRetryNow(run, state)
 	case "drop", "cancel":
 		nexts = applyDrop(run, state)
 	case "retire":
@@ -34,8 +34,8 @@ func (m *model) apply(run *command, state recordState, now int64) []recordState 
 		}
 		state.seen = observation{
 			kind: state.kind, variant: state.variant, failed: state.failed, maximum: state.maximum,
-			due: state.due, endedAt: state.endedAt, failure: state.failure, limit: state.limit,
-			leaves: state.leaves, cancel: state.cancel,
+			due: state.due, ready: state.ready, endedAt: state.endedAt, failure: state.failure,
+			limit: state.limit, leaves: state.leaves, cancel: state.cancel,
 		}
 		return []recordState{state.returns(applied)}
 	}
@@ -81,7 +81,7 @@ func (m *model) applySubmit(run *command, state recordState, now int64) []record
 	runAt := run.RunAt[run.index]
 	due := exactly((runAt + 999_999) / 1e6)
 	if runAt <= now*1e6 {
-		stored.kind = ready
+		stored.kind, stored.ready.at = ready, run.Time/1e6
 		nexts = append(nexts, stored)
 		if work.key != "" {
 			stored.kind = blocked
@@ -89,10 +89,10 @@ func (m *model) applySubmit(run *command, state recordState, now int64) []record
 		}
 	}
 	if runAt > run.Time {
-		stored.kind, stored.due = scheduled, due
+		stored.kind, stored.due, stored.ready = scheduled, due, dueTime{}
 		nexts = append(nexts, stored)
 		if work.key != "" {
-			stored.kind = blocked
+			stored.kind, stored.ready.at = blocked, run.Time/1e6
 			nexts = append(nexts, stored)
 		}
 	}
@@ -127,9 +127,12 @@ func (m *model) applyEnd(run *command, state recordState) []recordState {
 	}
 
 	state.token = 0
-	switch run.Command {
-	case "release":
+	if run.Command == "release" {
 		state.kind = ready
+		return []recordState{state.returns(applied)}
+	}
+	state.ready = dueTime{}
+	switch run.Command {
 	case "snooze":
 		state.kind, state.due = scheduled, dueAfter(from, run.Delay, state.failed)
 	case "fail":
@@ -166,7 +169,7 @@ func dueAfter(from, delay int64, failed int) dueTime {
 	return dueTime{at: from + int64(0.9*usual) - 1, delay: int64(1.1*usual) + 1}
 }
 
-func applyRetryNow(state recordState) []recordState {
+func applyRetryNow(run *command, state recordState) []recordState {
 	if state.cancel != notCanceled {
 		return []recordState{state.returns(refusedConflict)}
 	}
@@ -176,6 +179,7 @@ func applyRetryNow(state recordState) []recordState {
 	case scheduled, dead:
 		left := state.left()
 		state.kind, state.due, state.endedAt = ready, dueTime{}, 0
+		state.ready.at = run.Time / 1e6
 		nexts := []recordState{state.returns(applied)}
 		if left { // checkKeys and checkAlone require that the right one of the two happened.
 			state.kind = blocked
@@ -204,7 +208,7 @@ func applyDrop(run *command, state recordState) []recordState {
 	case ready, scheduled, blocked, dead:
 		return []recordState{state.ended(dropped, run.Time/1e6).returns(applied)}
 	case dropped, expired:
-		return []recordState{state.returns(applied)}
+		return []recordState{state.returns(repeated)}
 	case absent:
 		return []recordState{state.returns(refusedNotFound)}
 	case retired:
@@ -228,7 +232,7 @@ func (m *model) open(at int64, opened *Event) {
 				found.Canceled++
 				state = state.ended(dropped, at/1e6)
 			case state.kind == held:
-				state.token, state.failure = 0, errInterrupted
+				state.token, state.failure, state.ready = 0, errInterrupted, dueTime{}
 				if m.countFailure(&state, false) {
 					found.Retried++
 					state.kind, state.due = scheduled, dueAfter(at/1e6, -1, state.failed)

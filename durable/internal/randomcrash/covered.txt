@@ -18,13 +18,18 @@ Explain says loaded, cause none
 Explain says memory, cause none
 Explain says ready, cause none
 Explain says scheduled, cause none
+HeldSince compared with several held records
 NextStart certainly ahead
+Outcomes.Accepted checked, exact false
+Outcomes.Accepted checked, exact true
 Outcomes.Acks checked, exact false
 Outcomes.Acks checked, exact true
 Outcomes.Canceled checked, exact false
 Outcomes.Canceled checked, exact true
 Outcomes.Dead checked, exact false
 Outcomes.Dead checked, exact true
+Outcomes.Dropped checked, exact false
+Outcomes.Dropped checked, exact true
 Outcomes.Failures checked, exact false
 Outcomes.Failures checked, exact true
 Outcomes.Skipped checked, exact false
@@ -41,6 +46,7 @@ StoreInfo compared with a stopped key
 StoreInfo compared with the keys
 batches without a result
 busy sessions checked for a stalled limit
+calls of OnAttempt compared
 calls of Receive that returned ErrDrained
 calls of ack
 calls of cancel

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/freshdresch/go-workq/durable"
@@ -60,6 +61,7 @@ func (c *child) got(delivery durable.Delivery, began, returned time.Time) attemp
 		Kind: "got", Serial: current.token, Records: []recordRef{current.record},
 		Variants: []int{variant}, Maximums: []int{int(delivery.MaxAttempts)},
 		Attempt: int(delivery.Attempt), Began: began.UnixNano(), At: returned.UnixNano(),
+		Since:   []int64{millis(delivery.ReadyAt)},
 		watched: []durable.Delivery{delivery},
 	}
 	c.log(event)
@@ -161,6 +163,14 @@ type pool struct {
 	// reports has the poolReport of each attempt by the channel of its delivery, because a Failure
 	// has no token.
 	reports sync.Map
+	// outcomes has the poolOutcome of each attempt by the same channel, until OnAttempt gets it.
+	outcomes sync.Map
+	attempts atomic.Int32 // the calls of OnAttempt
+}
+
+type poolOutcome struct {
+	id      durable.ID
+	outcome worker.Outcome // unknown until OnFailure gets it
 }
 
 type poolReport struct {
@@ -178,14 +188,18 @@ func (c *child) runWorker(ctx context.Context, rng *rand.Rand) {
 	}
 	config := worker.Config{
 		Workers: 1 + rng.IntN(5), StopTimeout: p.stopTimeout, Timeout: p.timeout,
-		Handler: p.handle, OnFailure: p.onFailure,
+		Handler: p.handle, OnFailure: p.onFailure, OnAttempt: p.onAttempt,
 	}
 	for {
 		p.run = c.serial.Add(1)
 		p.began = time.Now()
 		c.log(Event{Kind: "recv", Serial: p.run, Began: p.began.UnixNano()})
 		err := worker.Run(ctx, c.queue, config)
-		c.log(Event{Kind: "ran", Serial: p.run, Code: code(err), Text: text(err)})
+		p.checkAttempts(err)
+		c.log(Event{
+			Kind: "ran", Serial: p.run, Code: code(err), Text: text(err),
+			Attempt: int(p.attempts.Swap(0)),
+		})
 		c.log(Event{Kind: "recvd", Serial: p.run, Code: code(err)})
 		if ctx.Err() != nil || err == nil || !strings.Contains(err.Error(), "goroutine ended") {
 			return
@@ -224,6 +238,10 @@ func (p *pool) handle(ctx context.Context, delivery durable.Delivery) error {
 		p.reports.Store(delivery.Canceled(), poolReport{
 			serial: event.Serial, token: current.token, canceled: canceled,
 		})
+		expected := map[string]worker.Outcome{
+			"ack": worker.OutcomeAcknowledged, "snooze": worker.OutcomeSnoozed,
+		}[how]
+		p.outcomes.Store(delivery.Canceled(), poolOutcome{delivery.ID, expected})
 		p.isOver(current)
 		p.log(event)
 	}
@@ -295,6 +313,9 @@ func (p *pool) onFailure(_ context.Context, reported worker.Failure) {
 	if found, ok := p.reports.LoadAndDelete(reported.Delivery.Canceled()); ok {
 		known := found.(poolReport)
 		event.Serial, event.Tokens = known.serial, []int32{known.token}
+		p.outcomes.Store(reported.Delivery.Canceled(), poolOutcome{
+			reported.Delivery.ID, failureOutcome(reported),
+		})
 		if known.canceled && (reported.Released || !reported.Dropped) {
 			p.wrong(ref, "a handler with ErrCanceled ended with Released %t and Dropped %t",
 				reported.Released, reported.Dropped)
@@ -304,6 +325,48 @@ func (p *pool) onFailure(_ context.Context, reported worker.Failure) {
 	if reported.Result.Dead {
 		p.afterDeath(p.rand(uint64(event.Serial)), ref)
 	}
+}
+
+func failureOutcome(failed worker.Failure) worker.Outcome {
+	switch {
+	case failed.Dropped:
+		return worker.OutcomeDropped
+	case failed.Released:
+		return worker.OutcomeReleased
+	case failed.Result.Dead:
+		return worker.OutcomeDead
+	}
+	return worker.OutcomeRetried
+}
+
+func (p *pool) onAttempt(_ context.Context, ended worker.Attempt) {
+	p.attempts.Add(1)
+	found, ok := p.outcomes.LoadAndDelete(ended.Delivery.Canceled())
+	if !ok {
+		p.wrong(refOf(ended.Delivery.ID), "OnAttempt without a handler, or twice: %v", ended.Outcome)
+		return
+	}
+	expected := found.(poolOutcome).outcome
+	succeeded := ended.Outcome == worker.OutcomeAcknowledged
+	if ended.Outcome != expected || succeeded != (ended.Err == nil) {
+		p.wrong(refOf(ended.Delivery.ID), "OnAttempt got %v with the error %v, but expected %v",
+			ended.Outcome, ended.Err, expected)
+	}
+}
+
+// checkAttempts requires a call of OnAttempt for each handler, except for those whose result the
+// queue did not confirm.
+func (p *pool) checkAttempts(ran error) {
+	unconfirmed := map[durable.ID]bool{}
+	for _, each := range worker.ResultErrors(ran) {
+		unconfirmed[each.ID] = true
+	}
+	for _, left := range p.outcomes.Range {
+		if id := left.(poolOutcome).id; !unconfirmed[id] {
+			p.wrong(refOf(id), "worker.Run returned %v without a call of OnAttempt", ran)
+		}
+	}
+	p.outcomes.Clear()
 }
 
 // wrong reports a violation that only the child can see.

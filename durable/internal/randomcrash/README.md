@@ -64,8 +64,8 @@ Some rules are about several records, and separate checks cover them, such as th
 | `model_store.go`, `store.go` | The comparison with the store |
 | `model_keys.go`, `model_skips.go`, `model_limits.go`, `model_cancels.go`, `model_lists.go` | The checks for these features |
 | `model_order.go` | The order of deliveries and the shares of the priorities |
-| `model_budgets.go` | The limits of the policy, and whether a refusal has a reason |
-| `model_outcomes.go` | The counters of a session, and what `OnFailure` gets |
+| `model_budgets.go` | The limits of the policy, whether a refusal has a reason, and the values of a snapshot |
+| `model_outcomes.go` | The counters of a session, and what `OnFailure` gets. The child checks `OnAttempt` itself |
 | `checks.go` | Checks of a whole session, such as counters and offline operations |
 
 ## Read a violation
@@ -116,6 +116,7 @@ If a state is possible only sometimes, add it. A missing state blames a correct 
 - Jumps of the wall clock, because it does not judge such a round.
 - The order of deliveries while several goroutines receive, and the turns of records that were released, retried, or limited.
 - A record that starts later than it could, unless it waits for about a second in a queue that has nothing else to do.
-- The packages `jobs`, `outbox`, and `statuspage`, and periods of days, such as the default retention.
+- The packages `jobs`, `metrics`, `outbox`, and `statuspage`, and periods of days, such as the default retention.
 - Mistakes that need many records, because a round has some thousands.
-- Wrong values that the documentation does not define exactly, such as whether a repeated Ack counts in `Outcomes.Acks`.
+- A wrong age of the backlog, because `BacklogSince` leaves out some records and can be old. The program only checks when it must be zero and when it must not.
+- Wrong values that the documentation does not define exactly.

@@ -379,6 +379,7 @@ func (r *round) replay(
 	for _, event := range events {
 		if event.Snapshot != nil {
 			m.checkBudgets(*event.Snapshot)
+			m.checkSnapshot(*event.Snapshot, *opened.Snapshot)
 		}
 		for _, ref := range event.Records {
 			r.newest[ref.Producer] = max(r.newest[ref.Producer], ref.Sequence)
@@ -394,6 +395,10 @@ func (r *round) replay(
 			}
 		case "opened":
 			r.checkPeriods(event.Snapshot.Store, periods)
+			began, slack := nanos(event.Snapshot.OpenedAt), r.clock.slack()
+			if began < m.openedAt-slack || began > event.Time+slack {
+				m.fail("OpenedAt is %d, but Open ran from %d to %d", began, m.openedAt, event.Time)
+			}
 			// Open drops the canceled records.
 			pending := before.pending - before.canceled
 			size := before.bytes - before.canceledBytes

@@ -35,6 +35,9 @@ func (m *model) event(event Event) {
 		m.stopped = event.Time
 	case "deliverystopped":
 		m.undelivered = event.Time
+		if !event.Snapshot.DeliveryStopped {
+			m.fail("Snapshot does not show that delivery stopped")
+		}
 	case "quiet", "settle", "slow", "drained", "nodrain", "abort", "snapshot":
 		// Other checks look for them.
 	case "since":
@@ -45,6 +48,7 @@ func (m *model) event(event Event) {
 		m.checkListed(event)
 	case "keys":
 		m.checkKeyCounts(event)
+		m.checkHeldSince(event)
 	case "explain":
 		m.checkExplain(event)
 	case "channels":
@@ -93,12 +97,15 @@ func (m *model) delivered(event Event) {
 	rec := m.rec(ref)
 	m.closure(ref, rec, event.Time)
 	rec.note(event)
-	why := fmt.Sprintf("delivered as attempt %d of %d", event.Attempt, event.Maximums[0])
+	readyAt := event.Since[0]
+	why := fmt.Sprintf("delivered as attempt %d of %d, ready at %d",
+		event.Attempt, event.Maximums[0], readyAt)
 	m.keep(ref, rec, why, func(state *recordState) bool {
 		fits := (state.kind == ready || state.kind == taken) &&
 			int(state.variant) == event.Variants[0] && m.session.starts(state.limit) &&
-			state.failed+1 == event.Attempt && m.maximum(*state) == event.Maximums[0]
-		state.kind, state.token = held, event.Serial
+			state.failed+1 == event.Attempt && m.maximum(*state) == event.Maximums[0] &&
+			state.ready.fits(readyAt, event.At/1e6+1)
+		state.kind, state.token, state.ready = held, event.Serial, exactly(readyAt)
 		return fits && state.channelFits(event.Closed[0])
 	})
 	if event.Closed[0] {
@@ -227,6 +234,7 @@ func (m *model) failureReported(event Event) {
 
 // poolReturned requires that worker.Run has reported the result of every handler.
 func (m *model) poolReturned(event Event) {
+	m.round.covered["calls of OnAttempt compared"] += event.Attempt
 	if event.Code != "" {
 		m.cancels.partial = true
 	}
@@ -356,8 +364,11 @@ func (m *model) settle(ref recordRef, call, result Event, why string) (explains 
 			return state.outcome.succeeded() && m.confirms(rec.commands[index], result, state)
 		})
 		rec.remove(upTo)
-		if call.Command == "record" {
+		switch call.Command {
+		case "record":
 			m.checkBlocking(ref, rec, result.Blocking)
+		case "drop", "cancel":
+			m.countDropped(rec)
 		}
 	case refused:
 		m.keep(ref, rec, why, func(state *recordState) bool {
@@ -534,7 +545,7 @@ func (m *model) confirmsRecordTimes(ref recordRef, result Event, seen observatio
 		(deadAt != 0) == (seen.kind == dead) && (failed != 0) == (seen.failed > 0)
 	// AcceptedAt is rounded up.
 	failedFits := failed == 0 || accepted-1 <= failed && failed <= now
-	readyFits := readyAt == 0 || accepted-1 <= readyAt && readyAt <= now
+	readyFits := readyAt == 0 || accepted-1 <= readyAt && seen.ready.fits(readyAt, now)
 	switch seen.kind {
 	case scheduled:
 		fits = fits && seen.due.fits(dueAt, now)

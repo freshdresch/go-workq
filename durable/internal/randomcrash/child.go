@@ -254,7 +254,7 @@ func (c *child) cutOff(running *workers, rng *rand.Rand) {
 		running.consumers.Wait()
 	case "stopdelivery":
 		c.queue.StopDelivery()
-		c.log(Event{Kind: "deliverystopped"})
+		c.logSnapshot("deliverystopped")
 		running.consumers.Wait()
 		_, _ = c.receiveFor(time.Millisecond, 1) // The model refuses every record that it returns.
 	}

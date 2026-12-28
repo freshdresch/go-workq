@@ -162,13 +162,14 @@ func (m *model) matches(
 	if !same {
 		return false
 	}
+	isReady := stored.state == storedReady && state.ready.fits(stored.stateAt, now)
 	switch state.kind {
 	case ready:
-		return stored.state == storedReady && stored.started == stored.canceled
+		return isReady && stored.started == stored.canceled
 	case taken:
-		return stored.state == storedReady
+		return isReady
 	case held:
-		return stored.state == storedReady && stored.started
+		return isReady && stored.started
 	case scheduled:
 		return stored.state == storedScheduled && state.due.fits(stored.stateAt, now)
 	case blocked: // Without a due time, it is there since it was accepted.
@@ -192,7 +193,7 @@ func (m *model) stateOf(ref recordRef, stored storedRecord) recordState {
 	state.spent = stored.pending() && flagged && !stored.absorbs
 	switch stored.state {
 	case storedReady:
-		state.kind = ready
+		state.kind, state.ready = ready, exactly(stored.stateAt)
 		if stored.started {
 			state.kind, state.token = held, endedTogether
 		}
@@ -210,7 +211,7 @@ func (m *model) stateOf(ref recordRef, stored storedRecord) recordState {
 	case storedExpired:
 		state.kind, state.endedAt = expired, stored.stateAt
 	case storedBlocked:
-		state.kind = blocked
+		state.kind, state.ready.at = blocked, stored.acceptedAt-1 // It is rounded up.
 		if stored.stateAt > stored.acceptedAt {
 			state.due.at = stored.stateAt
 		}
