@@ -7,8 +7,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/freshdresch/go-data-structures/ring"
-
 	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
@@ -125,10 +123,10 @@ func TestDiagnosticsConfigPrecedence(t *testing.T) {
 				WithDiagnostics(diagnostics.Config{Mode: diagnostics.ModeCounters}),
 				WithMaxPushBatch(0),
 			},
-			ring.ErrInvalidCount},
+			ErrInvalidCapacity},
 		{"valid diagnostics invalid batch", 64,
 			[]Option{WithDiagnostics(diagnostics.Config{Mode: diagnostics.ModeTiming}), WithMaxPushBatch(0)},
-			ring.ErrInvalidMaxBatch},
+			ErrInvalidBatchLimit},
 	}
 	for _, engineCase := range engineCases() {
 		for _, testCase := range cases {

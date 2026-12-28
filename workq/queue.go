@@ -2,6 +2,7 @@ package workq
 
 import (
 	"fmt"
+	"math/bits"
 	"runtime"
 
 	"github.com/freshdresch/go-workq/workq/diagnostics"
@@ -51,8 +52,8 @@ type testHooks struct {
 	beforeChunkCheck func()
 }
 
-// resolveConfig checks the wait strategies before the engine is built, so a bad strategy never
-// allocates a large engine. The engine checks the capacity and the batch limits.
+// resolveConfig checks every setting before the engine is built, so a bad one never allocates a
+// large engine.
 func resolveConfig(capacity int, options []Option) (config, error) {
 	defaultBatch := min(defaultMaxBatch, capacity)
 	cfg := config{
@@ -75,7 +76,46 @@ func resolveConfig(capacity int, options []Option) (config, error) {
 		return config{}, fmt.Errorf("new work queue: %w", err)
 	}
 	cfg.diagnostics = resolvedDiagnostics
+	if err := checkCapacity(capacity); err != nil {
+		return config{}, err
+	}
+	if err := checkBatchLimit("push", cfg.maxPushBatch, capacity); err != nil {
+		return config{}, err
+	}
+	if err := checkBatchLimit("receive", cfg.maxReceiveBatch, capacity); err != nil {
+		return config{}, err
+	}
 	return cfg, nil
+}
+
+func checkCapacity(capacity int) error {
+	if capacity > maxCapacity {
+		return fmt.Errorf(
+			"new work queue: capacity %d, the largest valid value is %d: %w",
+			capacity, maxCapacity, ErrInvalidCapacity,
+		)
+	}
+	nextValid := 1
+	if capacity > 1 {
+		nextValid = 1 << bits.Len(uint(capacity-1))
+	}
+	if capacity != nextValid {
+		return fmt.Errorf(
+			"new work queue: capacity %d, the next valid value is %d: %w",
+			capacity, nextValid, ErrInvalidCapacity,
+		)
+	}
+	return nil
+}
+
+func checkBatchLimit(side string, limit, capacity int) error {
+	if limit < 1 || limit > capacity {
+		return fmt.Errorf(
+			"new work queue: %s batch limit %d with capacity %d: %w",
+			side, limit, capacity, ErrInvalidBatchLimit,
+		)
+	}
+	return nil
 }
 
 func checkWaitStrategy(side string, strategy WaitStrategy) error {

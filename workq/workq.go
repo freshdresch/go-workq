@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/freshdresch/go-data-structures/ring"
-
 	"github.com/freshdresch/go-workq/workq/wait"
 
 	"github.com/freshdresch/go-workq/workq/diagnostics"
@@ -26,9 +24,14 @@ var (
 	// ErrInvalidDiagnostics is wrapped by New when diagnostics configuration is invalid.
 	ErrInvalidDiagnostics = errors.New("workq: invalid diagnostics configuration")
 	// ErrFull is returned by the Try producer calls when the queue has no room for every item.
-	// It is ring.ErrFull, so errors.Is matches it across the ring packages.
-	ErrFull = ring.ErrFull
+	ErrFull = errors.New("workq: queue has no room for every item")
+	// ErrInvalidCapacity is wrapped by New when the capacity is not a power of two in [1, 2^30].
+	ErrInvalidCapacity = errors.New("workq: capacity must be a power of two from 1 to 2^30")
+	// ErrInvalidBatchLimit is wrapped by New when a batch limit is not in [1, capacity].
+	ErrInvalidBatchLimit = errors.New("workq: batch limit must be from 1 to the capacity")
 )
+
+const maxCapacity = 1 << 30
 
 // defaultMaxBatch is the default for both batch limits, capped at the capacity.
 const defaultMaxBatch = 32
@@ -85,7 +88,7 @@ func WithSingleConsumer() Option {
 // WithMaxPushBatch limits each chunk a push call hands to the engine to at most n items. A
 // frontier batch becomes visible only when its whole copy finishes, so the limit bounds how long
 // one producer can hold back items reserved after it. The default is the smaller of 32 and the
-// capacity. When the capacity is valid, New returns an error wrapping ring.ErrInvalidMaxBatch
+// capacity. When the capacity is valid, New returns an error wrapping ErrInvalidBatchLimit
 // unless n is in [1, capacity].
 func WithMaxPushBatch(n int) Option {
 	return func(cfg *config) {
@@ -95,7 +98,7 @@ func WithMaxPushBatch(n int) Option {
 
 // WithMaxReceiveBatch limits how many items one Receive or one handler call in Consume gets to
 // at most n. The default is the smaller of 32 and the capacity. When the capacity is valid, New
-// returns an error wrapping ring.ErrInvalidMaxBatch unless n is in [1, capacity].
+// returns an error wrapping ErrInvalidBatchLimit unless n is in [1, capacity].
 func WithMaxReceiveBatch(n int) Option {
 	return func(cfg *config) {
 		cfg.maxReceiveBatch = n
@@ -128,7 +131,7 @@ func WithDiagnostics(settings diagnostics.Config) Option {
 }
 
 // New returns an empty queue with room for capacity items. Capacity must be a power of two in
-// [1, 2^30], otherwise New returns an error wrapping ring.ErrInvalidCount. New checks the wait
+// [1, 2^30], otherwise New returns an error wrapping ErrInvalidCapacity. New checks the wait
 // strategies first, then diagnostics, then capacity, then batch limits. Invalid diagnostics
 // wrap ErrInvalidDiagnostics and are rejected before engine allocation.
 //
@@ -142,7 +145,8 @@ func New[T any](capacity int, options ...Option) (*Queue[T], error) {
 	}
 	engine, err := newEngine[T](capacity, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("new work queue: %w", err)
+		// Only the text, because callers must not depend on the errors of the engine.
+		return nil, fmt.Errorf("new work queue: %v", err)
 	}
 	return newQueue(engine, cfg), nil
 }

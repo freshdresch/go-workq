@@ -4,7 +4,7 @@ This file is for people who change the module. To use it, read the [README](READ
 
 ## Dependencies
 
-The ring engines remain in `github.com/freshdresch/go-data-structures`. The module pins `v0.1.0` and preserves shared error identities. The [durability profile](durable/PROFILE.md#dependencies-and-build-flags) lists the pinned SQLite driver and its build flags.
+The ring engines remain in `github.com/freshdresch/go-data-structures`. The module pins `v0.1.0`. `workq` checks its settings itself and returns errors of its own, so callers never depend on an error of the rings. The [durability profile](durable/PROFILE.md#dependencies-and-build-flags) lists the pinned SQLite driver and its build flags.
 
 ## Storage format
 

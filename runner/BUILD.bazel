@@ -41,7 +41,6 @@ go_test(
     ],
     embed = [":runner"],
     deps = [
-        "@com_github_freshdresch_go_data_structures//ring",
         "//workq",
         "//workq/diagnostics",
         "@com_github_stretchr_testify//assert:assert",

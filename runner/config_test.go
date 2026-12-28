@@ -8,8 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/freshdresch/go-data-structures/ring"
-
 	"github.com/freshdresch/go-workq/workq"
 
 	"github.com/freshdresch/go-workq/workq/diagnostics"
@@ -159,11 +157,11 @@ func TestDelegatedQueueValidation(t *testing.T) {
 		queue    QueueConfig
 		want     error
 	}{
-		{"capacity", 3, QueueConfig{}, ring.ErrInvalidCount},
-		{"negative push", 8, QueueConfig{MaxPushBatch: -1}, ring.ErrInvalidMaxBatch},
-		{"large push", 8, QueueConfig{MaxPushBatch: 9}, ring.ErrInvalidMaxBatch},
-		{"negative receive", 8, QueueConfig{MaxReceiveBatch: -1}, ring.ErrInvalidMaxBatch},
-		{"large receive", 8, QueueConfig{MaxReceiveBatch: 9}, ring.ErrInvalidMaxBatch},
+		{"capacity", 3, QueueConfig{}, workq.ErrInvalidCapacity},
+		{"negative push", 8, QueueConfig{MaxPushBatch: -1}, workq.ErrInvalidBatchLimit},
+		{"large push", 8, QueueConfig{MaxPushBatch: 9}, workq.ErrInvalidBatchLimit},
+		{"negative receive", 8, QueueConfig{MaxReceiveBatch: -1}, workq.ErrInvalidBatchLimit},
+		{"large receive", 8, QueueConfig{MaxReceiveBatch: 9}, workq.ErrInvalidBatchLimit},
 		{
 			"producer wait", 8,
 			QueueConfig{ProducerWait: &workq.WaitStrategy{Spins: -1}},
