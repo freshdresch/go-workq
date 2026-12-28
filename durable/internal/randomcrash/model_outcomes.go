@@ -110,12 +110,15 @@ func (m *model) ackTally() tally {
 	counts := m.outcomes.acks
 	for token, ref := range m.outcomes.unknown {
 		byToken := func(state recordState) bool { return state.kind == acked && state.token == token }
-		left := func(state recordState) bool { return state.kind == absent || state.kind == retired }
 		states := m.rec(ref).states
-		switch {
-		case every(states, byToken) && !m.outcomes.acked[token]:
+		if every(states, byToken) && !m.outcomes.acked[token] {
 			counts.sure++
-		case some(states, byToken) || some(states, left):
+			continue
+		}
+		// Without a receipt, nothing shows what the Ack did, and the ID can have come back since then.
+		gone := m.session.Retention > 0 ||
+			some(states, func(state recordState) bool { return state.kind == retired })
+		if gone || some(states, byToken) {
 			counts.maybe++
 		}
 	}

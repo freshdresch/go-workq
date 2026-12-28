@@ -58,8 +58,8 @@ func (k kind) status() durable.StatusKind {
 	return durable.StatusPending
 }
 
-// dueTime is when a scheduled record is due, in ms. If it is not exact, it is at the earliest at,
-// and at the latest delay after the time at which the model learns it.
+// dueTime is when a scheduled record is due, in ms. Unless it is exact, at is only the earliest
+// time, and the latest one is delay after the moment at which the queue shows it.
 type dueTime struct {
 	at, delay int64
 	exact     bool
@@ -183,8 +183,8 @@ type model struct {
 	pages       int64            // that the database can use, without the reserve
 	order       order
 
-	// stopping and undelivered are when the session called StopAdmission and had called StopDelivery,
-	// or 0, and stopped is when it had called StopAdmission.
+	// StopAdmission ran between stopping and stopped, and StopDelivery ended at undelivered. They are
+	// 0 without such a call.
 	stopping, stopped, undelivered int64
 	batches                        []Event // that must be applied to all of their records or to none
 
@@ -206,12 +206,10 @@ func newModel(r *round) *model {
 	return &model{
 		round: r, records: map[recordRef]*recordModel{}, ofKey: map[string][]recordRef{},
 		floors: map[int]int64{}, running: map[int32]*command{}, taken: map[int32]Event{},
-		reports: map[int32]Event{},
-		watches: map[int32]*watch{},
-		live:    map[string]map[recordRef]struct{}{}, starts: map[int32]*limitedStart{},
+		reports: map[int32]Event{}, usages: map[int32]*usage{}, watches: map[int32]*watch{},
+		live: map[string]map[recordRef]struct{}{}, starts: map[int32]*limitedStart{},
 		receiving: map[int32]int64{}, moving: map[int32]certainMove{}, cancels: newCancels(),
-		usages: map[int32]*usage{}, order: newOrder(),
-		outcomes: newOutcomeCounts(),
+		order: newOrder(), outcomes: newOutcomeCounts(),
 	}
 }
 

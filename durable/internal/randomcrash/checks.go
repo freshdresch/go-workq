@@ -124,13 +124,16 @@ func (r *round) checkLastSnapshot(last *durable.Snapshot) {
 	}
 }
 
-// quietMoment returns when a session had nothing left to do.
+// quietMoment returns when a session had nothing left to do. A delivery can come just as the child
+// decides that it was quiet.
 func quietMoment(events []Event) *Event {
 	var quiet *Event
 	for i, event := range events {
 		switch event.Kind {
 		case "quiet":
-			quiet = &events[i]
+			if event.Time-events[i-1].Time > 5e8 {
+				quiet = &events[i]
+			}
 		case "got":
 			quiet = nil
 		case "stage":
