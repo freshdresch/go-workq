@@ -26,7 +26,7 @@ Use Linux or macOS on amd64 or arm64, a cgo-enabled Go toolchain compatible with
 
 3. Repeat the same command with the same paths.
 
-The first run reports `attempts=3 applied=3 already_applied=0 found_by_lookup=0 acknowledged=3`, followed by `quantity=14 adjustments=3`. The second run finds no work, so its five counters are zero, and the quantity and the adjustment count stay the same. For each record, the command prints its effect key, producer, and sequence, that the destination succeeded, its outcome, and that the queue has the acknowledgment. The outcome is `applied` if this POST made the change, `already_applied` if an earlier POST had made it, and `found_by_lookup` if no POST got a usable answer but a GET found the receipt. Payloads are not logged. Output errors propagate, but output is outside the transaction and can be lost or repeated.
+The first run reports `attempts=3 applied=3 already_applied=0 found_by_lookup=0 acknowledged=3`, followed by `quantity=14 adjustments=3`. The second run finds no work, so its five counters are zero, and the quantity and the adjustment count stay the same. For each record, the command prints its effect key, producer, and sequence, that the destination succeeded, its outcome, and that the queue has the acknowledgment. The outcome is `applied` if this POST made the change, `already_applied` if an earlier POST had made it, and `found_by_lookup` if no POST got a usable answer but a GET found the receipt. Payloads are not logged. Output errors propagate, but output is outside the transaction and can be lost or repeated. If a proxy drops the header `Idempotent-Replayed`, a repeat also counts as `applied`.
 
 Bazel provides the same command. Use a distinct new private parent directory for a separate demo.
 

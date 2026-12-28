@@ -106,7 +106,7 @@ Keep the logical key, queue ID, destination outcome, and queue decision separate
 | --- | --- |
 | Destination success, Ack `Applied` | Finish this attempt and retain the destination receipt. |
 | Destination success, Ack `NotApplied` | Resolve the refusal before another valid Ack. |
-| Success, Ack `Unknown` | Use healthy ordered Lookup or retry the exact current token. |
+| Success, Ack `Unknown` | Use healthy ordered Lookup, retry the exact current token, or end the program. After the next start, the record is acknowledged or comes again. |
 | Destination unresolved | Resolve or retry the original key at the destination. Do not Ack yet. `Fail` schedules the retry. |
 | Queue `StatusPending` after reopen | Receive a current token, resolve or apply the same key, then Ack. |
 | Queue `StatusAcknowledged` | Do not apply the effect again. |

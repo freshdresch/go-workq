@@ -33,8 +33,8 @@ func blockWrites(t *testing.T, directory string) (unblock func()) {
 }
 
 // cancelDuringWrite calls cancel once the queue has started to write a call.
-func cancelDuringWrite(queue *durable.Queue, cancel context.CancelFunc) {
-	for queue.Snapshot().CurrentGroup.Commands == 0 {
+func cancelDuringWrite(ctx context.Context, queue *durable.Queue, cancel context.CancelFunc) {
+	for ctx.Err() == nil && queue.Snapshot().CurrentGroup.Commands == 0 {
 		time.Sleep(time.Millisecond)
 	}
 	cancel()
@@ -57,7 +57,7 @@ func TestNextRunSettlesUnknownSubmission(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	unblock := blockWrites(t, directory)
-	go cancelDuringWrite(queue, cancel)
+	go cancelDuringWrite(ctx, queue, cancel)
 
 	err := submitSource(ctx, queue)
 	unblock()
@@ -80,10 +80,11 @@ func TestNextRunSettlesUnknownAck(t *testing.T) {
 	var unblock func()
 	afterApply := func() {
 		unblock = blockWrites(t, directory)
-		go cancelDuringWrite(queue, cancel)
+		go cancelDuringWrite(ackCtx, queue, cancel)
 	}
 
 	counts, err := work(t.Context(), ackCtx, queue, store, io.Discard, false, afterApply)
+	require.NotNil(t, unblock, "%v", err)
 	unblock()
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.ErrorContains(t, err, "destination=succeeded: acknowledge (unknown)")

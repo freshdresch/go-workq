@@ -105,7 +105,7 @@ These private functions encode the selected example policy. Owners still constru
 
 ## Batch reconciliation
 
-For `PushBatch(ctx, items)` returning `(n, err)`, save `items[:n]` as accepted and `items[n:]` as unaccepted, even when `err` is non-nil. Copy any saved slices. Under the no-close-race contract, consumers can complete the accepted prefix before `PushBatch` returns. Never replay that prefix solely because the call returned an error.
+For `PushBatch(ctx, items)` returning `(n, err)`, save `items[:n]` as accepted and `items[n:]` as unaccepted, even when `err` is non-nil. Both share the memory of `items`, so copy them before you append to one of them or change `items`. Under the no-close-race contract, consumers can complete the accepted prefix before `PushBatch` returns. Never replay that prefix solely because the call returned an error.
 
 [Example_partialPushBatch](../examples/lifecycle/example_lifecycle_test.go) uses capacity 2, push limit 1, and an already canceled context. Its first call accepts one item, then returns `context.Canceled`. With consumers running and a live context, it submits only the suffix. Such a retry requires that the application still wants the work and consumers remain available. During abort, these recipes retain the unaccepted suffix for reconciliation and do not retry it. `TryPushBatch` returning `ErrFull` uses the same prefix rule. A close race does not permit a blanket retry of accepted or uncertain work.
 

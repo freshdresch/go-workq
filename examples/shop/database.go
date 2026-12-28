@@ -56,7 +56,7 @@ func openDatabase(ctx context.Context, directory string) (*sql.DB, error) {
 
 // outboxProducer names the outbox table in the IDs of its jobs. Use a new name after you restore a
 // backup of the shop. The table then gives out numbers again that it has used since the backup, and
-// the queue takes a new job with an old ID for a repeat.
+// the queue refuses a new job whose ID it already has with other content.
 const outboxProducer = "shop-outbox-1"
 
 // addJob writes a job into the outbox, in the transaction of the change that needs it. After the

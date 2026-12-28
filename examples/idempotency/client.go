@@ -22,7 +22,8 @@ const maxApplyRounds = 3
 type applyOutcome string
 
 const (
-	// applied means that this POST made the change.
+	// applied means that a POST was answered without the replay header. With this service, it made the
+	// change.
 	applied applyOutcome = "applied"
 	// alreadyApplied means that an earlier POST with the same key had made it.
 	alreadyApplied applyOutcome = "already_applied"

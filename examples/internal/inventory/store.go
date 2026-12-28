@@ -148,9 +148,10 @@ func Open(ctx context.Context, path string, receiptLimit int) (*Store, error) {
 	return store, nil
 }
 
-// Failed returns a channel that closes when a transaction failed in a way that leaves its outcome
-// unknown. Apply, Lookup, and Snapshot then always return [ErrUnresolved], so stop, call Close, and
-// open the inventory again. A normal Close does not close the channel.
+// Failed returns a channel that closes when a transaction could not start or end cleanly. Apply,
+// Lookup, and Snapshot then always return [ErrUnresolved], so stop, call Close, and open the
+// inventory again. A normal Close does not close the channel, and the three methods return
+// ErrUnresolved after it too.
 func (s *Store) Failed() <-chan struct{} {
 	return s.failed
 }

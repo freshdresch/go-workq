@@ -4,7 +4,7 @@
 //	go run ./examples/batches -directory /path/on/local/disk/batch-queue
 //
 // It prints 20 records in batches of up to 4. A second run prints nothing, because the queue
-// remembers the IDs of finished records for 7 days. Start to read in processBatches.
+// remembers the IDs of finished records for 7 days. Start reading in processBatches.
 package main
 
 import (

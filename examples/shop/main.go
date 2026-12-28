@@ -8,7 +8,7 @@
 // metrics at /metrics need too. Stop it with Ctrl+C and start it again with the same directory, and
 // the jobs go on.
 //
-// Start to read in shop.go, where place stores an order and charge pays it.
+// Start reading in shop.go, where place stores an order and charge pays it.
 package main
 
 import (

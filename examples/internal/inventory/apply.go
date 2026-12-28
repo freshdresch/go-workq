@@ -66,8 +66,8 @@ func readReceipt(ctx context.Context, tx *sql.Tx, key Key) (Receipt, bool, error
 // request changes nothing and returns the saved result.
 //
 // After [ErrUnresolved], the change may or may not be stored, so call Apply again with the same
-// request. If [Store.Failed] has closed, close the Store and open it again first. After any other
-// error, this call changed nothing.
+// request. If [Store.Failed] has closed or the Store is closed, open it again first. After any
+// other error, this call changed nothing.
 func (s *Store) Apply(ctx context.Context, request Request) (Result, error) {
 	s.lockOperation()
 	defer s.opMu.Unlock()
