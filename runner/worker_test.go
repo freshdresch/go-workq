@@ -26,54 +26,6 @@ func runtimeConfig(workers int) Config[int] {
 	}
 }
 
-func TestNewRejectsInvalidConfiguration(t *testing.T) {
-	tests := map[string]func(*Config[int]){
-		"workers": func(config *Config[int]) { config.Workers = 0 },
-		"handler": func(config *Config[int]) { config.Handler = nil },
-		"mode":    func(config *Config[int]) { config.FailureMode = FailureMode(200) },
-		"limit":   func(config *Config[int]) { config.ErrorLimit = -1 },
-		"capacity": func(config *Config[int]) {
-			config.Capacity = 3
-		},
-		"negative push batch": func(config *Config[int]) {
-			config.Queue.MaxPushBatch = -1
-		},
-		"oversized push batch": func(config *Config[int]) {
-			config.Queue.MaxPushBatch = config.Capacity + 1
-		},
-		"negative receive batch": func(config *Config[int]) {
-			config.Queue.MaxReceiveBatch = -1
-		},
-		"oversized receive batch": func(config *Config[int]) {
-			config.Queue.MaxReceiveBatch = config.Capacity + 1
-		},
-		"queue wait": func(config *Config[int]) {
-			config.Queue.ConsumerWait = &workq.WaitStrategy{Spins: -1}
-		},
-		"retry attempts": func(config *Config[int]) {
-			config.Retry = &RetryPolicy{}
-		},
-		"retry delay": func(config *Config[int]) {
-			config.Retry = &RetryPolicy{MaxAttempts: 2}
-		},
-	}
-	for name, change := range tests {
-		t.Run(name, func(t *testing.T) {
-			config := runtimeConfig(1)
-			var called atomic.Bool
-			config.Handler = func(context.Context, []int) []Result {
-				called.Store(true)
-				return nil
-			}
-			change(&config)
-			runner, err := New(config)
-			require.Error(t, err)
-			assert.Nil(t, runner)
-			assert.False(t, called.Load())
-		})
-	}
-}
-
 func TestRunnerDrainsEveryOccurrence(t *testing.T) {
 	for _, workers := range []int{1, 3} {
 		t.Run(string(rune('0'+workers)), func(t *testing.T) {
@@ -210,7 +162,7 @@ func TestMixedResultsAfterAbort(t *testing.T) {
 	assert.Equal(t, []ItemOutcome{
 		{State: TerminalSucceeded, Attempts: 1},
 		{State: TerminalFailed, Attempts: 1, Err: failure},
-		{State: TerminalAbandoned, Attempts: 1, Err: cause},
+		{State: TerminalAbandoned, Attempts: 1, Err: interruptedErr(cause)},
 		{State: TerminalAbandoned, Attempts: 0, Err: cause},
 	}, outcomes)
 	summary := runner.Summary()
@@ -230,23 +182,24 @@ func TestInvalidResponsesAbortBeforeAnyCallback(t *testing.T) {
 	tests := map[string][]Result{
 		"empty":                  {},
 		"short":                  {{State: ResultSucceeded}},
-		"long":                   {{}, {}, {}},
-		"unknown":                {{}, {State: ResultState(200)}},
-		"success with error":     {{}, {State: ResultSucceeded, Err: failure}},
-		"failure without error":  {{}, {State: ResultFailed}},
-		"unattempted with error": {{}, {State: ResultUnattempted, Err: failure}},
-		"unattempted live":       {{}, {State: ResultUnattempted}},
-		"interrupted without observation": {{}, {
+		"long":                   {succeeded, succeeded, succeeded},
+		"unknown":                {succeeded, {State: ResultState(200)}},
+		"state never set":        {succeeded, {}},
+		"success with error":     {succeeded, {State: ResultSucceeded, Err: failure}},
+		"failure without error":  {succeeded, {State: ResultFailed}},
+		"unattempted with error": {succeeded, {State: ResultUnattempted, Err: failure}},
+		"unattempted live":       {succeeded, {State: ResultUnattempted}},
+		"interrupted without observation": {succeeded, {
 			State: ResultInterrupted, Err: context.Canceled,
 		}},
-		"interrupted without error": {{}, {
-			State: ResultInterrupted, peerCanceled: true,
+		"interrupted without error": {succeeded, {
+			State: ResultInterrupted, byAbort: true,
 		}},
 	}
 	for name, response := range tests {
 		t.Run(name, func(t *testing.T) {
 			config := runtimeConfig(1)
-			config.FailureMode = Continue
+			config.FailureMode = FailureModeContinue
 			config.Handler = func(context.Context, []int) []Result { return response }
 			var runner *Runner[int]
 			var outcomes []ItemOutcome
@@ -284,7 +237,7 @@ func TestInvalidResponsesAbortBeforeAnyCallback(t *testing.T) {
 }
 
 func TestFailureModesClassifyBeforeCallbacks(t *testing.T) {
-	for _, mode := range []FailureMode{Abort, Continue} {
+	for _, mode := range []FailureMode{FailureModeAbort, FailureModeContinue} {
 		t.Run(string(rune('0'+mode)), func(t *testing.T) {
 			config := runtimeConfig(1)
 			config.FailureMode = mode
@@ -305,7 +258,7 @@ func TestFailureModesClassifyBeforeCallbacks(t *testing.T) {
 			config.OnTerminal = func(item int, outcome ItemOutcome) error {
 				if item == 1 {
 					assert.Len(t, runner.Summary().Failures, 2)
-					if mode == Abort {
+					if mode == FailureModeAbort {
 						<-runner.Aborting()
 					} else {
 						assertChannelOpen(t, runner.Aborting())
@@ -327,7 +280,7 @@ func TestFailureModesClassifyBeforeCallbacks(t *testing.T) {
 			assert.Equal(t, uint64(5), summary.Accepted)
 			assert.Equal(t, uint64(2), summary.Failed)
 			assert.Len(t, outcomes, 5)
-			if mode == Abort {
+			if mode == FailureModeAbort {
 				assert.Equal(t, uint64(1), summary.Succeeded)
 				assert.Equal(t, uint64(2), summary.Abandoned)
 				assert.Equal(t, uint64(3), summary.Attempts)
@@ -458,12 +411,12 @@ func TestWorkerFinishWaitsForAbortPublicationBeforeCleanup(t *testing.T) {
 		defer releaseTestBarrier(cancelRelease)
 		cancel := runner.cancel
 		var firstCancel atomic.Bool
-		runner.cancel = func() {
+		runner.cancel = func(cause error) {
 			if firstCancel.CompareAndSwap(false, true) {
 				close(cancelEntered)
 				<-cancelRelease
 			}
-			cancel()
+			cancel(cause)
 		}
 		abortReturned := make(chan struct{})
 		go func() {
@@ -496,7 +449,7 @@ func TestWorkerFinishWaitsForAbortPublicationBeforeCleanup(t *testing.T) {
 
 func TestIndependentContextErrorsRemainOperationalFailures(t *testing.T) {
 	config := runtimeConfig(1)
-	config.FailureMode = Continue
+	config.FailureMode = FailureModeContinue
 	config.Handler = Items(func(_ context.Context, item int) error {
 		if item == 1 {
 			return context.Canceled

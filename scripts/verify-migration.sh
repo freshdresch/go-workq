@@ -48,7 +48,7 @@ go_test() {
 }
 
 queue_filter='^(TestNewSelectsEngine|TestNewDefaults|TestErrorIdentities'
-queue_filter+='|TestDiagnosticsPackageCompatibility|TestTryPushFull|TestCloseDrainsRemainingItems'
+queue_filter+='|TestDiagnosticsConfigFinalValues|TestTryPushFull|TestCloseDrainsRemainingItems'
 queue_filter+='|TestReceiveWaitClosedBeatsContext|ExampleQueue)$'
 runner_filter='^(TestConfigValidation|TestQueueDefaultsAndOwnership|TestQueueExplicitSettings'
 runner_filter+='|TestFinalDiagnosticsAfterSuccessfulDrain|ExampleRunner_Shutdown)$'
@@ -96,7 +96,8 @@ case "${1:-}" in
     bazel)
         run 300 "${bazel_command[@]}" build "${bazel_options[@]}" \
             //:libraries //:examples //workq:workq_test \
-            //workq/internal/diagnostics:diagnostics_test //runner:runner_test \
+            //workq/diagnostics:diagnostics_test //workq/internal/diagnostics:diagnostics_test \
+            //runner:runner_test \
             //durable:durable_test //durable:durable_fault_test \
             //durable/internal/sqlitefault:sqlitefault_test \
             //durable/internal/randomcrash:randomcrash //durable/worker:worker_test \
@@ -109,7 +110,7 @@ case "${1:-}" in
             //examples/observability:observability_test //examples/overload:overload_test \
             //examples/internal/inventory:inventory_test
         for selection in \
-            '//workq:workq_test TestDiagnosticsPackageCompatibility' \
+            '//workq:workq_test TestDiagnosticsConfigFinalValues' \
             '//runner:runner_test TestQueueExplicitSettings' \
             '//durable:durable_test TestFormatCreationAndReopen' \
             '//durable:durable_fault_test TestFaultProductionDirectorySyncError'

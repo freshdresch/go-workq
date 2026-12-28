@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func newDiagnosticsWakeQueue(
@@ -15,8 +17,8 @@ func newDiagnosticsWakeQueue(
 ) (*Queue[int], *scriptedEngine[int], *diagnosticsRecording, *diagnosticsRecording) {
 	t.Helper()
 	fake := newScriptedEngine[int](8)
-	queue := newTestQueue(t, fake, WithMaxReceiveBatch(1), WithDiagnostics(DiagnosticsConfig{
-		Mode: DiagnosticsCounters, Shards: 2,
+	queue := newTestQueue(t, fake, WithMaxReceiveBatch(1), WithDiagnostics(diagnostics.Config{
+		Mode: diagnostics.ModeCounters, Shards: 2,
 	}))
 	origin := &diagnosticsRecording{counters: &queue.diagnostics.Counters[0]}
 	recipient := &diagnosticsRecording{counters: &queue.diagnostics.Counters[1]}
@@ -37,8 +39,8 @@ func TestDiagnosticsWakeOneCallsAndTransfers(t *testing.T) {
 	require.False(t, woke)
 	side.leaveList(counters, caller, false, func() bool { return false })
 	snapshot := queue.Diagnostics().Consumer
-	assert.Equal(t, uint64(4), snapshot.WakeCalls[WakeOne])
-	assert.Equal(t, uint64(1), snapshot.WakeTransfers[WakeOne])
+	assert.Equal(t, uint64(4), snapshot.WakeCalls[diagnostics.WakeOne])
+	assert.Equal(t, uint64(1), snapshot.WakeTransfers[diagnostics.WakeOne])
 	assert.Equal(t, uint64(1), snapshot.WakeRecipients)
 	assert.Equal(t, uint64(1), snapshot.TokensSent)
 	assert.Equal(t, uint64(1), snapshot.TokensDrainedByCleanup)
@@ -65,8 +67,8 @@ func TestDiagnosticsWakeGroupNoTransfer(t *testing.T) {
 			}
 			require.False(t, side.wakeGroup(recording.consumerGroupCounters(), 1))
 			snapshot := queue.Diagnostics().Consumer
-			assert.Equal(t, uint64(1), snapshot.WakeCalls[WakeGroup])
-			assert.Zero(t, snapshot.WakeTransfers[WakeGroup])
+			assert.Equal(t, uint64(1), snapshot.WakeCalls[diagnostics.WakeGroup])
+			assert.Zero(t, snapshot.WakeTransfers[diagnostics.WakeGroup])
 			assert.Zero(t, snapshot.WakeRecipients)
 			assert.Zero(t, snapshot.TokensSent)
 			assert.Equal(t, uint64(1), snapshot.GroupTarget.Count)
@@ -90,7 +92,7 @@ func TestDiagnosticsWakeGroupRetryAndEarlyExit(t *testing.T) {
 	}
 }
 
-func testDiagnosticsWakeGroupRetryAndEarlyExit(t *testing.T, config DiagnosticsConfig) {
+func testDiagnosticsWakeGroupRetryAndEarlyExit(t *testing.T, config diagnostics.Config) {
 	queue := newTestQueue(t, newScriptedEngine[int](8), WithDiagnostics(config))
 	recording := &diagnosticsRecording{counters: &queue.diagnostics.Counters[0]}
 	recipient := &diagnosticsRecording{
@@ -112,7 +114,7 @@ func testDiagnosticsWakeGroupRetryAndEarlyExit(t *testing.T, config DiagnosticsC
 	side.afterGroupToken = func() {
 		requireToken(t, callers[sends])
 		recipient.startRetry(recipient.consumerCounters())
-		recipient.finishRetry(recipient.consumerCounters(), RetryCanceled)
+		recipient.finishRetry(recipient.consumerCounters(), diagnostics.RetryCanceled)
 		sends++
 		side.leavePolling(nil, func() bool { return false })
 	}
@@ -120,7 +122,7 @@ func testDiagnosticsWakeGroupRetryAndEarlyExit(t *testing.T, config DiagnosticsC
 	assert.Equal(t, 2, attempts)
 	assert.Equal(t, 3, sends)
 	snapshot := queue.Diagnostics().Consumer
-	assert.Equal(t, uint64(1), snapshot.WakeCalls[WakeGroup])
+	assert.Equal(t, uint64(1), snapshot.WakeCalls[diagnostics.WakeGroup])
 	assert.Equal(t, uint64(1), snapshot.GroupTarget.Count)
 	assert.Equal(t, uint64(4), snapshot.GroupTarget.Sum)
 	assert.Equal(t, uint64(1), snapshot.GroupActualSize.Count)
@@ -170,23 +172,26 @@ func TestDiagnosticsWakePublicationFloorAndSources(t *testing.T) {
 	}, nil)
 	require.False(t, queue.wakeConsumersAfterPublication(recording))
 	snapshot := queue.Diagnostics().Consumer
-	assert.Equal(t, uint64(1), snapshot.AvailableItems[PublicationProbe].ZeroCount)
+	assert.Equal(t, uint64(1), snapshot.AvailableItems[diagnostics.PublicationProbe].ZeroCount)
 	assert.Equal(t, uint64(1), snapshot.GroupTarget.Sum)
 	assert.Equal(t, uint64(1), snapshot.GroupActualSize.Sum)
 	queue.leaveConsumerList(recording, caller, false)
 	fake.pushRaw(1, 2, 3)
-	assert.Equal(t, uint32(3), queue.consumerTarget(recording, CleanupProbe))
+	assert.Equal(t, uint32(3), queue.consumerTarget(recording, diagnostics.CleanupProbe))
 	assert.True(t, queue.peekItems(recording))
 	assert.True(t, queue.peekRoom(recording))
 	snapshot = queue.Diagnostics().Consumer
-	assert.Equal(t, uint64(2), snapshot.AvailableItems[CleanupProbe].Count)
-	assert.Equal(t, uint64(6), snapshot.AvailableItems[CleanupProbe].Sum)
-	assert.Equal(t, uint64(1), snapshot.AvailableItems[PublicationProbe].Count)
+	assert.Equal(t, uint64(2), snapshot.AvailableItems[diagnostics.CleanupProbe].Count)
+	assert.Equal(t, uint64(6), snapshot.AvailableItems[diagnostics.CleanupProbe].Sum)
+	assert.Equal(t, uint64(1), snapshot.AvailableItems[diagnostics.PublicationProbe].Count)
 	producer := queue.Diagnostics().Producer
-	assert.Equal(t, uint64(1), producer.ReusableSlots[CleanupProbe].Count)
-	assert.Equal(t, uint64(5), producer.ReusableSlots[CleanupProbe].Sum)
-	assert.Zero(t, producer.ReusableSlots[PublicationProbe].Count)
-	assert.Zero(t, queue.diagnostics.Counters[1].Consumer.Capacity[CleanupProbe].Count.Load())
+	assert.Equal(t, uint64(1), producer.ReusableSlots[diagnostics.CleanupProbe].Count)
+	assert.Equal(t, uint64(5), producer.ReusableSlots[diagnostics.CleanupProbe].Sum)
+	assert.Zero(t, producer.ReusableSlots[diagnostics.PublicationProbe].Count)
+	assert.Zero(
+		t,
+		queue.diagnostics.Counters[1].Consumer.Capacity[diagnostics.CleanupProbe].Count.Load(),
+	)
 	assertIdleQueue(t, queue)
 }
 
@@ -258,8 +263,8 @@ func TestDiagnosticsWakeEndpointTokenOwnership(t *testing.T) {
 						assert.Zero(t, recipientCounters.TokensReceivedForRetry.Load())
 					} else {
 						assert.Equal(t, uint64(2), recipientCounters.TokensReceivedForRetry.Load())
-						assert.Equal(t, uint64(1), recipientCounters.WakeRetryEnds[RetryReparked].Load())
-						assert.Equal(t, uint64(1), recipientCounters.WakeRetryEnds[RetryProgress].Load())
+						assert.Equal(t, uint64(1), recipientCounters.WakeRetryEnds[diagnostics.RetryReparked].Load())
+						assert.Equal(t, uint64(1), recipientCounters.WakeRetryEnds[diagnostics.RetryProgress].Load())
 						if producer {
 							assert.Equal(t, uint64(1), recipientCounters.ProducerOldestReenlistments.Load())
 						}
@@ -282,7 +287,7 @@ func TestDiagnosticsWakeEndpointConsumerGroup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		queue := newTestQueue(t, newScriptedEngine[int](8),
 			WithConsumerWait(WaitStrategy{}), WithMaxReceiveBatch(1),
-			WithDiagnostics(DiagnosticsConfig{Mode: DiagnosticsCounters, Shards: 4}))
+			WithDiagnostics(diagnostics.Config{Mode: diagnostics.ModeCounters, Shards: 4}))
 		origin := queue.NewDiagnosticsEndpoint()
 		results := make(chan error, 3)
 		for range 3 {
@@ -302,12 +307,12 @@ func TestDiagnosticsWakeEndpointConsumerGroup(t *testing.T) {
 		}
 		counters := &queue.diagnostics.Counters[origin.shard].Consumer
 		assert.Equal(t, uint64(3), counters.TokensSent.Load())
-		assert.Equal(t, uint64(1), counters.WakeTransfers[WakeGroup].Load())
+		assert.Equal(t, uint64(1), counters.WakeTransfers[diagnostics.WakeGroup].Load())
 		assert.Zero(t, counters.TokensReceivedForRetry.Load())
 		for index := 1; index < 4; index++ {
 			recipient := &queue.diagnostics.Counters[index].Consumer
 			assert.Equal(t, uint64(1), recipient.TokensReceivedForRetry.Load())
-			assert.Equal(t, uint64(1), recipient.WakeRetryEnds[RetryProgress].Load())
+			assert.Equal(t, uint64(1), recipient.WakeRetryEnds[diagnostics.RetryProgress].Load())
 			assert.Zero(t, recipient.TokensSent.Load())
 		}
 		assertDiagnosticsConserved(t, queue.Diagnostics(), 3, 3)
@@ -344,17 +349,17 @@ func TestDiagnosticsWakeCleanupProbeAfterRelease(t *testing.T) {
 			}, nil)
 			queue.leaveConsumerPolling(recording)
 			snapshot := queue.Diagnostics().Consumer
-			assert.Equal(t, uint64(1), snapshot.AvailableItems[CleanupProbe].Count)
-			assert.Equal(t, uint64(1), snapshot.AvailableItems[CleanupProbe].Sum)
-			assert.Zero(t, snapshot.AvailableItems[PublicationProbe].Count)
+			assert.Equal(t, uint64(1), snapshot.AvailableItems[diagnostics.CleanupProbe].Count)
+			assert.Equal(t, uint64(1), snapshot.AvailableItems[diagnostics.CleanupProbe].Sum)
+			assert.Zero(t, snapshot.AvailableItems[diagnostics.PublicationProbe].Count)
 			assert.Equal(t, uint64(1), snapshot.WakeRecipients)
 			assert.Equal(t, uint64(1), snapshot.TokensSent)
 			if procs == 1 {
-				assert.Equal(t, uint64(1), snapshot.WakeCalls[WakeOne])
-				assert.Zero(t, snapshot.WakeCalls[WakeGroup])
+				assert.Equal(t, uint64(1), snapshot.WakeCalls[diagnostics.WakeOne])
+				assert.Zero(t, snapshot.WakeCalls[diagnostics.WakeGroup])
 			} else {
-				assert.Zero(t, snapshot.WakeCalls[WakeOne])
-				assert.Equal(t, uint64(1), snapshot.WakeCalls[WakeGroup])
+				assert.Zero(t, snapshot.WakeCalls[diagnostics.WakeOne])
+				assert.Equal(t, uint64(1), snapshot.WakeCalls[diagnostics.WakeGroup])
 			}
 			fake.setHooks(nil, nil)
 			queue.leaveConsumerList(recording, caller, false)
@@ -376,9 +381,9 @@ func TestDiagnosticsWakeProducerCleanupProbeAfterRelease(t *testing.T) {
 	}, nil)
 	require.ErrorIs(t, queue.leavePollingClosed(recording, 0), ErrClosed)
 	snapshot := queue.Diagnostics().Producer
-	assert.Equal(t, uint64(1), snapshot.ReusableSlots[CleanupProbe].Count)
-	assert.Equal(t, uint64(8), snapshot.ReusableSlots[CleanupProbe].Sum)
-	assert.Equal(t, uint64(1), snapshot.ReusableSlots[CleanupProbe].AtCapacity)
+	assert.Equal(t, uint64(1), snapshot.ReusableSlots[diagnostics.CleanupProbe].Count)
+	assert.Equal(t, uint64(8), snapshot.ReusableSlots[diagnostics.CleanupProbe].Sum)
+	assert.Equal(t, uint64(1), snapshot.ReusableSlots[diagnostics.CleanupProbe].AtCapacity)
 	assert.Equal(t, uint64(1), snapshot.WakeRecipients)
 	assert.Equal(t, uint64(1), snapshot.TokensSent)
 	fake.setHooks(nil, nil)

@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func TestDiagnosticsSnapshotSequentialDelta(t *testing.T) {
@@ -19,31 +21,32 @@ func TestDiagnosticsSnapshotSequentialDelta(t *testing.T) {
 	require.NoError(t, queue.TryPush(2))
 	require.NoError(t, queue.TryPush(3))
 	after := queue.Diagnostics()
-	assert.Equal(t, uint64(1), before.Producer.Attempts[PhaseInitial])
-	assert.Equal(t, uint64(3), after.Producer.Attempts[PhaseInitial])
+	const initial = diagnostics.PhaseInitial
+	assert.Equal(t, uint64(1), before.Producer.Attempts[initial])
+	assert.Equal(t, uint64(3), after.Producer.Attempts[initial])
 	assert.Equal(
 		t,
 		uint64(2),
-		after.Producer.Attempts[PhaseInitial]-before.Producer.Attempts[PhaseInitial],
+		after.Producer.Attempts[initial]-before.Producer.Attempts[initial],
 	)
 	assert.Equal(
 		t,
 		uint64(2),
-		after.Producer.MovedItems[PhaseInitial]-before.Producer.MovedItems[PhaseInitial],
+		after.Producer.MovedItems[initial]-before.Producer.MovedItems[initial],
 	)
 	assert.Equal(t, uint64(2), after.Producer.RequestedSize.Count-before.Producer.RequestedSize.Count)
 }
 
-func assertDiagnosticsSnapshotDisabled(t *testing.T, snapshot DiagnosticsSnapshot) {
+func assertDiagnosticsSnapshotDisabled(t *testing.T, snapshot diagnostics.Snapshot) {
 	t.Helper()
-	assert.Equal(t, DiagnosticsProducerSnapshot{}, snapshot.Producer)
-	assert.Equal(t, DiagnosticsConsumerSnapshot{}, snapshot.Consumer)
-	assert.Equal(t, DiagnosticsWaitState{}, snapshot.WaitState)
+	assert.Equal(t, diagnostics.ProducerSnapshot{}, snapshot.Producer)
+	assert.Equal(t, diagnostics.ConsumerSnapshot{}, snapshot.Consumer)
+	assert.Equal(t, diagnostics.WaitState{}, snapshot.WaitState)
 }
 
 func TestDiagnosticsSnapshotLiveClose(t *testing.T) {
-	for _, mode := range []DiagnosticsMode{
-		DiagnosticsDisabled, DiagnosticsCounters, DiagnosticsTiming,
+	for _, mode := range []diagnostics.Mode{
+		diagnostics.ModeDisabled, diagnostics.ModeCounters, diagnostics.ModeTiming,
 	} {
 		for _, producer := range []bool{false, true} {
 			for _, polling := range []bool{false, true} {
@@ -60,7 +63,7 @@ func TestDiagnosticsSnapshotLiveClose(t *testing.T) {
 
 func testDiagnosticsSnapshotLiveClose(
 	t *testing.T,
-	mode DiagnosticsMode,
+	mode diagnostics.Mode,
 	producer, polling bool,
 ) {
 	t.Helper()
@@ -69,8 +72,8 @@ func testDiagnosticsSnapshotLiveClose(
 	if polling {
 		strategy.Yields = 1
 	}
-	config := DiagnosticsConfig{Mode: mode}
-	if mode == DiagnosticsTiming {
+	config := diagnostics.Config{Mode: mode}
+	if mode == diagnostics.ModeTiming {
 		config.TimingSampleEvery = 1
 	}
 	queue := newTestQueue(
@@ -110,16 +113,16 @@ func testDiagnosticsSnapshotLiveClose(
 	}()
 	<-attemptEntered
 	before := queue.Diagnostics()
-	liveState := DiagnosticsSideWaitState{Parked: 1}
+	liveState := diagnostics.SideWaitState{Parked: 1}
 	if polling {
-		liveState = DiagnosticsSideWaitState{Pollers: 1}
+		liveState = diagnostics.SideWaitState{Pollers: 1}
 	}
 	actualState := diagnosticsWaitState(queue.consumers.load())
 	if producer {
 		actualState = diagnosticsWaitState(queue.producers.load())
 	}
 	assert.Equal(t, liveState, actualState)
-	if mode == DiagnosticsDisabled {
+	if mode == diagnostics.ModeDisabled {
 		assertDiagnosticsSnapshotDisabled(t, before)
 	} else {
 		state := before.WaitState.Consumer
@@ -135,7 +138,7 @@ func testDiagnosticsSnapshotLiveClose(
 	}()
 	<-closePublished
 	during := queue.Diagnostics()
-	if mode == DiagnosticsDisabled {
+	if mode == diagnostics.ModeDisabled {
 		assertDiagnosticsSnapshotDisabled(t, during)
 	} else {
 		assert.True(t, during.WaitState.Consumer.Closed)
@@ -150,7 +153,7 @@ func testDiagnosticsSnapshotLiveClose(
 	close(resumeClose)
 	<-closed
 	afterClose := queue.Diagnostics()
-	if mode == DiagnosticsDisabled {
+	if mode == diagnostics.ModeDisabled {
 		assertDiagnosticsSnapshotDisabled(t, afterClose)
 	} else {
 		assert.True(t, afterClose.WaitState.Consumer.Closed)
@@ -161,28 +164,28 @@ func testDiagnosticsSnapshotLiveClose(
 	afterJoin := queue.Diagnostics()
 	assertIdleQueue(t, queue)
 	assert.Equal(t, before.Config, afterJoin.Config)
-	if mode == DiagnosticsDisabled {
+	if mode == diagnostics.ModeDisabled {
 		assertDiagnosticsSnapshotDisabled(t, afterJoin)
 		return
 	}
-	assert.Equal(t, DiagnosticsWaitState{
-		Producer: DiagnosticsSideWaitState{Closed: true},
-		Consumer: DiagnosticsSideWaitState{Closed: true},
+	assert.Equal(t, diagnostics.WaitState{
+		Producer: diagnostics.SideWaitState{Closed: true},
+		Consumer: diagnostics.SideWaitState{Closed: true},
 	}, afterJoin.WaitState)
-	beforeCleanup := afterClose.Consumer.DiagnosticsSideSnapshot
-	afterCleanup := afterJoin.Consumer.DiagnosticsSideSnapshot
+	beforeCleanup := afterClose.Consumer.SideSnapshot
+	afterCleanup := afterJoin.Consumer.SideSnapshot
 	if producer {
-		beforeCleanup = afterClose.Producer.DiagnosticsSideSnapshot
-		afterCleanup = afterJoin.Producer.DiagnosticsSideSnapshot
+		beforeCleanup = afterClose.Producer.SideSnapshot
+		afterCleanup = afterJoin.Producer.SideSnapshot
 	}
-	assert.Zero(t, beforeCleanup.WaitEnds[WaitClosed])
-	assert.Equal(t, uint64(1), afterCleanup.WaitEnds[WaitClosed])
+	assert.Zero(t, beforeCleanup.WaitEnds[diagnostics.WaitClosed])
+	assert.Equal(t, uint64(1), afterCleanup.WaitEnds[diagnostics.WaitClosed])
 	assert.Equal(t, uint64(1), afterCleanup.WaitStarts)
 	if !polling {
 		assert.Zero(t, beforeCleanup.ParkSelectStarts)
-		assert.Equal(t, uint64(1), afterCleanup.ParkSelectEnds[ParkDone])
+		assert.Equal(t, uint64(1), afterCleanup.ParkSelectEnds[diagnostics.ParkDone])
 	}
-	if mode == DiagnosticsTiming {
+	if mode == diagnostics.ModeTiming {
 		assert.Zero(t, beforeCleanup.Timing.WaitSamples)
 		assert.Equal(t, uint64(1), afterCleanup.Timing.WaitSamples)
 	}
@@ -199,7 +202,7 @@ func TestDiagnosticsSnapshotEndpointCloseDrain(t *testing.T) {
 		detached := before
 		loaded := make(chan struct{})
 		resume := make(chan struct{})
-		firstResults := make(chan DiagnosticsSnapshot, 1)
+		firstResults := make(chan diagnostics.Snapshot, 1)
 		go func() {
 			firstResults <- queue.collectDiagnostics(&internaldiagnostics.ReductionControl{
 				Counters: &queue.diagnostics.Counters[producer.shard].Producer.SideCounters,

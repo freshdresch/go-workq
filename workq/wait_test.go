@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 // waitTestTimeout bounds how long a test waits for receiveWait to return or reach a state, so a
@@ -756,8 +758,8 @@ func newFullTestQueue(t *testing.T, options ...Option) (*Queue[int], *scriptedEn
 }
 
 // enqueueAttempt returns an attempt that pushes item with one Enqueue, as a one-item push does.
-func enqueueAttempt(queue *Queue[int], item int) func(AttemptPhase) int {
-	return func(AttemptPhase) int {
+func enqueueAttempt(queue *Queue[int], item int) func(diagnostics.AttemptPhase) int {
+	return func(diagnostics.AttemptPhase) int {
 		if err := queue.engine.Enqueue(item); err != nil {
 			return 0
 		}
@@ -784,7 +786,7 @@ func startPushWaitWith(
 	ctx context.Context,
 	t *testing.T,
 	queue *Queue[int],
-	attempt func(AttemptPhase) int,
+	attempt func(diagnostics.AttemptPhase) int,
 	pushedBefore int,
 ) <-chan pushWaitResult {
 	t.Helper()
@@ -862,7 +864,7 @@ func TestPushWaitPartialExtraAttempt(t *testing.T) {
 			fake.takeRaw(3)
 		}
 	}, nil)
-	attempt := func(AttemptPhase) int {
+	attempt := func(diagnostics.AttemptPhase) int {
 		enqueued, _ := queue.engine.EnqueueBurst([]int{5, 6, 7})
 		return enqueued
 	}

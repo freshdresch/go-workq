@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/freshdresch/go-data-structures/ring"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 const (
@@ -413,7 +415,7 @@ func TestDiagnosticsQueueProtocolStress(t *testing.T) {
 
 func runDiagnosticsProtocolStressRound(
 	t *testing.T,
-	diagnosticsConfig DiagnosticsConfig,
+	diagnosticsConfig diagnostics.Config,
 	round int,
 ) {
 	t.Helper()

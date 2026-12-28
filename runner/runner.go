@@ -14,7 +14,7 @@ import (
 type Runner[T any] struct {
 	queue      *workq.Queue[T]
 	ctx        context.Context
-	cancel     context.CancelFunc
+	cancel     context.CancelCauseFunc
 	accounting accounting
 	lifecycle  lifecycle
 	config     Config[T]
@@ -24,14 +24,17 @@ type Runner[T any] struct {
 
 // New validates config and starts a single-use runner. The caller must eventually join it
 // through Shutdown, StopAdmission followed by Wait, or Abort followed by Wait.
+//
+// Every error wraps ErrInvalidConfig. An invalid capacity, batch limit, wait strategy, or
+// diagnostics setting also wraps the error of workq for it.
 func New[T any](config Config[T]) (*Runner[T], error) {
 	resolved, err := resolveConfig(config)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	queue, err := workq.New[T](resolved.Capacity, queueOptions(resolved)...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	runner := newRunnerState(queue, resolved.ErrorLimit, resolved.Workers, nil)
 	runner.config = resolved
@@ -44,9 +47,13 @@ func New[T any](config Config[T]) (*Runner[T], error) {
 	return runner, nil
 }
 
-type abortRecord struct {
+// abortError is the cause of the context of a runner that aborted.
+type abortError struct {
 	cause error
 }
+
+func (e *abortError) Error() string { return e.cause.Error() }
+func (e *abortError) Unwrap() error { return e.cause }
 
 type lifecycle struct {
 	mu                 sync.Mutex
@@ -54,7 +61,7 @@ type lifecycle struct {
 	active             int
 	admissionsDone     chan struct{}
 	coordinatorStarted bool
-	abortRecord        atomic.Pointer[abortRecord]
+	abortErr           atomic.Pointer[abortError]
 	aborting           chan struct{}
 	done               chan struct{}
 	completed          bool
@@ -68,7 +75,7 @@ func newRunnerState[T any](
 	workerCount int,
 	finish func(),
 ) *Runner[T] {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	return &Runner[T]{
 		queue:  queue,
 		ctx:    ctx,
@@ -112,7 +119,8 @@ func (r *Runner[T]) SubmitBatch(ctx context.Context, items []T) (int, error) {
 		return 0, err
 	}
 	submitCtx := r.ctx
-	if ctx.Done() != nil {
+	cancelable := ctx.Done() != nil
+	if cancelable {
 		var cancel context.CancelCauseFunc
 		submitCtx, cancel = context.WithCancelCause(context.Background())
 		callerRegistration := registerCancellation(ctx, func() { cancel(ctx.Err()) })
@@ -129,7 +137,7 @@ func (r *Runner[T]) SubmitBatch(ctx context.Context, items []T) (int, error) {
 	}
 	accepted, err := r.queue.PushBatch(submitCtx, items)
 	r.accounting.recordAccepted(uint64(accepted))
-	if errors.Is(err, context.Canceled) {
+	if cancelable && errors.Is(err, context.Canceled) {
 		err = context.Cause(submitCtx)
 	}
 	return accepted, r.classifyPushError(err)

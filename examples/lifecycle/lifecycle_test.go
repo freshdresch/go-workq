@@ -12,18 +12,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/freshdresch/go-workq/workq"
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func newLifecycleQueue(
 	t *testing.T,
 	capacity, receiveLimit int,
-	diagnostics workq.DiagnosticsConfig,
+	settings diagnostics.Config,
 ) *workq.Queue[int] {
 	t.Helper()
 	queue, err := workq.New[int](
 		capacity,
 		workq.WithMaxPushBatch(1),
-		workq.WithDiagnostics(diagnostics),
+		workq.WithDiagnostics(settings),
 		workq.WithMaxReceiveBatch(receiveLimit),
 		workq.WithConsumerWait(workq.WaitStrategy{}),
 		workq.WithProducerWait(workq.WaitStrategy{}),
@@ -45,11 +46,11 @@ func TestLifecycleGracefulDrain(t *testing.T) {
 	runLifecycleModes(t, runLifecycleGracefulDrain)
 }
 
-func runLifecycleGracefulDrain(t *testing.T, diagnostics workq.DiagnosticsConfig) {
+func runLifecycleGracefulDrain(t *testing.T, settings diagnostics.Config) {
 	for _, ending := range []string{"source stop", "finite exhaustion"} {
 		t.Run(ending, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				queue := newLifecycleQueue(t, 2, 1, diagnostics)
+				queue := newLifecycleQueue(t, 2, 1, settings)
 				abortCtx, abort := context.WithCancel(context.Background())
 				sourceCtx, stopSources := context.WithCancel(abortCtx)
 				supervisor := &runSupervisor{abort: abort}
@@ -135,11 +136,11 @@ func TestLifecycleGraceDeadline(t *testing.T) {
 	runLifecycleModes(t, runLifecycleGraceDeadline)
 }
 
-func runLifecycleGraceDeadline(t *testing.T, diagnostics workq.DiagnosticsConfig) {
+func runLifecycleGraceDeadline(t *testing.T, settings diagnostics.Config) {
 	for _, blocked := range []string{"producer", "consumer"} {
 		t.Run(blocked, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				queue := newLifecycleQueue(t, 2, 1, diagnostics)
+				queue := newLifecycleQueue(t, 2, 1, settings)
 				abortCtx, abort := context.WithCancel(context.Background())
 				sourceCtx, stopSources := context.WithCancel(abortCtx)
 				supervisor := &runSupervisor{abort: abort}
@@ -228,9 +229,9 @@ func TestLifecycleCompletedDrainStopsSupervision(t *testing.T) {
 	runLifecycleModes(t, runLifecycleCompletedDrainStopsSupervision)
 }
 
-func runLifecycleCompletedDrainStopsSupervision(t *testing.T, diagnostics workq.DiagnosticsConfig) {
+func runLifecycleCompletedDrainStopsSupervision(t *testing.T, settings diagnostics.Config) {
 	synctest.Test(t, func(t *testing.T) {
-		queue := newLifecycleQueue(t, 2, 1, diagnostics)
+		queue := newLifecycleQueue(t, 2, 1, settings)
 		abortCtx, abort := context.WithCancel(context.Background())
 		supervisor := &runSupervisor{abort: abort}
 		var producers, consumers sync.WaitGroup
@@ -278,9 +279,9 @@ func TestLifecycleWaitsForHandlerAfterAbort(t *testing.T) {
 	runLifecycleModes(t, runLifecycleWaitsForHandlerAfterAbort)
 }
 
-func runLifecycleWaitsForHandlerAfterAbort(t *testing.T, diagnostics workq.DiagnosticsConfig) {
+func runLifecycleWaitsForHandlerAfterAbort(t *testing.T, settings diagnostics.Config) {
 	synctest.Test(t, func(t *testing.T) {
-		queue := newLifecycleQueue(t, 2, 1, diagnostics)
+		queue := newLifecycleQueue(t, 2, 1, settings)
 		abortCtx, abort := context.WithCancel(context.Background())
 		supervisor := &runSupervisor{abort: abort}
 		entered, release, drained := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -323,9 +324,9 @@ func TestLifecycleHandlerFailure(t *testing.T) {
 	runLifecycleModes(t, runLifecycleHandlerFailure)
 }
 
-func runLifecycleHandlerFailure(t *testing.T, diagnostics workq.DiagnosticsConfig) {
+func runLifecycleHandlerFailure(t *testing.T, settings diagnostics.Config) {
 	synctest.Test(t, func(t *testing.T) {
-		queue := newLifecycleQueue(t, 4, 3, diagnostics)
+		queue := newLifecycleQueue(t, 4, 3, settings)
 		abortCtx, abort := context.WithCancel(context.Background())
 		sourceCtx, stopSources := context.WithCancel(abortCtx)
 		supervisor := &runSupervisor{abort: abort}
@@ -400,10 +401,10 @@ func TestLifecycleIndependentFailures(t *testing.T) {
 	runLifecycleModes(t, runLifecycleIndependentFailures)
 }
 
-func runLifecycleIndependentFailures(t *testing.T, diagnostics workq.DiagnosticsConfig) {
+func runLifecycleIndependentFailures(t *testing.T, settings diagnostics.Config) {
 	t.Run("independent request deadline", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			queue := newLifecycleQueue(t, 2, 1, diagnostics)
+			queue := newLifecycleQueue(t, 2, 1, settings)
 			abortCtx, abort := context.WithCancel(context.Background())
 			supervisor := &runSupervisor{abort: abort}
 			firstEntered, secondEntered := make(chan struct{}), make(chan struct{})
@@ -458,7 +459,7 @@ func runLifecycleIndependentFailures(t *testing.T, diagnostics workq.Diagnostics
 	for _, ending := range []string{"deadline first", "unmarked context error"} {
 		t.Run(ending, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				queue := newLifecycleQueue(t, 2, 1, diagnostics)
+				queue := newLifecycleQueue(t, 2, 1, settings)
 				abortCtx, abort := context.WithCancel(context.Background())
 				supervisor := &runSupervisor{abort: abort}
 				entered, release := make(chan struct{}), make(chan struct{})
@@ -513,11 +514,11 @@ func TestLifecycleSourceFailureAndExplicitAbort(t *testing.T) {
 	runLifecycleModes(t, runLifecycleSourceFailureAndExplicitAbort)
 }
 
-func runLifecycleSourceFailureAndExplicitAbort(t *testing.T, diagnostics workq.DiagnosticsConfig) {
+func runLifecycleSourceFailureAndExplicitAbort(t *testing.T, settings diagnostics.Config) {
 	for _, ending := range []string{"source failure", "explicit abort"} {
 		t.Run(ending, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				queue := newLifecycleQueue(t, 2, 1, diagnostics)
+				queue := newLifecycleQueue(t, 2, 1, settings)
 				abortCtx, abort := context.WithCancel(context.Background())
 				sourceCtx, stopSources := context.WithCancel(abortCtx)
 				supervisor := &runSupervisor{abort: abort}
@@ -575,11 +576,11 @@ func TestLifecyclePartialPushBatch(t *testing.T) {
 	runLifecycleModes(t, runLifecyclePartialPushBatch)
 }
 
-func runLifecyclePartialPushBatch(t *testing.T, diagnostics workq.DiagnosticsConfig) {
+func runLifecyclePartialPushBatch(t *testing.T, settings diagnostics.Config) {
 	for _, ending := range []string{"retry suffix", "abort"} {
 		t.Run(ending, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				queue := newLifecycleQueue(t, 2, 1, diagnostics)
+				queue := newLifecycleQueue(t, 2, 1, settings)
 				abortCtx, abort := context.WithCancel(context.Background())
 				supervisor := &runSupervisor{abort: abort}
 				var producers, consumers sync.WaitGroup
@@ -673,11 +674,11 @@ func TestLifecycleAdmissionGate(t *testing.T) {
 	runLifecycleModes(t, runLifecycleAdmissionGate)
 }
 
-func runLifecycleAdmissionGate(t *testing.T, diagnostics workq.DiagnosticsConfig) {
+func runLifecycleAdmissionGate(t *testing.T, settings diagnostics.Config) {
 	for _, ending := range []string{"normal", "canceled partial"} {
 		t.Run(ending, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				queue := newLifecycleQueue(t, 4, 1, diagnostics)
+				queue := newLifecycleQueue(t, 4, 1, settings)
 				submitCtx, cancelSubmit := context.WithCancel(context.Background())
 				gate := &admissionGate{}
 				release, joined := make(chan struct{}), make(chan struct{})
@@ -751,10 +752,10 @@ func TestLifecyclePipelineFailure(t *testing.T) {
 	runLifecycleModes(t, runLifecyclePipelineFailure)
 }
 
-func runLifecyclePipelineFailure(t *testing.T, diagnostics workq.DiagnosticsConfig) {
+func runLifecyclePipelineFailure(t *testing.T, settings diagnostics.Config) {
 	synctest.Test(t, func(t *testing.T) {
-		stage1 := newLifecycleQueue(t, 2, 2, diagnostics)
-		stage2 := newLifecycleQueue(t, 1, 1, diagnostics)
+		stage1 := newLifecycleQueue(t, 2, 2, settings)
+		stage2 := newLifecycleQueue(t, 1, 1, settings)
 		abortCtx, abort := context.WithCancel(context.Background())
 		supervisor := &runSupervisor{abort: abort}
 		entered, release := make(chan struct{}), make(chan struct{})
@@ -835,9 +836,9 @@ func TestLifecycleSelfFeedingFailure(t *testing.T) {
 	runLifecycleModes(t, runLifecycleSelfFeedingFailure)
 }
 
-func runLifecycleSelfFeedingFailure(t *testing.T, diagnostics workq.DiagnosticsConfig) {
+func runLifecycleSelfFeedingFailure(t *testing.T, settings diagnostics.Config) {
 	synctest.Test(t, func(t *testing.T) {
-		queue := newLifecycleQueue(t, 1, 1, diagnostics)
+		queue := newLifecycleQueue(t, 1, 1, settings)
 		abortCtx, abort := context.WithCancel(context.Background())
 		supervisor := &runSupervisor{abort: abort}
 		rootEntered, peerEntered := make(chan struct{}), make(chan struct{})
@@ -943,18 +944,18 @@ func runLifecycleSelfFeedingFailure(t *testing.T, diagnostics workq.DiagnosticsC
 	})
 }
 
-func runLifecycleModes(t *testing.T, run func(*testing.T, workq.DiagnosticsConfig)) {
+func runLifecycleModes(t *testing.T, run func(*testing.T, diagnostics.Config)) {
 	t.Helper()
 	for _, scenario := range []struct {
 		name   string
-		config workq.DiagnosticsConfig
+		config diagnostics.Config
 	}{
 		{name: "disabled"},
-		{name: "counters", config: workq.DiagnosticsConfig{
-			Mode: workq.DiagnosticsCounters, Shards: 1, CapacitySampleEvery: 1,
+		{name: "counters", config: diagnostics.Config{
+			Mode: diagnostics.ModeCounters, Shards: 1, CapacitySampleEvery: 1,
 		}},
-		{name: "timing", config: workq.DiagnosticsConfig{
-			Mode: workq.DiagnosticsTiming, Shards: 1,
+		{name: "timing", config: diagnostics.Config{
+			Mode: diagnostics.ModeTiming, Shards: 1,
 			CapacitySampleEvery: 1, TimingSampleEvery: 1,
 		}},
 	} {

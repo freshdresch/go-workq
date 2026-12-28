@@ -54,12 +54,12 @@ func TestDiagnosticsHistogramDurationEdges(t *testing.T) {
 }
 
 func TestDiagnosticsHistogramCapacityAndEmpty(t *testing.T) {
-	storage := New(diagnosticvalues.DiagnosticsConfig{
-		Mode: diagnosticvalues.DiagnosticsTiming, Shards: 2,
+	storage := New(diagnosticvalues.Config{
+		Mode: diagnosticvalues.ModeTiming, Shards: 2,
 	})
 	empty := storage.Snapshot(nil)
-	assert.Equal(t, diagnosticvalues.DiagnosticsProducerSnapshot{}, empty.Producer)
-	assert.Equal(t, diagnosticvalues.DiagnosticsConsumerSnapshot{}, empty.Consumer)
+	assert.Equal(t, diagnosticvalues.ProducerSnapshot{}, empty.Producer)
+	assert.Equal(t, diagnosticvalues.ConsumerSnapshot{}, empty.Consumer)
 	for source := range diagnosticvalues.CapacitySourceCount {
 		histogram := &storage.Counters[1].Producer.Capacity[source]
 		histogram.Record(0, 64)
@@ -75,12 +75,12 @@ func TestDiagnosticsHistogramCapacityAndEmpty(t *testing.T) {
 		want.Buckets[0], want.Buckets[33], want.Buckets[source+1] = 1, 1, 1
 		assert.Equal(t, want, histogram, "source %d", source)
 	}
-	assert.Equal(t, diagnosticvalues.DiagnosticsConsumerSnapshot{}, snapshot.Consumer)
+	assert.Equal(t, diagnosticvalues.ConsumerSnapshot{}, snapshot.Consumer)
 }
 
 func TestDiagnosticsHistogramWrap(t *testing.T) {
-	storage := New(diagnosticvalues.DiagnosticsConfig{
-		Mode: diagnosticvalues.DiagnosticsTiming, Shards: 2,
+	storage := New(diagnosticvalues.Config{
+		Mode: diagnosticvalues.ModeTiming, Shards: 2,
 	})
 	for i := range storage.Counters {
 		histogram := &storage.Counters[i].Producer.RequestedSize
@@ -107,7 +107,7 @@ func TestDiagnosticsHistogramWrap(t *testing.T) {
 	)
 	// Reduction itself must wrap, independently of recording into a shard.
 	for i := range storage.Counters {
-		histogram := &storage.Counters[i].Consumer.Capacity[diagnosticvalues.DiagnosticProbe]
+		histogram := &storage.Counters[i].Consumer.Capacity[diagnosticvalues.SampledProbe]
 		histogram.Record(64, 64)
 		histogram.Count.Store(uint64(1) << 63)
 		histogram.Sum.Store(uint64(1) << 63)
@@ -119,13 +119,13 @@ func TestDiagnosticsHistogramWrap(t *testing.T) {
 		diagnosticvalues.CapacityHistogram{
 			SizeHistogram: diagnosticvalues.SizeHistogram{Min: 64, Max: 64},
 		},
-		storage.Snapshot(nil).Consumer.AvailableItems[diagnosticvalues.DiagnosticProbe],
+		storage.Snapshot(nil).Consumer.AvailableItems[diagnosticvalues.SampledProbe],
 	)
 }
 
 func TestDiagnosticsSnapshotShardsAndDetachment(t *testing.T) {
-	storage := New(diagnosticvalues.DiagnosticsConfig{
-		Mode: diagnosticvalues.DiagnosticsTiming, Shards: 4,
+	storage := New(diagnosticvalues.Config{
+		Mode: diagnosticvalues.ModeTiming, Shards: 4,
 	})
 	for i := 1; i < len(storage.Counters); i++ {
 		shard := &storage.Counters[i]
@@ -185,8 +185,8 @@ func TestDiagnosticsSnapshotShardsAndDetachment(t *testing.T) {
 }
 
 func TestDiagnosticsHistogramConcurrentRecording(t *testing.T) {
-	storage := New(diagnosticvalues.DiagnosticsConfig{
-		Mode: diagnosticvalues.DiagnosticsTiming, Shards: 1,
+	storage := New(diagnosticvalues.Config{
+		Mode: diagnosticvalues.ModeTiming, Shards: 1,
 	})
 	var workers sync.WaitGroup
 	for value := 0; value < 32; value++ {
@@ -219,10 +219,10 @@ func TestDiagnosticsHistogramConcurrentRecording(t *testing.T) {
 }
 
 func TestDiagnosticsSnapshotCounterReduction(t *testing.T) {
-	storage := New(diagnosticvalues.DiagnosticsConfig{
-		Mode: diagnosticvalues.DiagnosticsTiming, Shards: 2,
+	storage := New(diagnosticvalues.Config{
+		Mode: diagnosticvalues.ModeTiming, Shards: 2,
 	})
-	want := diagnosticvalues.DiagnosticsSideSnapshot{}
+	want := diagnosticvalues.SideSnapshot{}
 	for shardIndex := range storage.Counters {
 		shard := &storage.Counters[shardIndex]
 		for _, counters := range []*SideCounters{
@@ -345,8 +345,8 @@ func TestDiagnosticsSnapshotCounterReduction(t *testing.T) {
 	want.AttemptsWithoutRemainingCount = 65
 
 	snapshot := storage.Snapshot(nil)
-	assert.Equal(t, want, snapshot.Producer.DiagnosticsSideSnapshot)
-	assert.Equal(t, want, snapshot.Consumer.DiagnosticsSideSnapshot)
+	assert.Equal(t, want, snapshot.Producer.SideSnapshot)
+	assert.Equal(t, want, snapshot.Consumer.SideSnapshot)
 	for i := range storage.Timing {
 		for _, timing := range []*SideTiming{
 			&storage.Timing[i].Producer,
@@ -359,9 +359,9 @@ func TestDiagnosticsSnapshotCounterReduction(t *testing.T) {
 		}
 	}
 	snapshot = storage.Snapshot(nil)
-	want.Timing = diagnosticvalues.DiagnosticsTimingSnapshot{
+	want.Timing = diagnosticvalues.TimingSnapshot{
 		WaitStarts: 3, WaitSamples: 7, ParkSelectStarts: 11, ParkSelectSamples: 15,
 	}
-	assert.Equal(t, want, snapshot.Producer.DiagnosticsSideSnapshot)
-	assert.Equal(t, want, snapshot.Consumer.DiagnosticsSideSnapshot)
+	assert.Equal(t, want, snapshot.Producer.SideSnapshot)
+	assert.Equal(t, want, snapshot.Consumer.SideSnapshot)
 }

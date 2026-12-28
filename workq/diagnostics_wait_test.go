@@ -10,9 +10,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
-func assertDiagnosticsWaitReconciled(t *testing.T, counters DiagnosticsSideSnapshot) {
+func assertDiagnosticsWaitReconciled(t *testing.T, counters diagnostics.SideSnapshot) {
 	t.Helper()
 	var waitEnds, selectEnds, retryEnds uint64
 	for _, count := range counters.WaitEnds {
@@ -36,15 +38,15 @@ func TestDiagnosticsWaitPhaseEntries(t *testing.T) {
 		for _, scenario := range []struct {
 			name     string
 			strategy WaitStrategy
-			phase    AttemptPhase
+			phase    diagnostics.AttemptPhase
 			attempts int
 			yields   uint64
 		}{
-			{"zero polls", WaitStrategy{}, PhaseExtra, 1, 0},
-			{"spin", WaitStrategy{Spins: 2}, PhaseSpin, 2, 0},
-			{"one yield attempt", WaitStrategy{Yields: 1}, PhaseYield, 1, 0},
-			{"two yield attempts", WaitStrategy{Yields: 2}, PhaseYield, 2, 1},
-			{"never park", WaitStrategy{NeverPark: true}, PhaseNeverPark, 3, 2},
+			{"zero polls", WaitStrategy{}, diagnostics.PhaseExtra, 1, 0},
+			{"spin", WaitStrategy{Spins: 2}, diagnostics.PhaseSpin, 2, 0},
+			{"one yield attempt", WaitStrategy{Yields: 1}, diagnostics.PhaseYield, 1, 0},
+			{"two yield attempts", WaitStrategy{Yields: 2}, diagnostics.PhaseYield, 2, 1},
+			{"never park", WaitStrategy{NeverPark: true}, diagnostics.PhaseNeverPark, 3, 2},
 		} {
 			side := "consumer"
 			if producer {
@@ -79,21 +81,21 @@ func TestDiagnosticsWaitPhaseEntries(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, 1, moved)
 				}
-				counters := queue.Diagnostics().Consumer.DiagnosticsSideSnapshot
+				counters := queue.Diagnostics().Consumer.SideSnapshot
 				if producer {
-					counters = queue.Diagnostics().Producer.DiagnosticsSideSnapshot
+					counters = queue.Diagnostics().Producer.SideSnapshot
 				}
 				assert.Equal(t, uint64(1), counters.WaitStarts)
-				assert.Equal(t, uint64(1), counters.WaitEnds[WaitProgress])
+				assert.Equal(t, uint64(1), counters.WaitEnds[diagnostics.WaitProgress])
 				assert.Equal(t, uint64(scenario.attempts), counters.Attempts[scenario.phase])
 				assert.Equal(t, scenario.yields, counters.YieldCalls[scenario.phase])
 				var spin, yield, neverPark uint64
 				switch scenario.phase {
-				case PhaseSpin:
+				case diagnostics.PhaseSpin:
 					spin = 1
-				case PhaseYield:
+				case diagnostics.PhaseYield:
 					yield = 1
-				case PhaseNeverPark:
+				case diagnostics.PhaseNeverPark:
 					neverPark = 1
 				}
 				assert.Equal(t, spin, counters.SpinEntries)
@@ -138,13 +140,13 @@ func TestDiagnosticsWaitEffectiveZeroSpins(t *testing.T) {
 			_, err := queue.Receive(context.Background(), make([]int, 1))
 			require.NoError(t, err)
 		}
-		counters := queue.Diagnostics().Consumer.DiagnosticsSideSnapshot
+		counters := queue.Diagnostics().Consumer.SideSnapshot
 		if producer {
-			counters = queue.Diagnostics().Producer.DiagnosticsSideSnapshot
+			counters = queue.Diagnostics().Producer.SideSnapshot
 		}
 		assert.Zero(t, counters.SpinEntries)
-		assert.Zero(t, counters.Attempts[PhaseSpin])
-		assert.Equal(t, uint64(1), counters.Attempts[PhaseExtra])
+		assert.Zero(t, counters.Attempts[diagnostics.PhaseSpin])
+		assert.Equal(t, uint64(1), counters.Attempts[diagnostics.PhaseExtra])
 		assertDiagnosticsWaitReconciled(t, counters)
 	}
 }
@@ -168,12 +170,12 @@ func TestDiagnosticsWaitNoAttemptExit(t *testing.T) {
 			_, err := queue.Receive(ctx, make([]int, 1))
 			require.ErrorIs(t, err, context.Canceled)
 		}
-		counters := queue.Diagnostics().Consumer.DiagnosticsSideSnapshot
+		counters := queue.Diagnostics().Consumer.SideSnapshot
 		if producer {
-			counters = queue.Diagnostics().Producer.DiagnosticsSideSnapshot
+			counters = queue.Diagnostics().Producer.SideSnapshot
 		}
 		assert.Equal(t, uint64(1), counters.WaitStarts)
-		assert.Equal(t, uint64(1), counters.WaitEnds[WaitCanceled])
+		assert.Equal(t, uint64(1), counters.WaitEnds[diagnostics.WaitCanceled])
 		assert.Zero(t, counters.SpinEntries)
 		assert.Zero(t, counters.YieldEntries)
 		assert.Zero(t, counters.NeverParkEntries)
@@ -222,19 +224,19 @@ func TestDiagnosticsWaitForcedTokenRetry(t *testing.T) {
 				}
 				side.wakeOne(nil)
 				require.NoError(t, <-results)
-				counters := queue.Diagnostics().Consumer.DiagnosticsSideSnapshot
+				counters := queue.Diagnostics().Consumer.SideSnapshot
 				if producer {
-					counters = queue.Diagnostics().Producer.DiagnosticsSideSnapshot
+					counters = queue.Diagnostics().Producer.SideSnapshot
 				}
 				assert.Equal(t, uint64(4), counters.YieldEntries)
-				assert.Equal(t, uint64(4), counters.Attempts[PhaseYield])
+				assert.Equal(t, uint64(4), counters.Attempts[diagnostics.PhaseYield])
 				assert.Zero(t, counters.YieldCalls)
 				assert.Equal(t, uint64(4), counters.ParkSelectStarts)
-				assert.Equal(t, uint64(4), counters.ParkSelectEnds[ParkToken])
+				assert.Equal(t, uint64(4), counters.ParkSelectEnds[diagnostics.ParkToken])
 				assert.Equal(t, uint64(4), counters.WakeRetryAttempts)
 				assert.Equal(t, uint64(3), counters.WakeRetryZeroProgress)
-				assert.Equal(t, uint64(3), counters.WakeRetryEnds[RetryReparked])
-				assert.Equal(t, uint64(1), counters.WakeRetryEnds[RetryProgress])
+				assert.Equal(t, uint64(3), counters.WakeRetryEnds[diagnostics.RetryReparked])
+				assert.Equal(t, uint64(1), counters.WakeRetryEnds[diagnostics.RetryProgress])
 				if producer {
 					assert.Equal(t, uint64(3), counters.ProducerOldestReenlistments)
 				}
@@ -258,11 +260,11 @@ func TestDiagnosticsWaitZeroAttemptClosedRetry(t *testing.T) {
 		queue.producers.mu.Unlock()
 	})
 	require.ErrorIs(t, queue.Push(context.Background(), 9), ErrClosed)
-	counters := queue.Diagnostics().Producer.DiagnosticsSideSnapshot
+	counters := queue.Diagnostics().Producer.SideSnapshot
 	assert.Equal(t, uint64(1), counters.TokensReceivedForRetry)
 	assert.Zero(t, counters.WakeRetryAttempts)
 	assert.Zero(t, counters.YieldEntries)
-	assert.Equal(t, uint64(1), counters.WakeRetryEnds[RetryClosed])
+	assert.Equal(t, uint64(1), counters.WakeRetryEnds[diagnostics.RetryClosed])
 	assertDiagnosticsWaitReconciled(t, counters)
 	assertIdleQueue(t, queue)
 }
@@ -271,11 +273,11 @@ func TestDiagnosticsWaitRetryTerminalClassification(t *testing.T) {
 	for _, scenario := range []struct {
 		name  string
 		err   error
-		wait  WaitOutcome
-		retry WakeRetryOutcome
+		wait  diagnostics.WaitOutcome
+		retry diagnostics.WakeRetryOutcome
 	}{
-		{"canceled", context.Canceled, WaitCanceled, RetryCanceled},
-		{"deadline", context.DeadlineExceeded, WaitDeadline, RetryDeadline},
+		{"canceled", context.Canceled, diagnostics.WaitCanceled, diagnostics.RetryCanceled},
+		{"deadline", context.DeadlineExceeded, diagnostics.WaitDeadline, diagnostics.RetryDeadline},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			queue, _ := newProducerDiagnosticsQueue(t, 0)
@@ -284,7 +286,7 @@ func TestDiagnosticsWaitRetryTerminalClassification(t *testing.T) {
 			recording.startWait(counters)
 			recording.startRetry(counters)
 			recording.finishWait(counters, 0, scenario.err)
-			snapshot := queue.Diagnostics().Producer.DiagnosticsSideSnapshot
+			snapshot := queue.Diagnostics().Producer.SideSnapshot
 			assert.Zero(t, snapshot.WakeRetryAttempts)
 			assert.Equal(t, uint64(1), snapshot.WaitEnds[scenario.wait])
 			assert.Equal(t, uint64(1), snapshot.WakeRetryEnds[scenario.retry])
@@ -318,14 +320,14 @@ func TestDiagnosticsWaitPostTokenCancellation(t *testing.T) {
 				}
 			})
 			err := queue.Push(ctx, 9)
-			waitOutcome, retryOutcome := WaitCanceled, RetryCanceled
+			waitOutcome, retryOutcome := diagnostics.WaitCanceled, diagnostics.RetryCanceled
 			if deadline {
 				require.ErrorIs(t, err, context.DeadlineExceeded)
-				waitOutcome, retryOutcome = WaitDeadline, RetryDeadline
+				waitOutcome, retryOutcome = diagnostics.WaitDeadline, diagnostics.RetryDeadline
 			} else {
 				require.ErrorIs(t, err, context.Canceled)
 			}
-			counters := queue.Diagnostics().Producer.DiagnosticsSideSnapshot
+			counters := queue.Diagnostics().Producer.SideSnapshot
 			assert.Equal(t, uint64(1), counters.WakeRetryAttempts)
 			assert.Equal(t, uint64(1), counters.WakeRetryZeroProgress)
 			assert.Equal(t, uint64(1), counters.WaitEnds[waitOutcome])
@@ -361,13 +363,13 @@ func TestDiagnosticsWaitCloseRace(t *testing.T) {
 		moved, err := queue.PushBatch(context.Background(), []int{8, 9})
 		require.ErrorIs(t, err, ErrClosedDuringPush)
 		expectedMoved := 1
-		outcome := WaitClosed
+		outcome := diagnostics.WaitClosed
 		if progress {
 			expectedMoved = 2
-			outcome = WaitProgress
+			outcome = diagnostics.WaitProgress
 		}
 		require.Equal(t, expectedMoved, moved)
-		counters := queue.Diagnostics().Producer.DiagnosticsSideSnapshot
+		counters := queue.Diagnostics().Producer.SideSnapshot
 		assert.Equal(t, uint64(1), counters.WaitEnds[outcome])
 		assert.Equal(t, uint64(1), counters.WaitEndsWithCloseRace)
 		assertDiagnosticsWaitReconciled(t, counters)
@@ -402,19 +404,19 @@ func TestDiagnosticsWaitSelectTerminal(t *testing.T) {
 				}()
 				synctest.Wait()
 				requireParked(t, side, 1)
-				outcome, selected := WaitCanceled, ParkContext
+				outcome, selected := diagnostics.WaitCanceled, diagnostics.ParkContext
 				expectedErr := context.Canceled
 				if closed {
 					queue.Close()
-					outcome, selected = WaitClosed, ParkDone
+					outcome, selected = diagnostics.WaitClosed, diagnostics.ParkDone
 					expectedErr = ErrClosed
 				} else {
 					cancel()
 				}
 				require.ErrorIs(t, <-results, expectedErr)
-				counters := queue.Diagnostics().Consumer.DiagnosticsSideSnapshot
+				counters := queue.Diagnostics().Consumer.SideSnapshot
 				if producer {
-					counters = queue.Diagnostics().Producer.DiagnosticsSideSnapshot
+					counters = queue.Diagnostics().Producer.SideSnapshot
 				}
 				assert.Equal(t, uint64(1), counters.WaitEnds[outcome])
 				assert.Equal(t, uint64(1), counters.ParkSelectEnds[selected])
@@ -442,22 +444,22 @@ func TestDiagnosticsWaitConsumerRetryDrain(t *testing.T) {
 			}
 		})
 		moved, err := queue.Receive(context.Background(), make([]int, 1))
-		waitOutcome, retryOutcome := WaitClosed, RetryClosed
+		waitOutcome, retryOutcome := diagnostics.WaitClosed, diagnostics.RetryClosed
 		if progress {
 			require.NoError(t, err)
 			require.Equal(t, 1, moved)
-			waitOutcome, retryOutcome = WaitProgress, RetryProgress
+			waitOutcome, retryOutcome = diagnostics.WaitProgress, diagnostics.RetryProgress
 		} else {
 			require.ErrorIs(t, err, ErrClosed)
 			require.Zero(t, moved)
 		}
 		counters := queue.Diagnostics().Consumer
-		assert.Equal(t, uint64(1), counters.Attempts[PhaseDrain])
+		assert.Equal(t, uint64(1), counters.Attempts[diagnostics.PhaseDrain])
 		assert.Equal(t, uint64(1), counters.WakeRetryAttempts)
 		assert.Zero(t, counters.YieldEntries)
 		assert.Equal(t, uint64(1), counters.WaitEnds[waitOutcome])
 		assert.Equal(t, uint64(1), counters.WakeRetryEnds[retryOutcome])
-		assertDiagnosticsWaitReconciled(t, counters.DiagnosticsSideSnapshot)
+		assertDiagnosticsWaitReconciled(t, counters.SideSnapshot)
 		assertIdleQueue(t, queue)
 	}
 }
@@ -481,44 +483,44 @@ func TestDiagnosticsWaitRefusedRetryEnlist(t *testing.T) {
 	assert.Equal(t, uint64(1), counters.ParkEnlistments)
 	assert.Equal(t, uint64(1), counters.ParkEnlistClosed)
 	assert.Equal(t, uint64(1), counters.WakeRetryAttempts)
-	assert.Equal(t, uint64(1), counters.WakeRetryEnds[RetryClosed])
-	assert.Zero(t, counters.WakeRetryEnds[RetryReparked])
-	assertDiagnosticsWaitReconciled(t, counters.DiagnosticsSideSnapshot)
+	assert.Equal(t, uint64(1), counters.WakeRetryEnds[diagnostics.RetryClosed])
+	assert.Zero(t, counters.WakeRetryEnds[diagnostics.RetryReparked])
+	assertDiagnosticsWaitReconciled(t, counters.SideSnapshot)
 	assertIdleQueue(t, queue)
 }
 
-func diagnosticsAdversarialConfigs() []DiagnosticsConfig {
-	return []DiagnosticsConfig{
-		{Mode: DiagnosticsDisabled},
-		{Mode: DiagnosticsCounters, Shards: 1},
-		{Mode: DiagnosticsCounters, Shards: 4},
-		{Mode: DiagnosticsTiming, Shards: 1, TimingSampleEvery: 1},
-		{Mode: DiagnosticsTiming, Shards: 4, TimingSampleEvery: 1},
+func diagnosticsAdversarialConfigs() []diagnostics.Config {
+	return []diagnostics.Config{
+		{Mode: diagnostics.ModeDisabled},
+		{Mode: diagnostics.ModeCounters, Shards: 1},
+		{Mode: diagnostics.ModeCounters, Shards: 4},
+		{Mode: diagnostics.ModeTiming, Shards: 1, TimingSampleEvery: 1},
+		{Mode: diagnostics.ModeTiming, Shards: 4, TimingSampleEvery: 1},
 	}
 }
 
 // Call only after every transfer, wake, and waiter cleanup has finished.
 func assertDiagnosticsConserved(
 	t *testing.T,
-	snapshot DiagnosticsSnapshot,
+	snapshot diagnostics.Snapshot,
 	pushed, received uint64,
 ) {
 	t.Helper()
-	if snapshot.Config.Mode == DiagnosticsDisabled {
+	if snapshot.Config.Mode == diagnostics.ModeDisabled {
 		assert.Zero(t, snapshot.Producer)
 		assert.Zero(t, snapshot.Consumer)
 		return
 	}
 	for _, side := range []struct {
-		counters DiagnosticsSideSnapshot
+		counters diagnostics.SideSnapshot
 		moved    uint64
 	}{
-		{snapshot.Producer.DiagnosticsSideSnapshot, pushed},
-		{snapshot.Consumer.DiagnosticsSideSnapshot, received},
+		{snapshot.Producer.SideSnapshot, pushed},
+		{snapshot.Consumer.SideSnapshot, received},
 	} {
 		counters := side.counters
 		var attempts, requested, moved uint64
-		for phase := range AttemptPhaseCount {
+		for phase := range diagnostics.AttemptPhaseCount {
 			classified := counters.ZeroProgress[phase] + counters.PartialProgress[phase] +
 				counters.FullProgress[phase]
 			assert.Equal(t, counters.Attempts[phase], classified)
@@ -540,11 +542,11 @@ func assertDiagnosticsConserved(
 		)
 		assert.Equal(
 			t,
-			counters.WakeTransfers[WakeGroup],
+			counters.WakeTransfers[diagnostics.WakeGroup],
 			counters.GroupActualSize.Count-counters.GroupActualSize.Buckets[0],
 		)
 		assertTimingReconciled(t, counters.Timing)
-		if snapshot.Config.Mode == DiagnosticsTiming && snapshot.Config.TimingSampleEvery == 1 {
+		if snapshot.Config.Mode == diagnostics.ModeTiming && snapshot.Config.TimingSampleEvery == 1 {
 			assert.Equal(t, counters.WaitStarts, counters.Timing.WaitStarts)
 			assert.Equal(t, counters.ParkSelectStarts, counters.Timing.ParkSelectStarts)
 		}
@@ -606,9 +608,9 @@ func TestDiagnosticsExtraAttemptCleanup(t *testing.T) {
 						received = 1
 					}
 					snapshot := queue.Diagnostics()
-					if config.Mode != DiagnosticsDisabled {
+					if config.Mode != diagnostics.ModeDisabled {
 						counters := timingSideSnapshot(queue, producer)
-						assert.Equal(t, uint64(1), counters.FullProgress[PhaseExtra])
+						assert.Equal(t, uint64(1), counters.FullProgress[diagnostics.PhaseExtra])
 						assert.Zero(t, counters.ParkSelectStarts)
 						expectedDrains := uint64(0)
 						if selected {

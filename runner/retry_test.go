@@ -28,7 +28,7 @@ func TestRetryAttemptsAndTerminalFailures(t *testing.T) {
 		{name: "one attempt", maxAttempts: 1, attempts: 1},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			for _, mode := range []FailureMode{Abort, Continue} {
+			for _, mode := range []FailureMode{FailureModeAbort, FailureModeContinue} {
 				config := runtimeConfig(1)
 				config.FailureMode = mode
 				failure := errors.New("ordinary error")
@@ -41,11 +41,11 @@ func TestRetryAttemptsAndTerminalFailures(t *testing.T) {
 					return []Result{{State: ResultFailed, Err: failure}}
 				}
 				var policyAttempts []int
-				config.Retry = &RetryPolicy{
+				config.Retry = &RetryConfig{
 					MaxAttempts: scenario.maxAttempts,
-					Delay: func(attempt int, err error) (time.Duration, bool) {
-						assert.Same(t, failure, err)
-						policyAttempts = append(policyAttempts, attempt)
+					Delay: func(failed FailedAttempt) (time.Duration, bool) {
+						assert.Same(t, failure, failed.Err)
+						policyAttempts = append(policyAttempts, failed.Attempt)
 						return 0, !scenario.decline
 					},
 				}
@@ -89,16 +89,16 @@ func TestRetryAttemptsAndTerminalFailures(t *testing.T) {
 }
 
 func TestRetryNegativeDelayAbortsEvenWhenDeclined(t *testing.T) {
-	for _, mode := range []FailureMode{Abort, Continue} {
+	for _, mode := range []FailureMode{FailureModeAbort, FailureModeContinue} {
 		for _, retry := range []bool{false, true} {
 			config := runtimeConfig(1)
 			config.FailureMode = mode
 			failure := errors.New("ordinary failure")
 			config.Handler = WholeBatch(func(context.Context, []int) error { return failure })
 			calls := 0
-			config.Retry = &RetryPolicy{
+			config.Retry = &RetryConfig{
 				MaxAttempts: 2,
-				Delay: func(int, error) (time.Duration, bool) {
+				Delay: func(FailedAttempt) (time.Duration, bool) {
 					calls++
 					return -time.Second, retry
 				},
@@ -153,14 +153,14 @@ func TestRetrySchedulesDueSubsetsAndFinalizesSuccessBeforeWaiting(t *testing.T) 
 				return nil
 			}
 			return []Result{
-				{}, {State: ResultFailed, Err: failure},
+				succeeded, {State: ResultFailed, Err: failure},
 				{State: ResultFailed, Err: failure}, {State: ResultFailed, Err: failure},
 			}
 		}
 		delays := []time.Duration{time.Second, 2 * time.Second, time.Second}
-		config.Retry = &RetryPolicy{
+		config.Retry = &RetryConfig{
 			MaxAttempts: 2,
-			Delay: func(int, error) (time.Duration, bool) {
+			Delay: func(FailedAttempt) (time.Duration, bool) {
 				delay := delays[0]
 				delays = delays[1:]
 				return delay, true
@@ -224,9 +224,9 @@ func TestEveryWorkerRetriesWhileQueueIsFull(t *testing.T) {
 			}
 			return nil
 		}
-		config.Retry = &RetryPolicy{
+		config.Retry = &RetryConfig{
 			MaxAttempts: 2,
-			Delay:       func(int, error) (time.Duration, bool) { return 0, true },
+			Delay:       func(FailedAttempt) (time.Duration, bool) { return 0, true },
 		}
 		runner, err := New(config)
 		require.NoError(t, err)
@@ -255,9 +255,9 @@ func TestAbortDuringRetryDelayReleasesSubmitters(t *testing.T) {
 		config.Capacity = 1
 		failure := errors.New("latest ordinary error")
 		config.Handler = WholeBatch(func(context.Context, []int) error { return failure })
-		config.Retry = &RetryPolicy{
+		config.Retry = &RetryConfig{
 			MaxAttempts: 2,
-			Delay:       func(int, error) (time.Duration, bool) { return time.Hour, true },
+			Delay:       func(FailedAttempt) (time.Duration, bool) { return time.Hour, true },
 		}
 		outcomes := make(map[int]ItemOutcome)
 		config.OnTerminal = func(item int, outcome ItemOutcome) error {
@@ -315,7 +315,7 @@ func TestFinalizationPathsAgree(t *testing.T) {
 			for _, callbacks := range []bool{false, true} {
 				synctest.Test(t, func(t *testing.T) {
 					runner := retryRaceFixture(t, 8)
-					runner.config.FailureMode = Continue
+					runner.config.FailureMode = FailureModeContinue
 					runner.accounting.recordAccepted(3)
 					var observed []int
 					if callbacks {
@@ -329,28 +329,28 @@ func TestFinalizationPathsAgree(t *testing.T) {
 						calls++
 						switch scenario.name {
 						case "explicit success":
-							return []Result{{}, {}, {}}
+							return []Result{succeeded, succeeded, succeeded}
 						case "mixed failure":
-							return []Result{{}, {State: ResultFailed, Err: failure}, {}}
+							return []Result{succeeded, {State: ResultFailed, Err: failure}, succeeded}
 						case "invalid response":
-							return []Result{{}}
+							return []Result{succeeded}
 						case "abort before response":
 							runner.Abort(nil)
-							return []Result{{}, PeerCanceled(ctx), {State: ResultUnattempted}}
+							return []Result{succeeded, PeerCanceled(ctx), {State: ResultUnattempted}}
 						case "abort during classification":
-							return []Result{{}, {State: ResultFailed, Err: failure},
+							return []Result{succeeded, {State: ResultFailed, Err: failure},
 								{State: ResultFailed, Err: failure}}
 						case "different retry deadlines":
 							if calls == 1 {
-								return []Result{{}, {State: ResultFailed, Err: failure},
+								return []Result{succeeded, {State: ResultFailed, Err: failure},
 									{State: ResultFailed, Err: failure}}
 							}
 						}
 						return nil
 					}
 					policyCalls := 0
-					runner.config.Retry = &RetryPolicy{MaxAttempts: 2,
-						Delay: func(int, error) (time.Duration, bool) {
+					runner.config.Retry = &RetryConfig{MaxAttempts: 2,
+						Delay: func(FailedAttempt) (time.Duration, bool) {
 							policyCalls++
 							if scenario.name == "abort during classification" {
 								runner.Abort(nil)
@@ -401,7 +401,7 @@ func TestTerminalDeltasPublishedBeforeRetryWait(t *testing.T) {
 		for _, abort := range []bool{false, true} {
 			synctest.Test(t, func(t *testing.T) {
 				runner := retryRaceFixture(t, 4)
-				runner.config.FailureMode = Continue
+				runner.config.FailureMode = FailureModeContinue
 				runner.accounting.recordAccepted(4)
 				failure := errors.New("retry failure")
 				permanent := errors.New("permanent failure")
@@ -412,7 +412,7 @@ func TestTerminalDeltasPublishedBeforeRetryWait(t *testing.T) {
 				runner.config.Handler = func(_ context.Context, due []int) []Result {
 					invocation := calls.Add(1)
 					if invocation == 1 {
-						return []Result{{}, {State: ResultFailed, Err: permanent},
+						return []Result{succeeded, {State: ResultFailed, Err: permanent},
 							{State: ResultFailed, Err: failure}, {State: ResultFailed, Err: failure}}
 					}
 					if invocation == 2 {
@@ -435,9 +435,9 @@ func TestTerminalDeltasPublishedBeforeRetryWait(t *testing.T) {
 					return nil
 				}
 				policyCalls := 0
-				runner.config.Retry = &RetryPolicy{MaxAttempts: 3,
-					Delay: func(_ int, err error) (time.Duration, bool) {
-						if errors.Is(err, permanent) {
+				runner.config.Retry = &RetryConfig{MaxAttempts: 3,
+					Delay: func(failed FailedAttempt) (time.Duration, bool) {
+						if errors.Is(failed.Err, permanent) {
 							return 0, false
 						}
 						policyCalls++
@@ -497,8 +497,8 @@ func TestTerminalDeltasPublishedBeforeRetryWait(t *testing.T) {
 func TestAppendingHandlerKeepsWaitingRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		attempts, finished := map[string]int{}, map[string]int{}
-		retry := &RetryPolicy{MaxAttempts: 2, Delay: func(_ int, err error) (time.Duration, bool) {
-			if err.Error() == "later" {
+		retry := &RetryConfig{MaxAttempts: 2, Delay: func(failed FailedAttempt) (time.Duration, bool) {
+			if failed.Err.Error() == "later" {
 				return time.Minute, true
 			}
 			return time.Second, true
@@ -510,6 +510,7 @@ func TestAppendingHandlerKeepsWaitingRetries(t *testing.T) {
 				results := make([]Result, len(batch))
 				for index, item := range batch {
 					attempts[item]++
+					results[index] = succeeded
 					if attempts[item] == 1 {
 						results[index] = Result{State: ResultFailed, Err: errors.New(item)}
 					}
@@ -527,19 +528,4 @@ func TestAppendingHandlerKeepsWaitingRetries(t *testing.T) {
 		require.NoError(t, runner.Shutdown(t.Context()))
 		assert.Equal(t, map[string]int{"soon": 1, "later": 1}, finished)
 	})
-}
-
-func TestPeerCanceledWithoutAbortIsInvalid(t *testing.T) {
-	runner, err := New(Config[int]{
-		Capacity: 1, Workers: 1, FailureMode: Continue,
-		Handler: func(ctx context.Context, _ []int) []Result {
-			timeout, cancel := context.WithTimeout(ctx, 0)
-			defer cancel()
-			return []Result{PeerCanceled(timeout)}
-		},
-	})
-	require.NoError(t, err)
-	require.NoError(t, runner.Submit(t.Context(), 1))
-	require.ErrorIs(t, runner.Shutdown(t.Context()), context.DeadlineExceeded)
-	assert.EqualValues(t, 1, runner.Summary().Failed)
 }

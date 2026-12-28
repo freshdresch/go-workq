@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 // observedContext lets a test publish closure after the caller's earlier closed load.
@@ -536,7 +538,7 @@ func TestProducerClosePublicationGap(t *testing.T) {
 	}
 }
 
-func testProducerClosePublicationGap(t *testing.T, config DiagnosticsConfig) {
+func testProducerClosePublicationGap(t *testing.T, config diagnostics.Config) {
 	setGOMAXPROCS(t, 4)
 	for _, strategy := range []WaitStrategy{{Spins: 1}, {Yields: 1}} {
 		t.Run(fmt.Sprintf("%+v", strategy), func(t *testing.T) {

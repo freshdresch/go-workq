@@ -15,8 +15,7 @@ type engine[T any] interface {
 }
 
 // newEngine builds the engine the declared sides select. A declared single side is a promise the
-// engine relies on, so the default is MPMC, the only engine safe for any caller. The engine
-// checks the capacity, then the batch limits.
+// engine relies on, so the default is MPMC, the only engine safe for any caller.
 func newEngine[T any](capacity int, cfg config) (engine[T], error) {
 	switch {
 	case cfg.singleProducer && cfg.singleConsumer:

@@ -22,10 +22,10 @@ func TestProcessingClearsOwnedStorageAndPreservesHandlerResults(t *testing.T) {
 				queue, err := workq.New[*retainedPayload](2)
 				require.NoError(t, err)
 				runner := newRunnerState(queue, 1, 1, func() {})
-				runner.config.FailureMode = Continue
+				runner.config.FailureMode = FailureModeContinue
 				failure := errors.New("handler error")
-				results := []Result{{}, {}}
-				expectedResults := []Result{{}, {}}
+				results := []Result{succeeded, succeeded}
+				expectedResults := []Result{succeeded, succeeded}
 				if scenario == "failure" {
 					results[1] = Result{State: ResultFailed, Err: failure}
 					expectedResults[1] = results[1]

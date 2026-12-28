@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/freshdresch/go-workq/workq"
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 var (
@@ -14,16 +15,19 @@ var (
 	ErrStopped = errors.New("runner: admission is stopped")
 	// ErrAborted is the cause used when an explicit abort supplies no error.
 	ErrAborted = errors.New("runner: aborted")
+	// ErrInvalidConfig is wrapped by every error of New. An invalid setting of the queue also wraps
+	// the error of workq, such as workq.ErrInvalidCapacity.
+	ErrInvalidConfig = errors.New("runner: invalid config")
 )
 
 // FailureMode selects whether terminal handler failures cancel unrelated work.
 type FailureMode uint8
 
 const (
-	// Abort cancels the run on a terminal handler failure. It is the default.
-	Abort FailureMode = iota
-	// Continue processes unrelated work, while the final outcome still reports failures.
-	Continue
+	// FailureModeAbort cancels the run on a terminal handler failure. It is the default.
+	FailureModeAbort FailureMode = iota
+	// FailureModeContinue processes unrelated work, while the final outcome still reports failures.
+	FailureModeContinue
 )
 
 // Config specifies one runner. Shared handlers and callbacks must support concurrent calls.
@@ -39,10 +43,10 @@ type Config[T any] struct {
 	// OnTerminal optionally reconciles and releases each accepted occurrence exactly once.
 	// Calls can overlap. It must not join or block submitting to its own runner.
 	OnTerminal func(T, ItemOutcome) error
-	// FailureMode defaults to Abort. Unknown values are invalid.
+	// FailureMode defaults to FailureModeAbort. Unknown values are invalid.
 	FailureMode FailureMode
 	// Retry enables bounded retries when non-nil. Its values are copied at construction.
-	Retry *RetryPolicy
+	Retry *RetryConfig
 	// ErrorLimit bounds retained operational failures by count. Zero means 16.
 	ErrorLimit int
 	// Queue selects batch limits, waits and diagnostics without exposing queue ownership.
@@ -60,31 +64,39 @@ type QueueConfig struct {
 	// ConsumerWait is copied when supplied. Nil uses the workq default, unlike an explicit zero.
 	ConsumerWait *workq.WaitStrategy
 	// Diagnostics uses workq's validation and defaults, including disabled diagnostics at zero.
-	Diagnostics workq.DiagnosticsConfig
+	Diagnostics diagnostics.Config
 }
 
-// RetryPolicy bounds handler attempts without publishing retry work back to the queue.
-type RetryPolicy struct {
+// RetryConfig bounds handler attempts without publishing retry work back to the queue.
+type RetryConfig struct {
 	// MaxAttempts must be positive and includes the original handler invocation.
 	MaxAttempts int
-	// Delay is called once per eligible ordinary failure with its attempt number and error.
-	// It must return promptly, support concurrency and return a nonnegative duration even
+	// Delay is called once for each failed item that has attempts left. Returning false declines
+	// the retry. It must return promptly, support concurrency, and return a nonnegative duration even
 	// when declining retry. It must not wait for terminal callbacks or runner completion.
-	Delay func(attempt int, err error) (time.Duration, bool)
+	Delay func(FailedAttempt) (time.Duration, bool)
+}
+
+// FailedAttempt describes the failure that RetryConfig.Delay decides on.
+type FailedAttempt struct {
+	// Attempt starts at 1.
+	Attempt     int
+	MaxAttempts int
+	Err         error
 }
 
 func resolveConfig[T any](config Config[T]) (Config[T], error) {
 	if config.Workers <= 0 {
-		return Config[T]{}, fmt.Errorf("runner: workers must be positive: %d", config.Workers)
+		return Config[T]{}, fmt.Errorf("workers must be positive: %d", config.Workers)
 	}
 	if config.Handler == nil {
-		return Config[T]{}, errors.New("runner: handler is nil")
+		return Config[T]{}, errors.New("handler is nil")
 	}
-	if config.FailureMode != Abort && config.FailureMode != Continue {
-		return Config[T]{}, fmt.Errorf("runner: invalid failure mode: %d", config.FailureMode)
+	if config.FailureMode != FailureModeAbort && config.FailureMode != FailureModeContinue {
+		return Config[T]{}, fmt.Errorf("invalid failure mode: %d", config.FailureMode)
 	}
 	if config.ErrorLimit < 0 {
-		return Config[T]{}, fmt.Errorf("runner: negative error limit: %d", config.ErrorLimit)
+		return Config[T]{}, fmt.Errorf("negative error limit: %d", config.ErrorLimit)
 	}
 	if config.ErrorLimit == 0 {
 		config.ErrorLimit = 16
@@ -92,10 +104,10 @@ func resolveConfig[T any](config Config[T]) (Config[T], error) {
 	if config.Retry != nil {
 		policy := *config.Retry
 		if policy.MaxAttempts <= 0 {
-			return Config[T]{}, errors.New("runner: retry max attempts must be positive")
+			return Config[T]{}, errors.New("retry max attempts must be positive")
 		}
 		if policy.Delay == nil {
-			return Config[T]{}, errors.New("runner: retry delay is nil")
+			return Config[T]{}, errors.New("retry delay is nil")
 		}
 		config.Retry = &policy
 	}

@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 type endpointProducerCall func([]int) (int, error)
@@ -65,13 +67,13 @@ func endpointProducerCases() []endpointProducerCase {
 
 func TestDiagnosticsEndpointProducerBinding(t *testing.T) {
 	for _, method := range endpointProducerCases() {
-		for _, mode := range []DiagnosticsMode{
-			DiagnosticsDisabled, DiagnosticsCounters, DiagnosticsTiming,
+		for _, mode := range []diagnostics.Mode{
+			diagnostics.ModeDisabled, diagnostics.ModeCounters, diagnostics.ModeTiming,
 		} {
 			t.Run(fmt.Sprintf("%s/mode=%d", method.name, mode), func(t *testing.T) {
 				fake := newScriptedEngine[int](8)
-				config := DiagnosticsConfig{Mode: mode}
-				if mode != DiagnosticsDisabled {
+				config := diagnostics.Config{Mode: mode}
+				if mode != diagnostics.ModeDisabled {
 					config.Shards = 4
 				}
 				queue := newTestQueue(t, fake, WithDiagnostics(config))
@@ -87,14 +89,14 @@ func TestDiagnosticsEndpointProducerBinding(t *testing.T) {
 						assert.Equal(t, []int{7}, fake.takeRaw(1))
 					}
 				}
-				if mode == DiagnosticsDisabled {
+				if mode == diagnostics.ModeDisabled {
 					assert.Nil(t, queue.diagnostics)
 					assert.Zero(t, queue.Diagnostics().Producer)
 					return
 				}
 				for index, want := range []uint64{6, 3, 0, 0} {
 					counters := &queue.diagnostics.Counters[index].Producer
-					assert.Equal(t, want, counters.Attempts[PhaseInitial].Load())
+					assert.Equal(t, want, counters.Attempts[diagnostics.PhaseInitial].Load())
 					assert.Equal(t, want, counters.RequestedSize.Count.Load())
 					assert.Equal(t, want, counters.MovedSize.Sum.Load())
 				}
@@ -201,8 +203,8 @@ func TestDiagnosticsEndpointProducerBoundaries(t *testing.T) {
 					assert.Equal(t, items[:moved], fake.takeRaw(moved))
 				}
 				snapshot := queue.Diagnostics().Producer
-				assert.Equal(t, uint64(len(requested)), snapshot.Attempts[PhaseInitial])
-				assert.Equal(t, uint64(moved), snapshot.MovedItems[PhaseInitial])
+				assert.Equal(t, uint64(len(requested)), snapshot.Attempts[diagnostics.PhaseInitial])
+				assert.Equal(t, uint64(moved), snapshot.MovedItems[diagnostics.PhaseInitial])
 				var requestedSum, zero, partial, full uint64
 				var requestedBuckets, movedBuckets [65]uint64
 				for index, size := range requested {
@@ -218,21 +220,21 @@ func TestDiagnosticsEndpointProducerBoundaries(t *testing.T) {
 						partial++
 					}
 				}
-				assert.Equal(t, requestedSum, snapshot.RequestedItems[PhaseInitial])
-				assert.Equal(t, zero, snapshot.ZeroProgress[PhaseInitial])
-				assert.Equal(t, partial, snapshot.PartialProgress[PhaseInitial])
-				assert.Equal(t, full, snapshot.FullProgress[PhaseInitial])
+				assert.Equal(t, requestedSum, snapshot.RequestedItems[diagnostics.PhaseInitial])
+				assert.Equal(t, zero, snapshot.ZeroProgress[diagnostics.PhaseInitial])
+				assert.Equal(t, partial, snapshot.PartialProgress[diagnostics.PhaseInitial])
+				assert.Equal(t, full, snapshot.FullProgress[diagnostics.PhaseInitial])
 				for size := range 4 {
 					assert.Equal(t, requestedBuckets[size], snapshot.RequestedSize.Buckets[size])
 					assert.Equal(t, movedBuckets[size], snapshot.MovedSize.Buckets[size])
 				}
 				assert.Equal(t, uint64(len(requested)), snapshot.RequestedSize.Count)
 				assert.Equal(t, uint64(len(accepted)), snapshot.MovedSize.Count)
-				assert.Zero(t, queue.diagnostics.Counters[0].Producer.Attempts[PhaseInitial].Load())
+				assert.Zero(t, queue.diagnostics.Counters[0].Producer.Attempts[diagnostics.PhaseInitial].Load())
 				assert.Equal(
 					t,
 					uint64(len(requested)),
-					queue.diagnostics.Counters[1].Producer.Attempts[PhaseInitial].Load(),
+					queue.diagnostics.Counters[1].Producer.Attempts[diagnostics.PhaseInitial].Load(),
 				)
 				assertIdleQueue(t, queue)
 			})
@@ -247,7 +249,7 @@ func TestDiagnosticsEndpointReceiveBinding(t *testing.T) {
 				name := fmt.Sprintf("blocking=%t/size=%d/%s", blocking, size, mode.name)
 				t.Run(name, func(t *testing.T) {
 					config := mode.config
-					if config.Mode != DiagnosticsDisabled {
+					if config.Mode != diagnostics.ModeDisabled {
 						config.Shards = 4
 					}
 					fake := newScriptedEngine[int](8)
@@ -279,7 +281,7 @@ func TestDiagnosticsEndpointReceiveBinding(t *testing.T) {
 							assert.Equal(t, sequence(1, requested), dst[:moved])
 						}
 					}
-					if config.Mode == DiagnosticsDisabled {
+					if config.Mode == diagnostics.ModeDisabled {
 						assert.Zero(t, queue.Diagnostics().Consumer)
 					} else {
 						for index, attempts := range []uint64{4, 2, 0, 0} {
@@ -287,7 +289,7 @@ func TestDiagnosticsEndpointReceiveBinding(t *testing.T) {
 								attempts = 0
 							}
 							counters := &queue.diagnostics.Counters[index].Consumer
-							assert.Equal(t, attempts, counters.Attempts[PhaseInitial].Load())
+							assert.Equal(t, attempts, counters.Attempts[diagnostics.PhaseInitial].Load())
 							assert.Equal(t, attempts, counters.RequestedSize.Count.Load())
 							assert.Equal(t, attempts*uint64(requested), counters.MovedSize.Sum.Load())
 							assert.Equal(t, attempts, counters.CapacityCompletedProbes.Load())
@@ -371,7 +373,7 @@ func TestDiagnosticsEndpointConsumeBinding(t *testing.T) {
 		for _, outcome := range []string{"complete", "error", "panic"} {
 			t.Run(mode.name+"/"+outcome, func(t *testing.T) {
 				config := mode.config
-				if config.Mode != DiagnosticsDisabled {
+				if config.Mode != diagnostics.ModeDisabled {
 					config.Shards = 4
 				}
 				fake := newScriptedEngine[int](8)
@@ -428,7 +430,7 @@ func TestDiagnosticsEndpointConsumeBinding(t *testing.T) {
 						assertIdleQueue(t, queue)
 					}
 				}
-				if config.Mode == DiagnosticsDisabled {
+				if config.Mode == diagnostics.ModeDisabled {
 					assert.Zero(t, queue.Diagnostics().Consumer)
 					return
 				}
@@ -437,7 +439,7 @@ func TestDiagnosticsEndpointConsumeBinding(t *testing.T) {
 						attempts *= 2
 					}
 					counters := &queue.diagnostics.Counters[index].Consumer
-					assert.Equal(t, attempts, counters.Attempts[PhaseInitial].Load())
+					assert.Equal(t, attempts, counters.Attempts[diagnostics.PhaseInitial].Load())
 					assert.Equal(t, attempts, counters.RequestedSize.Count.Load())
 					assert.Equal(t, 2*attempts, counters.MovedSize.Sum.Load())
 					assert.Equal(t, attempts, counters.CapacityCompletedProbes.Load())
@@ -449,8 +451,8 @@ func TestDiagnosticsEndpointConsumeBinding(t *testing.T) {
 
 func TestDiagnosticsEndpointConsumeClearsBuffer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		queue, err := New[*int](8, WithMaxReceiveBatch(2), WithDiagnostics(DiagnosticsConfig{
-			Mode: DiagnosticsTiming, Shards: 2, CapacitySampleEvery: 1, TimingSampleEvery: 1,
+		queue, err := New[*int](8, WithMaxReceiveBatch(2), WithDiagnostics(diagnostics.Config{
+			Mode: diagnostics.ModeTiming, Shards: 2, CapacitySampleEvery: 1, TimingSampleEvery: 1,
 		}))
 		require.NoError(t, err)
 		payload := 7

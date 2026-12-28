@@ -8,13 +8,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func TestDiagnosticsEndpointAssignment(t *testing.T) {
-	for _, mode := range []DiagnosticsMode{DiagnosticsCounters, DiagnosticsTiming} {
+	for _, mode := range []diagnostics.Mode{diagnostics.ModeCounters, diagnostics.ModeTiming} {
 		for _, shards := range []int{1, 4, 512} {
 			t.Run(fmt.Sprintf("mode=%d/shards=%d", mode, shards), func(t *testing.T) {
-				queue, err := New[int](2, WithDiagnostics(DiagnosticsConfig{
+				queue, err := New[int](2, WithDiagnostics(diagnostics.Config{
 					Mode: mode, Shards: shards,
 				}))
 				require.NoError(t, err)
@@ -67,8 +69,8 @@ func TestDiagnosticsEndpointDisabledAssignment(t *testing.T) {
 func TestDiagnosticsEndpointConcurrentAssignment(t *testing.T) {
 	for _, shards := range []int{1, 16} {
 		t.Run(fmt.Sprintf("shards=%d", shards), func(t *testing.T) {
-			queue, err := New[int](2, WithDiagnostics(DiagnosticsConfig{
-				Mode: DiagnosticsTiming, Shards: shards,
+			queue, err := New[int](2, WithDiagnostics(diagnostics.Config{
+				Mode: diagnostics.ModeTiming, Shards: shards,
 			}))
 			require.NoError(t, err)
 			before := queue.Diagnostics()
@@ -100,8 +102,8 @@ func TestDiagnosticsEndpointConcurrentAssignment(t *testing.T) {
 }
 
 func TestDiagnosticsEndpointTicketWrap(t *testing.T) {
-	queue, err := New[int](2, WithDiagnostics(DiagnosticsConfig{
-		Mode: DiagnosticsCounters, Shards: 4,
+	queue, err := New[int](2, WithDiagnostics(diagnostics.Config{
+		Mode: diagnostics.ModeCounters, Shards: 4,
 	}))
 	require.NoError(t, err)
 	queue.diagnostics.CreationTicket.Store(^uint64(0) - 1)
@@ -126,9 +128,9 @@ func TestDiagnosticsEndpointMask(t *testing.T) {
 }
 
 func TestDiagnosticsEndpointProducerWideAlias(t *testing.T) {
-	for _, mode := range []DiagnosticsMode{DiagnosticsCounters, DiagnosticsTiming} {
+	for _, mode := range []diagnostics.Mode{diagnostics.ModeCounters, diagnostics.ModeTiming} {
 		t.Run(fmt.Sprintf("mode=%d", mode), func(t *testing.T) {
-			queue, err := New[int](8, WithDiagnostics(DiagnosticsConfig{
+			queue, err := New[int](8, WithDiagnostics(diagnostics.Config{
 				Mode: mode, Shards: 512,
 			}))
 			require.NoError(t, err)
@@ -158,11 +160,11 @@ func TestDiagnosticsEndpointProducerWideAlias(t *testing.T) {
 					want = 8
 				}
 				counters := &queue.diagnostics.Counters[index].Producer
-				assert.Equal(t, want, counters.Attempts[PhaseInitial].Load())
+				assert.Equal(t, want, counters.Attempts[diagnostics.PhaseInitial].Load())
 				assert.Equal(t, want, counters.MovedSize.Sum.Load())
 			}
 			snapshot := queue.Diagnostics().Producer
-			assert.Equal(t, uint64(8), snapshot.Attempts[PhaseInitial])
+			assert.Equal(t, uint64(8), snapshot.Attempts[diagnostics.PhaseInitial])
 			assert.Equal(t, uint64(8), snapshot.RequestedSize.Count)
 			assert.Equal(t, uint64(8), snapshot.MovedSize.Sum)
 			dst := make([]int, 8)

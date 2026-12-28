@@ -109,10 +109,11 @@ func Example_partialResults() {
 	pool, err := runner.New(runner.Config[int]{
 		Capacity:    4,
 		Workers:     1,
-		FailureMode: runner.Continue,
+		FailureMode: runner.FailureModeContinue,
 		Handler: func(_ context.Context, batch []int) []runner.Result {
 			results := make([]runner.Result, len(batch))
 			for index, item := range batch {
+				results[index].State = runner.ResultSucceeded
 				if item < 0 {
 					results[index] = runner.Result{State: runner.ResultFailed, Err: invalid}
 				}
@@ -135,7 +136,7 @@ func Example_partialResults() {
 	// Output: 3 2 1 true
 }
 
-func ExampleRetryPolicy() {
+func ExampleRetryConfig() {
 	temporary := errors.New("safe to retry before any write")
 	attempts := 0 // One worker owns this example's handler state.
 	pool, err := runner.New(runner.Config[int]{
@@ -148,10 +149,10 @@ func ExampleRetryPolicy() {
 			}
 			return nil
 		}),
-		Retry: &runner.RetryPolicy{
+		Retry: &runner.RetryConfig{
 			MaxAttempts: 3,
-			Delay: func(_ int, err error) (time.Duration, bool) {
-				return 0, errors.Is(err, temporary)
+			Delay: func(failed runner.FailedAttempt) (time.Duration, bool) {
+				return 0, errors.Is(failed.Err, temporary)
 			},
 		},
 	})
@@ -206,11 +207,14 @@ func supervisePair(first, second *runner.Runner[int]) {
 // forwardBatch treats downstream acceptance as upstream ownership transfer.
 func forwardBatch(ctx context.Context, second *runner.Runner[int], batch []int) []runner.Result {
 	accepted, forwardErr := second.SubmitBatch(ctx, batch)
+	if forwardErr == nil {
+		return nil
+	}
 	results := make([]runner.Result, len(batch))
 	// Accepted positions are successful ownership transfers in this application.
 	// The downstream stage alone determines their processing outcomes.
-	if forwardErr == nil {
-		return results
+	for position := range accepted {
+		results[position].State = runner.ResultSucceeded
 	}
 	if cause := second.AbortCause(); cause != nil {
 		forwardErr = fmt.Errorf("stage 2: %w", cause)

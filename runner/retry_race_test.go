@@ -29,8 +29,9 @@ func TestRetryClassificationTable(t *testing.T) {
 		policyCalls   int
 		failures      int
 	}{
-		{name: "success", terminal: TerminalSucceeded, finalAttempts: 1},
-		{name: "success after abort", aborted: true, terminal: TerminalSucceeded, finalAttempts: 1},
+		{name: "success", state: ResultSucceeded, terminal: TerminalSucceeded, finalAttempts: 1},
+		{name: "success after abort", state: ResultSucceeded, aborted: true,
+			terminal: TerminalSucceeded, finalAttempts: 1},
 		{name: "disabled", state: ResultFailed, disabled: true,
 			terminal: TerminalFailed, finalAttempts: 1, failures: 1},
 		{name: "disabled after abort", state: ResultFailed, disabled: true, aborted: true,
@@ -63,18 +64,19 @@ func TestRetryClassificationTable(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			for _, limit := range []int{1, 4} {
 				runner := retryRaceFixture(t, limit)
-				runner.config.FailureMode = Continue
+				runner.config.FailureMode = FailureModeContinue
 				failure := errors.New("ordinary failure")
 				previous := errors.New("previous failure")
 				cause := errors.New("external abort")
 				calls := 0
 				policyCalls := 0
-				runner.config.Retry = &RetryPolicy{
+				runner.config.Retry = &RetryConfig{
 					MaxAttempts: 2,
-					Delay: func(attempt int, err error) (time.Duration, bool) {
+					Delay: func(failed FailedAttempt) (time.Duration, bool) {
 						policyCalls++
-						assert.Equal(t, scenario.attempts+1, attempt)
-						assert.Same(t, failure, err)
+						assert.Equal(t, scenario.attempts+1, failed.Attempt)
+						assert.Equal(t, 2, failed.MaxAttempts)
+						assert.Same(t, failure, failed.Err)
 						if scenario.negative {
 							return -time.Second, false
 						}
@@ -138,7 +140,10 @@ func TestRetryClassificationTable(t *testing.T) {
 					if scenario.state == ResultFailed {
 						expected = failure
 					}
-					assert.Same(t, expected, observed.Err)
+					if scenario.state == ResultInterrupted {
+						expected = interruptedErr(expected)
+					}
+					assert.Equal(t, expected, observed.Err)
 				}
 				assert.Equal(t, scenario.policyCalls, policyCalls)
 				summary := runner.Summary()
@@ -178,7 +183,7 @@ func retryRaceFixture(t *testing.T, limit int) *Runner[int] {
 func TestAbortBeforeMixedRetryResponse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		runner := retryRaceFixture(t, 1)
-		runner.config.FailureMode = Continue
+		runner.config.FailureMode = FailureModeContinue
 		cause := errors.New("external abort")
 		declined := errors.New("declined")
 		exhausted := errors.New("exhausted")
@@ -192,15 +197,15 @@ func TestAbortBeforeMixedRetryResponse(t *testing.T) {
 			return []Result{
 				{State: ResultFailed, Err: declined}, {State: ResultFailed, Err: exhausted},
 				{State: ResultFailed, Err: candidate}, PeerCanceled(ctx),
-				{State: ResultUnattempted}, {},
+				{State: ResultUnattempted}, succeeded,
 			}
 		}
 		var policyErrors []error
-		runner.config.Retry = &RetryPolicy{MaxAttempts: 2,
-			Delay: func(_ int, err error) (time.Duration, bool) {
+		runner.config.Retry = &RetryConfig{MaxAttempts: 2,
+			Delay: func(failed FailedAttempt) (time.Duration, bool) {
 				assertChannelClosed(t, runner.Aborting())
-				policyErrors = append(policyErrors, err)
-				return time.Hour, !errors.Is(err, declined)
+				policyErrors = append(policyErrors, failed.Err)
+				return time.Hour, !errors.Is(failed.Err, declined)
 			},
 		}
 		outcomes := make(map[int]ItemOutcome)
@@ -233,7 +238,7 @@ func TestAbortBeforeMixedRetryResponse(t *testing.T) {
 			1: {State: TerminalFailed, Attempts: 1, Err: declined},
 			2: {State: TerminalFailed, Attempts: 2, Err: exhausted},
 			3: {State: TerminalAbandoned, Attempts: 1, Err: candidate},
-			4: {State: TerminalAbandoned, Attempts: 1, Err: cause},
+			4: {State: TerminalAbandoned, Attempts: 1, Err: interruptedErr(cause)},
 			5: {State: TerminalAbandoned, Err: cause},
 			6: {State: TerminalSucceeded, Attempts: 1},
 		}, outcomes)
@@ -249,16 +254,16 @@ func TestAbortDuringClassificationPreservesEveryFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, trigger := range []string{"policy abort", "negative delay", "terminal failure"} {
 			runner := retryRaceFixture(t, 2)
-			runner.config.FailureMode = Continue
+			runner.config.FailureMode = FailureModeContinue
 			first := errors.New("first")
 			second := errors.New("second")
 			third := errors.New("third")
 			cause := errors.New("abort in policy")
 			var policyErrors []error
-			runner.config.Retry = &RetryPolicy{
+			runner.config.Retry = &RetryConfig{
 				MaxAttempts: 3,
-				Delay: func(_ int, err error) (time.Duration, bool) {
-					policyErrors = append(policyErrors, err)
+				Delay: func(failed FailedAttempt) (time.Duration, bool) {
+					policyErrors = append(policyErrors, failed.Err)
 					if len(policyErrors) == 1 {
 						switch trigger {
 						case "policy abort":
@@ -276,12 +281,12 @@ func TestAbortDuringClassificationPreservesEveryFailure(t *testing.T) {
 				},
 			}
 			if trigger == "terminal failure" {
-				runner.config.FailureMode = Abort
+				runner.config.FailureMode = FailureModeAbort
 			}
 			runner.config.Handler = func(context.Context, []int) []Result {
 				return []Result{
 					{State: ResultFailed, Err: first}, {State: ResultFailed, Err: second},
-					{State: ResultFailed, Err: third}, {},
+					{State: ResultFailed, Err: third}, succeeded,
 				}
 			}
 			outcomes := make(map[int]ItemOutcome)
@@ -328,14 +333,14 @@ func TestRequiredAbortPublishesBeforeNextPolicy(t *testing.T) {
 		cancelRelease := make(chan struct{})
 		defer releaseTestBarrier(cancelRelease)
 		cancel := runner.cancel
-		runner.cancel = func() {
+		runner.cancel = func(cause error) {
 			close(cancelEntered)
 			<-cancelRelease
-			cancel()
+			cancel(cause)
 		}
 		calls := 0
-		runner.config.Retry = &RetryPolicy{MaxAttempts: 2,
-			Delay: func(int, error) (time.Duration, bool) {
+		runner.config.Retry = &RetryConfig{MaxAttempts: 2,
+			Delay: func(FailedAttempt) (time.Duration, bool) {
 				calls++
 				if calls == 1 {
 					return 0, false
@@ -378,20 +383,20 @@ func TestRequiredAbortPublishesBeforeNextPolicy(t *testing.T) {
 func TestCallbackAbortAbandonsOnlyRetryCandidates(t *testing.T) {
 	for _, callbackFailure := range []bool{false, true} {
 		runner := retryRaceFixture(t, 1)
-		runner.config.FailureMode = Continue
+		runner.config.FailureMode = FailureModeContinue
 		declined := errors.New("declined")
 		candidate := errors.New("candidate")
 		cleanup := errors.New("callback failure")
 		calls := 0
-		runner.config.Retry = &RetryPolicy{MaxAttempts: 2,
-			Delay: func(_ int, err error) (time.Duration, bool) {
+		runner.config.Retry = &RetryConfig{MaxAttempts: 2,
+			Delay: func(failed FailedAttempt) (time.Duration, bool) {
 				calls++
-				return time.Hour, !errors.Is(err, declined)
+				return time.Hour, !errors.Is(failed.Err, declined)
 			},
 		}
 		runner.config.Handler = func(context.Context, []int) []Result {
-			return []Result{{}, {State: ResultFailed, Err: declined},
-				{State: ResultFailed, Err: candidate}, {}}
+			return []Result{succeeded, {State: ResultFailed, Err: declined},
+				{State: ResultFailed, Err: candidate}, succeeded}
 		}
 		outcomes := make(map[int]ItemOutcome)
 		runner.config.OnTerminal = func(item int, outcome ItemOutcome) error {
@@ -445,8 +450,8 @@ func TestMalformedRetryResponseNeverCallsPolicy(t *testing.T) {
 	} {
 		runner := retryRaceFixture(t, 1)
 		runner.config.Handler = func(context.Context, []int) []Result { return results }
-		runner.config.Retry = &RetryPolicy{MaxAttempts: 2,
-			Delay: func(int, error) (time.Duration, bool) {
+		runner.config.Retry = &RetryConfig{MaxAttempts: 2,
+			Delay: func(FailedAttempt) (time.Duration, bool) {
 				t.Error("malformed response invoked policy")
 				return 0, true
 			},
@@ -500,7 +505,7 @@ func TestRetryCompactionReleasesReferencesAndLatestErrors(t *testing.T) {
 					runner.StopAdmission()
 					_ = runner.Wait()
 				}()
-				runner.config.FailureMode = Continue
+				runner.config.FailureMode = FailureModeContinue
 				first := errors.New("obsolete error")
 				latest := errors.New("latest error")
 				batch := []*retainedPayload{{value: 1}, {value: 2}, {value: 3}, {value: 4}}
@@ -511,7 +516,7 @@ func TestRetryCompactionReleasesReferencesAndLatestErrors(t *testing.T) {
 				runner.config.Handler = func(_ context.Context, due []*retainedPayload) []Result {
 					switch invocations.Add(1) {
 					case 1:
-						return []Result{{}, {State: ResultFailed, Err: first}, {},
+						return []Result{succeeded, {State: ResultFailed, Err: first}, succeeded,
 							{State: ResultFailed, Err: first}}
 					case 2:
 						assert.Equal(t, []*retainedPayload{{value: 2}}, due)
@@ -531,8 +536,8 @@ func TestRetryCompactionReleasesReferencesAndLatestErrors(t *testing.T) {
 					}
 				}
 				policyCalls := 0
-				runner.config.Retry = &RetryPolicy{MaxAttempts: 3,
-					Delay: func(_ int, _ error) (time.Duration, bool) {
+				runner.config.Retry = &RetryConfig{MaxAttempts: 3,
+					Delay: func(FailedAttempt) (time.Duration, bool) {
 						policyCalls++
 						if policyCalls == 1 {
 							return time.Second, true
@@ -635,6 +640,7 @@ func TestRetryExhaustionCancelsPeerBeforeSuccessCallback(t *testing.T) {
 			for position, item := range batch {
 				attempts[item]++
 				if item == 1 && attempts[item] == 2 {
+					results[position] = succeeded
 					continue
 				}
 				err := failure
@@ -646,12 +652,12 @@ func TestRetryExhaustionCancelsPeerBeforeSuccessCallback(t *testing.T) {
 			return results
 		}
 		policyCalls := 0
-		config.Retry = &RetryPolicy{MaxAttempts: 3,
-			Delay: func(attempt int, _ error) (time.Duration, bool) {
+		config.Retry = &RetryConfig{MaxAttempts: 3,
+			Delay: func(failed FailedAttempt) (time.Duration, bool) {
 				mu.Lock()
 				defer mu.Unlock()
 				policyCalls++
-				if attempt == 2 {
+				if failed.Attempt == 2 {
 					return time.Second, true
 				}
 				if policyCalls == 3 {
@@ -708,7 +714,7 @@ func TestRetryExhaustionCancelsPeerBeforeSuccessCallback(t *testing.T) {
 		require.ErrorIs(t, runner.Wait(), exhausted)
 		assert.Equal(t, map[int]ItemOutcome{
 			-1: {State: TerminalSucceeded, Attempts: 1},
-			0:  {State: TerminalAbandoned, Attempts: 1, Err: exhausted},
+			0:  {State: TerminalAbandoned, Attempts: 1, Err: interruptedErr(exhausted)},
 			1:  {State: TerminalSucceeded, Attempts: 2},
 			2:  {State: TerminalAbandoned, Attempts: 2, Err: failure},
 			3:  {State: TerminalFailed, Attempts: 3, Err: exhausted},
@@ -743,8 +749,8 @@ func TestStartedRetrySuccessSurvivesAbort(t *testing.T) {
 			return nil
 		}
 		policyCalls := 0
-		config.Retry = &RetryPolicy{MaxAttempts: 2,
-			Delay: func(int, error) (time.Duration, bool) {
+		config.Retry = &RetryConfig{MaxAttempts: 2,
+			Delay: func(FailedAttempt) (time.Duration, bool) {
 				policyCalls++
 				return 0, true
 			},
@@ -794,12 +800,12 @@ func TestPeerAbortStillClassifiesOrdinaryFailure(t *testing.T) {
 			}
 			var mu sync.Mutex
 			policyErrors := make(map[error]int)
-			config.Retry = &RetryPolicy{MaxAttempts: 2,
-				Delay: func(_ int, err error) (time.Duration, bool) {
+			config.Retry = &RetryConfig{MaxAttempts: 2,
+				Delay: func(failed FailedAttempt) (time.Duration, bool) {
 					mu.Lock()
 					defer mu.Unlock()
-					policyErrors[err]++
-					return 0, errors.Is(err, peer) && retryPeer
+					policyErrors[failed.Err]++
+					return 0, errors.Is(failed.Err, peer) && retryPeer
 				},
 			}
 			outcomes := make(map[int]ItemOutcome)
@@ -853,12 +859,12 @@ func TestNextCallbackWaitsForCommittedAbort(t *testing.T) {
 				}()
 				cancel := runner.cancel
 				var firstCancel atomic.Bool
-				runner.cancel = func() {
+				runner.cancel = func(cause error) {
 					if firstCancel.CompareAndSwap(false, true) {
 						close(cancelEntered)
 						<-cancelRelease
 					}
-					cancel()
+					cancel(cause)
 				}
 				cause := errors.New("abort before second callback")
 				var handlerCtx context.Context

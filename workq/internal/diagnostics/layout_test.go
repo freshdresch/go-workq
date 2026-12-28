@@ -65,14 +65,14 @@ func TestDiagnosticsLayout(t *testing.T) {
 }
 
 func TestDiagnosticsLayoutAllocationOverflow(t *testing.T) {
-	for _, mode := range []diagnosticvalues.DiagnosticsMode{
-		diagnosticvalues.DiagnosticsCounters, diagnosticvalues.DiagnosticsTiming,
+	for _, mode := range []diagnosticvalues.Mode{
+		diagnosticvalues.ModeCounters, diagnosticvalues.ModeTiming,
 	} {
-		cfg := diagnosticvalues.DiagnosticsConfig{Mode: mode, Shards: int(^uint(0) >> 1)}
+		cfg := diagnosticvalues.Config{Mode: mode, Shards: int(^uint(0) >> 1)}
 		_, ok := AllocationSize(cfg)
 		assert.False(t, ok)
 		stride := unsafe.Sizeof(CounterShard{})
-		if mode == diagnosticvalues.DiagnosticsTiming {
+		if mode == diagnosticvalues.ModeTiming {
 			stride += unsafe.Sizeof(TimingShard{})
 		}
 		maxInt := uintptr(^uint(0) >> 1)
@@ -88,11 +88,11 @@ func TestDiagnosticsLayoutAllocationOverflow(t *testing.T) {
 }
 
 func TestDiagnosticsStorageInitialization(t *testing.T) {
-	for _, mode := range []diagnosticvalues.DiagnosticsMode{
-		diagnosticvalues.DiagnosticsCounters, diagnosticvalues.DiagnosticsTiming,
+	for _, mode := range []diagnosticvalues.Mode{
+		diagnosticvalues.ModeCounters, diagnosticvalues.ModeTiming,
 	} {
 		for _, shards := range []int{1, 16, 256, 512} {
-			cfg := diagnosticvalues.DiagnosticsConfig{Mode: mode, Shards: shards}
+			cfg := diagnosticvalues.Config{Mode: mode, Shards: shards}
 			storage := New(cfg)
 			for i := range storage.Counters {
 				shard := &storage.Counters[i]
@@ -121,7 +121,7 @@ func TestDiagnosticsStorageInitialization(t *testing.T) {
 				}
 			}
 			stride := unsafe.Sizeof(CounterShard{})
-			if mode == diagnosticvalues.DiagnosticsTiming {
+			if mode == diagnosticvalues.ModeTiming {
 				stride += unsafe.Sizeof(TimingShard{})
 			}
 			size, ok := AllocationSize(cfg)

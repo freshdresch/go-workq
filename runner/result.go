@@ -1,19 +1,25 @@
 package runner
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
-// ResultState describes one position in a handler response. Unknown values are invalid.
+// ResultState describes one position in a handler response. Undeclared values are invalid.
 type ResultState uint8
 
 const (
+	// ResultUnknown is the state of a Result that the handler never set. It is invalid.
+	ResultUnknown ResultState = iota
 	// ResultSucceeded establishes success and requires a nil error.
-	ResultSucceeded ResultState = iota
+	ResultSucceeded
 	// ResultFailed reports an attempted operation and requires a non-nil error.
 	ResultFailed
-	// ResultUnattempted reports no attempt and requires a nil error and runner abort.
+	// ResultUnattempted reports no attempt and requires a nil error and runner abort. If the abort of
+	// another runner made Items skip the item, it counts as a failed attempt.
 	ResultUnattempted
 	// ResultInterrupted reports an attempted operation interrupted by runner abort.
-	// Construct it with PeerCanceled after observing the supplied handler context cancel.
+	// Only PeerCanceled, Items, and WholeBatch construct a valid one.
 	ResultInterrupted
 )
 
@@ -21,18 +27,21 @@ const (
 type Result struct {
 	// State selects the validation and classification rules for this position.
 	State ResultState
-	// Err must be non-nil only for ResultFailed or a valid PeerCanceled result.
+	// byAbort says that Items, WholeBatch, or PeerCanceled found the abort of a runner in its
+	// context. If that was another runner, an interrupted or unattempted position is a failure.
+	byAbort bool
+	// Err must be non-nil only for ResultFailed and ResultInterrupted.
 	Err error
-	// Capture validity at helper invocation, without retaining the handler context.
-	peerCanceled bool
 }
 
 // TerminalState describes final ownership disposition, not exactly-once external effects.
 type TerminalState uint8
 
 const (
+	// TerminalUnknown is the zero value. The runner never reports it.
+	TerminalUnknown TerminalState = iota
 	// TerminalSucceeded means the handler established success, even if abort raced it.
-	TerminalSucceeded TerminalState = iota
+	TerminalSucceeded
 	// TerminalFailed means success was not established. Effects might already have occurred.
 	TerminalFailed
 	// TerminalAbandoned means work stopped before success, possibly after earlier attempts.
@@ -43,10 +52,12 @@ const (
 type ItemOutcome struct {
 	// State is the final disposition of this occurrence.
 	State TerminalState
-	// Attempts counts invocations containing this item, excluding unattempted positions.
+	// Attempts counts invocations containing this item, excluding positions that the abort of this
+	// runner left unattempted.
 	Attempts int
-	// Err is nil on success, the terminal failure error on failure, and the latest ordinary error
-	// on abandonment, or the abort cause when there was no ordinary error.
+	// Err is nil on success and the terminal failure error on failure. On abandonment, it wraps the
+	// latest ordinary error, or the abort cause when there was no ordinary error. If the abort
+	// interrupted a handler, it also wraps the error of the interrupted result.
 	Err error
 }
 
@@ -67,27 +78,29 @@ func validateResults(results []Result, count int, aborted bool) error {
 
 func validateResult(result Result, aborted bool) error {
 	switch result.State {
+	case ResultUnknown:
+		if result.Err != nil {
+			return fmt.Errorf("the handler did not set a state: %w", result.Err)
+		}
+		return errors.New("the handler did not set a state")
 	case ResultSucceeded:
 		if result.Err != nil {
 			return fmt.Errorf("succeeded result has an error: %w", result.Err)
 		}
 	case ResultFailed:
 		if result.Err == nil {
-			return fmt.Errorf("failed result has no error")
+			return errors.New("failed result has no error")
 		}
 	case ResultUnattempted:
 		if result.Err != nil {
 			return fmt.Errorf("unattempted result has an error: %w", result.Err)
 		}
-		if !aborted {
-			return fmt.Errorf("unattempted result without abort")
+		if !aborted && !result.byAbort {
+			return errors.New("unattempted result without abort")
 		}
 	case ResultInterrupted:
-		if !result.peerCanceled || result.Err == nil {
-			return fmt.Errorf("interrupted result not from PeerCanceled with a canceled context")
-		}
-		if !aborted {
-			return fmt.Errorf("interrupted result without abort: %w", result.Err)
+		if !result.byAbort || result.Err == nil {
+			return errors.New("interrupted result not from an adapter or PeerCanceled after an abort")
 		}
 	default:
 		return fmt.Errorf("unknown result state: %d", result.State)

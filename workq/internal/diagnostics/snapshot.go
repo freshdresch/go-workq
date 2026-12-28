@@ -11,10 +11,10 @@ type ReductionControl struct {
 }
 
 // Snapshot returns detached cumulative values in the original reduction load order.
-func (d *Storage) Snapshot(control *ReductionControl) diagnosticvalues.DiagnosticsSnapshot {
-	var snapshot diagnosticvalues.DiagnosticsSnapshot
-	initializeHistogramMinima(&snapshot.Producer.DiagnosticsSideSnapshot)
-	initializeHistogramMinima(&snapshot.Consumer.DiagnosticsSideSnapshot)
+func (d *Storage) Snapshot(control *ReductionControl) diagnosticvalues.Snapshot {
+	var snapshot diagnosticvalues.Snapshot
+	initializeHistogramMinima(&snapshot.Producer.SideSnapshot)
+	initializeHistogramMinima(&snapshot.Consumer.SideSnapshot)
 	for i := range snapshot.Producer.ReusableSlots {
 		snapshot.Producer.ReusableSlots[i].Min = ^uint64(0)
 		snapshot.Consumer.AvailableItems[i].Min = ^uint64(0)
@@ -22,12 +22,12 @@ func (d *Storage) Snapshot(control *ReductionControl) diagnosticvalues.Diagnosti
 	for i := range d.Counters {
 		shard := &d.Counters[i]
 		addCounters(
-			&snapshot.Producer.DiagnosticsSideSnapshot,
+			&snapshot.Producer.SideSnapshot,
 			&shard.Producer.SideCounters,
 			control,
 		)
 		addCounters(
-			&snapshot.Consumer.DiagnosticsSideSnapshot,
+			&snapshot.Consumer.SideSnapshot,
 			&shard.Consumer.SideCounters,
 			control,
 		)
@@ -43,8 +43,8 @@ func (d *Storage) Snapshot(control *ReductionControl) diagnosticvalues.Diagnosti
 		addTiming(&snapshot.Producer.Timing, &shard.Producer)
 		addTiming(&snapshot.Consumer.Timing, &shard.Consumer)
 	}
-	normalizeEmptyHistograms(&snapshot.Producer.DiagnosticsSideSnapshot)
-	normalizeEmptyHistograms(&snapshot.Consumer.DiagnosticsSideSnapshot)
+	normalizeEmptyHistograms(&snapshot.Producer.SideSnapshot)
+	normalizeEmptyHistograms(&snapshot.Consumer.SideSnapshot)
 	for i := range snapshot.Producer.ReusableSlots {
 		normalizeEmptySizeMinimum(&snapshot.Producer.ReusableSlots[i].SizeHistogram)
 		normalizeEmptySizeMinimum(&snapshot.Consumer.AvailableItems[i].SizeHistogram)
@@ -54,7 +54,7 @@ func (d *Storage) Snapshot(control *ReductionControl) diagnosticvalues.Diagnosti
 
 // initializeHistogramMinima mutates snapshot. The sentinel distinguishes untouched histograms
 // even after Count wraps to zero.
-func initializeHistogramMinima(snapshot *diagnosticvalues.DiagnosticsSideSnapshot) {
+func initializeHistogramMinima(snapshot *diagnosticvalues.SideSnapshot) {
 	snapshot.RequestedSize.Min = ^uint64(0)
 	snapshot.MovedSize.Min = ^uint64(0)
 	snapshot.GroupTarget.Min = ^uint64(0)
@@ -68,7 +68,7 @@ func initializeHistogramMinima(snapshot *diagnosticvalues.DiagnosticsSideSnapsho
 }
 
 // normalizeEmptyHistograms mutates snapshot to clear untouched minima.
-func normalizeEmptyHistograms(snapshot *diagnosticvalues.DiagnosticsSideSnapshot) {
+func normalizeEmptyHistograms(snapshot *diagnosticvalues.SideSnapshot) {
 	normalizeEmptySizeMinimum(&snapshot.RequestedSize)
 	normalizeEmptySizeMinimum(&snapshot.MovedSize)
 	normalizeEmptySizeMinimum(&snapshot.GroupTarget)
@@ -83,7 +83,7 @@ func normalizeEmptyHistograms(snapshot *diagnosticvalues.DiagnosticsSideSnapshot
 
 // addCounters mutates snapshot by reducing counters in schema order.
 func addCounters(
-	snapshot *diagnosticvalues.DiagnosticsSideSnapshot,
+	snapshot *diagnosticvalues.SideSnapshot,
 	counters *SideCounters,
 	control *ReductionControl,
 ) {
@@ -153,7 +153,7 @@ func addCounters(
 }
 
 // addTiming mutates snapshot by reducing timing counters and histograms.
-func addTiming(snapshot *diagnosticvalues.DiagnosticsTimingSnapshot, timing *SideTiming) {
+func addTiming(snapshot *diagnosticvalues.TimingSnapshot, timing *SideTiming) {
 	snapshot.WaitStarts += timing.WaitStarts.Load()
 	snapshot.WaitSamples += timing.WaitSamples.Load()
 	snapshot.ParkSelectStarts += timing.ParkSelectStarts.Load()

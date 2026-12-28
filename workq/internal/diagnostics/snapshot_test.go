@@ -11,14 +11,14 @@ import (
 
 func TestDiagnosticsSnapshotOverlappingSeries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		storage := New(diagnosticvalues.DiagnosticsConfig{
-			Mode: diagnosticvalues.DiagnosticsCounters, Shards: 1,
+		storage := New(diagnosticvalues.Config{
+			Mode: diagnosticvalues.ModeCounters, Shards: 1,
 		})
 		counters := &storage.Counters[0].Producer.SideCounters
 		counters.WaitStarts.Store(10)
 		loaded := make(chan struct{})
 		resume := make(chan struct{})
-		firstResults := make(chan diagnosticvalues.DiagnosticsSnapshot, 1)
+		firstResults := make(chan diagnosticvalues.Snapshot, 1)
 		go func() {
 			firstResults <- storage.Snapshot(&ReductionControl{
 				Counters: counters,
@@ -42,8 +42,8 @@ func TestDiagnosticsSnapshotOverlappingSeries(t *testing.T) {
 
 		// Each collector retains its own baseline despite the reversed completion order.
 		counters.WaitStarts.Add(2)
-		firstNext := make(chan diagnosticvalues.DiagnosticsSnapshot, 1)
-		secondNext := make(chan diagnosticvalues.DiagnosticsSnapshot, 1)
+		firstNext := make(chan diagnosticvalues.Snapshot, 1)
+		secondNext := make(chan diagnosticvalues.Snapshot, 1)
 		go func() { firstNext <- storage.Snapshot(nil) }()
 		go func() { secondNext <- storage.Snapshot(nil) }()
 		firstDelta := (<-firstNext).Producer.WaitStarts - first.Producer.WaitStarts

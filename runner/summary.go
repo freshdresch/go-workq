@@ -6,7 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/freshdresch/go-workq/workq"
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 // ErrOmittedFailures indicates that the bounded final aggregate excludes some failure causes.
@@ -16,8 +16,10 @@ var ErrOmittedFailures = errors.New("runner: additional failures omitted")
 type FailureBoundary uint8
 
 const (
+	// BoundaryUnknown is the zero value. The runner never reports it.
+	BoundaryUnknown FailureBoundary = iota
 	// BoundaryHandler identifies a terminal ordinary handler failure.
-	BoundaryHandler FailureBoundary = iota
+	BoundaryHandler
 	// BoundaryResultValidation identifies an invalid handler response.
 	BoundaryResultValidation
 	// BoundaryQueueOperation identifies an unexpected queue operation failure.
@@ -50,9 +52,11 @@ type Summary struct {
 	Failed uint64
 	// Abandoned counts occurrences finalized without establishing success before abort.
 	Abandoned uint64
-	// Attempts counts handler attempts, excluding positions reported unattempted.
+	// Attempts counts invocations for each item, excluding positions that the abort of this runner
+	// left unattempted.
 	Attempts uint64
-	// Failures retains the earliest operational failures in insertion order.
+	// Failures retains the earliest operational failures in insertion order. A failed WholeBatch
+	// call is one failure.
 	Failures []FailureRecord
 	// OmittedFailures counts operational failures excluded by the retention limit.
 	OmittedFailures uint64
@@ -184,6 +188,6 @@ func (r *Runner[T]) Summary() Summary {
 
 // Diagnostics returns queue transfer counters, including abort cleanup receives.
 // Read final snapshots after Wait. Transfer counts do not imply successful processing.
-func (r *Runner[T]) Diagnostics() workq.DiagnosticsSnapshot {
+func (r *Runner[T]) Diagnostics() diagnostics.Snapshot {
 	return r.queue.Diagnostics()
 }

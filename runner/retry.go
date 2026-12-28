@@ -113,7 +113,9 @@ func (r *Runner[T]) invokeHeld(
 ) {
 	// Capping the slice keeps an append in the handler away from items that wait for a retry.
 	results := r.config.Handler(r.ctx, batch[:len(batch):len(batch)])
-	if err := validateResults(results, len(batch), r.AbortCause() != nil); err != nil {
+	aborted := r.AbortCause() != nil
+
+	if err := validateResults(results, len(batch), aborted); err != nil {
 		r.recordFailureAndAbort(BoundaryResultValidation, index, err)
 		for position := range batch {
 			metadata[position].attempts++
@@ -124,52 +126,114 @@ func (r *Runner[T]) invokeHeld(
 		}
 		return
 	}
+
+	recorded := responseFailures{worker: index}
 	for position := range batch {
 		result := Result{State: ResultSucceeded}
 		if results != nil {
 			result = results[position]
 		}
+		if result.byAbort && !aborted {
+			result = failedByAnotherAbort(result)
+		}
+		failedBatch, ok := result.Err.(*batchError)
+		if ok {
+			result.Err = failedBatch.err
+		}
+
 		item := &metadata[position]
 		item.pending = false
 		if result.State != ResultUnattempted {
 			item.attempts++
 		}
+
 		outcome := ItemOutcome{State: TerminalSucceeded, Attempts: item.attempts}
 		switch result.State {
 		case ResultFailed:
 			item.lastErr = result.Err
-			item.pending, item.due = r.classifyFailure(index, item.attempts, result.Err)
+			r.scheduleRetryOrRecordFailure(item, failedBatch, &recorded)
 			outcome.State = TerminalFailed
 			outcome.Err = result.Err
-		case ResultUnattempted, ResultInterrupted:
+		case ResultUnattempted:
 			outcome.State = TerminalAbandoned
 			outcome.Err = r.abandonmentError(*item)
+		case ResultInterrupted:
+			outcome.State = TerminalAbandoned
+			outcome.Err = fmt.Errorf("%w: %w", r.abandonmentError(*item), result.Err)
 		}
 		outcomes[position] = outcome
 	}
 }
 
-func (r *Runner[T]) classifyFailure(index, attempts int, err error) (bool, time.Time) {
+func failedByAnotherAbort(result Result) Result {
+	switch result.State {
+	case ResultInterrupted:
+		result.State = ResultFailed
+	case ResultUnattempted:
+		result = Result{State: ResultFailed, Err: errAnotherAbort}
+	}
+	return result
+}
+
+// responseFailures remembers what one response of a worker has on record.
+type responseFailures struct {
+	worker        int
+	batches       map[*batchError]struct{}
+	negativeDelay bool
+}
+
+// addBatch reports whether the failed WholeBatch call was not on record yet.
+func (f *responseFailures) addBatch(failed *batchError) bool {
+	if _, onRecord := f.batches[failed]; onRecord {
+		return false
+	}
+	if f.batches == nil {
+		f.batches = make(map[*batchError]struct{})
+	}
+	f.batches[failed] = struct{}{}
+	return true
+}
+
+// scheduleRetryOrRecordFailure either makes the failed item pending, or records its failure and
+// applies the failure mode. FailedBatch is nil unless WholeBatch returned the failure.
+func (r *Runner[T]) scheduleRetryOrRecordFailure(
+	item *retryItem,
+	failedBatch *batchError,
+	recorded *responseFailures,
+) {
 	policy := r.config.Retry
-	if policy != nil && attempts < policy.MaxAttempts {
-		delay, retry := policy.Delay(attempts, err)
-		if delay < 0 {
+	var delay time.Duration
+	if policy != nil && item.attempts < policy.MaxAttempts {
+		var retry bool
+		delay, retry = policy.Delay(FailedAttempt{
+			Attempt:     item.attempts,
+			MaxAttempts: policy.MaxAttempts,
+			Err:         item.lastErr,
+		})
+		if retry && delay >= 0 {
+			item.pending = true
+			item.due = time.Now().Add(delay)
+			return
+		}
+	}
+
+	if failedBatch == nil || recorded.addBatch(failedBatch) {
+		r.accounting.recordFailure(FailureRecord{
+			Boundary: BoundaryHandler, Worker: recorded.worker, Err: item.lastErr,
+		})
+	}
+
+	if delay < 0 {
+		if !recorded.negativeDelay {
+			recorded.negativeDelay = true
 			failure := fmt.Errorf("runner: retry policy returned negative delay: %s", delay)
-			r.accounting.recordFailure(FailureRecord{
-				Boundary: BoundaryHandler, Worker: index, Err: err,
-			})
-			r.recordFailureAndAbort(BoundaryRetryPolicy, index, failure)
-			return false, time.Time{}
+			r.recordFailureAndAbort(BoundaryRetryPolicy, recorded.worker, failure)
 		}
-		if retry {
-			return true, time.Now().Add(delay)
-		}
+		return
 	}
-	r.accounting.recordFailure(FailureRecord{Boundary: BoundaryHandler, Worker: index, Err: err})
-	if r.config.FailureMode == Abort {
-		r.abort(err)
+	if r.config.FailureMode == FailureModeAbort {
+		r.abort(item.lastErr)
 	}
-	return false, time.Time{}
 }
 
 func (r *Runner[T]) abandonmentError(item retryItem) error {

@@ -6,13 +6,14 @@ import (
 	"sync"
 
 	"github.com/freshdresch/go-workq/workq"
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func ExampleWithDiagnostics() {
 	queue, err := workq.New[int](
 		8,
-		workq.WithDiagnostics(workq.DiagnosticsConfig{
-			Mode:                workq.DiagnosticsTiming,
+		workq.WithDiagnostics(diagnostics.Config{
+			Mode:                diagnostics.ModeTiming,
 			CapacitySampleEvery: 128,
 		}),
 	)
@@ -35,8 +36,8 @@ func ExampleWithDiagnostics() {
 func ExampleQueue_Diagnostics() {
 	queue, err := workq.New[int](
 		4,
-		workq.WithDiagnostics(workq.DiagnosticsConfig{
-			Mode: workq.DiagnosticsCounters,
+		workq.WithDiagnostics(diagnostics.Config{
+			Mode: diagnostics.ModeCounters,
 		}),
 	)
 	if err != nil {
@@ -81,7 +82,7 @@ func ExampleQueue_Diagnostics() {
 		fmt.Println("incompatible diagnostic schemas")
 		return
 	}
-	var movedBuckets [workq.SizeBucketCount]uint64
+	var movedBuckets [diagnostics.SizeBucketCount]uint64
 	for i := range movedBuckets {
 		movedBuckets[i] = after.Producer.MovedSize.Buckets[i] - before.Producer.MovedSize.Buckets[i]
 	}
@@ -101,7 +102,7 @@ func ExampleQueue_Diagnostics() {
 func ExampleQueue_NewDiagnosticsEndpoint() {
 	queue, err := workq.New[int](
 		4,
-		workq.WithDiagnostics(workq.DiagnosticsConfig{Mode: workq.DiagnosticsCounters}),
+		workq.WithDiagnostics(diagnostics.Config{Mode: diagnostics.ModeCounters}),
 	)
 	if err != nil {
 		fmt.Println(err)

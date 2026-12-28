@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func TestDiagnosticsProducerProbeSampling(t *testing.T) {
@@ -25,11 +27,11 @@ func TestDiagnosticsProducerProbeSampling(t *testing.T) {
 			assert.Equal(t, uint64(4), snapshot.Producer.CapacityEligibleAttempts)
 			assert.Equal(t, uint64(4*rate), snapshot.Producer.CapacitySelectedProbes)
 			assert.Equal(t, uint64(4*rate), snapshot.Producer.CapacityCompletedProbes)
-			histogram := snapshot.Producer.ReusableSlots[DiagnosticProbe]
+			histogram := snapshot.Producer.ReusableSlots[diagnostics.SampledProbe]
 			assert.Equal(t, uint64(4*rate), histogram.Count)
 			assert.Equal(t, uint64(3*rate), histogram.ZeroCount)
 			assert.Equal(t, uint64(7*rate), histogram.Sum)
-			assert.Zero(t, snapshot.Consumer.AvailableItems[DiagnosticProbe])
+			assert.Zero(t, snapshot.Consumer.AvailableItems[diagnostics.SampledProbe])
 			for _, call := range fake.recordedCalls() {
 				if call.kind == callPeek {
 					assert.Equal(t, callEnqueueBurst, call.transferKind)
@@ -54,7 +56,7 @@ func TestDiagnosticsProducerProbeSampled(t *testing.T) {
 	assert.Positive(t, snapshot.CapacitySelectedProbes)
 	assert.Less(t, snapshot.CapacitySelectedProbes, uint64(attempts))
 	assert.Equal(t, snapshot.CapacitySelectedProbes, snapshot.CapacityCompletedProbes)
-	histogram := snapshot.ReusableSlots[DiagnosticProbe]
+	histogram := snapshot.ReusableSlots[diagnostics.SampledProbe]
 	assert.Equal(t, snapshot.CapacityCompletedProbes, histogram.Count)
 	assert.Equal(t, histogram.Count, histogram.ZeroCount)
 	assert.Zero(t, histogram.Sum)
@@ -158,9 +160,9 @@ func TestDiagnosticsProducerProbeBeforeNextAttempt(t *testing.T) {
 		}
 	}
 	snapshot := queue.Diagnostics().Producer
-	assert.Equal(t, uint64(2), snapshot.Attempts[PhaseSpin])
-	assert.Equal(t, uint64(1), snapshot.ZeroProgress[PhaseSpin])
-	assert.Equal(t, uint64(1), snapshot.FullProgress[PhaseSpin])
+	assert.Equal(t, uint64(2), snapshot.Attempts[diagnostics.PhaseSpin])
+	assert.Equal(t, uint64(1), snapshot.ZeroProgress[diagnostics.PhaseSpin])
+	assert.Equal(t, uint64(1), snapshot.FullProgress[diagnostics.PhaseSpin])
 }
 
 func TestDiagnosticsProducerProbeBeforePark(t *testing.T) {
@@ -176,7 +178,7 @@ func TestDiagnosticsProducerProbeBeforePark(t *testing.T) {
 	}, nil)
 	require.ErrorIs(t, queue.Push(ctx, 9), context.Canceled)
 	snapshot := queue.Diagnostics().Producer
-	assert.Equal(t, uint64(1), snapshot.ZeroProgress[PhaseExtra])
+	assert.Equal(t, uint64(1), snapshot.ZeroProgress[diagnostics.PhaseExtra])
 	assert.Equal(t, uint64(2), snapshot.CapacityCompletedProbes)
 	assertIdleQueue(t, queue)
 }
@@ -207,8 +209,8 @@ func TestDiagnosticsProducerMovedBeforeClose(t *testing.T) {
 			}
 			require.ErrorIs(t, err, ErrClosedDuringPush)
 			snapshot := queue.Diagnostics().Producer
-			assert.Equal(t, uint64(1), snapshot.FullProgress[PhaseInitial])
-			assert.Equal(t, uint64(1), snapshot.MovedItems[PhaseInitial])
+			assert.Equal(t, uint64(1), snapshot.FullProgress[diagnostics.PhaseInitial])
+			assert.Equal(t, uint64(1), snapshot.MovedItems[diagnostics.PhaseInitial])
 			assert.Equal(t, uint64(1), snapshot.CapacityCompletedProbes)
 		})
 	}
@@ -225,9 +227,9 @@ func TestDiagnosticsProducerProbeCapacityAndTransferObservation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, moved)
 	snapshot := queue.Diagnostics().Producer
-	assert.Equal(t, uint64(7), snapshot.ReusableSlots[TransferCachedAllowed].Sum)
-	assert.Equal(t, uint64(8), snapshot.ReusableSlots[DiagnosticProbe].Sum)
-	assert.Equal(t, uint64(1), snapshot.ReusableSlots[DiagnosticProbe].AtCapacity)
+	assert.Equal(t, uint64(7), snapshot.ReusableSlots[diagnostics.TransferCachedAllowed].Sum)
+	assert.Equal(t, uint64(8), snapshot.ReusableSlots[diagnostics.SampledProbe].Sum)
+	assert.Equal(t, uint64(1), snapshot.ReusableSlots[diagnostics.SampledProbe].AtCapacity)
 }
 
 func TestDiagnosticsConsumerDrainProbeOrder(t *testing.T) {
@@ -281,17 +283,17 @@ func TestDiagnosticsConsumerDrainProbeOrder(t *testing.T) {
 					moved, err = queue.Receive(context.Background(), dst)
 				}
 				snapshot := queue.Diagnostics().Consumer
-				assert.Equal(t, uint64(1), snapshot.Attempts[PhaseDrain])
+				assert.Equal(t, uint64(1), snapshot.Attempts[diagnostics.PhaseDrain])
 				assert.Equal(t, uint64(closeAt+1), snapshot.CapacityCompletedProbes)
 				if drainMoves {
 					require.NoError(t, err)
 					assert.Equal(t, 1, moved)
 					assert.Equal(t, 7, dst[0])
-					assert.Equal(t, uint64(1), snapshot.FullProgress[PhaseDrain])
+					assert.Equal(t, uint64(1), snapshot.FullProgress[diagnostics.PhaseDrain])
 				} else {
 					require.ErrorIs(t, err, ErrClosed)
 					assert.Zero(t, moved)
-					assert.Equal(t, uint64(1), snapshot.ZeroProgress[PhaseDrain])
+					assert.Equal(t, uint64(1), snapshot.ZeroProgress[diagnostics.PhaseDrain])
 				}
 				assertIdleQueue(t, queue)
 			})
@@ -345,7 +347,7 @@ func TestDiagnosticsConsumerProbePreservesCanceledResult(t *testing.T) {
 		moved, err := queue.Receive(ctx, make([]int, 1))
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Zero(t, moved)
-		assert.Zero(t, queue.Diagnostics().Consumer.Attempts[PhaseDrain])
+		assert.Zero(t, queue.Diagnostics().Consumer.Attempts[diagnostics.PhaseDrain])
 		assert.Equal(t, 2, fake.callCount(callDequeue))
 		assertIdleQueue(t, queue)
 	}
@@ -363,7 +365,11 @@ func TestDiagnosticsConsumerDrainResultBeforeProbe(t *testing.T) {
 	require.ErrorIs(t, err, ErrClosed)
 	assert.Zero(t, moved)
 	assert.Equal(t, 2, fake.callCount(callDequeue))
-	assert.Equal(t, uint64(1), queue.Diagnostics().Consumer.AvailableItems[DiagnosticProbe].Sum)
+	assert.Equal(
+		t,
+		uint64(1),
+		queue.Diagnostics().Consumer.AvailableItems[diagnostics.SampledProbe].Sum,
+	)
 }
 
 type diagnosticsProbeEngine struct {
@@ -391,8 +397,8 @@ func TestDiagnosticsConsumerProbeEngineOwnership(t *testing.T) {
 		for _, rate := range []uint32{0, 1} {
 			t.Run(fmt.Sprintf("%s/rate=%d", engineCase.name, rate), func(t *testing.T) {
 				options := append([]Option{}, engineCase.options...)
-				options = append(options, WithDiagnostics(DiagnosticsConfig{
-					Mode: DiagnosticsCounters, CapacitySampleEvery: rate,
+				options = append(options, WithDiagnostics(diagnostics.Config{
+					Mode: diagnostics.ModeCounters, CapacitySampleEvery: rate,
 				}))
 				queue, err := New[int](8, options...)
 				require.NoError(t, err)
@@ -410,10 +416,10 @@ func TestDiagnosticsConsumerProbeEngineOwnership(t *testing.T) {
 				assert.Equal(t, uint64(4), snapshot.CapacityEligibleAttempts)
 				assert.Equal(t, uint64(4*rate), snapshot.CapacitySelectedProbes)
 				assert.Equal(t, uint64(4*rate), snapshot.CapacityCompletedProbes)
-				assert.Equal(t, uint64(10*rate), snapshot.AvailableItems[DiagnosticProbe].Sum)
-				assert.Equal(t, uint64(2*rate), snapshot.AvailableItems[DiagnosticProbe].ZeroCount)
-				assert.Equal(t, uint64(3), snapshot.AvailableItems[TransferCachedAllowed].Sum)
-				assert.Equal(t, uint64(1), snapshot.AvailableItems[TransferFresh].ZeroCount)
+				assert.Equal(t, uint64(10*rate), snapshot.AvailableItems[diagnostics.SampledProbe].Sum)
+				assert.Equal(t, uint64(2*rate), snapshot.AvailableItems[diagnostics.SampledProbe].ZeroCount)
+				assert.Equal(t, uint64(3), snapshot.AvailableItems[diagnostics.TransferCachedAllowed].Sum)
+				assert.Equal(t, uint64(1), snapshot.AvailableItems[diagnostics.TransferFresh].ZeroCount)
 			})
 		}
 	}

@@ -8,9 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/freshdresch/go-data-structures/ring"
-
 	"github.com/freshdresch/go-workq/workq"
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func validConfig() Config[int] {
@@ -47,36 +46,36 @@ func TestConfigValidation(t *testing.T) {
 			return config
 		}},
 		{"zero attempts", func(config Config[int]) Config[int] {
-			config.Retry = &RetryPolicy{Delay: retryDelay}
+			config.Retry = &RetryConfig{Delay: retryDelay}
 			return config
 		}},
 		{"negative attempts", func(config Config[int]) Config[int] {
-			config.Retry = &RetryPolicy{MaxAttempts: -1, Delay: retryDelay}
+			config.Retry = &RetryConfig{MaxAttempts: -1, Delay: retryDelay}
 			return config
 		}},
 		{"nil delay", func(config Config[int]) Config[int] {
-			config.Retry = &RetryPolicy{MaxAttempts: 1}
+			config.Retry = &RetryConfig{MaxAttempts: 1}
 			return config
 		}},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := resolveConfig(test.change(validConfig()))
-			require.Error(t, err)
+			_, err := New(test.change(validConfig()))
+			require.ErrorIs(t, err, ErrInvalidConfig)
 		})
 	}
 }
 
-func retryDelay(int, error) (time.Duration, bool) {
+func retryDelay(FailedAttempt) (time.Duration, bool) {
 	return 0, true
 }
 
 func TestConfigOwnsPointerValues(t *testing.T) {
 	producer := workq.WaitStrategy{Yields: 3}
 	consumer := workq.WaitStrategy{Yields: 7}
-	policy := RetryPolicy{MaxAttempts: 3, Delay: retryDelay}
+	policy := RetryConfig{MaxAttempts: 3, Delay: retryDelay}
 	config := validConfig()
-	config.FailureMode = Continue
+	config.FailureMode = FailureModeContinue
 	config.Queue.ProducerWait = &producer
 	config.Queue.ConsumerWait = &consumer
 	config.Retry = &policy
@@ -91,7 +90,7 @@ func TestConfigOwnsPointerValues(t *testing.T) {
 	assert.Equal(t, 7, resolved.Queue.ConsumerWait.Yields)
 	assert.Equal(t, 3, resolved.Retry.MaxAttempts)
 	require.NotNil(t, resolved.Retry.Delay)
-	_, retry := resolved.Retry.Delay(1, nil)
+	_, retry := resolved.Retry.Delay(FailedAttempt{Attempt: 1})
 	assert.True(t, retry)
 	config.ErrorLimit = 2
 	resolved, err = resolveConfig(config)
@@ -117,9 +116,9 @@ func TestQueueDefaultsAndOwnership(t *testing.T) {
 			assert.Equal(t, 4, snapshot.ProducerWait.Yields)
 			assert.Equal(t, 16, snapshot.ConsumerWait.Yields)
 			if workers == 1 {
-				assert.Equal(t, workq.EngineMPSC, snapshot.Engine)
+				assert.Equal(t, diagnostics.EngineMPSC, snapshot.Engine)
 			} else {
-				assert.Equal(t, workq.EngineMPMC, snapshot.Engine)
+				assert.Equal(t, diagnostics.EngineMPMC, snapshot.Engine)
 			}
 			queue.Close()
 		}
@@ -133,7 +132,7 @@ func TestQueueExplicitSettings(t *testing.T) {
 		MaxReceiveBatch: 3,
 		ProducerWait:    &workq.WaitStrategy{},
 		ConsumerWait:    &workq.WaitStrategy{},
-		Diagnostics:     workq.DiagnosticsConfig{Mode: workq.DiagnosticsCounters, Shards: 2},
+		Diagnostics:     diagnostics.Config{Mode: diagnostics.ModeCounters, Shards: 2},
 	}
 	resolved, err := resolveConfig(config)
 	require.NoError(t, err)
@@ -147,7 +146,7 @@ func TestQueueExplicitSettings(t *testing.T) {
 	assert.Equal(t, 3, snapshot.MaxReceiveBatch)
 	assert.Equal(t, workq.WaitStrategy{}, snapshot.ProducerWait)
 	assert.Equal(t, workq.WaitStrategy{}, snapshot.ConsumerWait)
-	assert.Equal(t, config.Queue.Diagnostics, snapshot.DiagnosticsConfig)
+	assert.Equal(t, config.Queue.Diagnostics, snapshot.Config)
 }
 
 func TestDelegatedQueueValidation(t *testing.T) {
@@ -157,11 +156,11 @@ func TestDelegatedQueueValidation(t *testing.T) {
 		queue    QueueConfig
 		want     error
 	}{
-		{"capacity", 3, QueueConfig{}, ring.ErrInvalidCount},
-		{"negative push", 8, QueueConfig{MaxPushBatch: -1}, ring.ErrInvalidMaxBatch},
-		{"large push", 8, QueueConfig{MaxPushBatch: 9}, ring.ErrInvalidMaxBatch},
-		{"negative receive", 8, QueueConfig{MaxReceiveBatch: -1}, ring.ErrInvalidMaxBatch},
-		{"large receive", 8, QueueConfig{MaxReceiveBatch: 9}, ring.ErrInvalidMaxBatch},
+		{"capacity", 3, QueueConfig{}, workq.ErrInvalidCapacity},
+		{"negative push", 8, QueueConfig{MaxPushBatch: -1}, workq.ErrInvalidBatchLimit},
+		{"large push", 8, QueueConfig{MaxPushBatch: 9}, workq.ErrInvalidBatchLimit},
+		{"negative receive", 8, QueueConfig{MaxReceiveBatch: -1}, workq.ErrInvalidBatchLimit},
+		{"large receive", 8, QueueConfig{MaxReceiveBatch: 9}, workq.ErrInvalidBatchLimit},
 		{
 			"producer wait", 8,
 			QueueConfig{ProducerWait: &workq.WaitStrategy{Spins: -1}},
@@ -174,7 +173,7 @@ func TestDelegatedQueueValidation(t *testing.T) {
 		},
 		{
 			"diagnostics", 8,
-			QueueConfig{Diagnostics: workq.DiagnosticsConfig{Mode: workq.DiagnosticsMode(255)}},
+			QueueConfig{Diagnostics: diagnostics.Config{Mode: diagnostics.Mode(255)}},
 			workq.ErrInvalidDiagnostics,
 		},
 	}
@@ -183,9 +182,8 @@ func TestDelegatedQueueValidation(t *testing.T) {
 			config := validConfig()
 			config.Capacity = test.capacity
 			config.Queue = test.queue
-			resolved, err := resolveConfig(config)
-			require.NoError(t, err)
-			_, err = workq.New[int](resolved.Capacity, queueOptions(resolved)...)
+			_, err := New(config)
+			require.ErrorIs(t, err, ErrInvalidConfig)
 			require.ErrorIs(t, err, test.want)
 		})
 	}

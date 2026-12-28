@@ -82,12 +82,12 @@ func TestCoordinatorAndCompletionWaitForAbortPublication(t *testing.T) {
 		}()
 		cancel := runner.cancel
 		var firstCancel atomic.Bool
-		runner.cancel = func() {
+		runner.cancel = func(cause error) {
 			if firstCancel.CompareAndSwap(false, true) {
 				close(entered)
 				<-release
 			}
-			cancel()
+			cancel(cause)
 		}
 		cause := errors.New("first committed abort")
 		abortReturned := make(chan struct{})
@@ -242,12 +242,12 @@ func TestFinalPublicationWaitsForCommittedAbort(t *testing.T) {
 		defer releaseTestBarrier(cancelRelease)
 		cancel := runner.cancel
 		var firstCancel atomic.Bool
-		runner.cancel = func() {
+		runner.cancel = func(cause error) {
 			if firstCancel.CompareAndSwap(false, true) {
 				close(cancelEntered)
 				<-cancelRelease
 			}
-			cancel()
+			cancel(cause)
 		}
 		abortReturned := make(chan struct{})
 		go func() {
@@ -393,7 +393,7 @@ func TestCompletedGracefulOutcomesIgnoreLateCancellation(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				failure := errors.New("completed operational failure")
 				config := runtimeConfig(1)
-				config.FailureMode = Continue
+				config.FailureMode = FailureModeContinue
 				if failed {
 					config.Handler = WholeBatch(func(context.Context, []int) error {
 						return failure

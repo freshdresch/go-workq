@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func TestDiagnosticsSampleSelection(t *testing.T) {
@@ -37,22 +39,22 @@ func newTimingDiagnosticsQueue(
 		fake,
 		WithProducerWait(WaitStrategy{}),
 		WithConsumerWait(WaitStrategy{}),
-		WithDiagnostics(DiagnosticsConfig{
-			Mode: DiagnosticsTiming, Shards: 2,
+		WithDiagnostics(diagnostics.Config{
+			Mode: diagnostics.ModeTiming, Shards: 2,
 			TimingSampleEvery: 1, CapacitySampleEvery: capacityEvery,
 		}),
 	)
 	return queue, fake
 }
 
-func timingSideSnapshot(queue *Queue[int], producer bool) DiagnosticsSideSnapshot {
+func timingSideSnapshot(queue *Queue[int], producer bool) diagnostics.SideSnapshot {
 	if producer {
-		return queue.Diagnostics().Producer.DiagnosticsSideSnapshot
+		return queue.Diagnostics().Producer.SideSnapshot
 	}
-	return queue.Diagnostics().Consumer.DiagnosticsSideSnapshot
+	return queue.Diagnostics().Consumer.SideSnapshot
 }
 
-func assertTimingReconciled(t *testing.T, timing DiagnosticsTimingSnapshot) {
+func assertTimingReconciled(t *testing.T, timing diagnostics.TimingSnapshot) {
 	t.Helper()
 	var waits, parks uint64
 	for _, histogram := range timing.WaitDuration {
@@ -81,8 +83,9 @@ func TestDiagnosticsTimingSelectedClusters(t *testing.T) {
 	for _, producer := range []bool{false, true} {
 		for _, selected := range []bool{false, true} {
 			for _, capacityEvery := range []uint32{0, 1} {
-				for _, outcome := range []WaitOutcome{
-					WaitProgress, WaitCanceled, WaitDeadline, WaitClosed,
+				for _, outcome := range []diagnostics.WaitOutcome{
+					diagnostics.WaitProgress, diagnostics.WaitCanceled,
+					diagnostics.WaitDeadline, diagnostics.WaitClosed,
 				} {
 					name := fmt.Sprintf("%t/%t/%d/%d", producer, selected, capacityEvery, outcome)
 					t.Run(name, func(t *testing.T) {
@@ -100,7 +103,7 @@ func testTimingCluster(
 	t *testing.T,
 	producer, selected bool,
 	capacityEvery uint32,
-	outcome WaitOutcome,
+	outcome diagnostics.WaitOutcome,
 ) {
 	t.Helper()
 	queue, fake := newTimingDiagnosticsQueue(t, capacityEvery)
@@ -116,14 +119,14 @@ func testTimingCluster(
 		recording.timingSampleEvery = 0
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	if outcome == WaitDeadline {
+	if outcome == diagnostics.WaitDeadline {
 		ctx, cancel = context.WithTimeout(context.Background(), time.Hour)
 	}
 	defer cancel()
 	results := make(chan error, 1)
 	go func() {
 		if producer {
-			attempt := func(phase AttemptPhase) int {
+			attempt := func(phase diagnostics.AttemptPhase) int {
 				return queue.enqueueAttempt(&recording, phase, 9)
 			}
 			_, err := queue.pushWait(ctx, &recording, attempt, 0)
@@ -146,36 +149,36 @@ func testTimingCluster(
 		assert.Zero(t, timing.WaitDuration)
 		assert.Equal(t, samples*(completedParks+1), timing.ParkSelectStarts)
 		assert.Equal(t, samples*completedParks, timing.ParkSelectSamples)
-		assert.Equal(t, samples*completedParks, timing.ParkSelectDuration[ParkToken].Count)
+		assert.Equal(t, samples*completedParks, timing.ParkSelectDuration[diagnostics.ParkToken].Count)
 		if completedParks < 3 {
 			side.wakeOne(nil)
 		}
 	}
-	selectedCase := ParkContext
+	selectedCase := diagnostics.ParkContext
 	switch outcome {
-	case WaitProgress:
-		selectedCase = ParkToken
+	case diagnostics.WaitProgress:
+		selectedCase = diagnostics.ParkToken
 		if producer {
 			fake.takeRaw(1)
 		} else {
 			fake.pushRaw(1)
 		}
 		side.wakeOne(nil)
-	case WaitClosed:
-		selectedCase = ParkDone
+	case diagnostics.WaitClosed:
+		selectedCase = diagnostics.ParkDone
 		queue.Close()
-	case WaitDeadline:
+	case diagnostics.WaitDeadline:
 		<-ctx.Done()
 	default:
 		cancel()
 	}
 	err := <-results
 	switch outcome {
-	case WaitProgress:
+	case diagnostics.WaitProgress:
 		require.NoError(t, err)
-	case WaitClosed:
+	case diagnostics.WaitClosed:
 		require.ErrorIs(t, err, ErrClosed)
-	case WaitDeadline:
+	case diagnostics.WaitDeadline:
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 	default:
 		require.ErrorIs(t, err, context.Canceled)
@@ -185,7 +188,7 @@ func testTimingCluster(
 	assert.Equal(t, samples, counters.Timing.WaitDuration[outcome].Count)
 	assert.Equal(t, 4*samples, counters.Timing.ParkSelectSamples)
 	caseSamples := samples
-	if selectedCase == ParkToken {
+	if selectedCase == diagnostics.ParkToken {
 		caseSamples *= 4
 	}
 	assert.Equal(t, caseSamples, counters.Timing.ParkSelectDuration[selectedCase].Count)
@@ -237,7 +240,7 @@ func TestDiagnosticsTimingEpisodeIncludesProbeCompletion(t *testing.T) {
 		}
 		require.True(t, completedProbe)
 		timing := timingSideSnapshot(queue, producer).Timing
-		assert.Equal(t, uint64(1), timing.WaitDuration[WaitProgress].Count)
+		assert.Equal(t, uint64(1), timing.WaitDuration[diagnostics.WaitProgress].Count)
 		assert.Zero(t, timing.ParkSelectStarts)
 		assertTimingReconciled(t, timing)
 	}
@@ -255,10 +258,10 @@ func TestDiagnosticsTimingReselectsEachEpisode(t *testing.T) {
 	}
 	counters := queue.Diagnostics().Consumer
 	assert.Equal(t, uint64(3), counters.WaitStarts)
-	assert.Equal(t, uint64(3), counters.WaitEnds[WaitCanceled])
-	assert.Equal(t, uint64(2), counters.Timing.WaitDuration[WaitCanceled].Count)
+	assert.Equal(t, uint64(3), counters.WaitEnds[diagnostics.WaitCanceled])
+	assert.Equal(t, uint64(2), counters.Timing.WaitDuration[diagnostics.WaitCanceled].Count)
 	assert.Equal(t, uint64(2), counters.Timing.ParkSelectStarts)
-	assert.Equal(t, uint64(2), counters.Timing.ParkSelectDuration[ParkContext].Count)
+	assert.Equal(t, uint64(2), counters.Timing.ParkSelectDuration[diagnostics.ParkContext].Count)
 	assertTimingReconciled(t, counters.Timing)
 	assertIdleQueue(t, queue)
 }
@@ -272,7 +275,7 @@ func TestDiagnosticsTimingSelectFinishesBeforeDrain(t *testing.T) {
 				return
 			}
 			timing := queue.Diagnostics().Consumer.Timing
-			assert.Equal(t, uint64(1), timing.ParkSelectDuration[ParkDone].Count)
+			assert.Equal(t, uint64(1), timing.ParkSelectDuration[diagnostics.ParkDone].Count)
 			assert.Equal(t, uint64(1), timing.ParkSelectSamples)
 			assert.Zero(t, timing.WaitSamples)
 			assert.Zero(t, timing.WaitDuration)

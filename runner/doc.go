@@ -15,11 +15,12 @@
 // Admission closure takes precedence over caller cancellation, including for empty batches.
 //
 // A handler borrows its batch until return and must not retain or modify its slots. Nil results
-// establish success for every position. Otherwise return one valid Result per position. Failed
-// or abandoned work may already have external effects. The runner provides neither durable
-// acknowledgment nor deduplication. Applications must reconcile uncertain effects before retrying.
+// establish success for every position. Otherwise return one valid Result per position. A Result
+// whose State is not set is invalid. Failed or abandoned work may already have external effects.
+// The runner provides neither durable acknowledgment nor deduplication. Applications must reconcile
+// uncertain effects before retrying.
 //
-// Items checks cancellation between calls but applies failure policy only when the entire batch
+// Items checks for an abort between calls but applies failure policy only when the entire batch
 // returns. Set Queue.MaxReceiveBatch to one if that boundary must be one item. WholeBatch cannot
 // infer partial effects. Prefer native results for partially successful bulk operations.
 //
@@ -27,7 +28,7 @@
 // It owns resource release in every terminal state when configured. Handlers must not release the
 // same resources independently. Handlers, terminal callbacks and retry policies must support
 // concurrent calls. They must not join their own runner or block submitting to it. Callback
-// failure aborts even under Continue, and other terminal callbacks still run.
+// failure aborts even under FailureModeContinue, and other terminal callbacks still run.
 //
 // # Cancellation and completion
 //
@@ -38,11 +39,12 @@
 // guarantees exclude runtime.Goexit in handlers, retry policies and terminal callbacks.
 //
 // Abort publishes runner cancellation and closes Aborting without joining. Its first cause is
-// preserved. Done closes only after submissions, workers and cleanup finish. A graceful run,
-// including Continue with failures, leaves Aborting open. Supervisors must watch both channels,
-// propagate abort to dependent runners before joining, and remain active during ordered shutdown.
-// Continue provides no early operational-failure notification. See the executable examples and
-// README for application-owned supervision and forwarding reconciliation.
+// preserved, and context.Cause of a handler's context wraps it. Done closes only after
+// submissions, workers, and cleanup finish. A graceful run, including FailureModeContinue with
+// failures, leaves Aborting open. Supervisors must watch both channels, propagate abort to
+// dependent runners before joining, and remain active during ordered shutdown. FailureModeContinue
+// provides no early operational-failure notification. See the executable examples and README for
+// application-owned supervision and forwarding reconciliation.
 //
 // # Accounting and storage
 //

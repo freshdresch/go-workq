@@ -9,12 +9,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/freshdresch/go-workq/workq"
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func TestFinalDiagnosticsIncludeExclusiveAbortCleanup(t *testing.T) {
-	for _, mode := range []workq.DiagnosticsMode{
-		workq.DiagnosticsDisabled, workq.DiagnosticsCounters,
+	for _, mode := range []diagnostics.Mode{
+		diagnostics.ModeDisabled, diagnostics.ModeCounters,
 	} {
 		for _, workers := range []int{1, 2} {
 			name := string(rune('0'+mode)) + "/" + string(rune('0'+workers))
@@ -60,7 +60,7 @@ func TestFinalDiagnosticsIncludeExclusiveAbortCleanup(t *testing.T) {
 					cause := errors.New("abort before cleanup")
 					runner.Abort(cause)
 					before := runner.Diagnostics()
-					if mode != workq.DiagnosticsDisabled {
+					if mode != diagnostics.ModeDisabled {
 						assert.Equal(t, uint64(workers), diagnosticMoved(before.Consumer.MovedItems))
 					}
 					close(releaseHandlers)
@@ -82,10 +82,10 @@ func TestFinalDiagnosticsIncludeExclusiveAbortCleanup(t *testing.T) {
 						<-queuedCallbacks
 					}
 					final := runner.Diagnostics()
-					if mode == workq.DiagnosticsDisabled {
-						assert.Equal(t, workq.DiagnosticsProducerSnapshot{}, final.Producer)
-						assert.Equal(t, workq.DiagnosticsConsumerSnapshot{}, final.Consumer)
-						assert.Equal(t, workq.DiagnosticsWaitState{}, final.WaitState)
+					if mode == diagnostics.ModeDisabled {
+						assert.Equal(t, diagnostics.ProducerSnapshot{}, final.Producer)
+						assert.Equal(t, diagnostics.ConsumerSnapshot{}, final.Consumer)
+						assert.Equal(t, diagnostics.WaitState{}, final.WaitState)
 					} else {
 						assert.Equal(t, uint64(workers+3), diagnosticMoved(final.Producer.MovedItems))
 						assert.Equal(t, uint64(workers+3), diagnosticMoved(final.Consumer.MovedItems))
@@ -95,8 +95,8 @@ func TestFinalDiagnosticsIncludeExclusiveAbortCleanup(t *testing.T) {
 						assert.Zero(t, final.WaitState.Consumer.Parked)
 					}
 					expected := final
-					final.Consumer.MovedItems[workq.PhaseInitial]++
-					final.Producer.MovedItems[workq.PhaseInitial]++
+					final.Consumer.MovedItems[diagnostics.PhaseInitial]++
+					final.Producer.MovedItems[diagnostics.PhaseInitial]++
 					final.Config.Capacity++
 					assert.Equal(t, expected, runner.Diagnostics())
 					assert.Equal(t, uint64(workers+3), runner.Summary().Abandoned)
@@ -107,7 +107,7 @@ func TestFinalDiagnosticsIncludeExclusiveAbortCleanup(t *testing.T) {
 	}
 }
 
-func diagnosticMoved(phases [workq.AttemptPhaseCount]uint64) uint64 {
+func diagnosticMoved(phases [diagnostics.AttemptPhaseCount]uint64) uint64 {
 	var count uint64
 	for _, moved := range phases {
 		count += moved
@@ -117,7 +117,7 @@ func diagnosticMoved(phases [workq.AttemptPhaseCount]uint64) uint64 {
 
 func TestFinalDiagnosticsAfterSuccessfulDrain(t *testing.T) {
 	config := runtimeConfig(2)
-	config.Queue.Diagnostics.Mode = workq.DiagnosticsCounters
+	config.Queue.Diagnostics.Mode = diagnostics.ModeCounters
 	runner, err := New(config)
 	require.NoError(t, err)
 	joinRunnerOnCleanup(t, runner)

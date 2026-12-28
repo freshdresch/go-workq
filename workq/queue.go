@@ -2,11 +2,14 @@ package workq
 
 import (
 	"fmt"
+	"math/bits"
 	"runtime"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 type config struct {
-	diagnostics     DiagnosticsConfig
+	diagnostics     diagnostics.Config
 	singleProducer  bool
 	singleConsumer  bool
 	maxPushBatch    int
@@ -26,7 +29,7 @@ type Queue[T any] struct {
 	capacity        uint32
 	consumerWait    WaitStrategy
 	producerWait    WaitStrategy
-	diagnostics     *diagnostics
+	diagnostics     *diagnosticsStorage
 	done            chan struct{}
 	hooks           testHooks
 	_               [128]byte
@@ -49,8 +52,8 @@ type testHooks struct {
 	beforeChunkCheck func()
 }
 
-// resolveConfig checks the wait strategies before the engine is built, so a bad strategy never
-// allocates a large engine. The engine checks the capacity and the batch limits.
+// resolveConfig checks every setting before the engine is built, so a bad one never allocates a
+// large engine.
 func resolveConfig(capacity int, options []Option) (config, error) {
 	defaultBatch := min(defaultMaxBatch, capacity)
 	cfg := config{
@@ -60,7 +63,9 @@ func resolveConfig(capacity int, options []Option) (config, error) {
 		producerWait:    defaultProducerWait(),
 	}
 	for _, option := range options {
-		option(&cfg)
+		if option != nil {
+			option(&cfg)
+		}
 	}
 	if err := checkWaitStrategy("consumer", cfg.consumerWait); err != nil {
 		return config{}, err
@@ -73,7 +78,46 @@ func resolveConfig(capacity int, options []Option) (config, error) {
 		return config{}, fmt.Errorf("new work queue: %w", err)
 	}
 	cfg.diagnostics = resolvedDiagnostics
+	if err := checkCapacity(capacity); err != nil {
+		return config{}, err
+	}
+	if err := checkBatchLimit("push", cfg.maxPushBatch, capacity); err != nil {
+		return config{}, err
+	}
+	if err := checkBatchLimit("receive", cfg.maxReceiveBatch, capacity); err != nil {
+		return config{}, err
+	}
 	return cfg, nil
+}
+
+func checkCapacity(capacity int) error {
+	if capacity > maxCapacity {
+		return fmt.Errorf(
+			"new work queue: capacity %d, the largest valid value is %d: %w",
+			capacity, maxCapacity, ErrInvalidCapacity,
+		)
+	}
+	nextValid := 1
+	if capacity > 1 {
+		nextValid = 1 << bits.Len(uint(capacity-1))
+	}
+	if capacity != nextValid {
+		return fmt.Errorf(
+			"new work queue: capacity %d, the next valid value is %d: %w",
+			capacity, nextValid, ErrInvalidCapacity,
+		)
+	}
+	return nil
+}
+
+func checkBatchLimit(side string, limit, capacity int) error {
+	if limit < 1 || limit > capacity {
+		return fmt.Errorf(
+			"new work queue: %s batch limit %d with capacity %d: %w",
+			side, limit, capacity, ErrInvalidBatchLimit,
+		)
+	}
+	return nil
 }
 
 func checkWaitStrategy(side string, strategy WaitStrategy) error {
@@ -174,7 +218,7 @@ func (q *Queue[T]) Close() {
 // DequeueBurst returns a fresh available count. See A4 in "Engine assumptions" in wakeup.md.
 func (q *Queue[T]) peekItems(recording *diagnosticsRecording) bool {
 	_, available := q.engine.DequeueBurst(nil)
-	recording.consumerCounters().RecordCapacity(CleanupProbe, available, q.capacity)
+	recording.consumerCounters().RecordCapacity(diagnostics.CleanupProbe, available, q.capacity)
 	return available > 0
 }
 
@@ -182,6 +226,6 @@ func (q *Queue[T]) peekItems(recording *diagnosticsRecording) bool {
 // EnqueueBurst returns a fresh free count. See A4 in "Engine assumptions" in wakeup.md.
 func (q *Queue[T]) peekRoom(recording *diagnosticsRecording) bool {
 	_, free := q.engine.EnqueueBurst(nil)
-	recording.producerCounters().RecordCapacity(CleanupProbe, free, q.capacity)
+	recording.producerCounters().RecordCapacity(diagnostics.CleanupProbe, free, q.capacity)
 	return free > 0
 }

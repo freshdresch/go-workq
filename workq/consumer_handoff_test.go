@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func TestConsumerSuccessWakesAndCleansUp(t *testing.T) {
@@ -46,7 +48,7 @@ func TestConsumerSuccessWakesAndCleansUp(t *testing.T) {
 				var finished bool
 				var err error
 				if path == "poll" {
-					received, finished, err = q.pollRegistered(ctx, nil, PhaseYield, dst)
+					received, finished, err = q.pollRegistered(ctx, nil, diagnostics.PhaseYield, dst)
 				} else {
 					received, finished, err = q.parkForItems(ctx, nil, dst, own)
 				}

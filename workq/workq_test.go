@@ -150,32 +150,35 @@ func TestNewErrors(t *testing.T) {
 		want     error
 		wantText string
 	}{
-		{name: "zero capacity", capacity: 0, want: ring.ErrInvalidCount},
-		{name: "capacity not a power of two", capacity: 48, want: ring.ErrInvalidCount},
-		{name: "capacity above 2^30", capacity: 1<<30 + 1, want: ring.ErrInvalidCount},
+		{name: "zero capacity", capacity: 0, want: ErrInvalidCapacity,
+			wantText: "capacity 0, the next valid value is 1:"},
+		{name: "capacity not a power of two", capacity: 48, want: ErrInvalidCapacity,
+			wantText: "capacity 48, the next valid value is 64:"},
+		{name: "capacity above 2^30", capacity: 1<<30 + 1, want: ErrInvalidCapacity,
+			wantText: "the largest valid value is 1073741824:"},
 		{
 			name:     "push limit zero",
 			capacity: 64,
 			options:  []Option{WithMaxPushBatch(0)},
-			want:     ring.ErrInvalidMaxBatch,
+			want:     ErrInvalidBatchLimit,
 		},
 		{
 			name:     "push limit above capacity",
 			capacity: 64,
 			options:  []Option{WithMaxPushBatch(65)},
-			want:     ring.ErrInvalidMaxBatch,
+			want:     ErrInvalidBatchLimit,
 		},
 		{
 			name:     "receive limit zero",
 			capacity: 64,
 			options:  []Option{WithMaxReceiveBatch(0)},
-			want:     ring.ErrInvalidMaxBatch,
+			want:     ErrInvalidBatchLimit,
 		},
 		{
 			name:     "receive limit above capacity",
 			capacity: 64,
 			options:  []Option{WithMaxReceiveBatch(65)},
-			want:     ring.ErrInvalidMaxBatch,
+			want:     ErrInvalidBatchLimit,
 		},
 		{
 			name:     "negative consumer spins",
@@ -254,6 +257,10 @@ func TestNewValidatesFinalValues(t *testing.T) {
 			options: []Option{WithMaxPushBatch(0), WithMaxPushBatch(8)},
 		},
 		{
+			name:    "nil option",
+			options: []Option{nil, WithMaxPushBatch(8)},
+		},
+		{
 			name: "consumer wait strategy",
 			options: []Option{
 				WithConsumerWait(WaitStrategy{Spins: -1}),
@@ -272,5 +279,5 @@ func TestNewValidatesFinalValues(t *testing.T) {
 
 func TestErrorIdentities(t *testing.T) {
 	assert.True(t, errors.Is(ErrClosedDuringPush, ErrClosed))
-	assert.Same(t, ring.ErrFull, ErrFull)
+	assert.NotErrorIs(t, ErrFull, ring.ErrFull)
 }
