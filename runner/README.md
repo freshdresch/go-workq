@@ -58,6 +58,8 @@ func run(ctx context.Context) error {
 
 It prints `3 3 0 0`. `Shutdown` stops admission and waits until the accepted jobs are finished.
 
+A handler gets the items that are there, up to `Queue.MaxReceiveBatch`. **The runner never waits for a fuller batch.** To do that, [collect items for a limited time](../workq/README.md#collect-a-batch-for-a-limited-time) from a `workq` queue, and submit each batch as one item.
+
 See [executable examples](example_test.go) for a finite job, service shutdown, external abort, native partial results, retries, resource release, and two-stage supervision.
 
 ## Submit and reconcile
@@ -66,7 +68,7 @@ See [executable examples](example_test.go) for a finite job, service shutdown, e
 
 The runner shallow-copies values into its queue. After submission returns, callers may reuse slice storage but must not concurrently mutate shared accepted payloads. A handler borrows its input slice and must not retain or modify its slots. Join asynchronous processing before claiming success, or define an application ownership transfer that counts as success.
 
-The submission context controls publication only. Canceling it after acceptance does not cancel handlers. A pre-canceled nonempty call accepts nothing after checking the admission gate. Cancellation racing publication can still accept a prefix through the queue's fast path. After admission closes, all new calls return zero and `ErrStopped`, even with a canceled context or an empty batch. An admitted empty batch succeeds. Admitted calls can keep publishing during graceful drain until their own cancellation or runner abort.
+The submission context controls publication only. Canceling it after acceptance does not cancel handlers. A pre-canceled nonempty call accepts nothing after checking the admission gate, while `workq.Push` accepts an item if there is room. Cancellation racing publication can still accept a prefix through the queue's fast path. After admission closes, all new calls return zero and `ErrStopped`, even with a canceled context or an empty batch. An admitted empty batch succeeds. Admitted calls can keep publishing during graceful drain until their own cancellation or runner abort.
 
 `OnTerminal` runs once per accepted occurrence in all terminal states. Duplicate payload values are separate occurrences. When it owns resource release, handlers must not release those resources too. Callback calls can overlap on workers. Queued abort cleanup invokes callbacks after workers exit. A callback error records cleanup failure and aborts even under `FailureModeContinue`. Other callbacks still run. The application must retain information needed to repair failed external cleanup.
 
@@ -96,7 +98,7 @@ Deadlines are cooperative. Shutdown can exceed its grace period while applicatio
 
 ## Compose stages
 
-Create downstream stages first. Forward with the upstream handler context. Reconcile every returned forwarding prefix immediately. Downstream acceptance means ownership transfer only when the application defines that transfer as upstream success. It does not prove downstream processing success. Retry only unaccepted forwarding suffixes. Retrying a whole upstream operation can duplicate already accepted downstream work. The pipeline example disables upstream retries for this reason.
+The [pipeline example](example_test.go) has two stages with different item types, and its supervisor takes them through a small interface. Create downstream stages first. Forward with the upstream handler context, and forward in batches. On an Apple M3 Pro, `Submit` took about 480 ns and 13 allocations with a context that can end, and 140 ns and one allocation with `context.Background()`. `SubmitBatch` with 32 items took about 15 ns for each item, also with a context that can end. Reconcile every returned forwarding prefix immediately. Downstream acceptance means ownership transfer only when the application defines that transfer as upstream success. It does not prove downstream processing success. Retry only unaccepted forwarding suffixes. Retrying a whole upstream operation can duplicate already accepted downstream work. The pipeline example disables upstream retries for this reason.
 
 Keep an application-owned supervisor active while shutting down stages in upstream-to-downstream order. Watch each stage's `Aborting` and `Done`, disable handled channels, and propagate an abort cause to all dependent stages before joining any stage. If `Done` arrives first, inspect `AbortCause` and propagate it when non-nil. A gracefully completed stage leaves `Aborting` open forever. Join the supervisor too. The example preserves stage attribution across forwarding failures.
 

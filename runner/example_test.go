@@ -170,8 +170,16 @@ func ExampleRetryConfig() {
 	// Output: 1 2 0
 }
 
+// stage is a runner with items of any type.
+type stage interface {
+	Abort(cause error)
+	AbortCause() error
+	Aborting() <-chan struct{}
+	Done() <-chan struct{}
+}
+
 // supervisePair belongs to the application. It observes both stages until both complete.
-func supervisePair(first, second *runner.Runner[int]) {
+func supervisePair(first, second stage) {
 	firstAbort, firstDone := first.Aborting(), first.Done()
 	secondAbort, secondDone := second.Aborting(), second.Done()
 	propagated := false
@@ -238,12 +246,16 @@ func Example_pipeline() {
 	if err != nil {
 		panic(err)
 	}
-	first, err := runner.New(runner.Config[int]{
+	first, err := runner.New(runner.Config[string]{
 		Capacity: 4,
 		Workers:  1,
 		// No upstream retry: replaying an entire batch could duplicate its forwarded prefix.
-		Handler: func(ctx context.Context, batch []int) []runner.Result {
-			return forwardBatch(ctx, second, batch)
+		Handler: func(ctx context.Context, words []string) []runner.Result {
+			lengths := make([]int, len(words))
+			for position, word := range words {
+				lengths[position] = len(word)
+			}
+			return forwardBatch(ctx, second, lengths)
 		},
 	})
 	if err != nil {
@@ -255,7 +267,7 @@ func Example_pipeline() {
 		defer close(supervisorDone)
 		supervisePair(first, second)
 	}()
-	items := []int{1, 2, 3}
+	items := []string{"a", "few", "words"}
 	accepted, submitErr := first.SubmitBatch(context.Background(), items)
 	if submitErr != nil {
 		// An application can retain items[accepted:] for a later run. Never replay the prefix.

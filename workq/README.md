@@ -12,7 +12,7 @@ Use [queue diagnostics](diagnostics.md) to investigate capacity pressure, batch 
 
 `workq` owns queue construction, operations, waiting, and diagnostics endpoints. [`workq/diagnostics`](diagnostics/diagnostics.go) owns the public diagnostics configuration, enums, histograms, and snapshots. [`workq/wait`](wait/wait.go) owns the `Strategy` value, and `workq.WaitStrategy` is its alias. Wait defaults, validation, and loops remain in `workq`. Private storage, recording, and reduction live in `workq/internal/diagnostics`.
 
-Executable recipes and their supporting tests live in [`examples/lifecycle`](../examples/lifecycle), [`examples/observability`](../examples/observability), and [`examples/overload`](../examples/overload). The core package retains concise diagnostics API examples. [`runner`](../runner/README.md) owns its worker lifecycle and examples. Run every workq package from the repository root with `go test ./workq/...`.
+Executable recipes and their supporting tests live in [`examples/lifecycle`](../examples/lifecycle), [`examples/observability`](../examples/observability), and [`examples/overload`](../examples/overload). The core package has concise examples of its API. [`runner`](../runner/README.md) owns its worker lifecycle and examples. Run every workq package from the repository root with `go test ./workq/...`.
 
 ## Ownership and completion
 
@@ -128,6 +128,8 @@ Single items use the faster of `Enqueue` and a one-element burst in the comparis
 
 ## Waiting
 
+**`ctx` only ends a wait.** `Push` accepts an item although `ctx` has ended if there is room, while `Submit` of the [runner](../runner/README.md) refuses it. If a producer must stop with its context, check `ctx.Err()` before each push.
+
 A waiting caller goes through three phases. The side's `WaitStrategy` sets the counts for the first two phases.
 
 1. **Spin.** It polls up to `Spins` times without registering anywhere. It checks `ctx` with a non-blocking `select` on `ctx.Done()` before the first poll and every 64 polls after that.
@@ -162,6 +164,37 @@ The defaults are:
 | Producer | 16 | 4 | false |
 
 Producers park sooner because a full queue usually stays full for a while, since consumers drain it at their own rate. An empty queue in a latency-sensitive service is more often a short gap.
+
+### Collect a batch for a limited time
+
+`Receive` and `Consume` return what is there and never wait for a fuller batch. If each call to a destination is slow, such as a write to a database, collect items for a short time first. A `Receive` whose context ends loses no items, so this function can stop at any time. It repeats the call, because one `Receive` returns at most `WithMaxReceiveBatch` items:
+
+```go
+// receiveBatch waits for a first item, and then at most maxWait until batch is full.
+func receiveBatch(
+	ctx context.Context,
+	queue *workq.Queue[int],
+	batch []int,
+	maxWait time.Duration,
+) (int, error) {
+	count, err := queue.Receive(ctx, batch)
+	if err != nil {
+		return 0, err
+	}
+	filling, cancel := context.WithTimeout(ctx, maxWait)
+	defer cancel()
+	for count < len(batch) {
+		received, err := queue.Receive(filling, batch[count:])
+		if err != nil {
+			break // Return what is here. If the queue is closed or ctx ended, the next call says so.
+		}
+		count += received
+	}
+	return count, nil
+}
+```
+
+[`ExampleQueue_Receive_timedBatches`](example_test.go) shows the loop around it.
 
 ## Shutdown
 
@@ -198,6 +231,8 @@ When a self-feeding queue is a pipeline stage, the handlers of the stage before 
 A handler that pushes into its own queue makes the consumers producers. A queue built with `WithSingleProducer` then has more than one producer, which breaks the declaration. Such a queue needs the default MPMC engine, or MPSC when it has one consumer. [`Example_selfFeeding`](../examples/lifecycle/example_test.go) shows the pattern.
 
 ## When to use something else
+
+A plain channel is enough if each item takes about 1 µs or more to process, or if you cannot move items in batches. In a [measurement](../benchmark/workq/lightweight.md) with two producers, two consumers, and batches of 32, `workq` moved about ten times as many items as a channel when the work was minimal, and 59% more when it took 100 ns. At 1 µs, both were equally fast. With single items, `workq` was 22% faster for minimal work, 7% slower at 100 ns, and used more CPU time in both cases. A channel of slices that are ready beforehand was faster than `workq` for minimal work.
 
 A Disruptor-based library is the better choice in two cases. The first is when every handler must see every event. In the LMAX Disruptor, every handler sees every event, and handlers can be gated on each other to form a dependency graph. This library does not offer either one. The second is when the workload publishes one event at a time and single-event latency matters most. In unpublished smoke runs against `smarty/go-disruptor` v0.5.0, the Disruptor was about 10 ns faster per single event, probably because it claims slots with an atomic add. This library aims at batched workloads and does not try to close that gap.
 
