@@ -21,7 +21,7 @@ var (
 // rowsOf returns the text of each table row and tile, with one space between its parts.
 func rowsOf(snapshot durable.Snapshot, limits ...durable.LimitStats) (rows []string) {
 	recorder := httptest.NewRecorder()
-	site{changes: true}.page(200, "overview", "Overview", newOverview(snapshot, limits)).
+	siteInfo{mayChange: true}.page(200, "overview", "Overview", newOverview(snapshot, limits)).
 		ServeHTTP(recorder, nil)
 	for _, row := range rowPattern.FindAllString(recorder.Body.String(), -1) {
 		text := tagPattern.ReplaceAllString(row, " ")

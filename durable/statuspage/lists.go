@@ -13,25 +13,38 @@ import (
 )
 
 const (
-	pageRecords = 50
-	// pageCalls search at most 32,768 rows for one page, and other commands run between two calls.
-	pageCalls = 32
+	recordsPerPage = 50
+	// Each call reads at most 1,024 rows, and other commands run between two calls.
+	maxCallsPerPage = 32
 )
 
 // listNames are the names of the lists in the addresses of the page.
-type listNames struct{ Ready, Held, Scheduled, Retries, Blocked, Dead string }
+type listNames struct {
+	Ready     string
+	Held      string
+	Scheduled string
+	Retries   string
+	Blocked   string
+	Dead      string
+}
 
 var names = listNames{
-	Ready: "ready", Held: "held", Scheduled: "scheduled",
-	Retries: "retries", Blocked: "blocked", Dead: "dead",
+	Ready:     "ready",
+	Held:      "held",
+	Scheduled: "scheduled",
+	Retries:   "retries",
+	Blocked:   "blocked",
+	Dead:      "dead",
 }
 
 // list is one of the lists of the queue, with the time that matters for its state.
 type list struct {
-	Name, Title, Order string
-	TimeName           string
-	timeOf             func(durable.Record) time.Time
-	query              durable.RecordQuery
+	Name     string
+	Title    string
+	Order    string
+	TimeName string
+	timeOf   func(durable.Record) time.Time
+	query    durable.RecordQuery
 }
 
 var lists = []list{
@@ -82,7 +95,8 @@ type listPage struct {
 	Rows []row
 	Kind string
 	// After is the cursor of this page, and Next that of the following one. Either can be empty.
-	After, Next durable.Cursor
+	After durable.Cursor
+	Next  durable.Cursor
 }
 
 type row struct {
@@ -90,7 +104,7 @@ type row struct {
 	Time time.Time
 }
 
-func (p listPage) Short() bool    { return len(p.Rows) < pageRecords }
+func (p listPage) NotFull() bool  { return len(p.Rows) < recordsPerPage }
 func (p listPage) MayRetry() bool { return p.Name == names.Dead && len(p.Rows) > 0 }
 
 // PagePath is one value, because html/template escapes the = in a query that follows a path.
@@ -113,62 +127,73 @@ func listQuery(kind string, after durable.Cursor) url.Values {
 	return query
 }
 
-func handleList(line gate) http.Handler {
-	return answering(func(r *http.Request) http.Handler {
-		pages := line.currentPages()
-		pages.outcome = listOutcome(r)
+func handleList(turns queueTurns) http.Handler {
+	return answerWith(func(r *http.Request) answer {
+		site := turns.currentSite()
+		site.outcome = listOutcome(r)
 		index := slices.IndexFunc(lists, func(each list) bool { return each.Name == r.PathValue("list") })
 		if index < 0 {
-			return pages.problem(noSuchPage)
+			return site.problem(noSuchPage)
 		}
+
 		given := r.URL.Query()
 		page := listPage{
-			list: lists[index], Kind: given.Get("kind"), After: durable.Cursor(given.Get("after")),
+			list:  lists[index],
+			Kind:  given.Get("kind"),
+			After: durable.Cursor(given.Get("after")),
 		}
-		longest := line.queue.Snapshot().Store.Policy.MaxCodec
+
+		longest := turns.queue.Snapshot().Store.Policy.MaxCodec
 		if durable.Bytes(len(page.Kind)) > longest {
-			return pages.problem(problem{
+			return site.problem(problem{
 				http.StatusBadRequest, "No such kind",
 				fmt.Sprintf("This kind is too long. The queue allows at most %d bytes.", longest),
 			})
 		}
-		return line.ask(r, pages, func(ctx context.Context) http.Handler {
-			return readList(ctx, r.Context(), line.queue, pages, page)
+
+		return turns.take(r, site, func(ctx context.Context, queue *durable.Queue) answer {
+			return readList(ctx, r.Context(), queue, site, page)
 		})
 	})
 }
 
-// readList stops between two calls to the queue if client has ended, because nobody then reads the
-// page.
+// readList stops between two calls to the queue if the client has left, because nobody then reads
+// the page. Only clientCtx says so, because ctx outlives the client.
 func readList(
-	ctx, client context.Context,
+	ctx, clientCtx context.Context,
 	queue *durable.Queue,
-	pages site,
+	site siteInfo,
 	page listPage,
-) http.Handler {
+) answer {
 	query := page.query
-	query.Codec, query.After = page.Kind, page.After
+	query.Codec = page.Kind
+	query.After = page.After
+
 	// A page of the queue can be short, or empty, although more records follow.
-	for range pageCalls {
-		if client.Err() != nil {
-			return pages.problem(busy)
+	for call := range maxCallsPerPage {
+		if clientCtx.Err() != nil {
+			return site.problem(busy)
 		}
-		query.Limit = pageRecords - len(page.Rows)
+
+		query.Limit = recordsPerPage - len(page.Rows)
 		found, err := queue.ListRecords(ctx, query)
-		// Only the first call has a cursor from outside.
-		if page.After != "" && page.Next == "" && errors.Is(err, durable.ErrInvalidInput) {
-			return pages.problem(badCursor)
+		cursorFromAddress := call == 0 && page.After != ""
+		if cursorFromAddress && errors.Is(err, durable.ErrInvalidInput) {
+			return site.problem(badCursor)
 		}
 		if err != nil {
-			return pages.problem(problemOf(err))
+			return site.problem(problemOf(err))
 		}
+
 		for _, record := range found.Records {
 			page.Rows = append(page.Rows, row{Record: record, Time: page.timeOf(record)})
 		}
-		page.Next, query.After = found.Next, found.Next
-		if page.Next == "" || !page.Short() {
+		page.Next = found.Next
+		query.After = found.Next
+		if page.Next == "" || !page.NotFull() {
 			break
 		}
 	}
-	return pages.page(http.StatusOK, "list", page.Title, page)
+
+	return site.page(http.StatusOK, "list", page.Title, page)
 }

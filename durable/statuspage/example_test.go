@@ -15,16 +15,20 @@ import (
 	"github.com/freshdresch/go-workq/durable/statuspage"
 )
 
-// requireOperator stands for the sign-in that the application already has.
+// userKey is the key of the signed-in user in the context of a request.
+type userKey struct{}
+
+// requireOperator stands for the sign-in that the application already has. It puts the user into
+// the context of the request, where Config.OnChange finds it.
 func requireOperator(password string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, given, _ := r.BasicAuth()
+		user, given, _ := r.BasicAuth()
 		if subtle.ConstantTimeCompare([]byte(given), []byte(password)) != 1 {
 			w.Header().Set("WWW-Authenticate", "Basic")
 			http.Error(w, "sign in", http.StatusUnauthorized)
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, user)))
 	})
 }
 
@@ -47,6 +51,7 @@ func ExampleNewHandler() {
 	if err != nil {
 		log.Fatal(err)
 	}
+
 	mux := http.NewServeMux()
 	mux.Handle("/admin/queue/", requireOperator("secret", page))
 
@@ -57,27 +62,12 @@ func ExampleNewHandler() {
 		mux.ServeHTTP(response, request)
 		fmt.Println(response.Code)
 	}
+
 	fmt.Println(queue.Close(ctx))
 	// Output:
 	// 401
 	// 200
 	// <nil>
-}
-
-// userKey is the key of the signed-in user in the context of a request.
-type userKey struct{}
-
-// signIn stands for the sign-in of the application, which knows the user. It puts the user into the
-// context, where Config.OnChange finds it.
-func signIn(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, password, _ := r.BasicAuth()
-		if subtle.ConstantTimeCompare([]byte(password), []byte("secret")) != 1 {
-			http.Error(w, "sign in", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, user)))
-	})
 }
 
 func ExampleConfig_onChange() {
@@ -91,6 +81,7 @@ func ExampleConfig_onChange() {
 	if err != nil {
 		log.Fatal(err)
 	}
+
 	id := durable.ID{Producer: durable.ProducerID("orders"), Sequence: 1}
 	if _, err := queue.SubmitBatch(ctx, []durable.Entry{{ID: id}}); err != nil {
 		log.Fatal(err)
@@ -106,14 +97,16 @@ func ExampleConfig_onChange() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	server := signIn(page)
+	server := requireOperator("secret", page)
 
-	// The form of the page sends the state of the record that it showed.
+	// The browser of an operator sends this request, with the state of the record that the page
+	// showed. Your program does not need this part.
 	form := strings.NewReader("shown=ready+0")
 	request := httptest.NewRequest(http.MethodPost, "/records/"+id.String()+"/drop", form)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.SetBasicAuth("ada", "secret")
 	server.ServeHTTP(httptest.NewRecorder(), request)
+
 	fmt.Println(queue.Close(ctx))
 	// Output:
 	// ada drop 1 applied <nil>

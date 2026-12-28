@@ -12,20 +12,22 @@ import (
 )
 
 const (
-	readPayloadBytes durable.Bytes = 64 << 10
-	shownBytes                     = 256 << 10
+	maxReadBytes  durable.Bytes = 64 << 10
+	maxShownBytes               = 256 << 10
 	// maxDepth keeps the indentation from multiplying the size of a hostile payload.
 	maxDepth = 32
 )
 
 type payloadText struct {
 	Hidden bool
-	// Problem is set if there is no Text.
+	// Problem says why the payload cannot be shown.
 	Problem string
 	Text    string
 	// TextCut means that the page shows only the beginning of what the format returned.
-	TextCut    bool
-	Read, Size durable.Bytes
+	TextCut bool
+	// Read is how much of the payload the page has read, and Size is all of it.
+	Read durable.Bytes
+	Size durable.Bytes
 }
 
 type formatFunc func(context.Context, durable.Payload) string
@@ -41,10 +43,12 @@ func newPayloadText(
 			result = payloadText{Problem: text[:min(len(text), 1024)]}
 		}
 	}()
-	result.Read, result.Size = durable.Bytes(len(payload.Data)), payload.Size
+
+	result.Read = durable.Bytes(len(payload.Data))
+	result.Size = payload.Size
 	text := format(ctx, payload)
-	result.TextCut = len(text) > shownBytes
-	result.Text = text[:min(len(text), shownBytes)]
+	result.TextCut = len(text) > maxShownBytes
+	result.Text = text[:min(len(text), maxShownBytes)]
 	return result
 }
 

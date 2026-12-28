@@ -737,8 +737,11 @@ func TestQueueThatNeedsMaintenance(t *testing.T) {
 		assert.NotContains(t, body, "/drop")
 	}
 	const state = "canceled, ends when the application opens the queue again"
-	assert.Contains(t, page.get(recordPath(30), http.StatusOK), state)
-	assert.Contains(t, page.get("/lists/held", http.StatusOK), state)
+	readOnly := newClient(t, queue, statuspage.Config{})
+	for _, target := range []string{recordPath(30), "/lists/held"} {
+		assert.Contains(t, page.get(target, http.StatusOK), state)
+		assert.Contains(t, readOnly.get(target, http.StatusOK), state)
+	}
 }
 
 func TestRetryOfAScheduledRecord(t *testing.T) {
