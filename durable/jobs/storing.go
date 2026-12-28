@@ -84,7 +84,11 @@ func (q *Queue) checkPeriodicStore(ctx context.Context) error {
 			info.ReceiptRetention, leastPeriodicReceipts, durable.ErrInvalidInput,
 		)
 	}
-	return checkRetirement(ctx, q.durable, periodicProducer)
+	if err := checkRetirement(ctx, q.durable, periodicProducer); err != nil {
+		return err
+	}
+	q.storeChecked.Store(true)
+	return nil
 }
 
 func (q *Queue) beginStoring() *storing {
@@ -117,6 +121,13 @@ func (q *Queue) endStoring() {
 func (s *storing) noteStart(id durable.ID) {
 	s.mu.Lock()
 	s.started = append(s.started, id)
+	s.mu.Unlock()
+	s.wakeUp()
+}
+
+func (s *storing) noteChange(state *nameState) {
+	s.mu.Lock()
+	s.changed = append(s.changed, state)
 	s.mu.Unlock()
 	s.wakeUp()
 }
@@ -199,9 +210,7 @@ func (s *storing) untilNextLook() time.Duration {
 
 // updatePlan reports whether there is a schedule.
 func (s *storing) updatePlan(each *planned) bool {
-	s.queue.mu.Lock()
-	present := each.state.present
-	s.queue.mu.Unlock()
+	present := s.queue.presentSchedule(each.state)
 	if present == nil {
 		return false
 	}

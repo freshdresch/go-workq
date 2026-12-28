@@ -137,7 +137,7 @@ func (q *Queue) Schedule(periodic Periodic) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.sealed != "" {
-		panic(fmt.Sprintf("jobs: Schedule %q after %s", added.name, q.sealed))
+		panic(fmt.Sprintf("jobs: Schedule %q after %s, so use SetSchedule", added.name, q.sealed))
 	}
 	state, err := q.findOrCreateState(added)
 	if err != nil {
@@ -221,6 +221,12 @@ func (q *Queue) findOrCreateState(added *schedule) (*nameState, error) {
 		)
 	}
 	return state, nil
+}
+
+func (q *Queue) presentSchedule(state *nameState) *schedule {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return state.present
 }
 
 func (q *Queue) hasSchedules() bool {
@@ -343,9 +349,7 @@ func (q *Queue) dispatchRun(
 
 // startRun counts the function of the present schedule as running, or returns why not to call it.
 func (q *Queue) startRun(state *nameState, at time.Time) (*schedule, error) {
-	q.mu.Lock()
-	asked := state.present
-	q.mu.Unlock()
+	asked := q.presentSchedule(state)
 	if asked == nil {
 		return nil, ErrStaleRun
 	}

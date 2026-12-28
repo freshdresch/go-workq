@@ -72,6 +72,8 @@ type Queue struct {
 	onProblem func(ctx context.Context, problem ScheduleProblem)
 	// warned is set once a Dispatch without Run was reported.
 	warned atomic.Bool
+	// storeChecked is set once checkPeriodicStore has succeeded.
+	storeChecked atomic.Bool
 
 	mu    sync.Mutex
 	kinds map[string]registration

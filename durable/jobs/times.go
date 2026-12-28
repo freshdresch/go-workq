@@ -130,6 +130,27 @@ func hasTime(times Times, at time.Time) (bool, error) {
 	return next.Equal(at), err
 }
 
+// haveSameNextTimes compares the first two times after a moment, because normally the queue has
+// stored no others. Two rules that both give an error count as equal.
+func haveSameNextTimes(old, added Times, after time.Time) bool {
+	for range 2 {
+		oldNext, oldErr := nextTime(old, after)
+		addedNext, addedErr := nextTime(added, after)
+		if oldErr != nil || addedErr != nil {
+			return oldErr != nil && addedErr != nil
+		}
+		if !oldNext.Equal(addedNext) {
+			return false
+		}
+
+		if oldNext.IsZero() {
+			return true
+		}
+		after = oldNext
+	}
+	return true
+}
+
 func unusable(next, after time.Time) error {
 	if !next.After(after) {
 		return errors.New("the time is not later")

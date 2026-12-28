@@ -434,6 +434,12 @@ func TestPeriodicIDs(t *testing.T) {
 	}
 }
 
+// These two names have the same first 29 bits in SHA-256.
+const (
+	firstOfSameHash  = "report-25421"
+	secondOfSameHash = "report-26912"
+)
+
 type changing struct{}
 
 func (changing) Next(after time.Time) time.Time { return after.Add(time.Minute) }
@@ -448,9 +454,8 @@ func TestSchedulePanicsForMistakes(t *testing.T) {
 	valid := jobs.Periodic{Name: "a", Times: jobs.Every(time.Hour), Args: note{}}
 	queue.Schedule(valid)
 	drain(t, ran)
-	// These two names have the same first 29 bits in SHA-256.
 	first, second := valid, valid
-	first.Name, second.Name = "report-25421", "report-26912"
+	first.Name, second.Name = firstOfSameHash, secondOfSameHash
 	queue.Schedule(first)
 
 	large := strings.Repeat("x", 1<<16)
@@ -504,6 +509,8 @@ func TestRunRefusesAStoreThatDoesNotFitSchedules(t *testing.T) {
 			_, err := queue.Durable().RetireThrough(t.Context(), producer, 0)
 			require.NoError(t, err)
 		}
+		added := jobs.Periodic{Name: "b", Times: jobs.Every(time.Hour), Args: note{}}
+		assert.ErrorIs(t, queue.SetSchedule(t.Context(), added), tc.want)
 		assert.ErrorIs(t, queue.Run(t.Context()), tc.want)
 	}
 }
