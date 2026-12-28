@@ -1,10 +1,12 @@
 // Shop is a small web shop on a durable queue. It shows how an outbox table, limits, retries,
-// priorities, order, and the status page work together. Its payment API and its mail are simulated.
+// priorities, order, the status page, and metrics work together. Its payment API and its mail are
+// simulated.
 //
 //	go run ./examples/shop -directory /path/on/local/disk/shop -every 400ms
 //
-// It prints the address of the shop, and that of the status page with its password. Stop it with
-// Ctrl+C and start it again with the same directory, and the jobs go on.
+// It prints the address of the shop, and that of the status page with its password, which the
+// metrics at /metrics need too. Stop it with Ctrl+C and start it again with the same directory, and
+// the jobs go on.
 //
 // Start to read in shop.go, where place stores an order and charge pays it.
 package main
@@ -76,6 +78,7 @@ func run(
 	}
 	shop.queue, err = jobs.Open(ctx, filepath.Join(*directory, "queue"), jobs.Config{
 		OnFailure: shop.handleFailure,
+		OnAttempt: shop.attempts.Record,
 		Store: durable.Config{Limits: []durable.Limit{{
 			Name: paymentLimit, Starts: startsPerSecond, Burst: startsAtOnce, MaxRunning: maxRunning,
 		}}},

@@ -67,7 +67,7 @@ func (v visitor) request(method, path string, form url.Values, status int) strin
 	)
 	require.NoError(v.t, err)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if strings.HasPrefix(path, "/queue/") {
+	if strings.HasPrefix(path, "/queue/") || path == "/metrics" {
 		request.SetBasicAuth("operator", testPassword)
 	}
 	// The default transport would share its connections with the tests that run in parallel.
@@ -175,6 +175,10 @@ func TestShop(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o600), info.Mode())
 	assert.Positive(t, info.Size(), "the data is in another file")
 
+	reported := regexp.MustCompile(`kind="rebuild_report",outcome="acknowledged"} [1-9]`)
+	require.Eventually(t, func() bool {
+		return reported.MatchString(shop.request("GET", "/metrics", nil, 200))
+	}, time.Minute, 20*time.Millisecond, "each start makes a report")
 	assert.Contains(t, shop.request("GET", shop.job(repeated), nil, 200), "Finished.")
 	assert.Contains(t, shop.request("GET", shop.job(refused), nil, 200), "Finished.")
 	shop.checkCalls()
@@ -323,6 +327,7 @@ func TestShopRefusesBadRequests(t *testing.T) {
 	}{
 		{"POST", "/orders", "cross-site", http.StatusForbidden},
 		{"GET", "/queue/", "same-origin", http.StatusUnauthorized},
+		{"GET", "/metrics", "same-origin", http.StatusUnauthorized},
 	} {
 		request, err := http.NewRequest(test.method, shop.address+test.path, nil)
 		require.NoError(t, err)

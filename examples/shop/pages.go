@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"net/http"
 
+	"github.com/freshdresch/go-workq/durable/metrics"
 	"github.com/freshdresch/go-workq/durable/statuspage"
 )
 
@@ -29,6 +30,9 @@ func newHandler(shop *teaShop, password string) (http.Handler, error) {
 	mux.Handle("GET /{$}", handleShop(shop))
 	mux.Handle("POST /orders", handleOrder(shop))
 	mux.Handle(statusPrefix+"/", requireOperator(password, page))
+	mux.Handle("GET /metrics", requireOperator(password, metrics.NewHandler(metrics.Source{
+		Name: "shop", Queue: shop.queue.Durable(), Recorder: &shop.attempts,
+	})))
 	return http.NewCrossOriginProtection().Handler(mux), nil
 }
 

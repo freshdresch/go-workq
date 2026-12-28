@@ -96,7 +96,7 @@ go run ./examples/jobs -directory /path/on/local/disk/welcome-queue 42 43
 bazelisk run //examples/jobs -- -directory /path/on/local/disk/welcome-queue 42 43
 ```
 
-The [shop](../examples/shop/main.go) shows how the features work together. It is a small web server that stores each order together with its job in an [outbox table](#submit-jobs-with-a-database-transaction), charges cards through a payment API with a [limit](#limit-how-often-records-start), sends receipts, and has the [status page](operations.md#show-a-status-page). A refused card is a normal result, so its job is done. If a charge fails for good, its job is dead, the order needs attention, and the later orders of the customer [still run](#let-later-records-run). With `-every`, it places orders by itself, so there is something to see at once. It prints its address and the password of the status page, which is random unless you set `SHOP_PASSWORD`:
+The [shop](../examples/shop/main.go) shows how the features work together. It is a small web server that stores each order together with its job in an [outbox table](#submit-jobs-with-a-database-transaction), charges cards through a payment API with a [limit](#limit-how-often-records-start), sends receipts, and has the [status page](operations.md#show-a-status-page) and [metrics](operations.md#export-metrics) at `/metrics`. A refused card is a normal result, so its job is done. If a charge fails for good, its job is dead, the order needs attention, and the later orders of the customer [still run](#let-later-records-run). With `-every`, it places orders by itself, so there is something to see at once. It prints its address and the password of the status page, which is random unless you set `SHOP_PASSWORD`:
 
 ```sh
 go run ./examples/shop -directory /path/on/local/disk/shop -every 400ms
@@ -238,6 +238,7 @@ To use your own bytes and IDs in place of types, read [use your own bytes and ID
 - [Submit jobs with a database transaction](#submit-jobs-with-a-database-transaction), so that a change in your database and its job both happen or neither does
 - [Find out why a job does not run](operations.md#find-out-why-a-job-does-not-run), and list what is in the queue
 - [Show a status page](operations.md#show-a-status-page) to the people who operate the queue
+- [Export metrics](operations.md#export-metrics) for Prometheus, with tested alerts
 - [Operate a store](operations.md): monitoring, backup and restore, upgrades, and offline changes
 - [Write your own loop](own-loop.md) in place of `worker.Run`
 
@@ -559,7 +560,7 @@ Due times, the retention of dead records, the removal of receipts, and all repor
 
 In every other program that opens the store, such as an operator's tool, set `Config.PauseRetention`. The session then expires no dead records, removes no receipts because of their age, and leaves the stored periods as they are. Also set the `MaxAttempts` of the service, because the store does not keep it and `Open` applies it to attempts that were interrupted.
 
-To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero. `Records` [lists](operations.md#list-the-records) the dead records, the longest dead first, and `ReadPayload` returns the payload of one. `LookupRecord` returns one pending record. Each result has the codec, the failed attempts, and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts.
+To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero, such as with the [metrics](operations.md#export-metrics). `Records` [lists](operations.md#list-the-records) the dead records, the longest dead first, and `ReadPayload` returns the payload of one. `LookupRecord` returns one pending record. Each result has the codec, the failed attempts, and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts.
 
 List, retry, and drop records from the service itself, such as in an admin endpoint. While the service has the store open, no other program can open it.
 

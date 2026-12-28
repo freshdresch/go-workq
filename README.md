@@ -11,12 +11,13 @@ Go queues and worker supervision for bounded in-memory work and persistent SQLit
 | [`durable/worker`](durable/README.md#process-records) | A ready-made worker loop for a durable queue, with retries, time limits, and shutdown |
 | [`durable/outbox`](durable/README.md#submit-jobs-with-a-database-transaction) | A relay for jobs that your application stores in its own database, in the transaction of the change that they belong to |
 | [`durable/statuspage`](durable/operations.md#show-a-status-page) | A web page that shows a durable queue, says why a job does not run, and can retry, drop, and cancel jobs |
+| [`durable/metrics`](durable/operations.md#export-metrics) | Metrics of a durable queue and its jobs in the format of Prometheus, without a client library |
 | [`workq/wait`](workq/wait) | Public wait strategy values for queue and runner configuration |
 | [`workq/diagnostics`](workq/diagnostics) | Public diagnostic settings and snapshot types |
 
 If work must survive a restart, start with `durable/jobs`. If you need your own bytes and IDs, use `durable` with `durable/worker`. Otherwise, use `runner`, or `workq` if you manage your own goroutines.
 
-Imports use `github.com/freshdresch/go-workq/workq`, `github.com/freshdresch/go-workq/runner`, `github.com/freshdresch/go-workq/durable`, `github.com/freshdresch/go-workq/durable/jobs`, `github.com/freshdresch/go-workq/durable/worker`, `github.com/freshdresch/go-workq/durable/outbox`, or `github.com/freshdresch/go-workq/durable/statuspage`. The repository root contains documentation and build configuration and has no Go package. Runner callers can configure defaults with only the runner import. Explicit queue settings can use workq's aliases or its public wait and diagnostics packages.
+Imports use `github.com/freshdresch/go-workq/workq`, `github.com/freshdresch/go-workq/runner`, `github.com/freshdresch/go-workq/durable`, `github.com/freshdresch/go-workq/durable/jobs`, `github.com/freshdresch/go-workq/durable/worker`, `github.com/freshdresch/go-workq/durable/outbox`, `github.com/freshdresch/go-workq/durable/statuspage`, or `github.com/freshdresch/go-workq/durable/metrics`. The repository root contains documentation and build configuration and has no Go package. Runner callers can configure defaults with only the runner import. Explicit queue settings can use workq's aliases or its public wait and diagnostics packages.
 
 If your application still imports `workq` from `github.com/freshdresch/go-data-structures`, update the import. The new package paths have different Go type identities, so old and new queue types are not interchangeable.
 
@@ -33,7 +34,7 @@ CGO_ENABLED=1 go build ./durable/... ./examples/...
 
 ## Examples and guides
 
-The [queue guide](workq/README.md) covers admission and waiting. The [runner guide](runner/README.md) covers processing ownership and shutdown. For persistent work, start with the [durable guide](durable/README.md) and its [example with typed jobs](examples/jobs/main.go). The [shop](examples/shop/main.go) is a small web server that shows how the features work together, with the status page. Another [example](examples/durable/main.go) uses its own bytes and IDs. The [batch example](examples/batches/main.go) processes a durable queue in batches.
+The [queue guide](workq/README.md) covers admission and waiting. The [runner guide](runner/README.md) covers processing ownership and shutdown. For persistent work, start with the [durable guide](durable/README.md) and its [example with typed jobs](examples/jobs/main.go). The [shop](examples/shop/main.go) is a small web server that shows how the features work together, with the status page and metrics. Another [example](examples/durable/main.go) uses its own bytes and IDs. The [batch example](examples/batches/main.go) processes a durable queue in batches.
 
 ```sh
 go run ./examples/jobs -directory /path/on/local/disk/welcome-queue 42 43
