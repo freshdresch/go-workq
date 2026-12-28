@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"os"
@@ -24,7 +25,7 @@ type attempt struct {
 	token    int32 // names the attempt in the log
 }
 
-// child runs one session. It panics if it cannot go on, which the parent reports with the stack.
+// child runs one session.
 type child struct {
 	session Session
 	queue   *durable.Queue
@@ -54,9 +55,12 @@ type child struct {
 	budgets  map[limitID]int64
 }
 
+// must ends the child like an error of runChild does, which the parent takes for a problem of this
+// program.
 func must(err error) {
 	if err != nil {
-		panic(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }
 

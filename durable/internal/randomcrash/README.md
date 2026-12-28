@@ -13,7 +13,7 @@ go run ./durable/internal/randomcrash -seed 1 -for 1m
 | Flag | Meaning |
 | --- | --- |
 | `-seed` | Chooses the kinds of rounds and sessions. The default is 1. |
-| `-for` | How long to start new rounds. The default is one minute. The last round can take about half a minute more. |
+| `-for` | How long to start new rounds. The default is one minute. The last round can take up to about a minute more. |
 
 GitHub runs one minute for each push, on Linux amd64 and arm64, with the number of the run as the seed. After a change of the queue's rules, run about 10 minutes with several seeds, and once with `go run -race`. Two processes with different seeds can run at the same time.
 
@@ -21,13 +21,13 @@ A seed does not repeat a failure, because the timing of goroutines, the disk, an
 
 At the end of a clean run, the program prints how often each thing happened that a check depends on. What never happened is at the end of that list, with a count of zero. After a long run, a zero can mean that a check no longer runs.
 
-**A round in which the wall clock was set has no result.** The queue stores times of that clock, and the system can correct it at any time. If it moved by more than 1 ms at once against the monotonic clock, the program says by how much, does not judge the round, and goes on with a new one. If no round could be judged, it ends with an error. A virtual machine that corrects its clock every few seconds cannot run this program.
+**A round in which the wall clock was set has no result.** The queue stores times of that clock, and the system can correct it at any time. If it moved by more than 1 ms at once against the monotonic clock, the program says by how much, does not judge the round, and goes on with a new one. It still reports what no clock can cause, which is a data race, a crash or a hang of a child, and a damaged store. If no round could be judged, it ends with an error. A virtual machine that corrects its clock every few seconds cannot run this program.
 
 **A slow disk or a busy computer hides mistakes, but it must not cause a violation.** A record that waits is a violation only if the queue answered other calls quickly meanwhile. A run with few rounds or with many zeros says little. A session that does not end within 3 minutes counts as a violation, and only an extremely slow disk can cause that without a mistake of the queue.
 
 ## Files
 
-The program makes one directory `durable-crash-random-*` in the directory for temporary files, which `TMPDIR` sets, and prints its path. It must be on a [filesystem that the queue supports](../../README.md#guarantees-and-requirements). The stores and logs of a round are in `round-N` there. The program deletes them after each round without a violation, and it deletes the directory at the end of a clean run or after Ctrl-C, which also prints how many rounds were complete. After a violation, it stops and keeps the directory, so delete it when you are done. If something kills the program itself, its directory stays too.
+The program makes one directory `durable-crash-random-*` in the directory for temporary files, which `TMPDIR` sets, and prints its path. It must be on a [filesystem that the queue supports](../../README.md#guarantees-and-requirements). The stores and logs of a round are in `round-N` there. The program deletes them after each round without a violation, and it deletes the directory at the end of a clean run or after Ctrl-C, which also prints how many rounds were complete. If a session had run for more than a minute at Ctrl-C, the program keeps the directory, because the session perhaps hung. If the program itself has a problem, such as a full disk when it copies a store, it prints the error and deletes the directory. After a violation, it stops and keeps the directory, so delete it when you are done. If something kills the program itself, its directory stays too.
 
 A child ends when the program does. Only a child that the program had stopped with SIGSTOP at that moment, to open the store beside it, can stay. `ps -ax -o pid,stat,command | grep 'child .*durable-crash-random-'` shows it with a `T` in the second column. End it with `kill -KILL` and its number.
 
