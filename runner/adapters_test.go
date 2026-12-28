@@ -305,3 +305,92 @@ func TestTwoWholeBatchCallsInOneResponse(t *testing.T) {
 	assert.Same(t, first, summary.Failures[0].Err)
 	assert.Same(t, second, summary.Failures[1].Err)
 }
+
+// An abandoned item still tells its owner what the interrupted handler reported.
+func TestInterruptedOutcomeKeepsTheHandlerError(t *testing.T) {
+	cause := errors.New("stop")
+	rollback := errors.New("rollback failed")
+	for name, adapt := range adapters {
+		t.Run(name, func(t *testing.T) {
+			started := make(chan struct{})
+			var outcome ItemOutcome
+			run, err := New(Config[int]{
+				Capacity: 1,
+				Workers:  1,
+				Handler: adapt(func(ctx context.Context, _ int) error {
+					close(started)
+					<-ctx.Done()
+					return errors.Join(ctx.Err(), rollback)
+				}),
+				OnTerminal: func(_ int, got ItemOutcome) error {
+					outcome = got
+					return nil
+				},
+			})
+			require.NoError(t, err)
+			require.NoError(t, run.Submit(t.Context(), 1))
+			<-started
+			run.Abort(cause)
+
+			require.ErrorIs(t, run.Wait(), cause)
+			assert.Equal(t, TerminalAbandoned, outcome.State)
+			assert.ErrorIs(t, outcome.Err, cause)
+			assert.ErrorIs(t, outcome.Err, rollback)
+		})
+	}
+}
+
+// One item of the batch has no attempts left, so the call fails it and asks Delay for the others.
+func TestWholeBatchRetriesWithDifferentAttempts(t *testing.T) {
+	cases := map[string]struct {
+		delay time.Duration
+		calls int
+		want  []FailureBoundary
+	}{
+		"retried": {
+			calls: 2,
+			want:  []FailureBoundary{BoundaryHandler, BoundaryHandler},
+		},
+		"negative delay": {
+			delay: -time.Second,
+			calls: 1,
+			want:  []FailureBoundary{BoundaryHandler, BoundaryRetryPolicy},
+		},
+	}
+	for name, test := range cases {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			run := newRunnerState[int](nil, 16, 1, func() {})
+			run.config = Config[int]{
+				FailureMode: FailureModeContinue,
+				Handler: WholeBatch(func(context.Context, []int) error {
+					calls++
+					return fmt.Errorf("call %d failed", calls)
+				}),
+				Retry: &RetryConfig{
+					MaxAttempts: 2,
+					Delay: func(FailedAttempt) (time.Duration, bool) {
+						return test.delay, true
+					},
+				},
+			}
+			run.processHeldBatch(
+				0,
+				&run.accounting.workerOutcomes[0],
+				[]int{1, 2, 3},
+				make([]ItemOutcome, 3),
+				[]retryItem{{attempts: 1}, {}, {}},
+				&retryTimer{},
+			)
+
+			var boundaries []FailureBoundary
+			for _, failure := range run.Summary().Failures {
+				boundaries = append(boundaries, failure.Boundary)
+			}
+			assert.Equal(t, test.calls, calls)
+			assert.Equal(t, test.want, boundaries)
+			assert.Equal(t, uint64(3), run.Summary().Failed)
+			assert.Equal(t, test.delay < 0, run.AbortCause() != nil)
+		})
+	}
+}

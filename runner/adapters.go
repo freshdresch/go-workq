@@ -40,6 +40,9 @@ func Items[T any](handler func(context.Context, T) error) func(context.Context, 
 // position with uncertain effects, or interrupts every position by the rule of [Items]. A failure
 // takes one place in Summary.Failures, whatever the size of the batch. Retrying requires every
 // operation to tolerate duplicate effects.
+//
+// Compare State and Err in a test of a handler, because the results of a failed call also carry a
+// mark that no other Result equals.
 func WholeBatch[T any](
 	handler func(context.Context, []T) error,
 ) func(context.Context, []T) []Result {

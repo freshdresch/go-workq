@@ -210,7 +210,7 @@ func TestMixedResultsAfterAbort(t *testing.T) {
 	assert.Equal(t, []ItemOutcome{
 		{State: TerminalSucceeded, Attempts: 1},
 		{State: TerminalFailed, Attempts: 1, Err: failure},
-		{State: TerminalAbandoned, Attempts: 1, Err: cause},
+		{State: TerminalAbandoned, Attempts: 1, Err: interruptedErr(cause)},
 		{State: TerminalAbandoned, Attempts: 0, Err: cause},
 	}, outcomes)
 	summary := runner.Summary()

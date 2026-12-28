@@ -159,7 +159,7 @@ func TestAbandonmentCauseReachesCallbacksWithoutFailureRetention(t *testing.T) {
 	assert.NotErrorIs(t, runner.Wait(), ErrOmittedFailures)
 	require.Len(t, outcomes, 3)
 	assert.Equal(t, ItemOutcome{
-		State: TerminalAbandoned, Attempts: 1, Err: cause,
+		State: TerminalAbandoned, Attempts: 1, Err: interruptedErr(cause),
 	}, outcomes[1])
 	assert.Equal(t, ItemOutcome{State: TerminalAbandoned, Err: cause}, outcomes[2])
 	assert.Equal(t, []FailureRecord{{

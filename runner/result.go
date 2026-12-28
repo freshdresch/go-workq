@@ -57,8 +57,9 @@ type ItemOutcome struct {
 	State TerminalState
 	// Attempts counts invocations containing this item, excluding unattempted positions.
 	Attempts int
-	// Err is nil on success, the terminal failure error on failure, and the latest ordinary error
-	// on abandonment, or the abort cause when there was no ordinary error.
+	// Err is nil on success and the terminal failure error on failure. On abandonment, it wraps the
+	// latest ordinary error, or the abort cause when there was no ordinary error. If the abort
+	// interrupted a handler, it also wraps the error of the interrupted result.
 	Err error
 }
 
@@ -80,6 +81,9 @@ func validateResults(results []Result, count int, aborted bool) error {
 func validateResult(result Result, aborted bool) error {
 	switch result.State {
 	case ResultUnknown:
+		if result.Err != nil {
+			return fmt.Errorf("the handler did not set a state: %w", result.Err)
+		}
 		return errors.New("the handler did not set a state")
 	case ResultSucceeded:
 		if result.Err != nil {

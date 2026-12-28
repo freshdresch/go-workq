@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,6 +11,11 @@ import (
 )
 
 var succeeded = Result{State: ResultSucceeded}
+
+// interruptedErr is the outcome error of an item whose handler returned PeerCanceled.
+func interruptedErr(reason error) error {
+	return fmt.Errorf("%w: %w", reason, context.Canceled)
+}
 
 // A handler that skips the positions it did not reach must not report them as succeeded.
 func TestResultsNeverSetAbortTheRun(t *testing.T) {
@@ -79,5 +85,26 @@ func TestResponseValidation(t *testing.T) {
 	err := validateResults(results, 2, false)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "result 1")
+	assert.ErrorIs(t, err, failure)
 	assert.Equal(t, []Result{succeeded, {Err: failure}}, results)
+}
+
+func TestEnumNames(t *testing.T) {
+	names := map[fmt.Stringer]string{
+		FailureModeAbort:         "abort",
+		FailureModeContinue:      "continue",
+		FailureMode(2):           "FailureMode(2)",
+		ResultUnknown:            "unknown",
+		ResultInterrupted:        "interrupted",
+		ResultState(5):           "ResultState(5)",
+		TerminalUnknown:          "unknown",
+		TerminalAbandoned:        "abandoned",
+		TerminalState(4):         "TerminalState(4)",
+		BoundaryUnknown:          "unknown",
+		BoundaryTerminalCallback: "terminal-callback",
+		FailureBoundary(6):       "FailureBoundary(6)",
+	}
+	for value, name := range names {
+		assert.Equal(t, name, value.String())
+	}
 }

@@ -140,7 +140,10 @@ func TestRetryClassificationTable(t *testing.T) {
 					if scenario.state == ResultFailed {
 						expected = failure
 					}
-					assert.Same(t, expected, observed.Err)
+					if scenario.state == ResultInterrupted {
+						expected = interruptedErr(expected)
+					}
+					assert.Equal(t, expected, observed.Err)
 				}
 				assert.Equal(t, scenario.policyCalls, policyCalls)
 				summary := runner.Summary()
@@ -235,7 +238,7 @@ func TestAbortBeforeMixedRetryResponse(t *testing.T) {
 			1: {State: TerminalFailed, Attempts: 1, Err: declined},
 			2: {State: TerminalFailed, Attempts: 2, Err: exhausted},
 			3: {State: TerminalAbandoned, Attempts: 1, Err: candidate},
-			4: {State: TerminalAbandoned, Attempts: 1, Err: cause},
+			4: {State: TerminalAbandoned, Attempts: 1, Err: interruptedErr(cause)},
 			5: {State: TerminalAbandoned, Err: cause},
 			6: {State: TerminalSucceeded, Attempts: 1},
 		}, outcomes)
@@ -711,7 +714,7 @@ func TestRetryExhaustionCancelsPeerBeforeSuccessCallback(t *testing.T) {
 		require.ErrorIs(t, runner.Wait(), exhausted)
 		assert.Equal(t, map[int]ItemOutcome{
 			-1: {State: TerminalSucceeded, Attempts: 1},
-			0:  {State: TerminalAbandoned, Attempts: 1, Err: exhausted},
+			0:  {State: TerminalAbandoned, Attempts: 1, Err: interruptedErr(exhausted)},
 			1:  {State: TerminalSucceeded, Attempts: 2},
 			2:  {State: TerminalAbandoned, Attempts: 2, Err: failure},
 			3:  {State: TerminalFailed, Attempts: 3, Err: exhausted},

@@ -126,7 +126,7 @@ func (r *Runner[T]) invokeHeld(
 		}
 		return
 	}
-	var recordedBatchErrs []*error
+	var recorded recordedBatchErrs
 	for position := range batch {
 		result := Result{State: ResultSucceeded}
 		if results != nil {
@@ -144,57 +144,78 @@ func (r *Runner[T]) invokeHeld(
 		switch result.State {
 		case ResultFailed:
 			item.lastErr = result.Err
-			repeated := slices.Contains(recordedBatchErrs, result.batchErr)
-			item.pending, item.due = r.classifyFailure(index, item.attempts, result.Err, repeated)
-			if !item.pending && !repeated && result.batchErr != nil {
-				recordedBatchErrs = append(recordedBatchErrs, result.batchErr)
-			}
+			item.pending, item.due = r.classifyFailure(index, item.attempts, result, &recorded)
 			outcome.State = TerminalFailed
 			outcome.Err = result.Err
-		case ResultUnattempted, ResultInterrupted:
+		case ResultUnattempted:
 			outcome.State = TerminalAbandoned
 			outcome.Err = r.abandonmentError(*item)
+		case ResultInterrupted:
+			outcome.State = TerminalAbandoned
+			outcome.Err = fmt.Errorf("%w: %w", r.abandonmentError(*item), result.Err)
 		}
 		outcomes[position] = outcome
 	}
 }
 
-// classifyFailure retries the item or records its failure. A repeated failure is on record already.
+// recordedBatchErrs holds the WholeBatch calls of one response whose failures are on record.
+type recordedBatchErrs struct {
+	handler     []*error
+	retryPolicy []*error
+}
+
+// addBatchErr reports whether a failure needs a record. A nil batchErr is not from WholeBatch.
+func addBatchErr(recorded *[]*error, batchErr *error) bool {
+	if batchErr == nil {
+		return true
+	}
+	if slices.Contains(*recorded, batchErr) {
+		return false
+	}
+	*recorded = append(*recorded, batchErr)
+	return true
+}
+
+// classifyFailure retries the item or records its failure.
 func (r *Runner[T]) classifyFailure(
 	index int,
 	attempts int,
-	err error,
-	repeated bool,
+	result Result,
+	recorded *recordedBatchErrs,
 ) (retry bool, due time.Time) {
 	policy := r.config.Retry
 	if policy != nil && attempts < policy.MaxAttempts {
 		delay, retry := policy.Delay(FailedAttempt{
 			Attempt:     attempts,
 			MaxAttempts: policy.MaxAttempts,
-			Err:         err,
+			Err:         result.Err,
 		})
 		if delay < 0 {
 			failure := fmt.Errorf("runner: retry policy returned negative delay: %s", delay)
-			r.recordHandlerFailure(index, err, repeated)
-			r.recordFailureAndAbort(BoundaryRetryPolicy, index, failure)
+			r.recordHandlerFailure(index, result, recorded)
+			if addBatchErr(&recorded.retryPolicy, result.batchErr) {
+				r.recordFailureAndAbort(BoundaryRetryPolicy, index, failure)
+			}
 			return false, time.Time{}
 		}
 		if retry {
 			return true, time.Now().Add(delay)
 		}
 	}
-	r.recordHandlerFailure(index, err, repeated)
+	r.recordHandlerFailure(index, result, recorded)
 	if r.config.FailureMode == FailureModeAbort {
-		r.abort(err)
+		r.abort(result.Err)
 	}
 	return false, time.Time{}
 }
 
-func (r *Runner[T]) recordHandlerFailure(index int, err error, repeated bool) {
-	if repeated {
+func (r *Runner[T]) recordHandlerFailure(index int, result Result, recorded *recordedBatchErrs) {
+	if !addBatchErr(&recorded.handler, result.batchErr) {
 		return
 	}
-	r.accounting.recordFailure(FailureRecord{Boundary: BoundaryHandler, Worker: index, Err: err})
+	r.accounting.recordFailure(FailureRecord{
+		Boundary: BoundaryHandler, Worker: index, Err: result.Err,
+	})
 }
 
 func (r *Runner[T]) abandonmentError(item retryItem) error {

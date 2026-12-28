@@ -75,7 +75,7 @@ func TestMixedFailureCancelsPeerBeforeSuccessCallback(t *testing.T) {
 		close(callbackRelease)
 		require.ErrorIs(t, runner.Wait(), failure)
 		assert.Equal(t, []ItemOutcome{
-			{State: TerminalAbandoned, Attempts: 1, Err: failure},
+			{State: TerminalAbandoned, Attempts: 1, Err: interruptedErr(failure)},
 		}, outcomes[0])
 		assert.Equal(t, []ItemOutcome{{State: TerminalSucceeded, Attempts: 1}}, outcomes[1])
 		assert.Equal(t, []ItemOutcome{
@@ -209,7 +209,7 @@ func TestSupervisorReleasesCrossRunnerCancellationDependency(t *testing.T) {
 					{State: TerminalFailed, Attempts: 1, Err: failure},
 				}, upstreamOutcomes)
 				assert.Equal(t, []ItemOutcome{
-					{State: TerminalAbandoned, Attempts: 1, Err: failure},
+					{State: TerminalAbandoned, Attempts: 1, Err: interruptedErr(failure)},
 				}, downstreamOutcomes)
 				assert.Equal(t, uint64(1), upstream.Summary().Accepted)
 				assert.Equal(t, uint64(1), upstream.Summary().Failed)
