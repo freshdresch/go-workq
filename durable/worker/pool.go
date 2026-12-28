@@ -220,11 +220,12 @@ func (p *pool) handle(
 
 // interruptedByStop reports whether a stop canceled the context of a handler that has just ended.
 func interruptedByStop(ctx context.Context) bool {
-	if errors.Is(context.Cause(ctx), ErrCanceled) {
+	// Err comes first, because the cause is fixed once Err is set. Otherwise, a Cancel between the two
+	// would look like a stop. The end of Config.Timeout gives DeadlineExceeded.
+	if !errors.Is(ctx.Err(), context.Canceled) {
 		return false
 	}
-	// The end of Config.Timeout gives DeadlineExceeded instead.
-	return errors.Is(ctx.Err(), context.Canceled)
+	return !errors.Is(context.Cause(ctx), ErrCanceled)
 }
 
 // catchPanic returns the panic that ended call, or nil if call returned.

@@ -60,7 +60,8 @@ type Config struct {
 	//
 	// It can drop a dead record, such as to let the later records of its durable.Entry.SerialKey run.
 	// The section "Let later records run" of durable/README.md in the repository shows how, and what
-	// else that needs.
+	// else that needs. Do not wait here for the record that the drop unblocks, because during a drain
+	// it starts only after a handler that still runs has finished, together with its OnFailure.
 	OnFailure func(ctx context.Context, failure Failure)
 
 	// OnAttempt, if set, is called once for each attempt whose handler was called and whose result the
