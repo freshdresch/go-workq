@@ -559,11 +559,16 @@ func TestSetScheduleErrorsChangeNothing(t *testing.T) {
 	valid := jobs.Periodic{Name: "a", Times: hourly, Args: note{}}
 	require.NoError(t, queue.SetSchedule(t.Context(), valid))
 	removed := jobs.Periodic{Name: firstOfSameHash, Times: hourly, Args: note{}}
+	refused := removed
+	refused.Name = secondOfSameHash
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, queue.SetSchedule(canceled, refused), context.Canceled)
+	_, _, known := queue.PeriodicRun(jobs.PeriodicID(refused.Name, time.Now()))
+	assert.False(t, known, "a refused name does not keep its hash")
 	require.NoError(t, queue.SetSchedule(t.Context(), removed))
 	queue.RemoveSchedule(firstOfSameHash)
 
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
 	for name, tc := range map[string]struct {
 		queue    *jobs.Queue
 		ctx      context.Context

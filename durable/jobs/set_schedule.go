@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/freshdresch/go-workq/durable"
 )
@@ -45,25 +46,34 @@ func (q *Queue) SetSchedule(ctx context.Context, periodic Periodic) error {
 		}
 	}
 
-	q.mu.Lock()
-	state, err := q.findOrCreateState(added)
-	q.mu.Unlock()
-	if err != nil {
-		return asInvalidInput(err)
-	}
-
 	for ctx.Err() == nil {
-		old := q.presentSchedule(state)
-		next := *added
-		next.setStart(wallClock())
-		if old != nil && haveSameNextTimes(old.times, next.times, next.start.at) {
-			next.start = old.start
+		q.mu.Lock()
+		old, err := q.findPresent(added)
+		q.mu.Unlock()
+		if err != nil {
+			return asInvalidInput(err)
 		}
-		if q.swapSchedule(state, old, &next) {
+
+		next := *added
+		next.start = startAfterSet(old, added.times, wallClock())
+		swapped, err := q.swapSchedule(old, &next)
+		if err != nil {
+			return asInvalidInput(err)
+		}
+		if swapped {
 			return nil
 		}
 	}
 	return contextError(ctx)
+}
+
+// startAfterSet returns the start of old if its times do not change, or else a new one. A start
+// after now comes from a clock that was ahead, so it must not last.
+func startAfterSet(old *schedule, times Times, now time.Time) *start {
+	if old != nil && !old.start.at.After(now) && haveSameNextTimes(old.times, times, now) {
+		return old.start
+	}
+	return &start{at: now, times: times}
 }
 
 func asInvalidInput(err error) error {
@@ -74,27 +84,27 @@ func asInvalidInput(err error) error {
 }
 
 // swapSchedule reports whether old was still the present schedule.
-func (q *Queue) swapSchedule(state *nameState, old, next *schedule) bool {
+func (q *Queue) swapSchedule(old, next *schedule) (swapped bool, err error) {
 	q.mu.Lock()
-	if state.present != old {
-		q.mu.Unlock()
-		return false
+	defer q.mu.Unlock()
+	present, err := q.findPresent(next)
+	if err != nil || present != old {
+		return false, err
 	}
-	next.since = wallClock()
-	state.present = next
-	storing := q.storing
-	q.mu.Unlock()
 
-	if storing != nil && next.restartedSince(old) {
-		storing.noteChange(state)
+	next.since = wallClock()
+	state := q.setPresent(next)
+	if q.storing != nil && next.restartedSince(old) {
+		q.storing.noteChange(state)
 	}
-	return true
+	return true, nil
 }
 
 // RemoveSchedule removes a schedule and reports whether there was one. After it has returned, no
-// further run of the schedule calls its function. Stored runs finish without a call when they come
-// due, and Config.OnScheduleProblem gets [ErrStaleRun]. Functions that are running go on. To
-// replace a schedule, call only [Queue.SetSchedule], or a run that comes due in between is lost.
+// further run starts, and one that is just starting counts as running. Functions that are running go
+// on. Stored runs, also failed ones, finish without a call when they come due, and
+// Config.OnScheduleProblem gets [ErrStaleRun]. To replace a schedule, call only
+// [Queue.SetSchedule], or a run that comes due in between is lost.
 func (q *Queue) RemoveSchedule(name string) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()

@@ -146,14 +146,14 @@ func (q *Queue) Schedule(periodic Periodic) {
 	if q.sealed != "" {
 		panic(fmt.Sprintf("jobs: Schedule %q after %s, so use SetSchedule", added.name, q.sealed))
 	}
-	state, err := q.findOrCreateState(added)
+	present, err := q.findPresent(added)
 	if err != nil {
 		panic("jobs: " + err.Error())
 	}
-	if state.present != nil {
+	if present != nil {
 		panic(fmt.Sprintf("jobs: schedule %q exists already", added.name))
 	}
-	state.present = added
+	q.setPresent(added)
 }
 
 // newSchedule checks a Periodic. Apart from [ErrUnknownKind], its errors are mistakes in the input,
@@ -215,19 +215,30 @@ func (s *schedule) restartedSince(earlier *schedule) bool {
 	return s == nil || earlier == nil || s.start != earlier.start
 }
 
-// findOrCreateState needs the mutex of the queue.
-func (q *Queue) findOrCreateState(added *schedule) (*nameState, error) {
+// findPresent returns the schedule that added would replace, or nil, and refuses a name with the
+// hash of another one. It needs the mutex of the queue.
+func (q *Queue) findPresent(added *schedule) (*schedule, error) {
 	state := q.names[added.hash]
 	if state == nil {
-		state = &nameState{name: added.name}
-		q.names[added.hash] = state
+		return nil, nil
 	}
 	if state.name != added.name {
 		return nil, fmt.Errorf(
 			"schedules %q and %q have the same hash, so rename one of them", state.name, added.name,
 		)
 	}
-	return state, nil
+	return state.present, nil
+}
+
+// setPresent needs the mutex of the queue, and a name that findPresent has accepted.
+func (q *Queue) setPresent(added *schedule) *nameState {
+	state := q.names[added.hash]
+	if state == nil {
+		state = &nameState{name: added.name}
+		q.names[added.hash] = state
+	}
+	state.present = added
+	return state
 }
 
 func (q *Queue) presentSchedule(state *nameState) *schedule {
