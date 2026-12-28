@@ -57,6 +57,9 @@ func serveAndWork(ctx context.Context, owned resources) error {
 			owned.output,
 			owned.stopAfterCommit,
 		)
+		if workErr == nil {
+			workErr = checkAcknowledged(workerCtx, owned.queue)
+		}
 	}()
 
 	var stopErr error
@@ -67,10 +70,7 @@ func serveAndWork(ctx context.Context, owned resources) error {
 	case <-ctx.Done():
 		stopErr = ctx.Err()
 	case <-owned.store.Failed():
-		stopErr = fmt.Errorf(
-			"destination stopped, restart with the same paths: %w",
-			inventory.ErrUnresolved,
-		)
+		stopErr = fmt.Errorf("destination stopped: %w", inventory.ErrUnresolved)
 	}
 
 	// Let no new request and no new record in.

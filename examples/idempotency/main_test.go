@@ -160,6 +160,27 @@ func TestOutputFailureClosesOwners(t *testing.T) {
 	assertCompleted(t, directory)
 }
 
+func TestRunReportsDeadSource(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	directory := filepath.Join(root, "queue")
+	queue := openRecoveryQueue(t, directory)
+	require.NoError(t, submitSource(t.Context(), queue))
+	deliveries, err := queue.Receive(t.Context(), 1)
+	require.NoError(t, err)
+	_, err = queue.Fail(t.Context(), durable.FailRequest{
+		Token: deliveries[0].Token, Err: io.ErrUnexpectedEOF, Final: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, queue.Close(t.Context()))
+
+	args := []string{"idempotency", "-directory", directory,
+		"-destination", filepath.Join(root, "inventory.sqlite")}
+	var output bytes.Buffer
+	assert.ErrorContains(t, runExample(t, args, &output), "source sequence 1 is dead")
+	assert.Contains(t, output.String(), "quantity=11 adjustments=2", "the others are applied")
+}
+
 func TestCanceledRun(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

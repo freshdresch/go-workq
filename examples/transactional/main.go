@@ -69,6 +69,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%w\nit is safe to run the command again with the same paths", err)
+		}
+	}()
 	defer func() { err = errors.Join(err, queue.Close(uncanceled)) }()
 	store, err := inventory.Open(ctx, destinationPath, maxDestinationReceipts)
 	if err != nil {
@@ -81,6 +86,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 	}
 	queue.StopAdmission()
 	counts, workErr := work(ctx, uncanceled, queue, store, stdout, *stopAfterCommit, nil)
+	if workErr == nil {
+		workErr = checkAcknowledged(ctx, queue)
+	}
 
 	snapshotCtx, cancel := context.WithTimeout(uncanceled, operationTimeout)
 	defer cancel()

@@ -72,6 +72,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%w\nit is safe to run the command again with the same paths", err)
+		}
+	}()
 	store, err := inventory.Open(ctx, destinationPath, maxDestinationReceipts)
 	if err != nil {
 		return errors.Join(err, queue.Close(context.WithoutCancel(ctx)))

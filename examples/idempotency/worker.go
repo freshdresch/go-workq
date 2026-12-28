@@ -9,12 +9,7 @@ import (
 	"github.com/freshdresch/go-workq/durable"
 )
 
-// maxTries applies to each submission and each Ack.
-const maxTries = 3
-
-var errStoppedAfterCommit = errors.New(
-	"stopped after destination commit before Ack: restart with the same paths",
-)
+var errStoppedAfterCommit = errors.New("stopped after destination commit before Ack")
 
 type workCounts struct {
 	// attempts counts the received records, not the HTTP requests.
@@ -25,65 +20,33 @@ type workCounts struct {
 	acknowledged   int
 }
 
-// submitSource returns nil once the queue has every source record.
+// submitSource submits every source record. After an error, even an unknown result, the next run
+// can submit them all again, because the IDs are fixed and the queue ignores those that it has.
 func submitSource(ctx context.Context, queue *durable.Queue) error {
-	entries := sourceEntries()
-	for range maxTries {
-		result, err := queue.SubmitBatch(ctx, entries)
-		if err == nil {
-			return nil
-		}
-		if result.Decision != durable.Unknown {
-			return fmt.Errorf("submit source records (%s): %w", result.Decision, err)
-		}
-
-		// The queue may or may not have stored the records, so submit only those that it lacks.
-		entries, err = absentEntries(ctx, queue)
-		if err != nil {
-			return err
-		}
-		if len(entries) == 0 {
-			return nil
-		}
+	result, err := queue.SubmitBatch(ctx, sourceEntries())
+	if err != nil {
+		return fmt.Errorf("submit source records (%s): %w", result.Decision, err)
 	}
-	return errors.New("the queue still lacks source records: restart with the same paths")
+	return nil
 }
 
-// absentEntries returns the source entries that the queue does not have.
-func absentEntries(ctx context.Context, queue *durable.Queue) ([]durable.Entry, error) {
-	if err := queueHealth(queue); err != nil {
-		return nil, err
-	}
+// checkAcknowledged returns an error for each source record that ended in another way, such as one
+// that is dead. The queue also ignores those in a submission, and does not deliver them by itself.
+func checkAcknowledged(ctx context.Context, queue *durable.Queue) error {
 	statuses, err := queue.Lookup(ctx, sourceIDs())
 	if err != nil {
-		return nil, fmt.Errorf("look up source records: %w", err)
+		return fmt.Errorf("look up source records: %w", err)
 	}
 
-	var absent []durable.Entry
-	for index, entry := range sourceEntries() {
-		switch kind := statuses[index].Kind; kind {
-		case durable.StatusPending, durable.StatusAcknowledged:
-			// The queue has it.
-		case durable.StatusAbsent:
-			absent = append(absent, entry)
-		default:
-			return nil, fmt.Errorf(
-				"source sequence %d is %s, so it cannot be submitted again",
-				entry.ID.Sequence, kind,
-			)
+	var problems []error
+	for _, status := range statuses {
+		if status.Kind != durable.StatusAcknowledged {
+			problems = append(problems, fmt.Errorf(
+				"source sequence %d is %s, not acknowledged", status.ID.Sequence, status.Kind,
+			))
 		}
 	}
-	return absent, nil
-}
-
-// queueHealth returns an error once the queue has stopped.
-func queueHealth(queue *durable.Queue) error {
-	select {
-	case <-queue.Stopping():
-		return errors.New("the queue stopped: restart with the same paths")
-	default:
-		return nil
-	}
+	return errors.Join(problems...)
 }
 
 // work applies and acknowledges records until the queue is drained, and stops at the first error.
@@ -98,13 +61,6 @@ func work(
 ) (workCounts, error) {
 	var counts workCounts
 	for {
-		if err := ctx.Err(); err != nil {
-			return counts, err
-		}
-		if err := queueHealth(queue); err != nil {
-			return counts, err
-		}
-
 		deliveries, err := queue.Receive(ctx, 1)
 		if errors.Is(err, durable.ErrDrained) {
 			return counts, nil
@@ -142,10 +98,7 @@ func work(
 		err = acknowledge(ackCtx, queue, delivery)
 		cancel()
 		if err != nil {
-			return counts, fmt.Errorf(
-				"key=%s destination=succeeded, but not acknowledged: %w",
-				result.AdjustmentID, err,
-			)
+			return counts, fmt.Errorf("key=%s destination=succeeded: %w", result.AdjustmentID, err)
 		}
 		counts.acknowledged++
 
@@ -178,36 +131,12 @@ func releaseOrFail(
 	return err
 }
 
-// acknowledge returns nil only if the queue has stored the Ack.
+// acknowledge needs no retry. After an unknown result, the next run either finds the record
+// acknowledged, or gets it again, and the destination answers the repeat with its receipt.
 func acknowledge(ctx context.Context, queue *durable.Queue, delivery durable.Delivery) error {
-	for range maxTries {
-		result, err := queue.AckBatch(ctx, []durable.Token{delivery.Token})
-		if err == nil {
-			return nil
-		}
-		if result.Decision != durable.Unknown {
-			return fmt.Errorf(
-				"acknowledge (%s), restart with the same paths: %w",
-				result.Decision, err,
-			)
-		}
-
-		// The queue may or may not have stored the Ack, so repeat it only if the record is pending.
-		if err := queueHealth(queue); err != nil {
-			return err
-		}
-		statuses, err := queue.Lookup(ctx, []durable.ID{delivery.ID})
-		if err != nil {
-			return fmt.Errorf("look up the record after its Ack: %w", err)
-		}
-		switch kind := statuses[0].Kind; kind {
-		case durable.StatusAcknowledged:
-			return nil
-		case durable.StatusPending:
-			// The Ack was not stored.
-		default:
-			return fmt.Errorf("source sequence %d is %s after its Ack", delivery.ID.Sequence, kind)
-		}
+	result, err := queue.AckBatch(ctx, []durable.Token{delivery.Token})
+	if err != nil {
+		return fmt.Errorf("acknowledge (%s): %w", result.Decision, err)
 	}
-	return errors.New("the queue did not store the Ack: restart with the same paths")
+	return nil
 }

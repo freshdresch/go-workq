@@ -78,7 +78,7 @@ if err != nil {
 return nil
 ```
 
-The [complete worker](../examples/transactional/worker.go) adds bounded retries and Ack reconciliation. The owner keeps a separate bounded Ack lifetime available after worker cancellation so a known success can still be recorded. A returned error leaves responsibility with that owner. It never authorizes an unguarded second inventory update.
+The [complete worker](../examples/transactional/worker.go) adds bounded retries of `Store.Apply`. It does not resolve an unknown Ack itself, because the next run either finds the record acknowledged, or receives it again and gets the saved result. The owner keeps a separate bounded Ack lifetime available after worker cancellation so a known success can still be recorded. A returned error leaves responsibility with that owner. It never authorizes an unguarded second inventory update.
 
 An uncertain destination commit requires authoritative recovery with the same key and bytes. In this example, a commit or cleanup error marks the Store failed before releasing its connection. Waiting and later operations cannot reuse it. The owner stops, joins its workers, closes the Store, and opens a fresh Store on the next command invocation. A new immediate transaction can then recover a matching receipt or perform the still-owed atomic operation. A failed lookup proves neither success nor absence.
 

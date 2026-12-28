@@ -148,6 +148,42 @@ func TestOutputFailureClosesOwners(t *testing.T) {
 	assertCompleted(t, directory)
 }
 
+func TestRunReportsUnacknowledgedSource(t *testing.T) {
+	t.Parallel()
+	for want, end := range map[string]func(*durable.Queue, durable.Delivery) error{
+		"source sequence 1 is dead": func(queue *durable.Queue, delivery durable.Delivery) error {
+			_, err := queue.Fail(t.Context(), durable.FailRequest{
+				Token: delivery.Token, Err: io.ErrUnexpectedEOF, Final: true,
+			})
+			return err
+		},
+		"source sequence 1 is dropped": func(queue *durable.Queue, delivery durable.Delivery) error {
+			_, err := queue.Release(t.Context(), delivery.Token)
+			if err != nil {
+				return err
+			}
+			_, err = queue.Drop(t.Context(), delivery.ID)
+			return err
+		},
+	} {
+		t.Run(want, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			directory := filepath.Join(root, "queue")
+			queue := openRecoveryQueue(t, directory)
+			require.NoError(t, submitSource(t.Context(), queue))
+			require.NoError(t, end(queue, receiveRecoveryEntry(t, queue)))
+			require.NoError(t, queue.Close(t.Context()))
+
+			args := []string{"transactional", "-directory", directory,
+				"-destination", filepath.Join(root, "inventory.sqlite")}
+			var output bytes.Buffer
+			assert.ErrorContains(t, runExample(t, args, &output), want)
+			assert.Contains(t, output.String(), "quantity=11 adjustments=2", "the others are applied")
+		})
+	}
+}
+
 func TestCanceledRun(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -188,7 +224,7 @@ func TestApplyRetriesHealthyBusyStore(t *testing.T) {
 	})
 	result, attempts, err := apply(t.Context(), store, request)
 	assert.Error(t, err)
-	assert.Equal(t, maxTries, attempts)
+	assert.Equal(t, maxApplyTries, attempts)
 	assert.Equal(t, inventory.Result{}, result)
 	select {
 	case <-store.Failed():
