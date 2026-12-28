@@ -28,7 +28,7 @@ func TestCallbackFailureContinuesHeldAndQueuedCleanup(t *testing.T) {
 		assert.Equal(t, []int{1, 2, 3}, batch)
 		close(entered)
 		<-release
-		return []Result{{}, {State: ResultFailed, Err: handlerFailure}, {}}
+		return []Result{succeeded, {State: ResultFailed, Err: handlerFailure}, succeeded}
 	}
 	outcomes := make(map[int]ItemOutcome)
 	var runner *Runner[int]

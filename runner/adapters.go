@@ -20,6 +20,7 @@ func Items[T any](handler func(context.Context, T) error) func(context.Context, 
 				}
 				break
 			}
+			results[index].State = ResultSucceeded
 			if err := handler(ctx, item); err != nil {
 				results[index] = Result{State: ResultFailed, Err: err}
 			}

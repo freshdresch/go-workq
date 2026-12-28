@@ -16,8 +16,10 @@ var ErrOmittedFailures = errors.New("runner: additional failures omitted")
 type FailureBoundary uint8
 
 const (
+	// BoundaryUnknown is the zero value. The runner never reports it.
+	BoundaryUnknown FailureBoundary = iota
 	// BoundaryHandler identifies a terminal ordinary handler failure.
-	BoundaryHandler FailureBoundary = iota
+	BoundaryHandler
 	// BoundaryResultValidation identifies an invalid handler response.
 	BoundaryResultValidation
 	// BoundaryQueueOperation identifies an unexpected queue operation failure.

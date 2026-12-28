@@ -230,16 +230,16 @@ func TestInvalidResponsesAbortBeforeAnyCallback(t *testing.T) {
 	tests := map[string][]Result{
 		"empty":                  {},
 		"short":                  {{State: ResultSucceeded}},
-		"long":                   {{}, {}, {}},
-		"unknown":                {{}, {State: ResultState(200)}},
-		"success with error":     {{}, {State: ResultSucceeded, Err: failure}},
-		"failure without error":  {{}, {State: ResultFailed}},
-		"unattempted with error": {{}, {State: ResultUnattempted, Err: failure}},
-		"unattempted live":       {{}, {State: ResultUnattempted}},
-		"interrupted without observation": {{}, {
+		"long":                   {succeeded, succeeded, succeeded},
+		"unknown":                {succeeded, {State: ResultState(200)}},
+		"success with error":     {succeeded, {State: ResultSucceeded, Err: failure}},
+		"failure without error":  {succeeded, {State: ResultFailed}},
+		"unattempted with error": {succeeded, {State: ResultUnattempted, Err: failure}},
+		"unattempted live":       {succeeded, {State: ResultUnattempted}},
+		"interrupted without observation": {succeeded, {
 			State: ResultInterrupted, Err: context.Canceled,
 		}},
-		"interrupted without error": {{}, {
+		"interrupted without error": {succeeded, {
 			State: ResultInterrupted, peerCanceled: true,
 		}},
 	}

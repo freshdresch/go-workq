@@ -113,6 +113,7 @@ func Example_partialResults() {
 		Handler: func(_ context.Context, batch []int) []runner.Result {
 			results := make([]runner.Result, len(batch))
 			for index, item := range batch {
+				results[index].State = runner.ResultSucceeded
 				if item < 0 {
 					results[index] = runner.Result{State: runner.ResultFailed, Err: invalid}
 				}
@@ -206,11 +207,14 @@ func supervisePair(first, second *runner.Runner[int]) {
 // forwardBatch treats downstream acceptance as upstream ownership transfer.
 func forwardBatch(ctx context.Context, second *runner.Runner[int], batch []int) []runner.Result {
 	accepted, forwardErr := second.SubmitBatch(ctx, batch)
+	if forwardErr == nil {
+		return nil
+	}
 	results := make([]runner.Result, len(batch))
 	// Accepted positions are successful ownership transfers in this application.
 	// The downstream stage alone determines their processing outcomes.
-	if forwardErr == nil {
-		return results
+	for position := range accepted {
+		results[position].State = runner.ResultSucceeded
 	}
 	if cause := second.AbortCause(); cause != nil {
 		forwardErr = fmt.Errorf("stage 2: %w", cause)

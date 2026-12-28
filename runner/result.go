@@ -1,13 +1,18 @@
 package runner
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
-// ResultState describes one position in a handler response. Unknown values are invalid.
+// ResultState describes one position in a handler response. Undeclared values are invalid.
 type ResultState uint8
 
 const (
+	// ResultUnknown is the state of a Result that the handler never set. It is invalid.
+	ResultUnknown ResultState = iota
 	// ResultSucceeded establishes success and requires a nil error.
-	ResultSucceeded ResultState = iota
+	ResultSucceeded
 	// ResultFailed reports an attempted operation and requires a non-nil error.
 	ResultFailed
 	// ResultUnattempted reports no attempt and requires a nil error and runner abort.
@@ -31,8 +36,10 @@ type Result struct {
 type TerminalState uint8
 
 const (
+	// TerminalUnknown is the zero value. The runner never reports it.
+	TerminalUnknown TerminalState = iota
 	// TerminalSucceeded means the handler established success, even if abort raced it.
-	TerminalSucceeded TerminalState = iota
+	TerminalSucceeded
 	// TerminalFailed means success was not established. Effects might already have occurred.
 	TerminalFailed
 	// TerminalAbandoned means work stopped before success, possibly after earlier attempts.
@@ -67,6 +74,8 @@ func validateResults(results []Result, count int, aborted bool) error {
 
 func validateResult(result Result, aborted bool) error {
 	switch result.State {
+	case ResultUnknown:
+		return errors.New("the handler did not set a state")
 	case ResultSucceeded:
 		if result.Err != nil {
 			return fmt.Errorf("succeeded result has an error: %w", result.Err)

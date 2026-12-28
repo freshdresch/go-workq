@@ -29,8 +29,9 @@ func TestRetryClassificationTable(t *testing.T) {
 		policyCalls   int
 		failures      int
 	}{
-		{name: "success", terminal: TerminalSucceeded, finalAttempts: 1},
-		{name: "success after abort", aborted: true, terminal: TerminalSucceeded, finalAttempts: 1},
+		{name: "success", state: ResultSucceeded, terminal: TerminalSucceeded, finalAttempts: 1},
+		{name: "success after abort", state: ResultSucceeded, aborted: true,
+			terminal: TerminalSucceeded, finalAttempts: 1},
 		{name: "disabled", state: ResultFailed, disabled: true,
 			terminal: TerminalFailed, finalAttempts: 1, failures: 1},
 		{name: "disabled after abort", state: ResultFailed, disabled: true, aborted: true,
@@ -192,7 +193,7 @@ func TestAbortBeforeMixedRetryResponse(t *testing.T) {
 			return []Result{
 				{State: ResultFailed, Err: declined}, {State: ResultFailed, Err: exhausted},
 				{State: ResultFailed, Err: candidate}, PeerCanceled(ctx),
-				{State: ResultUnattempted}, {},
+				{State: ResultUnattempted}, succeeded,
 			}
 		}
 		var policyErrors []error
@@ -281,7 +282,7 @@ func TestAbortDuringClassificationPreservesEveryFailure(t *testing.T) {
 			runner.config.Handler = func(context.Context, []int) []Result {
 				return []Result{
 					{State: ResultFailed, Err: first}, {State: ResultFailed, Err: second},
-					{State: ResultFailed, Err: third}, {},
+					{State: ResultFailed, Err: third}, succeeded,
 				}
 			}
 			outcomes := make(map[int]ItemOutcome)
@@ -390,8 +391,8 @@ func TestCallbackAbortAbandonsOnlyRetryCandidates(t *testing.T) {
 			},
 		}
 		runner.config.Handler = func(context.Context, []int) []Result {
-			return []Result{{}, {State: ResultFailed, Err: declined},
-				{State: ResultFailed, Err: candidate}, {}}
+			return []Result{succeeded, {State: ResultFailed, Err: declined},
+				{State: ResultFailed, Err: candidate}, succeeded}
 		}
 		outcomes := make(map[int]ItemOutcome)
 		runner.config.OnTerminal = func(item int, outcome ItemOutcome) error {
@@ -511,7 +512,7 @@ func TestRetryCompactionReleasesReferencesAndLatestErrors(t *testing.T) {
 				runner.config.Handler = func(_ context.Context, due []*retainedPayload) []Result {
 					switch invocations.Add(1) {
 					case 1:
-						return []Result{{}, {State: ResultFailed, Err: first}, {},
+						return []Result{succeeded, {State: ResultFailed, Err: first}, succeeded,
 							{State: ResultFailed, Err: first}}
 					case 2:
 						assert.Equal(t, []*retainedPayload{{value: 2}}, due)
@@ -635,6 +636,7 @@ func TestRetryExhaustionCancelsPeerBeforeSuccessCallback(t *testing.T) {
 			for position, item := range batch {
 				attempts[item]++
 				if item == 1 && attempts[item] == 2 {
+					results[position] = succeeded
 					continue
 				}
 				err := failure

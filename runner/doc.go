@@ -15,8 +15,8 @@
 // Admission closure takes precedence over caller cancellation, including for empty batches.
 //
 // A handler borrows its batch until return and must not retain or modify its slots. Nil results
-// establish success for every position. Otherwise return one valid Result per position. Failed
-// or abandoned work may already have external effects. The runner provides neither durable
+// establish success for every position. Otherwise return one valid Result per position. A Result
+// whose State is not set is invalid. Failed or abandoned work may already have external effects. The runner provides neither durable
 // acknowledgment nor deduplication. Applications must reconcile uncertain effects before retrying.
 //
 // Items checks cancellation between calls but applies failure policy only when the entire batch

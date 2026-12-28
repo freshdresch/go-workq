@@ -9,6 +9,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var succeeded = Result{State: ResultSucceeded}
+
+// A handler that skips the positions it did not reach must not report them as succeeded.
+func TestResultsNeverSetAbortTheRun(t *testing.T) {
+	config := validConfig()
+	config.Workers = 1
+	config.Handler = func(_ context.Context, items []int) []Result {
+		return make([]Result, len(items))
+	}
+	run, err := New(config)
+	require.NoError(t, err)
+	require.NoError(t, run.Submit(context.Background(), 1))
+
+	err = run.Shutdown(context.Background())
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "result 0")
+	summary := run.Summary()
+	assert.Zero(t, summary.Succeeded)
+	assert.Equal(t, uint64(1), summary.Failed)
+	assert.Equal(t, BoundaryResultValidation, summary.Failures[0].Boundary)
+}
+
 func TestResponseValidation(t *testing.T) {
 	failure := errors.New("failure")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -23,9 +45,9 @@ func TestResponseValidation(t *testing.T) {
 		{"nil", nil, 3, false, true},
 		{"empty", []Result{}, 0, false, true},
 		{"empty nonnil", []Result{}, 1, false, false},
-		{"short", []Result{{}}, 2, false, false},
-		{"long", []Result{{}, {}}, 1, false, false},
-		{"success", []Result{{}}, 1, false, true},
+		{"short", []Result{succeeded}, 2, false, false},
+		{"long", []Result{succeeded, succeeded}, 1, false, false},
+		{"success", []Result{succeeded}, 1, false, true},
 		{"success error", []Result{{Err: failure}}, 1, false, false},
 		{"failed", []Result{{State: ResultFailed, Err: failure}}, 1, false, true},
 		{"failed nil", []Result{{State: ResultFailed}}, 1, true, false},
@@ -38,10 +60,10 @@ func TestResponseValidation(t *testing.T) {
 		{"interrupted", []Result{PeerCanceled(ctx)}, 1, true, true},
 		{"unknown", []Result{{State: ResultState(255)}}, 1, true, false},
 		{
-			"mixed", []Result{{}, {State: ResultFailed, Err: failure}, PeerCanceled(ctx)},
+			"mixed", []Result{succeeded, {State: ResultFailed, Err: failure}, PeerCanceled(ctx)},
 			3, true, true,
 		},
-		{"late invalid", []Result{{}, {State: ResultState(255)}}, 2, true, false},
+		{"late invalid", []Result{succeeded, {State: ResultState(255)}}, 2, true, false},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -53,9 +75,9 @@ func TestResponseValidation(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
-	results := []Result{{}, {Err: failure}}
+	results := []Result{succeeded, {Err: failure}}
 	err := validateResults(results, 2, false)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "result 1")
-	assert.Equal(t, []Result{{}, {Err: failure}}, results)
+	assert.Equal(t, []Result{succeeded, {Err: failure}}, results)
 }

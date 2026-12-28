@@ -153,7 +153,7 @@ func TestRetrySchedulesDueSubsetsAndFinalizesSuccessBeforeWaiting(t *testing.T) 
 				return nil
 			}
 			return []Result{
-				{}, {State: ResultFailed, Err: failure},
+				succeeded, {State: ResultFailed, Err: failure},
 				{State: ResultFailed, Err: failure}, {State: ResultFailed, Err: failure},
 			}
 		}
@@ -329,20 +329,20 @@ func TestFinalizationPathsAgree(t *testing.T) {
 						calls++
 						switch scenario.name {
 						case "explicit success":
-							return []Result{{}, {}, {}}
+							return []Result{succeeded, succeeded, succeeded}
 						case "mixed failure":
-							return []Result{{}, {State: ResultFailed, Err: failure}, {}}
+							return []Result{succeeded, {State: ResultFailed, Err: failure}, succeeded}
 						case "invalid response":
-							return []Result{{}}
+							return []Result{succeeded}
 						case "abort before response":
 							runner.Abort(nil)
-							return []Result{{}, PeerCanceled(ctx), {State: ResultUnattempted}}
+							return []Result{succeeded, PeerCanceled(ctx), {State: ResultUnattempted}}
 						case "abort during classification":
-							return []Result{{}, {State: ResultFailed, Err: failure},
+							return []Result{succeeded, {State: ResultFailed, Err: failure},
 								{State: ResultFailed, Err: failure}}
 						case "different retry deadlines":
 							if calls == 1 {
-								return []Result{{}, {State: ResultFailed, Err: failure},
+								return []Result{succeeded, {State: ResultFailed, Err: failure},
 									{State: ResultFailed, Err: failure}}
 							}
 						}
@@ -412,7 +412,7 @@ func TestTerminalDeltasPublishedBeforeRetryWait(t *testing.T) {
 				runner.config.Handler = func(_ context.Context, due []int) []Result {
 					invocation := calls.Add(1)
 					if invocation == 1 {
-						return []Result{{}, {State: ResultFailed, Err: permanent},
+						return []Result{succeeded, {State: ResultFailed, Err: permanent},
 							{State: ResultFailed, Err: failure}, {State: ResultFailed, Err: failure}}
 					}
 					if invocation == 2 {
@@ -510,6 +510,7 @@ func TestAppendingHandlerKeepsWaitingRetries(t *testing.T) {
 				results := make([]Result, len(batch))
 				for index, item := range batch {
 					attempts[item]++
+					results[index] = succeeded
 					if attempts[item] == 1 {
 						results[index] = Result{State: ResultFailed, Err: errors.New(item)}
 					}

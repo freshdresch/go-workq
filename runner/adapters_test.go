@@ -26,8 +26,8 @@ func TestItemsOrdinaryFailures(t *testing.T) {
 	assert.Equal(t, []int{1, 2, 3, 4}, calls)
 	require.NoError(t, validateResults(results, 4, false))
 	assert.Equal(t, []Result{
-		{}, {State: ResultFailed, Err: failure},
-		{State: ResultFailed, Err: context.Canceled}, {},
+		succeeded, {State: ResultFailed, Err: failure},
+		{State: ResultFailed, Err: context.Canceled}, succeeded,
 	}, results)
 }
 
@@ -43,7 +43,7 @@ func TestItemsCancellationBetweenItems(t *testing.T) {
 	results := handler(ctx, []int{1, 2, 3})
 	assert.Equal(t, []int{1}, calls)
 	assert.Equal(t, []Result{
-		{}, {State: ResultUnattempted}, {State: ResultUnattempted},
+		succeeded, {State: ResultUnattempted}, {State: ResultUnattempted},
 	}, results)
 	require.NoError(t, validateResults(results, 3, true))
 	calls = nil
