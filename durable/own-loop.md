@@ -89,7 +89,7 @@ Then resolve the attempt as usual. `AckBatch` acknowledges the record if its wor
 
 To drain the queue, stop the sources, call `StopAdmission`, and process records until `Receive` returns `ErrDrained`. The queue is then [drained](README.md#stop-the-workers), as for `worker.Run`.
 
-To stop without waiting for the remaining work, call `StopDelivery`, cancel and join your workers, and release the unfinished attempts. **Pass `Release` a context that the stop does not cancel, or it releases nothing.** The channel from `DeliveryStopped` closes once `Receive` takes no more records, for this or any other reason, so a goroutine that is not in `Receive` also notices the stop.
+To stop without waiting for the remaining work, call `StopDelivery`, cancel and join your workers, and release the unfinished attempts. **Pass `Release` a context that the stop does not cancel, or it releases nothing.** The channel from `DeliveryStopped` closes once `Receive` takes no more records, for this or any other reason, so a goroutine that is not in `Receive` also notices the stop. `Err` then returns nil after `StopDelivery`, and the reason if the queue itself stopped, such as `ErrStorage` after a fault. The channel from `Stopping` closes only in the second case.
 
 **Close the queue only after every worker and callback has finished.** Otherwise, the next `Open` counts the attempts that they still held. Also join old workers before you reopen the queue, because a token cannot stop the external effects of a worker that still runs. `Close` does not need an empty queue.
 

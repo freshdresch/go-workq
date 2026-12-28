@@ -177,7 +177,7 @@ func Run(ctx context.Context, queue *durable.Queue, config Config) error {
 	workers.Wait()
 	cancelHandlers(nil)
 	watcher.Wait()
-	return errors.Join(p.queueError(), receiveErr, errors.Join(p.errs...))
+	return errors.Join(queue.Err(), receiveErr, errors.Join(p.errs...))
 }
 
 func validate(ctx context.Context, queue *durable.Queue, config Config) error {

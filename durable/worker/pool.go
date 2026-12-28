@@ -31,16 +31,6 @@ func (p *pool) stopWith(err error) {
 	p.stopReceiving()
 }
 
-// queueError returns why the queue stopped, or nil while it runs.
-func (p *pool) queueError() error {
-	if !isClosed(p.queue.Stopping()) {
-		return nil
-	}
-	// Once Stopping is closed, Receive takes no record and returns the queue's error at once.
-	_, err := p.queue.Receive(context.Background(), 1)
-	return err
-}
-
 func isClosed(signal <-chan struct{}) bool {
 	select {
 	case <-signal:
@@ -65,7 +55,7 @@ func (p *pool) watch(receiving, handling context.Context) {
 	select {
 	case <-handling.Done():
 	case <-p.queue.Stopping():
-		p.cancelHandlers(p.queueError())
+		p.cancelHandlers(p.queue.Err())
 	case <-timeout:
 		p.cancelHandlers(ErrStopping)
 	}
