@@ -369,15 +369,15 @@ func (c *child) awaitQuiet(running *workers, rng *rand.Rand) {
 	for start := time.Now(); time.Since(start) < 15*time.Second; {
 		c.poll()
 		if time.Now().UnixNano()-c.lastLog.Load() <= c.session.quietAfter() {
+			looks = 0
 			continue
 		}
 
 		snapshot := c.queue.Snapshot()
 		looks++
-		// A record can come due just now, before the log has its delivery. A claim that stays is a
+		// A record can come due just now, before the log has its delivery. Work that stays is a
 		// mistake of the queue.
-		hasClaims := snapshot.Delivery.Held+snapshot.Delivery.Loaded != 0
-		if hasClaims && looks < mostLooks {
+		if hasWork(snapshot) && looks < mostLooks {
 			continue
 		}
 		c.log(Event{Kind: "quiet", Snapshot: &snapshot})
