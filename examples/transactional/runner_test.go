@@ -84,7 +84,7 @@ func TestRunnerSignalsTerminalFailureAndJoinsBeforeClose(t *testing.T) {
 	outcomes := make(map[durable.ID]runner.ItemOutcome)
 	handler := effectRunnerHandler(store, entries[1].ID)
 	workers, err := runner.New(runner.Config[durable.Delivery]{
-		Capacity: 4, Workers: 1, FailureMode: runner.Continue,
+		Capacity: 4, Workers: 1, FailureMode: runner.FailureModeContinue,
 		Handler: func(ctx context.Context, deliveries []durable.Delivery) []runner.Result {
 			select {
 			case <-admitted:

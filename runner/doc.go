@@ -28,7 +28,7 @@
 // It owns resource release in every terminal state when configured. Handlers must not release the
 // same resources independently. Handlers, terminal callbacks and retry policies must support
 // concurrent calls. They must not join their own runner or block submitting to it. Callback
-// failure aborts even under Continue, and other terminal callbacks still run.
+// failure aborts even under FailureModeContinue, and other terminal callbacks still run.
 //
 // # Cancellation and completion
 //
@@ -40,11 +40,11 @@
 //
 // Abort publishes runner cancellation and closes Aborting without joining. Its first cause is
 // preserved, and context.Cause of a handler's context returns it. Done closes only after
-// submissions, workers and cleanup finish. A graceful run, including Continue with failures, leaves
-// Aborting open. Supervisors must watch both channels, propagate abort to dependent runners before
-// joining, and remain active during ordered shutdown. Continue provides no early
-// operational-failure notification. See the executable examples and README for application-owned
-// supervision and forwarding reconciliation.
+// submissions, workers and cleanup finish. A graceful run, including FailureModeContinue with
+// failures, leaves Aborting open. Supervisors must watch both channels, propagate abort to
+// dependent runners before joining, and remain active during ordered shutdown. FailureModeContinue
+// provides no early operational-failure notification. See the executable examples and README for
+// application-owned supervision and forwarding reconciliation.
 //
 // # Accounting and storage
 //

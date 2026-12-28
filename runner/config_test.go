@@ -47,15 +47,15 @@ func TestConfigValidation(t *testing.T) {
 			return config
 		}},
 		{"zero attempts", func(config Config[int]) Config[int] {
-			config.Retry = &RetryPolicy{Delay: retryDelay}
+			config.Retry = &RetryConfig{Delay: retryDelay}
 			return config
 		}},
 		{"negative attempts", func(config Config[int]) Config[int] {
-			config.Retry = &RetryPolicy{MaxAttempts: -1, Delay: retryDelay}
+			config.Retry = &RetryConfig{MaxAttempts: -1, Delay: retryDelay}
 			return config
 		}},
 		{"nil delay", func(config Config[int]) Config[int] {
-			config.Retry = &RetryPolicy{MaxAttempts: 1}
+			config.Retry = &RetryConfig{MaxAttempts: 1}
 			return config
 		}},
 	}
@@ -67,16 +67,16 @@ func TestConfigValidation(t *testing.T) {
 	}
 }
 
-func retryDelay(int, error) (time.Duration, bool) {
+func retryDelay(FailedAttempt) (time.Duration, bool) {
 	return 0, true
 }
 
 func TestConfigOwnsPointerValues(t *testing.T) {
 	producer := workq.WaitStrategy{Yields: 3}
 	consumer := workq.WaitStrategy{Yields: 7}
-	policy := RetryPolicy{MaxAttempts: 3, Delay: retryDelay}
+	policy := RetryConfig{MaxAttempts: 3, Delay: retryDelay}
 	config := validConfig()
-	config.FailureMode = Continue
+	config.FailureMode = FailureModeContinue
 	config.Queue.ProducerWait = &producer
 	config.Queue.ConsumerWait = &consumer
 	config.Retry = &policy
@@ -91,7 +91,7 @@ func TestConfigOwnsPointerValues(t *testing.T) {
 	assert.Equal(t, 7, resolved.Queue.ConsumerWait.Yields)
 	assert.Equal(t, 3, resolved.Retry.MaxAttempts)
 	require.NotNil(t, resolved.Retry.Delay)
-	_, retry := resolved.Retry.Delay(1, nil)
+	_, retry := resolved.Retry.Delay(FailedAttempt{Attempt: 1})
 	assert.True(t, retry)
 	config.ErrorLimit = 2
 	resolved, err = resolveConfig(config)

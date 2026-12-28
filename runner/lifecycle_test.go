@@ -393,7 +393,7 @@ func TestCompletedGracefulOutcomesIgnoreLateCancellation(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				failure := errors.New("completed operational failure")
 				config := runtimeConfig(1)
-				config.FailureMode = Continue
+				config.FailureMode = FailureModeContinue
 				if failed {
 					config.Handler = WholeBatch(func(context.Context, []int) error {
 						return failure

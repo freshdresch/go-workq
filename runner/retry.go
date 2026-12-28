@@ -164,7 +164,11 @@ func (r *Runner[T]) classifyFailure(
 ) (retry bool, due time.Time) {
 	policy := r.config.Retry
 	if policy != nil && attempts < policy.MaxAttempts {
-		delay, retry := policy.Delay(attempts, err)
+		delay, retry := policy.Delay(FailedAttempt{
+			Attempt:     attempts,
+			MaxAttempts: policy.MaxAttempts,
+			Err:         err,
+		})
 		if delay < 0 {
 			failure := fmt.Errorf("runner: retry policy returned negative delay: %s", delay)
 			r.recordHandlerFailure(index, err, repeated)
@@ -176,7 +180,7 @@ func (r *Runner[T]) classifyFailure(
 		}
 	}
 	r.recordHandlerFailure(index, err, repeated)
-	if r.config.FailureMode == Abort {
+	if r.config.FailureMode == FailureModeAbort {
 		r.abort(err)
 	}
 	return false, time.Time{}

@@ -222,7 +222,7 @@ func TestOwnTimeoutStaysAFailure(t *testing.T) {
 			t.Run(name+"/"+place, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					run, err := New(Config[int]{
-						Capacity: 1, Workers: 1, FailureMode: Continue, Handler: handler,
+						Capacity: 1, Workers: 1, FailureMode: FailureModeContinue, Handler: handler,
 					})
 					require.NoError(t, err)
 					require.NoError(t, run.Submit(t.Context(), 1))
@@ -248,7 +248,7 @@ func TestWholeBatchErrorTakesOnePlace(t *testing.T) {
 	run, err := New(Config[int]{
 		Capacity:    256,
 		Workers:     1,
-		FailureMode: Continue,
+		FailureMode: FailureModeContinue,
 		Queue:       QueueConfig{MaxPushBatch: batchSize, MaxReceiveBatch: batchSize},
 		Handler: WholeBatch(func(_ context.Context, items []int) error {
 			err := fmt.Errorf("batch starting at %d failed", items[0])
@@ -290,7 +290,7 @@ func TestTwoWholeBatchCallsInOneResponse(t *testing.T) {
 	}
 	config := validConfig()
 	config.Workers = 1
-	config.FailureMode = Continue
+	config.FailureMode = FailureModeContinue
 	config.Queue = QueueConfig{MaxPushBatch: 4, MaxReceiveBatch: 4}
 	config.Handler = func(ctx context.Context, items []int) []Result {
 		return append(fail(first)(ctx, items[:2]), fail(second)(ctx, items[2:])...)

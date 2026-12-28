@@ -13,7 +13,7 @@ import (
 
 func TestCallbackFailureContinuesHeldAndQueuedCleanup(t *testing.T) {
 	config := runtimeConfig(1)
-	config.FailureMode = Continue
+	config.FailureMode = FailureModeContinue
 	config.ErrorLimit = 2
 	config.Queue.MaxReceiveBatch = 3
 	entered := make(chan struct{})
@@ -126,7 +126,7 @@ func TestCallbacksRunConcurrently(t *testing.T) {
 func TestAbandonmentCauseReachesCallbacksWithoutFailureRetention(t *testing.T) {
 	config := runtimeConfig(1)
 	config.ErrorLimit = 1
-	config.FailureMode = Continue
+	config.FailureMode = FailureModeContinue
 	config.Queue.MaxReceiveBatch = 3
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -169,7 +169,7 @@ func TestAbandonmentCauseReachesCallbacksWithoutFailureRetention(t *testing.T) {
 
 func TestConcurrentCallbackFailuresRetainWorkerAttribution(t *testing.T) {
 	config := runtimeConfig(2)
-	config.FailureMode = Continue
+	config.FailureMode = FailureModeContinue
 	config.Queue.MaxReceiveBatch = 1
 	failures := []error{errors.New("worker zero"), errors.New("worker one")}
 	entered := make(chan struct{}, 2)

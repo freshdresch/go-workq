@@ -51,10 +51,10 @@ func TestNewRejectsInvalidConfiguration(t *testing.T) {
 			config.Queue.ConsumerWait = &workq.WaitStrategy{Spins: -1}
 		},
 		"retry attempts": func(config *Config[int]) {
-			config.Retry = &RetryPolicy{}
+			config.Retry = &RetryConfig{}
 		},
 		"retry delay": func(config *Config[int]) {
-			config.Retry = &RetryPolicy{MaxAttempts: 2}
+			config.Retry = &RetryConfig{MaxAttempts: 2}
 		},
 	}
 	for name, change := range tests {
@@ -246,7 +246,7 @@ func TestInvalidResponsesAbortBeforeAnyCallback(t *testing.T) {
 	for name, response := range tests {
 		t.Run(name, func(t *testing.T) {
 			config := runtimeConfig(1)
-			config.FailureMode = Continue
+			config.FailureMode = FailureModeContinue
 			config.Handler = func(context.Context, []int) []Result { return response }
 			var runner *Runner[int]
 			var outcomes []ItemOutcome
@@ -284,7 +284,7 @@ func TestInvalidResponsesAbortBeforeAnyCallback(t *testing.T) {
 }
 
 func TestFailureModesClassifyBeforeCallbacks(t *testing.T) {
-	for _, mode := range []FailureMode{Abort, Continue} {
+	for _, mode := range []FailureMode{FailureModeAbort, FailureModeContinue} {
 		t.Run(string(rune('0'+mode)), func(t *testing.T) {
 			config := runtimeConfig(1)
 			config.FailureMode = mode
@@ -305,7 +305,7 @@ func TestFailureModesClassifyBeforeCallbacks(t *testing.T) {
 			config.OnTerminal = func(item int, outcome ItemOutcome) error {
 				if item == 1 {
 					assert.Len(t, runner.Summary().Failures, 2)
-					if mode == Abort {
+					if mode == FailureModeAbort {
 						<-runner.Aborting()
 					} else {
 						assertChannelOpen(t, runner.Aborting())
@@ -327,7 +327,7 @@ func TestFailureModesClassifyBeforeCallbacks(t *testing.T) {
 			assert.Equal(t, uint64(5), summary.Accepted)
 			assert.Equal(t, uint64(2), summary.Failed)
 			assert.Len(t, outcomes, 5)
-			if mode == Abort {
+			if mode == FailureModeAbort {
 				assert.Equal(t, uint64(1), summary.Succeeded)
 				assert.Equal(t, uint64(2), summary.Abandoned)
 				assert.Equal(t, uint64(3), summary.Attempts)
@@ -496,7 +496,7 @@ func TestWorkerFinishWaitsForAbortPublicationBeforeCleanup(t *testing.T) {
 
 func TestIndependentContextErrorsRemainOperationalFailures(t *testing.T) {
 	config := runtimeConfig(1)
-	config.FailureMode = Continue
+	config.FailureMode = FailureModeContinue
 	config.Handler = Items(func(_ context.Context, item int) error {
 		if item == 1 {
 			return context.Canceled

@@ -157,7 +157,7 @@ func TestCallbackSummaryIncludesOwnOutcome(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				config := runtimeConfig(1)
-				config.FailureMode = Continue
+				config.FailureMode = FailureModeContinue
 				config.Queue.MaxReceiveBatch = 1
 				handlerEntered := make(chan struct{})
 				handlerRelease := make(chan struct{})

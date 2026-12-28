@@ -22,10 +22,10 @@ var (
 type FailureMode uint8
 
 const (
-	// Abort cancels the run on a terminal handler failure. It is the default.
-	Abort FailureMode = iota
-	// Continue processes unrelated work, while the final outcome still reports failures.
-	Continue
+	// FailureModeAbort cancels the run on a terminal handler failure. It is the default.
+	FailureModeAbort FailureMode = iota
+	// FailureModeContinue processes unrelated work, while the final outcome still reports failures.
+	FailureModeContinue
 )
 
 // Config specifies one runner. Shared handlers and callbacks must support concurrent calls.
@@ -41,10 +41,10 @@ type Config[T any] struct {
 	// OnTerminal optionally reconciles and releases each accepted occurrence exactly once.
 	// Calls can overlap. It must not join or block submitting to its own runner.
 	OnTerminal func(T, ItemOutcome) error
-	// FailureMode defaults to Abort. Unknown values are invalid.
+	// FailureMode defaults to FailureModeAbort. Unknown values are invalid.
 	FailureMode FailureMode
 	// Retry enables bounded retries when non-nil. Its values are copied at construction.
-	Retry *RetryPolicy
+	Retry *RetryConfig
 	// ErrorLimit bounds retained operational failures by count. Zero means 16.
 	ErrorLimit int
 	// Queue selects batch limits, waits and diagnostics without exposing queue ownership.
@@ -65,14 +65,22 @@ type QueueConfig struct {
 	Diagnostics diagnostics.Config
 }
 
-// RetryPolicy bounds handler attempts without publishing retry work back to the queue.
-type RetryPolicy struct {
+// RetryConfig bounds handler attempts without publishing retry work back to the queue.
+type RetryConfig struct {
 	// MaxAttempts must be positive and includes the original handler invocation.
 	MaxAttempts int
-	// Delay is called once per eligible ordinary failure with its attempt number and error.
+	// Delay is called once per eligible ordinary failure. Returning false declines the retry.
 	// It must return promptly, support concurrency and return a nonnegative duration even
 	// when declining retry. It must not wait for terminal callbacks or runner completion.
-	Delay func(attempt int, err error) (time.Duration, bool)
+	Delay func(FailedAttempt) (time.Duration, bool)
+}
+
+// FailedAttempt describes the failure that RetryConfig.Delay decides on.
+type FailedAttempt struct {
+	// Attempt starts at 1.
+	Attempt     int
+	MaxAttempts int
+	Err         error
 }
 
 func resolveConfig[T any](config Config[T]) (Config[T], error) {
@@ -82,7 +90,7 @@ func resolveConfig[T any](config Config[T]) (Config[T], error) {
 	if config.Handler == nil {
 		return Config[T]{}, errors.New("runner: handler is nil")
 	}
-	if config.FailureMode != Abort && config.FailureMode != Continue {
+	if config.FailureMode != FailureModeAbort && config.FailureMode != FailureModeContinue {
 		return Config[T]{}, fmt.Errorf("runner: invalid failure mode: %d", config.FailureMode)
 	}
 	if config.ErrorLimit < 0 {

@@ -109,7 +109,7 @@ func Example_partialResults() {
 	pool, err := runner.New(runner.Config[int]{
 		Capacity:    4,
 		Workers:     1,
-		FailureMode: runner.Continue,
+		FailureMode: runner.FailureModeContinue,
 		Handler: func(_ context.Context, batch []int) []runner.Result {
 			results := make([]runner.Result, len(batch))
 			for index, item := range batch {
@@ -136,7 +136,7 @@ func Example_partialResults() {
 	// Output: 3 2 1 true
 }
 
-func ExampleRetryPolicy() {
+func ExampleRetryConfig() {
 	temporary := errors.New("safe to retry before any write")
 	attempts := 0 // One worker owns this example's handler state.
 	pool, err := runner.New(runner.Config[int]{
@@ -149,10 +149,10 @@ func ExampleRetryPolicy() {
 			}
 			return nil
 		}),
-		Retry: &runner.RetryPolicy{
+		Retry: &runner.RetryConfig{
 			MaxAttempts: 3,
-			Delay: func(_ int, err error) (time.Duration, bool) {
-				return 0, errors.Is(err, temporary)
+			Delay: func(failed runner.FailedAttempt) (time.Duration, bool) {
+				return 0, errors.Is(failed.Err, temporary)
 			},
 		},
 	})
