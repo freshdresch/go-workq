@@ -28,6 +28,9 @@ type Result struct {
 	State ResultState
 	// Capture validity at helper invocation, without retaining the handler context.
 	peerCanceled bool
+	// failedWithoutAbort marks an interruption that an adapter inferred. If the runner did not
+	// abort, a timeout around the adapter ended the operation, which is a failure.
+	failedWithoutAbort bool
 	// Err must be non-nil only for ResultFailed or a valid PeerCanceled result.
 	Err error
 	// batchErr is shared by the results of one failed WholeBatch call, which is one failure.
@@ -97,7 +100,7 @@ func validateResult(result Result, aborted bool) error {
 		if !result.peerCanceled || result.Err == nil {
 			return fmt.Errorf("interrupted result not from PeerCanceled with a canceled context")
 		}
-		if !aborted {
+		if !aborted && !result.failedWithoutAbort {
 			return fmt.Errorf("interrupted result without abort: %w", result.Err)
 		}
 	default:

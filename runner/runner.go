@@ -74,7 +74,7 @@ func newRunnerState[T any](
 	ctx, cancel := context.WithCancelCause(context.Background())
 	return &Runner[T]{
 		queue:  queue,
-		ctx:    context.WithValue(ctx, runnerContextKey{}, ctx),
+		ctx:    ctx,
 		cancel: cancel,
 		accounting: accounting{
 			errorLimit:     errorLimit,

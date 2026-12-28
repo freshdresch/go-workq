@@ -63,25 +63,15 @@ func WholeBatch[T any](
 }
 
 func failedOrInterrupted(ctx context.Context, err error) Result {
-	runnerCtx := runnerContext(ctx)
-	if runnerCtx.Err() == nil {
+	if ctx.Err() == nil {
 		return Result{State: ResultFailed, Err: err}
 	}
-	if errors.Is(err, runnerCtx.Err()) || errors.Is(err, context.Cause(runnerCtx)) {
-		return PeerCanceled(runnerCtx)
+	if errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx)) {
+		return Result{
+			State: ResultInterrupted, Err: err, peerCanceled: true, failedWithoutAbort: true,
+		}
 	}
 	return Result{State: ResultFailed, Err: err}
-}
-
-type runnerContextKey struct{}
-
-// runnerContext returns the runner's own context, also when ctx was derived with a timeout.
-// Without a runner, such as in a test of a handler, it returns ctx.
-func runnerContext(ctx context.Context) context.Context {
-	if runnerCtx, ok := ctx.Value(runnerContextKey{}).(context.Context); ok {
-		return runnerCtx
-	}
-	return ctx
 }
 
 // PeerCanceled reports an attempted operation that a runner abort interrupted. Call it only after
