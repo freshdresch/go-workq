@@ -500,7 +500,7 @@ The first row that applies decides what happens to the record. If it was [cancel
 | returned an error after a stop had canceled its context | is [released](#stop-the-workers), so it is ready again and the attempt does not count |
 | returned any other error | failed this attempt, and [waits for a retry or is dead](#retry-failed-work) |
 
-The context of a handler ends after `Timeout`, and when someone [cancels](#cancel-a-record) the record. If the handler returns an ordinary error after `Timeout`, the attempt failed, so a record that always takes too long becomes dead. The context also ends when the handler returns. Work that must outlive the handler needs a context of its own.
+The context of a handler ends after `Timeout`, which is 1 minute by default, and when someone [cancels](#cancel-a-record) the record. If the handler returns an ordinary error after `Timeout`, the attempt failed, so a record that always takes too long becomes dead. The context also ends when the handler returns. Work that must outlive the handler needs a context of its own.
 
 Return `worker.Snooze(retryAfter)` when the work cannot run yet, such as when a service asks you to wait. The record keeps its number of failed attempts and its last error, and nothing limits how often you can snooze it.
 
@@ -529,7 +529,7 @@ config.Runtime = runtime
 
 ### Stop the workers
 
-To stop one `Run`, cancel its `ctx`. To stop every `Run` on the queue for the rest of the session, call `StopDelivery`. In both cases, `Run` takes no new records and waits for the running handlers. After `StopTimeout`, it cancels their contexts with the cause `worker.ErrStopping`. Without a `StopTimeout`, it waits for as long as they run.
+To stop one `Run`, cancel its `ctx`. To stop every `Run` on the queue for the rest of the session, call `StopDelivery`. In both cases, `Run` takes no new records and waits for the running handlers. After `StopTimeout`, it cancels their contexts with the cause `worker.ErrStopping`. It is 20 seconds by default. With a negative `StopTimeout`, `Run` waits for as long as they run.
 
 **Close the queue only after `Run` returns, and pass a new context to `Close`.** If `Close`, `Abort`, or a fault ends the session first, the queue refuses to release an interrupted attempt, and the next `Open` counts it as failed. A canceled context, such as the `ctx` that stopped `Run`, can turn `Close` into an `Abort`.
 

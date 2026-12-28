@@ -180,7 +180,7 @@ type poolReport struct {
 }
 
 func (c *child) runWorker(ctx context.Context, rng *rand.Rand) {
-	p := &pool{child: c}
+	p := &pool{child: c, timeout: -1, stopTimeout: -1}
 	if rng.IntN(2) == 0 {
 		p.stopTimeout = time.Duration(1+rng.IntN(20)) * time.Millisecond
 	}

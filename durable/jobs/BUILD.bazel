@@ -18,6 +18,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//durable",
+        "//durable/internal/defaults",
         "//durable/outbox",
         "//durable/worker",
     ],

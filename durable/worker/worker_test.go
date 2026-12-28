@@ -9,7 +9,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -213,7 +215,55 @@ func TestStopWaitsThenCancelsHandler(t *testing.T) {
 	}
 }
 
-func TestStopWithoutTimeoutLetsHandlerFinish(t *testing.T) {
+func TestDefaultWorkersAndTimeouts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const workers = 16
+		// openQueue closes in a cleanup, which runs outside of the bubble.
+		queue, err := durable.Open(t.Context(), filepath.Join(t.TempDir(), "queue"), durable.Config{})
+		require.NoError(t, err)
+		for sequence := range workers + 1 {
+			entry := durable.Entry{ID: recordID(sequence)}
+			_, err := queue.SubmitBatch(t.Context(), []durable.Entry{entry})
+			require.NoError(t, err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		var running, timedOut, stopped atomic.Int32
+		finished := make(chan error, 1)
+		go func() {
+			finished <- worker.Run(ctx, queue, worker.Config{
+				Handler: func(ctx context.Context, _ durable.Delivery) error {
+					running.Add(1)
+					defer running.Add(-1)
+					<-ctx.Done()
+					switch context.Cause(ctx) {
+					case context.DeadlineExceeded:
+						timedOut.Add(1)
+					case worker.ErrStopping:
+						stopped.Add(1)
+					}
+					return ctx.Err()
+				},
+			})
+		}()
+
+		time.Sleep(59 * time.Second)
+		assert.Equal(t, int32(workers), running.Load())
+		assert.Zero(t, timedOut.Load())
+		time.Sleep(2 * time.Second)
+		assert.Equal(t, int32(workers), timedOut.Load())
+
+		cancel()
+		time.Sleep(19 * time.Second)
+		assert.Zero(t, stopped.Load())
+		assert.Empty(t, finished)
+		time.Sleep(2 * time.Second)
+		assert.Positive(t, stopped.Load())
+		require.NoError(t, <-finished)
+		require.NoError(t, queue.Close(t.Context()))
+	})
+}
+
+func TestNegativeTimeoutsLetHandlerFinish(t *testing.T) {
 	t.Parallel()
 	queue := openRetryQueue(t, 1)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -221,8 +271,10 @@ func TestStopWithoutTimeoutLetsHandlerFinish(t *testing.T) {
 	finished := make(chan error, 1)
 	go func() {
 		finished <- worker.Run(ctx, queue, worker.Config{
-			Workers: 2,
+			Workers: 2, Timeout: -1, StopTimeout: -1,
 			Handler: func(ctx context.Context, _ durable.Delivery) error {
+				_, limited := ctx.Deadline()
+				assert.False(t, limited)
 				handling <- ctx
 				<-finish
 				return ctx.Err()
@@ -614,9 +666,7 @@ func TestRunRefusesInvalidInput(t *testing.T) {
 	handler := func(context.Context, durable.Delivery) error { return nil }
 	for _, config := range []worker.Config{
 		{Workers: 1},
-		{Handler: handler},
-		{Workers: 1, Handler: handler, Timeout: -1},
-		{Workers: 1, Handler: handler, StopTimeout: -1},
+		{Workers: -1, Handler: handler},
 	} {
 		assert.ErrorIs(t, worker.Run(t.Context(), queue, config), durable.ErrInvalidInput)
 	}

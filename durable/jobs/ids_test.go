@@ -6,7 +6,6 @@ import (
 	"math"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,7 +25,6 @@ func TestDefaultsAndLargestSequence(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, queue.Close()) })
 	Handle(queue, func(context.Context, Job[numbered]) error { return nil })
-	assert.Equal(t, 20*time.Second, queue.worker.StopTimeout)
 	queue.ids.last.Store(math.MaxUint64 - 1)
 	for _, want := range []uint64{math.MaxUint64, 0, 1} {
 		submission, err := queue.Submit(t.Context(), numbered(1))
