@@ -13,9 +13,10 @@ import (
 )
 
 // The sequence of a run has a hash of the name in its upper bits, and the time in Unix seconds in
-// its lower ones. The store holds these IDs, so the layout must never change.
+// its lower ones, which reach the year 2242. The store holds these IDs, so the layout must never
+// change.
 const (
-	secondsBits = 35
+	secondsBits = 33
 	maxSeconds  = 1<<secondsBits - 1
 )
 
@@ -135,7 +136,7 @@ type nameState struct {
 //
 // Schedule panics if the name is empty or repeated, if the kind has no function, if Submit would
 // refuse Args, if Times is nil or breaks its contract, without a Config.OnScheduleProblem, and
-// after Run, RelayOutbox, or Close. It also panics if two names have the same hash of 29 bits, and
+// after Run, RelayOutbox, or Close. It also panics if two names have the same hash of 31 bits, and
 // another name then helps.
 func (q *Queue) Schedule(periodic Periodic) {
 	added, err := q.newSchedule(periodic)
@@ -269,7 +270,7 @@ func hashName(name string) uint64 {
 
 // PeriodicID returns the ID that the run of a schedule has, such as for Lookup of [Queue.Durable]
 // or for a link to its status page. It does not say whether the queue has such a run. It drops a
-// fraction of a second of at, which must be a time from 1970 on.
+// fraction of a second of at, which must be a time from 1970 to 2241.
 //
 // The ID is the same in every store. If the queues of several services give their IDs to one
 // destination as idempotency keys, use different names.
