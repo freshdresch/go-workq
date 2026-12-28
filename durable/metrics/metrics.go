@@ -13,6 +13,7 @@ import (
 	"github.com/freshdresch/go-workq/durable/worker"
 )
 
+// pageSize is that of every database of a queue.
 const pageSize durable.Bytes = 4096
 
 // Source is a queue to export.
@@ -93,9 +94,9 @@ type Bucket struct {
 	Count      uint64
 }
 
-// Collect returns the present values of the sources, sorted by name. A metric without a sample is
-// left out. It panics if a Name is not valid UTF-8, or if two sources have the same Name or
-// Recorder.
+// Collect returns the metrics of the sources with their present values, sorted by the name of the
+// metric. A metric without a sample is left out. It panics if a Name is not valid UTF-8, or if two
+// sources have the same Name or Recorder.
 func Collect(sources ...Source) []Family {
 	checkSources(sources)
 	return collect(sources)
@@ -122,12 +123,13 @@ func checkSources(sources []Source) {
 func collect(sources []Source) []Family {
 	families := make(map[string]*Family)
 	for _, source := range sources {
-		into := collector{families: families, queue: source.Name}
+		into := collector{families: families, queueName: source.Name}
 		into.addSession(source.Queue)
 		if source.Recorder != nil {
 			into.addAttempts(source.Recorder)
 		}
 	}
+
 	collected := make([]Family, 0, len(families))
 	for _, name := range slices.Sorted(maps.Keys(families)) {
 		collected = append(collected, *families[name])
@@ -137,17 +139,17 @@ func collect(sources []Source) []Family {
 
 // collector adds the samples of one source.
 type collector struct {
-	families map[string]*Family
-	queue    string
+	families  map[string]*Family
+	queueName string
 }
 
-func (c collector) add(kind Type, name, help string, sample Sample, labels []Label) {
+func (c collector) add(metricType Type, name, help string, sample Sample, labels []Label) {
 	family := c.families[name]
 	if family == nil {
-		family = &Family{Name: name, Help: help, Unit: unitOf(name), Type: kind}
+		family = &Family{Name: name, Help: help, Unit: unitOf(name), Type: metricType}
 		c.families[name] = family
 	}
-	sample.Labels = append([]Label{{"queue", labelValue(c.queue)}}, labels...)
+	sample.Labels = append([]Label{{"queue", labelValue(c.queueName)}}, labels...)
 	family.Samples = append(family.Samples, sample)
 }
 
@@ -189,6 +191,7 @@ func (c collector) addSession(queue *durable.Queue) {
 		c.addState(durable.StateClosed)
 		return
 	}
+
 	snapshot := queue.Snapshot()
 	c.addState(snapshot.State)
 	c.addFlagsAndCounters(snapshot)
@@ -245,6 +248,7 @@ func (c collector) addFlagsAndCounters(snapshot durable.Snapshot) {
 		outcomes.CheckpointFailures)
 	c.counter("workq_unknown_responses_total",
 		"Calls whose caller did not learn whether they took effect.", outcomes.UnknownResponses)
+
 	commits := snapshot.CommitLatency
 	c.add(TypeSummary, "workq_commit_duration_seconds", "Time of the commits in this session.",
 		Sample{Count: commits.Count, Sum: commits.Total.Seconds()}, nil)
@@ -267,6 +271,7 @@ func (c collector) addRecords(snapshot durable.Snapshot) {
 		c.gauge("workq_records", "Pending records by state.",
 			float64(each.count), Label{"state", each.state})
 	}
+
 	for _, each := range []struct {
 		priority durable.Priority
 		since    time.Time
@@ -279,12 +284,14 @@ func (c collector) addRecords(snapshot durable.Snapshot) {
 			"Since when a record without a limit has been ready and waits for a worker.",
 			each.since, Label{"priority", each.priority.String()})
 	}
+
 	c.timestamp("workq_held_since_timestamp_seconds",
 		"When the record that has been held the longest was received.", snapshot.HeldSince)
 	c.gauge("workq_waiting_receive_calls", "Calls of Receive that wait for a record.",
 		float64(snapshot.Delivery.Receivers))
 	c.gauge("workq_stopped_keys", "Serial keys that a dead record stops.",
 		float64(store.StoppedKeys))
+
 	for _, each := range []struct {
 		result string
 		count  uint64
@@ -317,6 +324,7 @@ func (c collector) addUsage(snapshot durable.Snapshot) {
 		float64(store.RecordLimit))
 	c.gauge("workq_wal_limit_bytes", "The size of the WAL above which the session stops.",
 		float64(snapshot.Disk.WALRefusal))
+
 	if !snapshot.Disk.Valid {
 		return
 	}
@@ -338,6 +346,7 @@ func (c collector) addLimit(limit durable.LimitStats) {
 		c.gauge("workq_limit_records", "Pending records of the limit by state.",
 			float64(each.count), name, Label{"state", each.state})
 	}
+
 	if limit.Limit.MaxRunning > 0 {
 		c.gauge("workq_limit_running_max", "The most records of the limit that can be held.",
 			float64(limit.Limit.MaxRunning), name)

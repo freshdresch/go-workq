@@ -38,7 +38,9 @@ func Example() {
 		log.Fatal(err)
 	}
 	jobs.Handle(queue, func(context.Context, jobs.Job[welcomeEmail]) error { return nil })
+
 	recorder.AddKinds(queue.Kinds()...)
+
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", metrics.NewHandler(metrics.Source{
 		Name: "shop", Queue: queue.Durable(), Recorder: &recorder,
