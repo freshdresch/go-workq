@@ -6,7 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/freshdresch/go-workq/workq"
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 // ErrOmittedFailures indicates that the bounded final aggregate excludes some failure causes.
@@ -187,6 +187,6 @@ func (r *Runner[T]) Summary() Summary {
 
 // Diagnostics returns queue transfer counters, including abort cleanup receives.
 // Read final snapshots after Wait. Transfer counts do not imply successful processing.
-func (r *Runner[T]) Diagnostics() workq.DiagnosticsSnapshot {
+func (r *Runner[T]) Diagnostics() diagnostics.Snapshot {
 	return r.queue.Diagnostics()
 }

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/freshdresch/go-workq/workq"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 var (
@@ -60,7 +62,7 @@ type QueueConfig struct {
 	// ConsumerWait is copied when supplied. Nil uses the workq default, unlike an explicit zero.
 	ConsumerWait *workq.WaitStrategy
 	// Diagnostics uses workq's validation and defaults, including disabled diagnostics at zero.
-	Diagnostics workq.DiagnosticsConfig
+	Diagnostics diagnostics.Config
 }
 
 // RetryPolicy bounds handler attempts without publishing retry work back to the queue.

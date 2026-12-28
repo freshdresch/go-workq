@@ -48,7 +48,7 @@ go_test() {
 }
 
 queue_filter='^(TestNewSelectsEngine|TestNewDefaults|TestErrorIdentities'
-queue_filter+='|TestDiagnosticsPackageCompatibility|TestTryPushFull|TestCloseDrainsRemainingItems'
+queue_filter+='|TestDiagnosticsConfigFinalValues|TestTryPushFull|TestCloseDrainsRemainingItems'
 queue_filter+='|TestReceiveWaitClosedBeatsContext|ExampleQueue)$'
 runner_filter='^(TestConfigValidation|TestQueueDefaultsAndOwnership|TestQueueExplicitSettings'
 runner_filter+='|TestFinalDiagnosticsAfterSuccessfulDrain|ExampleRunner_Shutdown)$'
@@ -109,7 +109,7 @@ case "${1:-}" in
             //examples/observability:observability_test //examples/overload:overload_test \
             //examples/internal/inventory:inventory_test
         for selection in \
-            '//workq:workq_test TestDiagnosticsPackageCompatibility' \
+            '//workq:workq_test TestDiagnosticsConfigFinalValues' \
             '//runner:runner_test TestQueueExplicitSettings' \
             '//durable:durable_test TestFormatCreationAndReopen' \
             '//durable:durable_fault_test TestFaultProductionDirectorySyncError'

@@ -8,29 +8,31 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/freshdresch/go-data-structures/ring"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func TestDiagnosticsConfigModesAndShards(t *testing.T) {
-	for _, mode := range []DiagnosticsMode{DiagnosticsCounters, DiagnosticsTiming} {
+	for _, mode := range []diagnostics.Mode{diagnostics.ModeCounters, diagnostics.ModeTiming} {
 		for _, shards := range []int{0, 1, 16, 256, 512} {
 			t.Run(
 				fmt.Sprintf("mode=%d/shards=%d", mode, shards),
 				func(t *testing.T) {
-					cfg := DiagnosticsConfig{Mode: mode, Shards: shards, CapacitySampleEvery: 7}
+					cfg := diagnostics.Config{Mode: mode, Shards: shards, CapacitySampleEvery: 7}
 					queue, err := New[int](2, WithDiagnostics(cfg))
 					require.NoError(t, err)
 					require.NotNil(t, queue.diagnostics)
 					if shards == 0 {
 						cfg.Shards = 16
 					}
-					if mode == DiagnosticsTiming {
+					if mode == diagnostics.ModeTiming {
 						cfg.TimingSampleEvery = 64
 						require.Len(t, queue.diagnostics.Timing, cfg.Shards)
 					} else {
 						assert.Nil(t, queue.diagnostics.Timing)
 					}
 					require.Len(t, queue.diagnostics.Counters, cfg.Shards)
-					assert.Equal(t, cfg, queue.Diagnostics().Config.DiagnosticsConfig)
+					assert.Equal(t, cfg, queue.Diagnostics().Config.Config)
 					assert.Equal(t, cfg, queue.diagnostics.Config)
 				},
 			)
@@ -41,23 +43,23 @@ func TestDiagnosticsConfigModesAndShards(t *testing.T) {
 func TestDiagnosticsConfigInvalid(t *testing.T) {
 	cases := []struct {
 		name string
-		cfg  DiagnosticsConfig
+		cfg  diagnostics.Config
 	}{
-		{"unknown mode", DiagnosticsConfig{Mode: 255}},
-		{"disabled shards", DiagnosticsConfig{Shards: 1}},
-		{"disabled timing", DiagnosticsConfig{TimingSampleEvery: 1}},
-		{"disabled capacity", DiagnosticsConfig{CapacitySampleEvery: 1}},
-		{"counter timing", DiagnosticsConfig{Mode: DiagnosticsCounters, TimingSampleEvery: 1}},
+		{"unknown mode", diagnostics.Config{Mode: 255}},
+		{"disabled shards", diagnostics.Config{Shards: 1}},
+		{"disabled timing", diagnostics.Config{TimingSampleEvery: 1}},
+		{"disabled capacity", diagnostics.Config{CapacitySampleEvery: 1}},
+		{"counter timing", diagnostics.Config{Mode: diagnostics.ModeCounters, TimingSampleEvery: 1}},
 	}
-	for _, mode := range []DiagnosticsMode{DiagnosticsCounters, DiagnosticsTiming} {
+	for _, mode := range []diagnostics.Mode{diagnostics.ModeCounters, diagnostics.ModeTiming} {
 		for _, shards := range []int{-1, 3, 15, 255, 257, int(^uint(0) >> 1)} {
 			cases = append(
 				cases,
 				struct {
 					name string
-					cfg  DiagnosticsConfig
+					cfg  diagnostics.Config
 				}{fmt.Sprintf("mode=%d/shards=%d", mode, shards),
-					DiagnosticsConfig{Mode: mode, Shards: shards}},
+					diagnostics.Config{Mode: mode, Shards: shards}},
 			)
 		}
 	}
@@ -76,23 +78,23 @@ func TestDiagnosticsConfigInvalid(t *testing.T) {
 }
 
 func TestDiagnosticsConfigFinalValues(t *testing.T) {
-	valid := DiagnosticsConfig{
-		Mode:                DiagnosticsTiming,
+	valid := diagnostics.Config{
+		Mode:                diagnostics.ModeTiming,
 		Shards:              1,
 		TimingSampleEvery:   ^uint32(0),
 		CapacitySampleEvery: ^uint32(0),
 	}
 	queue, err := New[int](
 		64,
-		WithDiagnostics(DiagnosticsConfig{Mode: 255}),
+		WithDiagnostics(diagnostics.Config{Mode: 255}),
 		WithDiagnostics(valid),
 	)
 	require.NoError(t, err)
-	assert.Equal(t, valid, queue.Diagnostics().Config.DiagnosticsConfig)
-	queue, err = New[int](64, WithDiagnostics(valid), WithDiagnostics(DiagnosticsConfig{}))
+	assert.Equal(t, valid, queue.Diagnostics().Config.Config)
+	queue, err = New[int](64, WithDiagnostics(valid), WithDiagnostics(diagnostics.Config{}))
 	require.NoError(t, err)
 	assert.Nil(t, queue.diagnostics)
-	_, err = New[int](64, WithDiagnostics(valid), WithDiagnostics(DiagnosticsConfig{Shards: -1}))
+	_, err = New[int](64, WithDiagnostics(valid), WithDiagnostics(diagnostics.Config{Shards: -1}))
 	require.ErrorIs(t, err, ErrInvalidDiagnostics)
 	for _, rate := range []uint32{1, 17, ^uint32(0)} {
 		valid.TimingSampleEvery = rate
@@ -103,7 +105,7 @@ func TestDiagnosticsConfigFinalValues(t *testing.T) {
 }
 
 func TestDiagnosticsConfigPrecedence(t *testing.T) {
-	invalid := WithDiagnostics(DiagnosticsConfig{Mode: 255})
+	invalid := WithDiagnostics(diagnostics.Config{Mode: 255})
 	cases := []struct {
 		name     string
 		capacity int
@@ -119,10 +121,13 @@ func TestDiagnosticsConfigPrecedence(t *testing.T) {
 		{"diagnostics before capacity", 3,
 			[]Option{invalid, WithMaxPushBatch(0)}, ErrInvalidDiagnostics},
 		{"capacity before batch", 3,
-			[]Option{WithDiagnostics(DiagnosticsConfig{Mode: DiagnosticsCounters}), WithMaxPushBatch(0)},
+			[]Option{
+				WithDiagnostics(diagnostics.Config{Mode: diagnostics.ModeCounters}),
+				WithMaxPushBatch(0),
+			},
 			ring.ErrInvalidCount},
 		{"valid diagnostics invalid batch", 64,
-			[]Option{WithDiagnostics(DiagnosticsConfig{Mode: DiagnosticsTiming}), WithMaxPushBatch(0)},
+			[]Option{WithDiagnostics(diagnostics.Config{Mode: diagnostics.ModeTiming}), WithMaxPushBatch(0)},
 			ring.ErrInvalidMaxBatch},
 	}
 	for _, engineCase := range engineCases() {
@@ -142,7 +147,12 @@ func TestDiagnosticsConfigPrecedence(t *testing.T) {
 
 func TestDiagnosticsDisabledStatic(t *testing.T) {
 	setGOMAXPROCS(t, 1)
-	kinds := []EngineKind{EngineSPSC, EngineMPSC, EngineSPMC, EngineMPMC}
+	kinds := []diagnostics.EngineKind{
+		diagnostics.EngineSPSC,
+		diagnostics.EngineMPSC,
+		diagnostics.EngineSPMC,
+		diagnostics.EngineMPMC,
+	}
 	for i, engineCase := range engineCases() {
 		t.Run(
 			engineCase.name,
@@ -157,9 +167,9 @@ func TestDiagnosticsDisabledStatic(t *testing.T) {
 				queue, err := New[int](64, options...)
 				require.NoError(t, err)
 				assert.Nil(t, queue.diagnostics)
-				want := DiagnosticsSnapshot{
+				want := diagnostics.Snapshot{
 					SchemaVersion: 1,
-					Config: DiagnosticsStaticConfig{
+					Config: diagnostics.StaticConfig{
 						Engine:          kinds[i],
 						Capacity:        64,
 						MaxPushBatch:    4,
@@ -174,7 +184,7 @@ func TestDiagnosticsDisabledStatic(t *testing.T) {
 				assert.Equal(t, want, queue.Diagnostics())
 				// A nil engine proves collection needs only its concrete type, not its methods.
 				queue.engine = nil
-				want.Config.Engine = EngineUnknown
+				want.Config.Engine = diagnostics.EngineUnknown
 				assert.Equal(t, want, queue.Diagnostics())
 			},
 		)

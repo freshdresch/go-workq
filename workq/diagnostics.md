@@ -2,11 +2,11 @@
 
 Use diagnostics to tune capacity, batch limits, waiting, and wakes. They count the queue's internal attempts and transitions. Keep application completion and latency measurements beside them. Acquisition removes an item before processing succeeds, and a handler failure does not undo an acquisition. The [observability recipes](observability.md) cover application outcomes.
 
-The public values belong to [`workq/diagnostics`](diagnostics/diagnostics.go). Existing `workq.DiagnosticsConfig`, snapshot and histogram names, enum types, and constants remain compatible aliases and forwards. Either package's configuration works with `WithDiagnostics`. [`workq/wait.Strategy`](wait/wait.go) owns wait-policy values, and `workq.WaitStrategy` remains its alias. Construction, validation, queue methods, and endpoints stay in `workq`. Private storage, histogram recording, and reduction live in `workq/internal/diagnostics`.
+The settings, enums, histograms, and snapshots are in the package [`workq/diagnostics`](diagnostics/diagnostics.go). Its counters follow the implementation of the queue, so a later version can stop counting one, which then stays at zero. [`workq/wait.Strategy`](wait/wait.go) owns wait-policy values, and `workq.WaitStrategy` is its alias. Construction, validation, queue methods, and endpoints stay in `workq`. Private storage, histogram recording, and reduction live in `workq/internal/diagnostics`.
 
 ## Start with a tuning question
 
-Start with `DiagnosticsCounters` and no extra probes. Compare requested and moved batch sizes, zero-progress attempts, and waits before choosing a more expensive measurement.
+Start with `diagnostics.ModeCounters` and no extra probes. Compare requested and moved batch sizes, zero-progress attempts, and waits before choosing a more expensive measurement.
 
 | Question | Evidence to compare |
 | --- | --- |
@@ -24,13 +24,13 @@ Low reusable slots and low available items do not establish that the queue is bo
 
 ## Configure recording at construction
 
-Pass `WithDiagnostics(DiagnosticsConfig{...})` to `New`. Options apply in argument order, and `New` validates their final values. Invalid diagnostics wrap `ErrInvalidDiagnostics`. Configuration is immutable. There is no live enable, disable, or reset operation.
+Pass `WithDiagnostics(diagnostics.Config{...})` to `New`. Options apply in argument order, and `New` validates their final values. Invalid diagnostics wrap `ErrInvalidDiagnostics`. Configuration is immutable. There is no live enable, disable, or reset operation.
 
 | Mode | Recording |
 | --- | --- |
-| `DiagnosticsDisabled` | Static configuration only. This is the default. |
-| `DiagnosticsCounters` | Every completed event, with optional capacity probes and no clocks |
-| `DiagnosticsTiming` | Counters plus sampled wait and park-select durations |
+| `diagnostics.ModeDisabled` | Static configuration only. This is the default. |
+| `diagnostics.ModeCounters` | Every completed event, with optional capacity probes and no clocks |
+| `diagnostics.ModeTiming` | Counters plus sampled wait and park-select durations |
 
 Enabled `Shards: 0` resolves to 16. Other enabled values must be positive powers of two. There is no 256-shard cap. The shard count and aggregate diagnostic storage must fit the platform's `int`. Validation checks the descriptor and both backing arrays before allocation. This is a representability check, not a memory budget. A valid configuration can still exceed available memory or runtime allocation limits. The library does not recover allocation failures. Queue capacity has a separate limit and does not limit shard count.
 
@@ -140,7 +140,7 @@ Each source has its own histogram:
 | `TransferCachedAllowed` | A full burst, whose remaining count can use cached progress |
 | `PublicationProbe` | The required consumer probe after publication |
 | `CleanupProbe` | A required consumer or producer probe during wait cleanup |
-| `DiagnosticProbe` | An optional sampled probe on the attempt's own side |
+| `SampledProbe` | An optional sampled probe on the attempt's own side |
 
 A burst's remaining count reflects its admission or discovery observation after its own transfer, not a new observation at method return. Full bursts can be fresh internally, but the interface does not certify that fact. Short bursts and zero-length probes refresh progress. Even fresh observations can become stale before the caller returns.
 

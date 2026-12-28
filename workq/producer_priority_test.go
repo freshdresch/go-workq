@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 // waitOrder checks the protocol invariants and returns the list from oldest to newest.
@@ -109,7 +111,7 @@ func TestProducerPartialProgressResetsPriority(t *testing.T) {
 	}
 }
 
-func testProducerPartialProgressResetsPriority(t *testing.T, config DiagnosticsConfig) {
+func testProducerPartialProgressResetsPriority(t *testing.T, config diagnostics.Config) {
 	synctest.Test(t, func(t *testing.T) {
 		queue, fake := newFullTestQueue(
 			t,
@@ -164,20 +166,20 @@ func testProducerPartialProgressResetsPriority(t *testing.T, config DiagnosticsC
 		assert.Same(t, context.Canceled, result.err)
 		assertUnlisted(t, order[1])
 		assertNoToken(t, order[1])
-		if config.Mode == DiagnosticsDisabled {
+		if config.Mode == diagnostics.ModeDisabled {
 			return
 		}
 		counters := queue.Diagnostics().Producer
 		assert.Equal(t, uint64(2), counters.WaitStarts)
-		assert.Equal(t, uint64(1), counters.WaitEnds[WaitProgress])
-		assert.Equal(t, uint64(1), counters.WaitEnds[WaitCanceled])
+		assert.Equal(t, uint64(1), counters.WaitEnds[diagnostics.WaitProgress])
+		assert.Equal(t, uint64(1), counters.WaitEnds[diagnostics.WaitCanceled])
 		assert.Equal(t, uint64(1), counters.ProducerOldestReenlistments)
 		assert.Equal(t, uint64(2), counters.WakeRetryAttempts)
 		assert.Equal(t, uint64(1), counters.WakeRetryZeroProgress)
-		assert.Equal(t, uint64(1), counters.WakeRetryEnds[RetryReparked])
-		assert.Equal(t, uint64(1), counters.WakeRetryEnds[RetryProgress])
+		assert.Equal(t, uint64(1), counters.WakeRetryEnds[diagnostics.RetryReparked])
+		assert.Equal(t, uint64(1), counters.WakeRetryEnds[diagnostics.RetryProgress])
 		assert.Equal(t, uint64(3), counters.ParkEnlistments)
-		assertDiagnosticsWaitReconciled(t, counters.DiagnosticsSideSnapshot)
+		assertDiagnosticsWaitReconciled(t, counters.SideSnapshot)
 	})
 }
 

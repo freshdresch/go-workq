@@ -10,7 +10,7 @@ Use [queue diagnostics](diagnostics.md) to investigate capacity pressure, batch 
 
 ## Package layout
 
-`workq` owns queue construction, operations, waiting, and diagnostics endpoints. [`workq/diagnostics`](diagnostics/diagnostics.go) owns the public diagnostics configuration, enums, histograms, and snapshots. [`workq/wait`](wait/wait.go) owns the `Strategy` value. The existing `workq` diagnostics names, constants, and `WaitStrategy` remain compatible aliases and forwards. Wait defaults, validation, and loops remain in `workq`. Private storage, recording, and reduction live in `workq/internal/diagnostics`.
+`workq` owns queue construction, operations, waiting, and diagnostics endpoints. [`workq/diagnostics`](diagnostics/diagnostics.go) owns the public diagnostics configuration, enums, histograms, and snapshots. [`workq/wait`](wait/wait.go) owns the `Strategy` value, and `workq.WaitStrategy` is its alias. Wait defaults, validation, and loops remain in `workq`. Private storage, recording, and reduction live in `workq/internal/diagnostics`.
 
 Executable recipes and their supporting tests live in [`examples/lifecycle`](../examples/lifecycle), [`examples/observability`](../examples/observability), and [`examples/overload`](../examples/overload). The core package retains concise diagnostics API examples. [`runner`](../runner/README.md) owns its worker lifecycle and examples. Run every workq package from the repository root with `go test ./workq/...`.
 

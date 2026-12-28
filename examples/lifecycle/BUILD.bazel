@@ -18,6 +18,7 @@ go_test(
     embed = [":lifecycle"],
     deps = [
         "//workq",
+        "//workq/diagnostics",
         "@com_github_stretchr_testify//require:require",
     ],
 )

@@ -11,6 +11,8 @@ import (
 	"github.com/freshdresch/go-data-structures/ring"
 
 	"github.com/freshdresch/go-workq/workq"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func validConfig() Config[int] {
@@ -117,9 +119,9 @@ func TestQueueDefaultsAndOwnership(t *testing.T) {
 			assert.Equal(t, 4, snapshot.ProducerWait.Yields)
 			assert.Equal(t, 16, snapshot.ConsumerWait.Yields)
 			if workers == 1 {
-				assert.Equal(t, workq.EngineMPSC, snapshot.Engine)
+				assert.Equal(t, diagnostics.EngineMPSC, snapshot.Engine)
 			} else {
-				assert.Equal(t, workq.EngineMPMC, snapshot.Engine)
+				assert.Equal(t, diagnostics.EngineMPMC, snapshot.Engine)
 			}
 			queue.Close()
 		}
@@ -133,7 +135,7 @@ func TestQueueExplicitSettings(t *testing.T) {
 		MaxReceiveBatch: 3,
 		ProducerWait:    &workq.WaitStrategy{},
 		ConsumerWait:    &workq.WaitStrategy{},
-		Diagnostics:     workq.DiagnosticsConfig{Mode: workq.DiagnosticsCounters, Shards: 2},
+		Diagnostics:     diagnostics.Config{Mode: diagnostics.ModeCounters, Shards: 2},
 	}
 	resolved, err := resolveConfig(config)
 	require.NoError(t, err)
@@ -147,7 +149,7 @@ func TestQueueExplicitSettings(t *testing.T) {
 	assert.Equal(t, 3, snapshot.MaxReceiveBatch)
 	assert.Equal(t, workq.WaitStrategy{}, snapshot.ProducerWait)
 	assert.Equal(t, workq.WaitStrategy{}, snapshot.ConsumerWait)
-	assert.Equal(t, config.Queue.Diagnostics, snapshot.DiagnosticsConfig)
+	assert.Equal(t, config.Queue.Diagnostics, snapshot.Config)
 }
 
 func TestDelegatedQueueValidation(t *testing.T) {
@@ -174,7 +176,7 @@ func TestDelegatedQueueValidation(t *testing.T) {
 		},
 		{
 			"diagnostics", 8,
-			QueueConfig{Diagnostics: workq.DiagnosticsConfig{Mode: workq.DiagnosticsMode(255)}},
+			QueueConfig{Diagnostics: diagnostics.Config{Mode: diagnostics.Mode(255)}},
 			workq.ErrInvalidDiagnostics,
 		},
 	}

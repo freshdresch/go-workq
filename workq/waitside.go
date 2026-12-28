@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 
 	internaldiagnostics "github.com/freshdresch/go-workq/workq/internal/diagnostics"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 // sideWord is one side's state word: pollers in bits 0-30, parked in bits 32-62, and closed in
@@ -124,7 +126,7 @@ func (side *waitSide) wakeOne(counters *internaldiagnostics.SideCounters) bool {
 // blocks. It reports true only after the send. A retry that finds a poller reports false.
 func (side *waitSide) wakeOneLocked(counters *internaldiagnostics.SideCounters) bool {
 	if counters != nil {
-		counters.WakeCalls[WakeOne].Add(1)
+		counters.WakeCalls[diagnostics.WakeOne].Add(1)
 	}
 	for {
 		word := side.load()
@@ -133,7 +135,7 @@ func (side *waitSide) wakeOneLocked(counters *internaldiagnostics.SideCounters) 
 		}
 		if side.compareAndSwap(word, word+onePoller-oneParked) {
 			if counters != nil {
-				counters.WakeTransfers[WakeOne].Add(1)
+				counters.WakeTransfers[diagnostics.WakeOne].Add(1)
 				counters.WakeRecipients.Add(1)
 			}
 			woken := side.removeForWake()
@@ -345,7 +347,7 @@ func (side *waitSide) wakeGroup(
 	target uint32,
 ) bool {
 	if counters != nil {
-		counters.WakeCalls[WakeGroup].Add(1)
+		counters.WakeCalls[diagnostics.WakeGroup].Add(1)
 		counters.GroupTarget.Record(uint64(target))
 	}
 	side.mu.Lock()
@@ -373,7 +375,7 @@ func (side *waitSide) wakeGroup(
 			continue
 		}
 		if counters != nil {
-			counters.WakeTransfers[WakeGroup].Add(1)
+			counters.WakeTransfers[diagnostics.WakeGroup].Add(1)
 			counters.WakeRecipients.Add(uint64(count))
 			counters.GroupActualSize.Record(uint64(count))
 		}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 // Receive fills a prefix of dst with at least one item, and at most the receive batch limit,
@@ -126,7 +128,7 @@ func (q *Queue[T]) receive(
 	own *waiter,
 	clearOnYield []T,
 ) (int, error) {
-	if received := q.dequeueAttempt(recording, PhaseInitial, dst); received > 0 {
+	if received := q.dequeueAttempt(recording, diagnostics.PhaseInitial, dst); received > 0 {
 		// Closed on the producer side tells a consumer nothing, so only the wake matters here.
 		q.producers.wakeCheck(recording.producerCounters())
 		q.flushConsumerProbe(recording)
@@ -170,7 +172,7 @@ func (q *Queue[T]) tryReceive(
 	dst []T,
 ) (received int, err error) {
 	dst = dst[:min(len(dst), q.maxReceiveBatch)]
-	if received = q.dequeueAttempt(recording, PhaseInitial, dst); received > 0 {
+	if received = q.dequeueAttempt(recording, diagnostics.PhaseInitial, dst); received > 0 {
 		// Closed on the producer side tells a consumer nothing, so only the wake matters here.
 		q.producers.wakeCheck(recording.producerCounters())
 		q.flushConsumerProbe(recording)
@@ -189,7 +191,7 @@ func (q *Queue[T]) tryReceive(
 // receive batch limit, and returns how many items it moved.
 func (q *Queue[T]) dequeueAttempt(
 	recording *diagnosticsRecording,
-	phase AttemptPhase,
+	phase diagnostics.AttemptPhase,
 	dst []T,
 ) int {
 	if len(dst) == 1 {

@@ -6,16 +6,18 @@ import (
 	"time"
 
 	internaldiagnostics "github.com/freshdresch/go-workq/workq/internal/diagnostics"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
-type diagnostics internaldiagnostics.Storage
+type diagnosticsStorage internaldiagnostics.Storage
 
-func diagnosticsAllocationSize(cfg DiagnosticsConfig) (uintptr, bool) {
+func diagnosticsAllocationSize(cfg diagnostics.Config) (uintptr, bool) {
 	return internaldiagnostics.AllocationSize(cfg)
 }
 
-func newDiagnostics(cfg DiagnosticsConfig) *diagnostics {
-	return (*diagnostics)(internaldiagnostics.New(cfg))
+func newDiagnostics(cfg diagnostics.Config) *diagnosticsStorage {
+	return (*diagnosticsStorage)(internaldiagnostics.New(cfg))
 }
 
 // diagnosticsRecording belongs to one invocation. Wakes use the observed side of its shard.
@@ -50,16 +52,16 @@ func (r *diagnosticsRecording) consumerGroupCounters() *internaldiagnostics.Cons
 	return &r.counters.Consumer
 }
 
-func (d *diagnostics) chooseRecording() diagnosticsRecording {
+func (d *diagnosticsStorage) chooseRecording() diagnosticsRecording {
 	return d.recordingAt(rand.IntN(len(d.Counters)))
 }
 
-func (d *diagnostics) recordingAt(shard int) diagnosticsRecording {
+func (d *diagnosticsStorage) recordingAt(shard int) diagnosticsRecording {
 	recording := diagnosticsRecording{
 		counters:            &d.Counters[shard],
 		capacitySampleEvery: d.Config.CapacitySampleEvery,
 	}
-	if d.Config.Mode == DiagnosticsTiming {
+	if d.Config.Mode == diagnostics.ModeTiming {
 		recording.timing = &d.Timing[shard]
 		recording.timingSampleEvery = d.Config.TimingSampleEvery
 	}
@@ -80,7 +82,7 @@ func diagnosticsSampleSelected(every, draw uint32) bool {
 }
 
 func (r *diagnosticsRecording) recordProducerAttempt(
-	phase AttemptPhase,
+	phase diagnostics.AttemptPhase,
 	requested, moved, remaining int,
 	capacity uint32,
 ) {
@@ -88,7 +90,7 @@ func (r *diagnosticsRecording) recordProducerAttempt(
 }
 
 func (r *diagnosticsRecording) recordConsumerAttempt(
-	phase AttemptPhase,
+	phase diagnostics.AttemptPhase,
 	requested, moved, remaining int,
 	capacity uint32,
 ) {
@@ -97,7 +99,7 @@ func (r *diagnosticsRecording) recordConsumerAttempt(
 
 func (r *diagnosticsRecording) recordAttempt(
 	counters *internaldiagnostics.SideCounters,
-	phase AttemptPhase,
+	phase diagnostics.AttemptPhase,
 	requested, moved, remaining int,
 	capacity uint32,
 ) {
@@ -121,9 +123,9 @@ func (r *diagnosticsRecording) recordAttempt(
 	if remaining < 0 {
 		counters.AttemptsWithoutRemainingCount.Add(1)
 	} else {
-		source := TransferCachedAllowed
+		source := diagnostics.TransferCachedAllowed
 		if moved < requested {
-			source = TransferFresh
+			source = diagnostics.TransferFresh
 		}
 		counters.RecordCapacity(source, remaining, capacity)
 	}
@@ -145,7 +147,7 @@ func (q *Queue[T]) flushProducerProbe(recording *diagnosticsRecording) {
 	recording.pendingCapacityProbe = false
 	_, remaining := q.engine.EnqueueBurst(nil)
 	counters := recording.producerCounters()
-	counters.RecordCapacity(DiagnosticProbe, remaining, q.capacity)
+	counters.RecordCapacity(diagnostics.SampledProbe, remaining, q.capacity)
 	counters.CapacityCompletedProbes.Add(1)
 }
 
@@ -159,7 +161,7 @@ func (q *Queue[T]) flushConsumerProbe(recording *diagnosticsRecording) {
 	recording.pendingCapacityProbe = false
 	_, remaining := q.engine.DequeueBurst(nil)
 	counters := recording.consumerCounters()
-	counters.RecordCapacity(DiagnosticProbe, remaining, q.capacity)
+	counters.RecordCapacity(diagnostics.SampledProbe, remaining, q.capacity)
 	counters.CapacityCompletedProbes.Add(1)
 }
 
@@ -205,16 +207,16 @@ func (r *diagnosticsRecording) finishWait(
 	if r.wait.timing != nil {
 		finished = time.Now()
 	}
-	outcome := WaitProgress
-	retryOutcome := RetryProgress
+	outcome := diagnostics.WaitProgress
+	retryOutcome := diagnostics.RetryProgress
 	if moved == 0 {
 		switch err {
 		case ErrClosed, ErrClosedDuringPush:
-			outcome, retryOutcome = WaitClosed, RetryClosed
+			outcome, retryOutcome = diagnostics.WaitClosed, diagnostics.RetryClosed
 		case context.DeadlineExceeded:
-			outcome, retryOutcome = WaitDeadline, RetryDeadline
+			outcome, retryOutcome = diagnostics.WaitDeadline, diagnostics.RetryDeadline
 		default:
-			outcome, retryOutcome = WaitCanceled, RetryCanceled
+			outcome, retryOutcome = diagnostics.WaitCanceled, diagnostics.RetryCanceled
 		}
 	}
 	r.finishRetry(counters, retryOutcome)
@@ -236,18 +238,18 @@ func (r *diagnosticsRecording) resetPhaseEntry() {
 
 func (r *diagnosticsRecording) recordWaitAttempt(
 	counters *internaldiagnostics.SideCounters,
-	phase AttemptPhase,
+	phase diagnostics.AttemptPhase,
 	moved int,
 ) {
 	if !r.wait.phaseEntered {
 		switch phase {
-		case PhaseSpin:
+		case diagnostics.PhaseSpin:
 			counters.SpinEntries.Add(1)
 			r.wait.phaseEntered = true
-		case PhaseYield:
+		case diagnostics.PhaseYield:
 			counters.YieldEntries.Add(1)
 			r.wait.phaseEntered = true
-		case PhaseNeverPark:
+		case diagnostics.PhaseNeverPark:
 			counters.NeverParkEntries.Add(1)
 			r.wait.phaseEntered = true
 		}
@@ -274,7 +276,7 @@ func (r *diagnosticsRecording) startParkSelect(counters *internaldiagnostics.Sid
 
 func (r *diagnosticsRecording) finishParkSelect(
 	counters *internaldiagnostics.SideCounters,
-	selected ParkSelectCase,
+	selected diagnostics.ParkSelectCase,
 ) {
 	if r == nil {
 		return
@@ -297,7 +299,7 @@ func (r *diagnosticsRecording) startRetry(counters *internaldiagnostics.SideCoun
 
 func (r *diagnosticsRecording) finishRetry(
 	counters *internaldiagnostics.SideCounters,
-	outcome WakeRetryOutcome,
+	outcome diagnostics.WakeRetryOutcome,
 ) {
 	if r == nil {
 		return

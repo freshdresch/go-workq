@@ -115,19 +115,19 @@ type Storage struct {
 	CreationTicket atomic.Uint64
 	Counters       []CounterShard
 	Timing         []TimingShard
-	Config         diagnosticvalues.DiagnosticsConfig
+	Config         diagnosticvalues.Config
 }
 
 // AllocationSize bounds both slices and the descriptor before any allocation.
-func AllocationSize(cfg diagnosticvalues.DiagnosticsConfig) (uintptr, bool) {
-	if cfg.Mode == diagnosticvalues.DiagnosticsDisabled {
+func AllocationSize(cfg diagnosticvalues.Config) (uintptr, bool) {
+	if cfg.Mode == diagnosticvalues.ModeDisabled {
 		return 0, true
 	}
 	if cfg.Shards < 1 {
 		return 0, false
 	}
 	stride := unsafe.Sizeof(CounterShard{})
-	if cfg.Mode == diagnosticvalues.DiagnosticsTiming {
+	if cfg.Mode == diagnosticvalues.ModeTiming {
 		stride += unsafe.Sizeof(TimingShard{})
 	}
 	descriptor := unsafe.Sizeof(Storage{})
@@ -139,8 +139,8 @@ func AllocationSize(cfg diagnosticvalues.DiagnosticsConfig) (uintptr, bool) {
 }
 
 // New requires the resolved configuration checked before engine construction.
-func New(cfg diagnosticvalues.DiagnosticsConfig) *Storage {
-	if cfg.Mode == diagnosticvalues.DiagnosticsDisabled {
+func New(cfg diagnosticvalues.Config) *Storage {
+	if cfg.Mode == diagnosticvalues.ModeDisabled {
 		return nil
 	}
 	result := &Storage{
@@ -154,7 +154,7 @@ func New(cfg diagnosticvalues.DiagnosticsConfig) *Storage {
 		shard.Consumer.GroupTarget.Min.Store(^uint64(0))
 		shard.Consumer.GroupActualSize.Min.Store(^uint64(0))
 	}
-	if cfg.Mode != diagnosticvalues.DiagnosticsTiming {
+	if cfg.Mode != diagnosticvalues.ModeTiming {
 		return result
 	}
 	result.Timing = make([]TimingShard, cfg.Shards)

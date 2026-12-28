@@ -1,8 +1,13 @@
 package workq
 
+import "github.com/freshdresch/go-workq/workq/diagnostics"
+
 // consumerTarget counts receive batches without overflowing available+batch-1.
 // See "Consumer wake groups" in wakeup.md for the target and its limits.
-func (q *Queue[T]) consumerTarget(recording *diagnosticsRecording, source CapacitySource) uint32 {
+func (q *Queue[T]) consumerTarget(
+	recording *diagnosticsRecording,
+	source diagnostics.CapacitySource,
+) uint32 {
 	_, available := q.engine.DequeueBurst(nil)
 	recording.consumerCounters().RecordCapacity(source, available, q.capacity)
 	if available == 0 {
@@ -27,7 +32,7 @@ func (q *Queue[T]) wakeConsumersAfterPublication(recording *diagnosticsRecording
 	if word.pollers() >= q.consumerWakeCap {
 		return word.closed()
 	}
-	target := max(uint32(1), q.consumerTarget(recording, PublicationProbe))
+	target := max(uint32(1), q.consumerTarget(recording, diagnostics.PublicationProbe))
 	if word.pollers() < target {
 		q.consumers.wakeGroup(recording.consumerGroupCounters(), target)
 	}
@@ -46,7 +51,7 @@ func (q *Queue[T]) replenishConsumers(recording *diagnosticsRecording, word side
 		}
 		return false
 	}
-	target := q.consumerTarget(recording, CleanupProbe)
+	target := q.consumerTarget(recording, diagnostics.CleanupProbe)
 	if word.pollers() < target {
 		return q.consumers.wakeGroup(recording.consumerGroupCounters(), target)
 	}

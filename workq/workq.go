@@ -7,6 +7,8 @@ import (
 	"github.com/freshdresch/go-data-structures/ring"
 
 	"github.com/freshdresch/go-workq/workq/wait"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 var (
@@ -119,7 +121,7 @@ func WithProducerWait(strategy WaitStrategy) Option {
 // WithDiagnostics selects fixed diagnostics storage and sampling for the queue lifetime.
 // Disabled mode requires all auxiliary fields to be zero. New wraps ErrInvalidDiagnostics
 // for invalid modes, shard counts, or mode/rate combinations.
-func WithDiagnostics(settings DiagnosticsConfig) Option {
+func WithDiagnostics(settings diagnostics.Config) Option {
 	return func(cfg *config) {
 		cfg.diagnostics = settings
 	}

@@ -1,25 +1,25 @@
-// Package diagnostics defines detached queue diagnostics values and their stable schema.
-//
-//revive:disable:exported // Preserve schema names during the source-compatible package migration.
+// Package diagnostics defines the settings and the snapshots of queue diagnostics. The counters
+// follow the implementation of the queue, so a later version can stop counting one, which then
+// stays at zero.
 package diagnostics
 
 import "github.com/freshdresch/go-workq/workq/wait"
 
-// DiagnosticsMode selects construction-time diagnostics storage and recording.
-type DiagnosticsMode uint8
+// Mode selects construction-time diagnostics storage and recording.
+type Mode uint8
 
 const (
-	// DiagnosticsDisabled allocates no diagnostics storage and reports only static metadata.
-	DiagnosticsDisabled DiagnosticsMode = iota
-	// DiagnosticsCounters enables counters and optional capacity probes without clock reads.
-	DiagnosticsCounters
-	// DiagnosticsTiming also enables sampled wait and park-select durations.
-	DiagnosticsTiming
+	// ModeDisabled allocates no diagnostics storage and reports only static metadata.
+	ModeDisabled Mode = iota
+	// ModeCounters enables counters and optional capacity probes without clock reads.
+	ModeCounters
+	// ModeTiming also enables sampled wait and park-select durations.
+	ModeTiming
 )
 
-// DiagnosticsConfig is immutable after construction. Options use their final values.
-type DiagnosticsConfig struct {
-	Mode DiagnosticsMode
+// Config is immutable after construction. Options use their final values.
+type Config struct {
+	Mode Mode
 	// Shards defaults to 16 when enabled and zero. Other enabled values must be positive
 	// powers of two whose diagnostic storage fits in int. Disabled mode requires zero.
 	Shards int
@@ -29,8 +29,8 @@ type DiagnosticsConfig struct {
 	CapacitySampleEvery uint32
 }
 
-// DiagnosticsSchemaVersion fixes the enum order and histogram bucket interpretation.
-const DiagnosticsSchemaVersion = 1
+// SchemaVersion fixes the enum order and histogram bucket interpretation.
+const SchemaVersion = 1
 
 // EngineKind identifies the concrete queue engine without querying its live state.
 type EngineKind uint8
@@ -146,8 +146,8 @@ const (
 	PublicationProbe
 	// CleanupProbe identifies required probes during wait cleanup.
 	CleanupProbe
-	// DiagnosticProbe identifies optional sampled same-side probes.
-	DiagnosticProbe
+	// SampledProbe identifies optional sampled same-side probes.
+	SampledProbe
 	// CapacitySourceCount is the number of schema version 1 array entries.
 	CapacitySourceCount
 )
@@ -188,9 +188,9 @@ type DurationHistogram struct {
 	Max     uint64
 }
 
-// DiagnosticsStaticConfig records resolved construction settings and effective wait strategies.
-type DiagnosticsStaticConfig struct {
-	DiagnosticsConfig
+// StaticConfig records resolved construction settings and effective wait strategies.
+type StaticConfig struct {
+	Config
 	Engine          EngineKind
 	Capacity        uint32
 	MaxPushBatch    int
@@ -200,9 +200,9 @@ type DiagnosticsStaticConfig struct {
 	ConsumerWakeCap uint32
 }
 
-// DiagnosticsTimingSnapshot contains selected starts and completed duration samples.
+// TimingSnapshot contains selected starts and completed duration samples.
 // An unfinished episode or select contributes only its start, never a zero duration.
-type DiagnosticsTimingSnapshot struct {
+type TimingSnapshot struct {
 	WaitStarts         uint64
 	WaitSamples        uint64
 	ParkSelectStarts   uint64
@@ -211,10 +211,10 @@ type DiagnosticsTimingSnapshot struct {
 	ParkSelectDuration [ParkSelectCaseCount]DurationHistogram
 }
 
-// DiagnosticsSideSnapshot contains cumulative counters for one side of the queue.
+// SideSnapshot contains cumulative counters for one side of the queue.
 // Phase arrays count completed nonempty engine attempts, not probes or logical calls.
 // Group fields are consumer-only and remain zero on the producer side.
-type DiagnosticsSideSnapshot struct {
+type SideSnapshot struct {
 	Attempts                      [AttemptPhaseCount]uint64
 	ZeroProgress                  [AttemptPhaseCount]uint64
 	PartialProgress               [AttemptPhaseCount]uint64
@@ -251,41 +251,41 @@ type DiagnosticsSideSnapshot struct {
 	MovedSize                     SizeHistogram
 	GroupTarget                   SizeHistogram
 	GroupActualSize               SizeHistogram
-	Timing                        DiagnosticsTimingSnapshot
+	Timing                        TimingSnapshot
 }
 
-// DiagnosticsSideWaitState describes registrations, not scheduler or operating-system state.
-type DiagnosticsSideWaitState struct {
+// SideWaitState describes registrations, not scheduler or operating-system state.
+type SideWaitState struct {
 	Pollers uint32
 	Parked  uint32
 	Closed  bool
 }
 
-// DiagnosticsWaitState contains independently observed side states in enabled modes only.
-type DiagnosticsWaitState struct {
-	Producer DiagnosticsSideWaitState
-	Consumer DiagnosticsSideWaitState
+// WaitState contains independently observed side states in enabled modes only.
+type WaitState struct {
+	Producer SideWaitState
+	Consumer SideWaitState
 }
 
-// DiagnosticsProducerSnapshot reports producer attempts and reusable-slot observations.
-type DiagnosticsProducerSnapshot struct {
-	DiagnosticsSideSnapshot
+// ProducerSnapshot reports producer attempts and reusable-slot observations.
+type ProducerSnapshot struct {
+	SideSnapshot
 	ReusableSlots [CapacitySourceCount]CapacityHistogram
 }
 
-// DiagnosticsConsumerSnapshot reports consumer attempts and visible-item observations.
-type DiagnosticsConsumerSnapshot struct {
-	DiagnosticsSideSnapshot
+// ConsumerSnapshot reports consumer attempts and visible-item observations.
+type ConsumerSnapshot struct {
+	SideSnapshot
 	AvailableItems [CapacitySourceCount]CapacityHistogram
 }
 
-// DiagnosticsSnapshot is a detached cumulative value. Concurrent collection is safe, but fields
+// Snapshot is a detached cumulative value. Concurrent collection is safe, but fields
 // need not describe one instant. Collect each delta series sequentially without overlapping calls.
 // Lifetime extrema cannot be subtracted. Close does not freeze enabled diagnostics.
-type DiagnosticsSnapshot struct {
+type Snapshot struct {
 	SchemaVersion uint32
-	Config        DiagnosticsStaticConfig
-	Producer      DiagnosticsProducerSnapshot
-	Consumer      DiagnosticsConsumerSnapshot
-	WaitState     DiagnosticsWaitState
+	Config        StaticConfig
+	Producer      ProducerSnapshot
+	Consumer      ConsumerSnapshot
+	WaitState     WaitState
 }

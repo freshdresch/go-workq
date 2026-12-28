@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func TestConsumerScalarPublicationReplenishes(t *testing.T) {
@@ -305,7 +307,7 @@ func TestConsumerPublicationPathsWakeGroups(t *testing.T) {
 			}
 			fake.pushRaw(1, 2, 3)
 			ctx := context.Background()
-			attempt := func(AttemptPhase) int {
+			attempt := func(diagnostics.AttemptPhase) int {
 				require.NoError(t, fake.Enqueue(4))
 				return 1
 			}
@@ -327,7 +329,7 @@ func TestConsumerPublicationPathsWakeGroups(t *testing.T) {
 				require.NoError(t, err)
 			case "poll":
 				require.False(t, q.producers.register(nil))
-				_, _, err := q.attemptRegistered(ctx, nil, attempt, 0, PhaseYield)
+				_, _, err := q.attemptRegistered(ctx, nil, attempt, 0, diagnostics.PhaseYield)
 				require.NoError(t, err)
 			case "park":
 				require.False(t, q.producers.register(nil))

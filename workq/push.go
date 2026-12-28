@@ -1,6 +1,10 @@
 package workq
 
-import "context"
+import (
+	"context"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
+)
 
 // Push adds item to the queue. If the queue is full, Push waits by the producer wait strategy
 // until there is room, ctx is done, or the queue is closed. It returns nil once item is pushed,
@@ -45,10 +49,10 @@ func (q *Queue[T]) push(ctx context.Context, recording *diagnosticsRecording, it
 	if q.consumers.load().closed() {
 		return ErrClosed
 	}
-	moved := q.enqueueAttempt(recording, PhaseInitial, item)
+	moved := q.enqueueAttempt(recording, diagnostics.PhaseInitial, item)
 	if moved == 0 {
 		q.flushProducerProbe(recording)
-		attempt := func(phase AttemptPhase) int {
+		attempt := func(phase diagnostics.AttemptPhase) int {
 			return q.enqueueAttempt(recording, phase, item)
 		}
 		_, err := q.pushWait(ctx, recording, attempt, 0)
@@ -164,7 +168,13 @@ func (q *Queue[T]) pushChunk(
 	for pushed < len(chunk) {
 		rest := chunk[pushed:]
 		enqueued, remaining := q.engine.EnqueueBurst(rest)
-		recording.recordProducerAttempt(PhaseInitial, len(rest), enqueued, remaining, q.capacity)
+		recording.recordProducerAttempt(
+			diagnostics.PhaseInitial,
+			len(rest),
+			enqueued,
+			remaining,
+			q.capacity,
+		)
 		if enqueued > 0 {
 			pushed += enqueued
 			err := q.consumerWakeCheck(recording)
@@ -175,7 +185,7 @@ func (q *Queue[T]) pushChunk(
 			continue
 		}
 		q.flushProducerProbe(recording)
-		attempt := func(phase AttemptPhase) int {
+		attempt := func(phase diagnostics.AttemptPhase) int {
 			moved, remaining := q.engine.EnqueueBurst(rest)
 			recording.recordProducerAttempt(phase, len(rest), moved, remaining, q.capacity)
 			return moved
@@ -216,7 +226,7 @@ func (q *Queue[T]) tryPush(recording *diagnosticsRecording, item T) error {
 	if q.consumers.load().closed() {
 		return ErrClosed
 	}
-	if q.enqueueAttempt(recording, PhaseInitial, item) == 0 {
+	if q.enqueueAttempt(recording, diagnostics.PhaseInitial, item) == 0 {
 		q.flushProducerProbe(recording)
 		return ErrFull
 	}
@@ -271,7 +281,13 @@ func (q *Queue[T]) tryPushBatch(
 	for pushed < len(items) {
 		chunk := items[pushed:min(pushed+q.maxPushBatch, len(items))]
 		enqueued, remaining := q.engine.EnqueueBurst(chunk)
-		recording.recordProducerAttempt(PhaseInitial, len(chunk), enqueued, remaining, q.capacity)
+		recording.recordProducerAttempt(
+			diagnostics.PhaseInitial,
+			len(chunk),
+			enqueued,
+			remaining,
+			q.capacity,
+		)
 		if enqueued > 0 {
 			pushed += enqueued
 			err := q.consumerWakeCheck(recording)
@@ -294,7 +310,7 @@ func (q *Queue[T]) tryPushBatch(
 
 func (q *Queue[T]) enqueueAttempt(
 	recording *diagnosticsRecording,
-	phase AttemptPhase,
+	phase diagnostics.AttemptPhase,
 	item T,
 ) int {
 	moved := 1

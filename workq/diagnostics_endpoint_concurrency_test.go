@@ -14,13 +14,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func TestDiagnosticsEndpointConcurrentIntegrity(t *testing.T) {
 	for _, shards := range []int{1, 4} {
 		t.Run(fmt.Sprintf("shards=%d", shards), func(t *testing.T) {
-			queue, err := New[int](16, WithDiagnostics(DiagnosticsConfig{
-				Mode: DiagnosticsTiming, Shards: shards,
+			queue, err := New[int](16, WithDiagnostics(diagnostics.Config{
+				Mode: diagnostics.ModeTiming, Shards: shards,
 				TimingSampleEvery: 1, CapacitySampleEvery: 1,
 			}))
 			require.NoError(t, err)
@@ -119,8 +121,8 @@ func TestDiagnosticsEndpointConcurrentIntegrity(t *testing.T) {
 			}
 			snapshot := queue.Diagnostics()
 			assertDiagnosticsConserved(t, snapshot, uint64(total), uint64(total))
-			for _, side := range []DiagnosticsSideSnapshot{
-				snapshot.Producer.DiagnosticsSideSnapshot, snapshot.Consumer.DiagnosticsSideSnapshot,
+			for _, side := range []diagnostics.SideSnapshot{
+				snapshot.Producer.SideSnapshot, snapshot.Consumer.SideSnapshot,
 			} {
 				assert.Equal(t, side.CapacityEligibleAttempts, side.CapacityCompletedProbes)
 			}
@@ -161,17 +163,25 @@ func TestDiagnosticsEndpointOverlappingRecording(t *testing.T) {
 		require.ErrorIs(t, endpoint.Push(ctx, 10), context.Canceled)
 		during := queue.Diagnostics().Producer
 		assert.Equal(t, uint64(1), during.Timing.WaitSamples)
-		assert.Equal(t, uint64(1), during.WaitEnds[WaitCanceled])
-		assert.Zero(t, during.WaitEnds[WaitProgress])
+		assert.Equal(t, uint64(1), during.WaitEnds[diagnostics.WaitCanceled])
+		assert.Zero(t, during.WaitEnds[diagnostics.WaitProgress])
 		assert.Equal(t, uint64(4), during.CapacityCompletedProbes)
-		assert.Equal(t, uint64(1), during.Attempts[PhaseInitial]-before.Attempts[PhaseInitial])
-		assert.Equal(t, uint64(1), during.Attempts[PhaseExtra]-before.Attempts[PhaseExtra])
+		assert.Equal(
+			t,
+			uint64(1),
+			during.Attempts[diagnostics.PhaseInitial]-before.Attempts[diagnostics.PhaseInitial],
+		)
+		assert.Equal(
+			t,
+			uint64(1),
+			during.Attempts[diagnostics.PhaseExtra]-before.Attempts[diagnostics.PhaseExtra],
+		)
 		close(resumeProbe)
 		require.NoError(t, <-result)
 		snapshot := queue.Diagnostics()
 		assert.Equal(t, uint64(2), snapshot.Producer.Timing.WaitSamples)
-		assert.Equal(t, uint64(1), snapshot.Producer.WakeRetryEnds[RetryProgress])
-		assert.Equal(t, uint64(1), snapshot.Producer.WaitEnds[WaitProgress])
+		assert.Equal(t, uint64(1), snapshot.Producer.WakeRetryEnds[diagnostics.RetryProgress])
+		assert.Equal(t, uint64(1), snapshot.Producer.WaitEnds[diagnostics.WaitProgress])
 		assert.Equal(t, uint64(5), snapshot.Producer.CapacityCompletedProbes)
 		assert.Equal(t, uint64(1), snapshot.Producer.TokensReceivedForRetry)
 		assertDiagnosticsConserved(t, snapshot, 1, 1)
@@ -202,7 +212,7 @@ func TestDiagnosticsEndpointConsumeHandlerPush(t *testing.T) {
 		assert.Equal(t, []int{1, 2}, handled)
 		snapshot := queue.Diagnostics()
 		assertDiagnosticsConserved(t, snapshot, 2, 2)
-		assert.Equal(t, uint64(1), snapshot.Consumer.WaitEnds[WaitProgress])
+		assert.Equal(t, uint64(1), snapshot.Consumer.WaitEnds[diagnostics.WaitProgress])
 		assert.Equal(t, uint64(2), snapshot.Producer.CapacityCompletedProbes)
 		assert.Equal(
 			t, snapshot.Consumer.CapacityEligibleAttempts, snapshot.Consumer.CapacityCompletedProbes,

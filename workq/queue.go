@@ -3,10 +3,12 @@ package workq
 import (
 	"fmt"
 	"runtime"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 type config struct {
-	diagnostics     DiagnosticsConfig
+	diagnostics     diagnostics.Config
 	singleProducer  bool
 	singleConsumer  bool
 	maxPushBatch    int
@@ -26,7 +28,7 @@ type Queue[T any] struct {
 	capacity        uint32
 	consumerWait    WaitStrategy
 	producerWait    WaitStrategy
-	diagnostics     *diagnostics
+	diagnostics     *diagnosticsStorage
 	done            chan struct{}
 	hooks           testHooks
 	_               [128]byte
@@ -174,7 +176,7 @@ func (q *Queue[T]) Close() {
 // DequeueBurst returns a fresh available count. See A4 in "Engine assumptions" in wakeup.md.
 func (q *Queue[T]) peekItems(recording *diagnosticsRecording) bool {
 	_, available := q.engine.DequeueBurst(nil)
-	recording.consumerCounters().RecordCapacity(CleanupProbe, available, q.capacity)
+	recording.consumerCounters().RecordCapacity(diagnostics.CleanupProbe, available, q.capacity)
 	return available > 0
 }
 
@@ -182,6 +184,6 @@ func (q *Queue[T]) peekItems(recording *diagnosticsRecording) bool {
 // EnqueueBurst returns a fresh free count. See A4 in "Engine assumptions" in wakeup.md.
 func (q *Queue[T]) peekRoom(recording *diagnosticsRecording) bool {
 	_, free := q.engine.EnqueueBurst(nil)
-	recording.producerCounters().RecordCapacity(CleanupProbe, free, q.capacity)
+	recording.producerCounters().RecordCapacity(diagnostics.CleanupProbe, free, q.capacity)
 	return free > 0
 }

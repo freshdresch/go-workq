@@ -49,8 +49,9 @@
 // queue-owned closure and snapshots. See workq/diagnostics.md in the repository for endpoint
 // sharing, tuning, sampling, memory, and collection rules.
 //
-// Public diagnostics values belong to workq/diagnostics, and the wait-policy value belongs to
-// workq/wait as Strategy. This package retains its existing type aliases and constant forwards.
+// The settings and the snapshots are types of the package workq/diagnostics. Its counters follow
+// the implementation of the queue, so a later version can stop counting one.
+//
 // Executable lifecycle, observability, and overload recipes live in the examples directory of
 // this repository.
 //

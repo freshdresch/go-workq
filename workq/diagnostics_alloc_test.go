@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"testing"
 	"unsafe"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func TestDiagnosticsAllocTransfers(t *testing.T) {
@@ -247,14 +249,14 @@ func TestDiagnosticsAllocConsumeAttempts(t *testing.T) {
 }
 
 func TestDiagnosticsAllocStorage(t *testing.T) {
-	for _, mode := range []DiagnosticsMode{DiagnosticsCounters, DiagnosticsTiming} {
+	for _, mode := range []diagnostics.Mode{diagnostics.ModeCounters, diagnostics.ModeTiming} {
 		for _, shards := range []int{1, 16, 256, 512} {
-			config := DiagnosticsConfig{Mode: mode, Shards: shards}
+			config := diagnostics.Config{Mode: mode, Shards: shards}
 			queue, _ := newTestEngine(t, []Option{WithDiagnostics(config)})
 			storage := queue.diagnostics
 			want := unsafe.Sizeof(*storage) +
 				uintptr(cap(storage.Counters))*unsafe.Sizeof(storage.Counters[0])
-			if mode == DiagnosticsTiming {
+			if mode == diagnostics.ModeTiming {
 				want += uintptr(cap(storage.Timing)) * unsafe.Sizeof(storage.Timing[0])
 			} else if len(storage.Timing) != 0 {
 				t.Fatal("counter mode allocated timing shards")

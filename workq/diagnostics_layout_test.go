@@ -9,21 +9,23 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 func TestDiagnosticsConfigAllocationPowers(t *testing.T) {
-	for _, mode := range []DiagnosticsMode{DiagnosticsCounters, DiagnosticsTiming} {
+	for _, mode := range []diagnostics.Mode{diagnostics.ModeCounters, diagnostics.ModeTiming} {
 		stride := unsafe.Sizeof(internaldiagnostics.CounterShard{})
-		if mode == DiagnosticsTiming {
+		if mode == diagnostics.ModeTiming {
 			stride += unsafe.Sizeof(internaldiagnostics.TimingShard{})
 		}
 		maxInt := uintptr(^uint(0) >> 1)
-		limit := (maxInt - unsafe.Sizeof(diagnostics{})) / stride
+		limit := (maxInt - unsafe.Sizeof(diagnosticsStorage{})) / stride
 		largestAllowed := 1
 		for uintptr(largestAllowed) <= limit/2 {
 			largestAllowed *= 2
 		}
-		cfg := DiagnosticsConfig{Mode: mode, Shards: largestAllowed}
+		cfg := diagnostics.Config{Mode: mode, Shards: largestAllowed}
 		resolved, err := resolveDiagnostics(cfg)
 		require.NoError(t, err)
 		assert.Equal(t, largestAllowed, resolved.Shards)
@@ -51,7 +53,7 @@ func TestDiagnosticsQueueLayout(t *testing.T) {
 		return
 	}
 	assert.Equal(t, uintptr(24), unsafe.Sizeof(WaitStrategy{}))
-	assert.Equal(t, uintptr(80), unsafe.Sizeof(diagnostics{}))
+	assert.Equal(t, uintptr(80), unsafe.Sizeof(diagnosticsStorage{}))
 	assert.Equal(t, uintptr(16), unsafe.Sizeof(DiagnosticsEndpoint[int]{}))
 	var queue Queue[int]
 	assert.Equal(t, uintptr(816), unsafe.Sizeof(queue))

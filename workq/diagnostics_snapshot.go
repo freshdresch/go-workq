@@ -5,26 +5,28 @@ import (
 	"github.com/freshdresch/go-data-structures/ring/frontier"
 
 	internaldiagnostics "github.com/freshdresch/go-workq/workq/internal/diagnostics"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 // Diagnostics returns a detached cumulative snapshot without calling the engine.
 // Disabled snapshots contain static metadata only, even during waits and after Close.
 // Each collector must finish one call before starting the next call in its delta series.
-func (q *Queue[T]) Diagnostics() DiagnosticsSnapshot {
+func (q *Queue[T]) Diagnostics() diagnostics.Snapshot {
 	return q.collectDiagnostics(nil)
 }
 
 func (q *Queue[T]) collectDiagnostics(
 	control *internaldiagnostics.ReductionControl,
-) DiagnosticsSnapshot {
-	var snapshot DiagnosticsSnapshot
+) diagnostics.Snapshot {
+	var snapshot diagnostics.Snapshot
 	if q.diagnostics != nil {
 		snapshot = (*internaldiagnostics.Storage)(q.diagnostics).Snapshot(control)
-		snapshot.Config.DiagnosticsConfig = q.diagnostics.Config
+		snapshot.Config.Config = q.diagnostics.Config
 		snapshot.WaitState.Producer = diagnosticsWaitState(q.producers.load())
 		snapshot.WaitState.Consumer = diagnosticsWaitState(q.consumers.load())
 	}
-	snapshot.SchemaVersion = DiagnosticsSchemaVersion
+	snapshot.SchemaVersion = diagnostics.SchemaVersion
 	snapshot.Config.Engine = q.diagnosticsEngineKind()
 	snapshot.Config.Capacity = q.capacity
 	snapshot.Config.MaxPushBatch = q.maxPushBatch
@@ -35,23 +37,23 @@ func (q *Queue[T]) collectDiagnostics(
 	return snapshot
 }
 
-func (q *Queue[T]) diagnosticsEngineKind() EngineKind {
+func (q *Queue[T]) diagnosticsEngineKind() diagnostics.EngineKind {
 	switch q.engine.(type) {
 	case *dpdk.SPSCQueue[T]:
-		return EngineSPSC
+		return diagnostics.EngineSPSC
 	case *frontier.MPSCQueue[T]:
-		return EngineMPSC
+		return diagnostics.EngineMPSC
 	case *frontier.SPMCQueue[T]:
-		return EngineSPMC
+		return diagnostics.EngineSPMC
 	case *frontier.MPMCQueue[T]:
-		return EngineMPMC
+		return diagnostics.EngineMPMC
 	default:
-		return EngineUnknown
+		return diagnostics.EngineUnknown
 	}
 }
 
-func diagnosticsWaitState(word sideWord) DiagnosticsSideWaitState {
-	return DiagnosticsSideWaitState{
+func diagnosticsWaitState(word sideWord) diagnostics.SideWaitState {
+	return diagnostics.SideWaitState{
 		Pollers: word.pollers(),
 		Parked:  word.parked(),
 		Closed:  word.closed(),

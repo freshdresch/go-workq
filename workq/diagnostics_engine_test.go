@@ -6,21 +6,23 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 type diagnosticsModeCase struct {
 	name   string
-	config DiagnosticsConfig
+	config diagnostics.Config
 }
 
 func diagnosticsModeCases() []diagnosticsModeCase {
 	return []diagnosticsModeCase{
 		{name: "disabled"},
-		{name: "counters", config: DiagnosticsConfig{
-			Mode: DiagnosticsCounters, Shards: 1, CapacitySampleEvery: 1,
+		{name: "counters", config: diagnostics.Config{
+			Mode: diagnostics.ModeCounters, Shards: 1, CapacitySampleEvery: 1,
 		}},
-		{name: "timing", config: DiagnosticsConfig{
-			Mode: DiagnosticsTiming, Shards: 1, CapacitySampleEvery: 1, TimingSampleEvery: 1,
+		{name: "timing", config: diagnostics.Config{
+			Mode: diagnostics.ModeTiming, Shards: 1, CapacitySampleEvery: 1, TimingSampleEvery: 1,
 		}},
 	}
 }
@@ -34,10 +36,10 @@ func TestDiagnosticsEngineObservations(t *testing.T) {
 					requested int
 					moved     int
 					remaining int
-					source    CapacitySource
+					source    diagnostics.CapacitySource
 				}{
-					{"full", 2, 2, 3, TransferCachedAllowed},
-					{"short", 8, 5, 0, TransferFresh},
+					{"full", 2, 2, 3, diagnostics.TransferCachedAllowed},
+					{"short", 8, 5, 0, diagnostics.TransferFresh},
 				} {
 					name := engineCase.name + "/" + mode.name + "/" + transfer.name
 					if bound {
@@ -59,7 +61,7 @@ func TestDiagnosticsEngineObservations(t *testing.T) {
 						assert.Equal(t, sequence(1, moved), dst[:moved])
 						consumer := consumerQueue.Diagnostics().Consumer
 						transferRemaining := 0
-						if engineCase.name == "MPSC" && transfer.source == TransferCachedAllowed {
+						if engineCase.name == "MPSC" && transfer.source == diagnostics.TransferCachedAllowed {
 							// Even an internally fresh full burst keeps the conservative source.
 							transferRemaining = 3
 						}
@@ -80,7 +82,7 @@ func TestDiagnosticsEngineObservations(t *testing.T) {
 							push = producerQueue.NewDiagnosticsEndpoint().TryPushBatch
 						}
 						moved, err = push(sequence(100, transfer.requested))
-						if transfer.source == TransferFresh {
+						if transfer.source == diagnostics.TransferFresh {
 							require.ErrorIs(t, err, ErrFull)
 						} else {
 							require.NoError(t, err)
@@ -108,8 +110,8 @@ func TestDiagnosticsEngineObservations(t *testing.T) {
 
 func assertEngineObservations(
 	t *testing.T,
-	observations [CapacitySourceCount]CapacityHistogram,
-	source CapacitySource,
+	observations [diagnostics.CapacitySourceCount]diagnostics.CapacityHistogram,
+	source diagnostics.CapacitySource,
 	transferRemaining, freshRemaining int,
 ) {
 	t.Helper()
@@ -120,10 +122,10 @@ func assertEngineObservations(
 		assert.Zero(t, observations[source].ZeroCount)
 	}
 	assert.Equal(t, uint64(transferRemaining), observations[source].Sum)
-	assert.Equal(t, uint64(1), observations[DiagnosticProbe].Count)
-	assert.Equal(t, uint64(freshRemaining), observations[DiagnosticProbe].Sum)
-	for other := range CapacitySourceCount {
-		if other != source && other != DiagnosticProbe {
+	assert.Equal(t, uint64(1), observations[diagnostics.SampledProbe].Count)
+	assert.Equal(t, uint64(freshRemaining), observations[diagnostics.SampledProbe].Sum)
+	for other := range diagnostics.CapacitySourceCount {
+		if other != source && other != diagnostics.SampledProbe {
 			assert.Zero(t, observations[other], "unexpected source %v", other)
 		}
 	}
@@ -154,8 +156,8 @@ func TestDiagnosticsHoleCountsAreIndependent(t *testing.T) {
 				require.ErrorIs(t, err, ErrFull)
 				require.Zero(t, moved)
 				snapshot := queue.Diagnostics()
-				assertEngineObservations(t, snapshot.Consumer.AvailableItems, TransferFresh, 0, 0)
-				assertEngineObservations(t, snapshot.Producer.ReusableSlots, TransferFresh, 0, 0)
+				assertEngineObservations(t, snapshot.Consumer.AvailableItems, diagnostics.TransferFresh, 0, 0)
+				assertEngineObservations(t, snapshot.Producer.ReusableSlots, diagnostics.TransferFresh, 0, 0)
 
 				if hole == "publication" {
 					fake.releaseVisibility()
@@ -171,8 +173,12 @@ func TestDiagnosticsHoleCountsAreIndependent(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, 2, moved)
 				snapshot = queue.Diagnostics()
-				assert.Equal(t, uint64(6), snapshot.Producer.ReusableSlots[TransferCachedAllowed].Sum)
-				assert.Equal(t, uint64(6), snapshot.Producer.ReusableSlots[DiagnosticProbe].Sum)
+				assert.Equal(
+					t,
+					uint64(6),
+					snapshot.Producer.ReusableSlots[diagnostics.TransferCachedAllowed].Sum,
+				)
+				assert.Equal(t, uint64(6), snapshot.Producer.ReusableSlots[diagnostics.SampledProbe].Sum)
 				assertIdleQueue(t, queue)
 			})
 		}
@@ -183,7 +189,7 @@ func TestDiagnosticsEndpointEngineParity(t *testing.T) {
 	for _, engineCase := range engineCases() {
 		for _, mode := range diagnosticsModeCases() {
 			t.Run(engineCase.name+"/"+mode.name, func(t *testing.T) {
-				var snapshots [2]DiagnosticsSnapshot
+				var snapshots [2]diagnostics.Snapshot
 				for index, bound := range []bool{false, true} {
 					options := append([]Option{}, engineCase.options...)
 					options = append(options, WithDiagnostics(mode.config), WithMaxReceiveBatch(2))
@@ -225,7 +231,7 @@ func TestDiagnosticsEndpointEngineParity(t *testing.T) {
 					assert.Equal(t, []int{3, 4, 5, 6}, handled)
 					assertIdleQueue(t, queue)
 					snapshots[index] = queue.Diagnostics()
-					if mode.config.Mode == DiagnosticsDisabled {
+					if mode.config.Mode == diagnostics.ModeDisabled {
 						assert.Zero(t, snapshots[index].Producer)
 						assert.Zero(t, snapshots[index].Consumer)
 						continue
@@ -234,10 +240,10 @@ func TestDiagnosticsEndpointEngineParity(t *testing.T) {
 					assert.Equal(t, uint64(6), snapshots[index].Consumer.MovedSize.Sum)
 					assertDiagnosticsConserved(t, snapshots[index], 6, 6)
 					// Wall-clock durations vary, but sample starts and completions must agree.
-					snapshots[index].Producer.Timing.WaitDuration = [WaitOutcomeCount]DurationHistogram{}
-					snapshots[index].Producer.Timing.ParkSelectDuration = [ParkSelectCaseCount]DurationHistogram{}
-					snapshots[index].Consumer.Timing.WaitDuration = [WaitOutcomeCount]DurationHistogram{}
-					snapshots[index].Consumer.Timing.ParkSelectDuration = [ParkSelectCaseCount]DurationHistogram{}
+					clear(snapshots[index].Producer.Timing.WaitDuration[:])
+					clear(snapshots[index].Producer.Timing.ParkSelectDuration[:])
+					clear(snapshots[index].Consumer.Timing.WaitDuration[:])
+					clear(snapshots[index].Consumer.Timing.ParkSelectDuration[:])
 				}
 				assert.Equal(t, snapshots[0], snapshots[1])
 			})

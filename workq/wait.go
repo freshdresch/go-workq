@@ -3,6 +3,8 @@ package workq
 import (
 	"context"
 	"runtime"
+
+	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
 // contextCheckInterval is how many spin-phase polls run between checks of ctx, because a check
@@ -79,7 +81,7 @@ func (q *Queue[T]) spinForItems(
 		if done {
 			return 0, true, ctx.Err()
 		}
-		if received = q.dequeueAttempt(recording, PhaseSpin, dst); received > 0 {
+		if received = q.dequeueAttempt(recording, diagnostics.PhaseSpin, dst); received > 0 {
 			q.producers.wakeCheck(recording.producerCounters())
 			q.flushConsumerProbe(recording)
 			return received, true, nil
@@ -105,10 +107,11 @@ func (q *Queue[T]) yieldForItems(
 	}
 	for poll := range polls {
 		if poll > 0 {
-			recording.consumerCounters().RecordYield(PhaseYield)
+			recording.consumerCounters().RecordYield(diagnostics.PhaseYield)
 			runtime.Gosched()
 		}
-		if received, finished, err = q.pollRegistered(ctx, recording, PhaseYield, dst); finished {
+		received, finished, err = q.pollRegistered(ctx, recording, diagnostics.PhaseYield, dst)
+		if finished {
 			return received, true, err
 		}
 	}
@@ -124,10 +127,11 @@ func (q *Queue[T]) pollWithoutParking(
 ) (int, error) {
 	recording.resetPhaseEntry()
 	for {
-		if received, finished, err := q.pollRegistered(ctx, recording, PhaseNeverPark, dst); finished {
+		received, finished, err := q.pollRegistered(ctx, recording, diagnostics.PhaseNeverPark, dst)
+		if finished {
 			return received, err
 		}
-		recording.consumerCounters().RecordYield(PhaseNeverPark)
+		recording.consumerCounters().RecordYield(diagnostics.PhaseNeverPark)
 		runtime.Gosched()
 	}
 }
@@ -137,7 +141,7 @@ func (q *Queue[T]) pollWithoutParking(
 func (q *Queue[T]) pollRegistered(
 	ctx context.Context,
 	recording *diagnosticsRecording,
-	phase AttemptPhase,
+	phase diagnostics.AttemptPhase,
 	dst []T,
 ) (received int, finished bool, err error) {
 	if q.consumers.load().closed() {
@@ -186,10 +190,10 @@ func (q *Queue[T]) parkForItems(
 		received, err = q.leavePollingAndDrain(recording, dst)
 		return received, true, err
 	}
-	recording.finishRetry(recording.consumerCounters(), RetryReparked)
+	recording.finishRetry(recording.consumerCounters(), diagnostics.RetryReparked)
 	// The extra attempt must come after enlist. An item made visible before enlist but after
 	// the last poll found no parked waiter to wake, so only this attempt can see it.
-	if received = q.dequeueAttempt(recording, PhaseExtra, dst); received > 0 {
+	if received = q.dequeueAttempt(recording, diagnostics.PhaseExtra, dst); received > 0 {
 		q.producers.wakeCheck(recording.producerCounters())
 		q.leaveConsumerList(recording, caller, true)
 		q.flushConsumerProbe(recording)
@@ -199,11 +203,11 @@ func (q *Queue[T]) parkForItems(
 	recording.startParkSelect(recording.consumerCounters())
 	select {
 	case <-caller.token:
-		recording.finishParkSelect(recording.consumerCounters(), ParkToken)
+		recording.finishParkSelect(recording.consumerCounters(), diagnostics.ParkToken)
 		recording.startRetry(recording.consumerCounters())
 		return 0, false, nil
 	case <-ctx.Done():
-		recording.finishParkSelect(recording.consumerCounters(), ParkContext)
+		recording.finishParkSelect(recording.consumerCounters(), diagnostics.ParkContext)
 		if q.hooks.afterParkContext != nil {
 			q.hooks.afterParkContext()
 		}
@@ -214,7 +218,7 @@ func (q *Queue[T]) parkForItems(
 		}
 		return 0, true, ctx.Err()
 	case <-q.done:
-		recording.finishParkSelect(recording.consumerCounters(), ParkDone)
+		recording.finishParkSelect(recording.consumerCounters(), diagnostics.ParkDone)
 		q.leaveConsumerList(recording, caller, false)
 		received, err = q.drainCheck(recording, dst)
 		return received, true, err
@@ -231,7 +235,7 @@ func (q *Queue[T]) leavePollingAndDrain(recording *diagnosticsRecording, dst []T
 // drainCheck must run after the observation of closure. See "Cancellation and close" in
 // wakeup.md for the ordering and the requirement that all producer calls finish before Close.
 func (q *Queue[T]) drainCheck(recording *diagnosticsRecording, dst []T) (int, error) {
-	if received := q.dequeueAttempt(recording, PhaseDrain, dst); received > 0 {
+	if received := q.dequeueAttempt(recording, diagnostics.PhaseDrain, dst); received > 0 {
 		q.producers.wakeCheck(recording.producerCounters())
 		q.flushConsumerProbe(recording)
 		return received, nil
@@ -262,7 +266,7 @@ func isDone(ctx context.Context) bool {
 func (q *Queue[T]) pushWait(
 	ctx context.Context,
 	recording *diagnosticsRecording,
-	attempt func(AttemptPhase) int,
+	attempt func(diagnostics.AttemptPhase) int,
 	pushedBefore int,
 ) (int, error) {
 	recording.startWait(recording.producerCounters())
@@ -274,7 +278,7 @@ func (q *Queue[T]) pushWait(
 func (q *Queue[T]) pushWaitBody(
 	ctx context.Context,
 	recording *diagnosticsRecording,
-	attempt func(AttemptPhase) int,
+	attempt func(diagnostics.AttemptPhase) int,
 	pushedBefore int,
 ) (int, error) {
 	if pushed, finished, err := q.spinForRoom(ctx, recording, attempt, pushedBefore); finished {
@@ -305,7 +309,7 @@ func (q *Queue[T]) pushWaitBody(
 func (q *Queue[T]) spinForRoom(
 	ctx context.Context,
 	recording *diagnosticsRecording,
-	attempt func(AttemptPhase) int,
+	attempt func(diagnostics.AttemptPhase) int,
 	pushedBefore int,
 ) (pushed int, finished bool, err error) {
 	recording.resetPhaseEntry()
@@ -316,7 +320,7 @@ func (q *Queue[T]) spinForRoom(
 		if poll%contextCheckInterval == 0 && isDone(ctx) {
 			return 0, true, q.producerContextError(ctx, pushedBefore)
 		}
-		if pushed = attempt(PhaseSpin); pushed > 0 {
+		if pushed = attempt(diagnostics.PhaseSpin); pushed > 0 {
 			err = q.consumerWakeCheck(recording)
 			q.flushProducerProbe(recording)
 			return pushed, true, err
@@ -332,7 +336,7 @@ func (q *Queue[T]) spinForRoom(
 func (q *Queue[T]) yieldForRoom(
 	ctx context.Context,
 	recording *diagnosticsRecording,
-	attempt func(AttemptPhase) int,
+	attempt func(diagnostics.AttemptPhase) int,
 	pushedBefore int,
 	woken bool,
 ) (pushed int, finished bool, err error) {
@@ -343,10 +347,16 @@ func (q *Queue[T]) yieldForRoom(
 	}
 	for poll := range polls {
 		if poll > 0 {
-			recording.producerCounters().RecordYield(PhaseYield)
+			recording.producerCounters().RecordYield(diagnostics.PhaseYield)
 			runtime.Gosched()
 		}
-		pushed, finished, err = q.attemptRegistered(ctx, recording, attempt, pushedBefore, PhaseYield)
+		pushed, finished, err = q.attemptRegistered(
+			ctx,
+			recording,
+			attempt,
+			pushedBefore,
+			diagnostics.PhaseYield,
+		)
 		if finished {
 			return pushed, true, err
 		}
@@ -359,7 +369,7 @@ func (q *Queue[T]) yieldForRoom(
 func (q *Queue[T]) pushWithoutParking(
 	ctx context.Context,
 	recording *diagnosticsRecording,
-	attempt func(AttemptPhase) int,
+	attempt func(diagnostics.AttemptPhase) int,
 	pushedBefore int,
 ) (int, error) {
 	recording.resetPhaseEntry()
@@ -369,12 +379,12 @@ func (q *Queue[T]) pushWithoutParking(
 			recording,
 			attempt,
 			pushedBefore,
-			PhaseNeverPark,
+			diagnostics.PhaseNeverPark,
 		)
 		if finished {
 			return pushed, err
 		}
-		recording.producerCounters().RecordYield(PhaseNeverPark)
+		recording.producerCounters().RecordYield(diagnostics.PhaseNeverPark)
 		runtime.Gosched()
 	}
 }
@@ -384,9 +394,9 @@ func (q *Queue[T]) pushWithoutParking(
 func (q *Queue[T]) attemptRegistered(
 	ctx context.Context,
 	recording *diagnosticsRecording,
-	attempt func(AttemptPhase) int,
+	attempt func(diagnostics.AttemptPhase) int,
 	pushedBefore int,
-	phase AttemptPhase,
+	phase diagnostics.AttemptPhase,
 ) (pushed int, finished bool, err error) {
 	if q.producers.load().closed() {
 		err = q.leavePollingClosed(recording, pushedBefore)
@@ -427,7 +437,7 @@ func (q *Queue[T]) attemptRegistered(
 func (q *Queue[T]) parkForRoom(
 	ctx context.Context,
 	recording *diagnosticsRecording,
-	attempt func(AttemptPhase) int,
+	attempt func(diagnostics.AttemptPhase) int,
 	pushedBefore int,
 	woken bool,
 ) (pushed int, finished bool, err error) {
@@ -442,10 +452,10 @@ func (q *Queue[T]) parkForRoom(
 	if q.producers.enlist(recording.producerCounters(), caller, position) {
 		return 0, true, q.leavePollingClosed(recording, pushedBefore)
 	}
-	recording.finishRetry(recording.producerCounters(), RetryReparked)
+	recording.finishRetry(recording.producerCounters(), diagnostics.RetryReparked)
 	// The extra attempt must come after enlist. Room freed before enlist but after the last
 	// attempt found no parked waiter to wake, so only this attempt can see it.
-	if pushed = attempt(PhaseExtra); pushed > 0 {
+	if pushed = attempt(diagnostics.PhaseExtra); pushed > 0 {
 		err = q.consumerWakeCheck(recording)
 		q.producers.leaveList(
 			recording.producerCounters(),
@@ -460,11 +470,11 @@ func (q *Queue[T]) parkForRoom(
 	recording.startParkSelect(recording.producerCounters())
 	select {
 	case <-caller.token:
-		recording.finishParkSelect(recording.producerCounters(), ParkToken)
+		recording.finishParkSelect(recording.producerCounters(), diagnostics.ParkToken)
 		recording.startRetry(recording.producerCounters())
 		return 0, false, nil
 	case <-ctx.Done():
-		recording.finishParkSelect(recording.producerCounters(), ParkContext)
+		recording.finishParkSelect(recording.producerCounters(), diagnostics.ParkContext)
 		if q.hooks.afterParkContext != nil {
 			q.hooks.afterParkContext()
 		}
@@ -476,7 +486,7 @@ func (q *Queue[T]) parkForRoom(
 		)
 		return 0, true, q.producerContextError(ctx, pushedBefore)
 	case <-q.done:
-		recording.finishParkSelect(recording.producerCounters(), ParkDone)
+		recording.finishParkSelect(recording.producerCounters(), diagnostics.ParkDone)
 		q.producers.leaveList(
 			recording.producerCounters(),
 			caller,
