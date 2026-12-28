@@ -283,7 +283,7 @@ Two durability settings decide what a crash can undo:
 - With `Synchronized`, the default, operations that returned `Applied` survive a crash of the application or of the system, if the storage honors sync.
 - With `ProcessCrash`, an OS crash or a power loss can undo recent operations that returned `Applied`: submissions, Acks, failures, and retirement floors. Nothing limits how far back the loss reaches. A crash of only the application loses nothing, and a batch is never stored in part.
 
-**Keep `Synchronized` unless your source can submit everything again.** On an Apple M3 Pro, one caller stored about 260 records of 256 bytes a second with `Synchronized` and 7,900 with `ProcessCrash`, each in a call of its own. With 16 callers, it was 2,200 and 13,600, because calls that arrive together share a commit. `SubmitBatch` with many entries narrows the gap too.
+**Keep `Synchronized` unless your source can submit everything again.** On an Apple M3 Pro, one caller stored about 260 records of 256 bytes a second with `Synchronized` and 7,900 with `ProcessCrash`, each in a call of its own. With 16 callers, it was 2,200 and 13,600, because calls that arrive together share a commit. The profile has [the details of this measurement](PROFILE.md#requirements-and-scope). `SubmitBatch` with many entries narrows the gap too.
 
 With both settings, a power loss can also undo the start or the release of an attempt, so an attempt can go uncounted or count once too often. The [profile](PROFILE.md#retries) says which operation syncs in which mode.
 
@@ -562,7 +562,7 @@ The queue cannot tell these cases apart, so the handler must:
 - **The destination is down, or it asks you to wait:** return `worker.Snooze(delay)`. The attempt does not count, so an outage makes no record dead, and nothing limits how often you can snooze a record.
 - **You do not know:** return the error. With the default 25 attempts, a record survives an outage of days. With 5, it is dead after about 6 minutes, and an outage then kills every record that needs the destination.
 
-**The queue does not store why a record was snoozed**, and it does not call `OnFailure`. The record keeps its last error, and [`Explain`](operations.md#find-out-why-a-job-does-not-run) says only until when it waits. Wrap the reason, such as in `fmt.Errorf("mail server is down: %w", worker.Snooze(time.Minute))`, and log `Err` in `OnAttempt` if the outcome is `worker.OutcomeSnoozed`. With typed jobs, use `jobs.Final` and `jobs.Snooze`.
+**The queue does not store why a record was snoozed**, and it does not call `OnFailure`. The record keeps its last error, and [`Explain`](operations.md#find-out-why-a-job-does-not-run) says only until when it waits. Wrap the reason, such as in `fmt.Errorf("mail server is down: %w", worker.Snooze(time.Minute))`, and log `Err` in `OnAttempt` if the outcome is `worker.OutcomeSnoozed`. Also raise an alert there if the outage lasts. With typed jobs, use `jobs.Final` and `jobs.Snooze`.
 
 ### Stop the workers
 
@@ -615,6 +615,9 @@ func reportDead(
     }
     key := fmt.Sprintf("%s/%d", id, attempts)
     _, err := queue.SubmitWith(ctx, DeadJob{ID: id.String()}, jobs.Options{Key: key})
+    if errors.Is(err, durable.ErrConflict) {
+        return nil // An earlier release has reported it with other JSON.
+    }
     return err
 }
 
@@ -721,7 +724,7 @@ The reserve does not set aside disk space, so a full disk stops the session. If 
 
 A due record that is older than the ones of its priority that are now being delivered shares one load in ten of that priority with released and retried records. While a backlog never empties, delayed work above that share falls behind. Many records that become due at the same moment are made ready in the order of their due times, whatever their [priority](#set-priorities).
 
-**With a `SerialKey`, a record holds its key from its submission on, and not only from its `RunAt` on.** A reminder for tomorrow with the key of a customer therefore holds back all other work of that customer until then. To run work at a certain time and then in order, submit a job with `RunAt` and no `SerialKey`. Its function submits the real job with the `SerialKey`, and with a [`Key`](#repeat-a-submission) made from the ID of the running job.
+**With a `SerialKey`, a record holds its key from its submission on, and not only from its `RunAt` on.** A reminder for tomorrow with the key of a customer therefore holds back all later work with that key until then. To run work at a certain time and then in order, submit a job with `RunAt` and no `SerialKey`. Its function submits the real job with the `SerialKey`, and with a [`Key`](#repeat-a-submission) made from the ID of the running job.
 
 ### Skip a job that comes too late
 
@@ -1063,7 +1066,7 @@ entry := durable.Entry{
 | `MaxRunning` | How many records callers can hold at once |
 | `Unlimited` | Lifts the limit. The other numbers must then be zero. |
 
-**In any span of time T, at most `Burst + Starts * T / Per` records of a limit start.** With `Starts: 10` and the default `Burst`, that is at most 12 in one second. If an API must never get more than N calls in a span, set `Burst: 1` and `Starts` to at most N - 1, such as `Starts: 9` for 10 a second. Leave a margin below that too, for two reasons. The queue counts when `Receive` chooses a record, and the handler gets it after a commit, so the calls can be closer together than the starts. And every attempt counts, also a retry, a snoozed or released one, and one that never reached the API.
+**In any span of time T, at most `Burst + Starts * T / Per` records of a limit start.** With `Starts: 10` and the default `Burst`, that is at most 12 in one second. If an API must never get more than N calls in a span, set `Per` to that span, `Burst: 1`, and `Starts` to at most N - 1, such as `Starts: 9` for 10 a second. For one call in a span, set `Starts: 1` and a `Per` that is longer than the span. Leave a margin below that too, for two reasons. The queue counts when `Receive` chooses a record, and the handler gets it after a commit, so the calls can be closer together than the starts. And every attempt counts, also a retry, a snoozed or released one, and one that never reached the API.
 
 A record that waits for its limit takes no worker and no memory of the queue, and other records go on. Within a limit, the [priorities](#set-priorities) and their shares apply as usual, and retried records get one start in ten. With a slow limit and a long backlog, a retry can therefore wait for ten other starts. `RetryNow` does not go past a limit. **A record that waits for its limit also holds up the later records of its [`SerialKey`](#run-records-in-order),** whatever their limit. If its limit is not configured, they wait until it is.
 

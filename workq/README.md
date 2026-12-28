@@ -167,7 +167,7 @@ Producers park sooner because a full queue usually stays full for a while, since
 
 ### Collect a batch for a limited time
 
-`Receive` and `Consume` return what is there and never wait for a fuller batch. If each call to a destination is slow, such as a write to a database, collect items for a short time first. A `Receive` whose context ends loses no items, so this function can stop at any time. It repeats the call, because one `Receive` returns at most `WithMaxReceiveBatch` items:
+`Receive` and `Consume` return what is there and never wait for a fuller batch. If each call to a destination is slow, such as a write to a database, collect items for a short time first. A `Receive` whose context ends loses no items, so this function loses none either. It repeats the call, because one `Receive` returns at most `WithMaxReceiveBatch` items:
 
 ```go
 // receiveBatch waits for a first item, and then at most maxWait until batch is full.
@@ -186,7 +186,7 @@ func receiveBatch(
 	for count < len(batch) {
 		received, err := queue.Receive(filling, batch[count:])
 		if err != nil {
-			break // Return what is here. If the queue is closed or ctx ended, the next call says so.
+			break // Once the queue is empty, the next call reports that it is closed or that ctx ended.
 		}
 		count += received
 	}
@@ -194,7 +194,7 @@ func receiveBatch(
 }
 ```
 
-[`ExampleQueue_Receive_timedBatches`](example_test.go) shows the loop around it.
+[`ExampleQueue_Receive_timedBatches`](example_test.go) shows the loop around it. **After `ctx` has ended, the function still returns the items that are there**, so check `ctx.Err()` after each call if you must stop at once.
 
 ## Shutdown
 

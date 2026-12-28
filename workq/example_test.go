@@ -54,7 +54,7 @@ func receiveBatch(
 	for count < len(batch) {
 		received, err := queue.Receive(filling, batch[count:])
 		if err != nil {
-			break // Return what is here. If the queue is closed or ctx ended, the next call says so.
+			break // Once the queue is empty, the next call reports that it is closed or that ctx ended.
 		}
 		count += received
 	}

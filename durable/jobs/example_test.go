@@ -141,6 +141,9 @@ func reportDead(
 	}
 	key := fmt.Sprintf("%s/%d", id, attempts)
 	_, err := queue.SubmitWith(ctx, DeadJob{ID: id.String()}, jobs.Options{Key: key})
+	if errors.Is(err, durable.ErrConflict) {
+		return nil // An earlier release has reported it with other JSON.
+	}
 	return err
 }
 
@@ -194,6 +197,9 @@ func openWithAlerts(ctx context.Context, directory string) (*jobs.Queue, error) 
 		}
 		if err != nil {
 			return err
+		}
+		if record.State != durable.RecordDead {
+			return nil // Somebody has retried the job.
 		}
 		fmt.Printf("alert: %s is dead: %s\n", record.Codec, record.LastError)
 		return nil
