@@ -19,6 +19,7 @@ go_library(
     deps = [
         "//durable",
         "//durable/internal/defaults",
+        "//durable/internal/deliveries",
         "//durable/outbox",
         "//durable/worker",
     ],

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"time"
 	"unsafe"
+
+	"github.com/freshdresch/go-workq/durable/internal/deliveries"
 )
 
 const (
@@ -99,7 +101,7 @@ func DefaultRuntime(policy Policy) (RuntimeConfig, error) {
 // maxDeliveryRoom is the most that Open sets by itself for several records.
 const maxDeliveryRoom Bytes = 512 << 20
 
-func defaultRuntime(policy Policy, deliveries Count) (RuntimeConfig, error) {
+func defaultRuntime(policy Policy, held Count) (RuntimeConfig, error) {
 	if err := validatePolicy(policy); err != nil {
 		return RuntimeConfig{}, err
 	}
@@ -136,15 +138,15 @@ func defaultRuntime(policy Policy, deliveries Count) (RuntimeConfig, error) {
 	runtime.Ordinary.Retained = max(runtime.Ordinary.Retained, submit, lookup)
 	runtime.Group.Encoded = max(runtime.Group.Encoded, runtime.Batches.SubmitEncoded)
 	// The policy bounds the charge of a record far below the overflow of this product.
-	room := Bytes(deliveries) * delivery
-	if deliveries > 1 && room > maxDeliveryRoom {
-		return RuntimeConfig{}, fmt.Errorf(
+	room := Bytes(held) * delivery
+	if held > 1 && room > maxDeliveryRoom {
+		return RuntimeConfig{}, &deliveries.Error{Err: fmt.Errorf(
 			"%d deliveries at once with a MaxPayload of %d can need %d bytes, above %d, "+
 				"so allow fewer, or set Runtime with your own Delivery.Retained: %w",
-			deliveries, policy.MaxPayload, room, maxDeliveryRoom, ErrInvalidInput,
-		)
+			held, policy.MaxPayload, room, maxDeliveryRoom, ErrInvalidInput,
+		)}
 	}
-	runtime.Delivery.Items = max(runtime.Delivery.Items, deliveries)
+	runtime.Delivery.Items = max(runtime.Delivery.Items, held)
 	runtime.Delivery.Retained = max(runtime.Delivery.Retained, delivery, room)
 	complete, err := runtime.withInternalSettings(policy)
 	if err != nil {
@@ -363,10 +365,10 @@ func (c SQLiteConfig) validate() error {
 func (c Config) forPolicy(policy Policy) (Config, error) {
 	c.Policy, c.Limits = policy, slices.Clone(c.Limits)
 	if c.Deliveries < 0 || c.Deliveries > maxDeliveryItems {
-		return Config{}, fmt.Errorf(
+		return Config{}, &deliveries.Error{Err: fmt.Errorf(
 			"Config.Deliveries of %d must be from 0 to %d: %w",
 			c.Deliveries, maxDeliveryItems, ErrInvalidInput,
-		)
+		)}
 	}
 	if c.Deliveries != 0 && c.Runtime != (RuntimeConfig{}) {
 		return Config{}, fmt.Errorf(

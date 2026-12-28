@@ -14,6 +14,7 @@ import (
 
 	"github.com/freshdresch/go-workq/durable"
 	"github.com/freshdresch/go-workq/durable/internal/defaults"
+	"github.com/freshdresch/go-workq/durable/internal/deliveries"
 	"github.com/freshdresch/go-workq/durable/worker"
 )
 
@@ -100,10 +101,16 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 	}
 	config.Workers = cmp.Or(config.Workers, defaults.Workers)
 	// durable.Open refuses negative Deliveries.
-	if config.Store.Runtime == (durable.RuntimeConfig{}) && config.Store.Deliveries >= 0 {
-		config.Store.Deliveries = max(config.Store.Deliveries, config.Workers)
+	workersNeedRoom := config.Store.Runtime == (durable.RuntimeConfig{}) &&
+		config.Store.Deliveries >= 0 && config.Workers > config.Store.Deliveries
+	if workersNeedRoom {
+		config.Store.Deliveries = config.Workers
 	}
 	store, err := durable.Open(ctx, directory, config.Store)
+	var refused *deliveries.Error
+	if workersNeedRoom && errors.As(err, &refused) {
+		return nil, fmt.Errorf("room for %d workers: %w", config.Workers, err)
+	}
 	if err != nil {
 		return nil, err
 	}
