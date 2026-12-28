@@ -36,25 +36,25 @@ func (r *Runner[T]) abort(cause error) {
 		r.lifecycle.mu.Unlock()
 		return
 	}
-	if r.lifecycle.abortRecord.Load() != nil {
+	if r.lifecycle.abortErr.Load() != nil {
 		published := r.lifecycle.aborting
 		r.lifecycle.mu.Unlock()
 		<-published
 		return
 	}
-	record := &abortRecord{cause: cause}
-	r.lifecycle.abortRecord.Store(record)
+	abort := &abortError{cause: cause}
+	r.lifecycle.abortErr.Store(abort)
 	r.closeAdmissionLocked()
 	r.startCoordinatorLocked()
 	r.lifecycle.mu.Unlock()
 
 	// Cancellation can run context registrations, so it stays outside the lifecycle lock.
-	r.cancel(record)
+	r.cancel(abort)
 	close(r.lifecycle.aborting)
 }
 
 func (r *Runner[T]) awaitAbortPublication() {
-	if r.lifecycle.abortRecord.Load() != nil {
+	if r.lifecycle.abortErr.Load() != nil {
 		<-r.lifecycle.aborting
 	}
 }
@@ -63,7 +63,7 @@ func (r *Runner[T]) coordinate() {
 	r.awaitAbortPublication()
 	<-r.lifecycle.admissionsDone
 	r.awaitAbortPublication()
-	if r.lifecycle.abortRecord.Load() != nil {
+	if r.lifecycle.abortErr.Load() != nil {
 		<-r.lifecycle.aborting
 	} else {
 		r.queue.Close()
@@ -79,7 +79,7 @@ func (r *Runner[T]) publishCompletion() {
 	for {
 		r.awaitAbortPublication()
 		r.lifecycle.mu.Lock()
-		if r.lifecycle.abortRecord.Load() != nil {
+		if r.lifecycle.abortErr.Load() != nil {
 			select {
 			case <-r.lifecycle.aborting:
 			default:
@@ -128,8 +128,8 @@ func (r *Runner[T]) Aborting() <-chan struct{} {
 
 // AbortCause returns the first committed cause, possibly before abort publication finishes.
 func (r *Runner[T]) AbortCause() error {
-	if record := r.lifecycle.abortRecord.Load(); record != nil {
-		return record.cause
+	if abort := r.lifecycle.abortErr.Load(); abort != nil {
+		return abort.cause
 	}
 	return nil
 }

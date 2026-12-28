@@ -17,30 +17,16 @@ func interruptedErr(reason error) error {
 	return fmt.Errorf("%w: %w", reason, context.Canceled)
 }
 
-// A handler that skips the positions it did not reach must not report them as succeeded.
-func TestResultsNeverSetAbortTheRun(t *testing.T) {
-	config := validConfig()
-	config.Workers = 1
-	config.Handler = func(_ context.Context, items []int) []Result {
-		return make([]Result, len(items))
-	}
-	run, err := New(config)
-	require.NoError(t, err)
-	require.NoError(t, run.Submit(context.Background(), 1))
-
-	err = run.Shutdown(context.Background())
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "result 0")
-	summary := run.Summary()
-	assert.Zero(t, summary.Succeeded)
-	assert.Equal(t, uint64(1), summary.Failed)
-	assert.Equal(t, BoundaryResultValidation, summary.Failures[0].Boundary)
+// abortableContext returns a context that ends as the one of a runner does.
+func abortableContext() (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	return ctx, func() { cancel(&abortError{cause: ErrAborted}) }
 }
 
 func TestResponseValidation(t *testing.T) {
 	failure := errors.New("failure")
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	ctx, abort := abortableContext()
+	abort()
 	cases := []struct {
 		name    string
 		results []Result
@@ -54,7 +40,8 @@ func TestResponseValidation(t *testing.T) {
 		{"short", []Result{succeeded}, 2, false, false},
 		{"long", []Result{succeeded, succeeded}, 1, false, false},
 		{"success", []Result{succeeded}, 1, false, true},
-		{"success error", []Result{{Err: failure}}, 1, false, false},
+		{"no state", []Result{{}}, 1, false, false},
+		{"error without a state", []Result{{Err: failure}}, 1, false, false},
 		{"failed", []Result{{State: ResultFailed, Err: failure}}, 1, false, true},
 		{"failed nil", []Result{{State: ResultFailed}}, 1, true, false},
 		{"unattempted", []Result{{State: ResultUnattempted}}, 1, true, true},

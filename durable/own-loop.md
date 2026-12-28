@@ -104,7 +104,7 @@ You can also join the queue with [`runner`](../runner/README.md), but it holds m
 
 Avoid these mistakes:
 
-- If an abort interrupts a handler that returns results, it must return `runner.PeerCanceled(ctx)` for its records. A `ResultFailed` with `ctx.Err()` is an ordinary failure and costs an attempt. `runner.Items` and `runner.WholeBatch` tell the two apart if the handler returns the error of its context.
+- If an abort interrupts a handler that returns results, it must return `runner.PeerCanceled(ctx)` for its records. A `ResultFailed` with `ctx.Err()` is an ordinary failure and costs an attempt. `PeerCanceled` returns such a failure itself if your own timeout ended the context. `runner.Items` and `runner.WholeBatch` make the same distinction if the handler returns the error of its context.
 - The runner does not recover panics. A panic ends the process, and every record that the feeder and the runner hold loses an attempt, not only the one that caused it. Recover inside the handler.
 - `Wait` and `Shutdown` return at most `ErrorLimit` failures, 16 by default, and handler failures count too. Record each result that the queue did not confirm on your own.
 - A callback must never join its own runner.

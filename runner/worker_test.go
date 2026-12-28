@@ -232,6 +232,7 @@ func TestInvalidResponsesAbortBeforeAnyCallback(t *testing.T) {
 		"short":                  {{State: ResultSucceeded}},
 		"long":                   {succeeded, succeeded, succeeded},
 		"unknown":                {succeeded, {State: ResultState(200)}},
+		"state never set":        {succeeded, {}},
 		"success with error":     {succeeded, {State: ResultSucceeded, Err: failure}},
 		"failure without error":  {succeeded, {State: ResultFailed}},
 		"unattempted with error": {succeeded, {State: ResultUnattempted, Err: failure}},
@@ -240,7 +241,7 @@ func TestInvalidResponsesAbortBeforeAnyCallback(t *testing.T) {
 			State: ResultInterrupted, Err: context.Canceled,
 		}},
 		"interrupted without error": {succeeded, {
-			State: ResultInterrupted, peerCanceled: true,
+			State: ResultInterrupted, byAbort: true,
 		}},
 	}
 	for name, response := range tests {

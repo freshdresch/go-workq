@@ -18,7 +18,7 @@ const (
 	// ResultUnattempted reports no attempt and requires a nil error and runner abort.
 	ResultUnattempted
 	// ResultInterrupted reports an attempted operation interrupted by runner abort.
-	// Construct it with PeerCanceled after observing the supplied handler context cancel.
+	// Only PeerCanceled, Items and WholeBatch construct a valid one.
 	ResultInterrupted
 )
 
@@ -26,14 +26,11 @@ const (
 type Result struct {
 	// State selects the validation and classification rules for this position.
 	State ResultState
-	// Capture validity at helper invocation, without retaining the handler context.
-	peerCanceled bool
-	// Err must be non-nil only for ResultFailed or a valid PeerCanceled result.
+	// byAbort says that Items, WholeBatch or PeerCanceled found the abort of a runner in its
+	// context. If that was another runner, an interrupted or unattempted position is a failure.
+	byAbort bool
+	// Err must be non-nil only for ResultFailed and ResultInterrupted.
 	Err error
-	// batchErr is shared by the results of one failed WholeBatch call, which is one failure.
-	batchErr *error
-	// abort is the abort that an adapter found in its context, which can be of another runner.
-	abort *abortRecord
 }
 
 // TerminalState describes final ownership disposition, not exactly-once external effects.
@@ -54,7 +51,8 @@ const (
 type ItemOutcome struct {
 	// State is the final disposition of this occurrence.
 	State TerminalState
-	// Attempts counts invocations containing this item, excluding unattempted positions.
+	// Attempts counts invocations containing this item, excluding positions that the abort of this
+	// runner left unattempted.
 	Attempts int
 	// Err is nil on success and the terminal failure error on failure. On abandonment, it wraps the
 	// latest ordinary error, or the abort cause when there was no ordinary error. If the abort
@@ -96,16 +94,12 @@ func validateResult(result Result, aborted bool) error {
 		if result.Err != nil {
 			return fmt.Errorf("unattempted result has an error: %w", result.Err)
 		}
-		if !aborted {
+		if !aborted && !result.byAbort {
 			return fmt.Errorf("unattempted result without abort")
 		}
 	case ResultInterrupted:
-		fromHelper := result.peerCanceled || result.abort != nil
-		if !fromHelper || result.Err == nil {
-			return fmt.Errorf("interrupted result not from PeerCanceled with a canceled context")
-		}
-		if !aborted && result.abort == nil {
-			return fmt.Errorf("interrupted result without abort: %w", result.Err)
+		if !result.byAbort || result.Err == nil {
+			return fmt.Errorf("interrupted result not from an adapter or PeerCanceled after an abort")
 		}
 	default:
 		return fmt.Errorf("unknown result state: %d", result.State)

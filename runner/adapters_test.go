@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -37,26 +35,22 @@ func TestItemsOrdinaryFailures(t *testing.T) {
 }
 
 func TestItemsCancellationBetweenItems(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, abort := abortableContext()
+	unattempted := Result{State: ResultUnattempted, byAbort: true}
 	var calls []int
 	handler := Items(func(_ context.Context, item int) error {
 		calls = append(calls, item)
-		cancel()
+		abort()
 		return nil
 	})
 	results := handler(ctx, []int{1, 2, 3})
 	assert.Equal(t, []int{1}, calls)
-	assert.Equal(t, []Result{
-		succeeded, {State: ResultUnattempted}, {State: ResultUnattempted},
-	}, results)
+	assert.Equal(t, []Result{succeeded, unattempted, unattempted}, results)
 	require.NoError(t, validateResults(results, 3, true))
 	calls = nil
 	results = handler(ctx, []int{4, 5})
 	assert.Empty(t, calls)
-	assert.Equal(t, []Result{
-		{State: ResultUnattempted}, {State: ResultUnattempted},
-	}, results)
+	assert.Equal(t, []Result{unattempted, unattempted}, results)
 	assert.Empty(t, handler(ctx, nil))
 }
 
@@ -91,10 +85,10 @@ func TestNilAdaptersPreserveConfigValidation(t *testing.T) {
 }
 
 func TestPeerCanceled(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, abort := abortableContext()
 	liveMarker := PeerCanceled(ctx)
 	require.Error(t, validateResults([]Result{liveMarker}, 1, false))
-	cancel()
+	abort()
 	require.Error(t, validateResults([]Result{liveMarker}, 1, true))
 	marker := PeerCanceled(ctx)
 	require.NoError(t, validateResults([]Result{marker}, 1, true))
@@ -123,25 +117,29 @@ func TestAdaptersTellAnAbortFromAFailure(t *testing.T) {
 		timeoutAround time.Duration
 		handlerErr    func(context.Context) error
 		want          error
+		outcomeErr    error
 		abandoned     uint64
 		failed        uint64
 	}{
-		"context error": {
+		"context error joined with another": {
 			timeoutAround: time.Hour,
-			handlerErr:    func(ctx context.Context) error { return fmt.Errorf("write: %w", ctx.Err()) },
+			handlerErr:    func(ctx context.Context) error { return errors.Join(ctx.Err(), failure) },
 			want:          context.DeadlineExceeded,
+			outcomeErr:    failure,
 			abandoned:     1,
 		},
 		"cause": {
 			timeoutAround: time.Hour,
-			handlerErr:    context.Cause,
+			handlerErr:    context.Cause, // As net/http does.
 			want:          context.DeadlineExceeded,
+			outcomeErr:    context.DeadlineExceeded,
 			abandoned:     1,
 		},
 		"failure during the abort": {
 			timeoutAround: time.Hour,
 			handlerErr:    func(context.Context) error { return failure },
 			want:          failure,
+			outcomeErr:    failure,
 			failed:        1,
 		},
 		"own timeout during the abort": {
@@ -152,8 +150,9 @@ func TestAdaptersTellAnAbortFromAFailure(t *testing.T) {
 				<-ctx.Done()
 				return ctx.Err()
 			},
-			want:   context.DeadlineExceeded,
-			failed: 1,
+			want:       context.DeadlineExceeded,
+			outcomeErr: context.DeadlineExceeded,
+			failed:     1,
 		},
 		"timeout around the adapter before the abort": {
 			timeoutAround: grace / 2,
@@ -161,8 +160,9 @@ func TestAdaptersTellAnAbortFromAFailure(t *testing.T) {
 				time.Sleep(2 * grace)
 				return ctx.Err()
 			},
-			want:   context.DeadlineExceeded,
-			failed: 1,
+			want:       context.DeadlineExceeded,
+			outcomeErr: context.DeadlineExceeded,
+			failed:     1,
 		},
 	}
 	for name, adapt := range adapters {
@@ -180,6 +180,10 @@ func TestAdaptersTellAnAbortFromAFailure(t *testing.T) {
 							ctx, cancel := context.WithTimeout(ctx, test.timeoutAround)
 							defer cancel()
 							return handler(ctx, items)
+						},
+						OnTerminal: func(_ int, outcome ItemOutcome) error {
+							assert.ErrorIs(t, outcome.Err, test.outcomeErr)
+							return nil
 						},
 					})
 					require.NoError(t, err)
@@ -262,279 +266,189 @@ func TestAbortByOneItemAndTheErrorOfItsPeer(t *testing.T) {
 	}
 }
 
-// net/http returns the cause of the context, not its error.
-func TestAbortInterruptsAnHTTPCall(t *testing.T) {
-	cause := errors.New("stop")
-	received := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		close(received)
-		<-r.Context().Done()
-	}))
-	defer server.Close()
-	run, err := New(Config[string]{
-		Capacity: 1,
-		Workers:  1,
-		Handler: Items(func(ctx context.Context, url string) error {
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-			if err != nil {
-				return err
-			}
-			response, err := server.Client().Do(request)
-			if err != nil {
-				return err
-			}
-			return response.Body.Close()
-		}),
-	})
-	require.NoError(t, err)
-	require.NoError(t, run.Submit(t.Context(), server.URL))
-	<-received
-	run.Abort(cause)
-
-	require.ErrorIs(t, run.Wait(), cause)
-	assert.Equal(t, uint64(1), run.Summary().Abandoned)
-}
-
-// A stage that ends its call when the stage before it aborts has a failed item, not an abort.
-func TestAbortOfAnotherRunnerIsAFailure(t *testing.T) {
-	type request struct{ ctx context.Context }
-	cases := map[string]struct {
-		wrap      func([]Result) []Result
-		succeeded uint64
-		failed    uint64
+// The end of a context that this runner did not end is a failure of each item, unless this runner
+// aborts too.
+func TestEndOfAnotherContext(t *testing.T) {
+	first := errors.New("first item failed")
+	type operation func(context.Context) error
+	handlers := map[string]struct {
+		handler     func(operation) intBatchHandler
+		interrupted int
+		succeeded   int
 	}{
-		"reported": {
-			wrap:   func(results []Result) []Result { return results },
-			failed: 1,
-		},
-		"changed to a success by the handler": {
-			wrap: func(results []Result) []Result {
-				results[0].State = ResultSucceeded
-				results[0].Err = nil
-				return results
-			},
-			succeeded: 1,
-		},
-	}
-	for name, test := range cases {
-		t.Run(name, func(t *testing.T) {
-			started := make(chan struct{})
-			wait := WholeBatch(func(ctx context.Context, _ []request) error {
-				close(started)
-				<-ctx.Done()
-				return ctx.Err()
-			})
-			second, err := New(Config[request]{
-				Capacity:    1,
-				Workers:     1,
-				FailureMode: FailureModeContinue,
-				Handler: func(ctx context.Context, items []request) []Result {
-					ctx, cancel := context.WithCancelCause(ctx)
-					defer cancel(nil)
-					requestCtx := items[0].ctx
-					stop := context.AfterFunc(requestCtx, func() { cancel(context.Cause(requestCtx)) })
-					defer stop()
-					return test.wrap(wait(ctx, items))
-				},
-			})
-			require.NoError(t, err)
-			first, err := New(Config[int]{
-				Capacity: 1,
-				Workers:  1,
-				Handler: Items(func(ctx context.Context, _ int) error {
-					if err := second.Submit(ctx, request{ctx}); err != nil {
-						return err
+		"Items": {
+			handler: func(run operation) intBatchHandler {
+				return Items(func(ctx context.Context, item int) error {
+					if item == 1 {
+						return first
 					}
-					<-ctx.Done()
-					return ctx.Err()
-				}),
-			})
-			require.NoError(t, err)
-			require.NoError(t, first.Submit(t.Context(), 1))
-			<-started
-			first.Abort(errors.New("stage 1 stops"))
-			require.Error(t, first.Wait())
-			_ = second.Shutdown(t.Context())
-
-			summary := second.Summary()
-			assert.Equal(t, test.succeeded, summary.Succeeded)
-			assert.Equal(t, test.failed, summary.Failed)
-			assert.NoError(t, summary.AbortCause)
-		})
-	}
-}
-
-// A timeout of the application is a failure, inside the operation or around the adapter.
-func TestOwnTimeoutStaysAFailure(t *testing.T) {
-	waitForEnd := func(ctx context.Context, _ int) error {
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	for name, adapt := range adapters {
-		handlers := map[string]intBatchHandler{
-			"inside": adapt(func(ctx context.Context, item int) error {
-				ctx, cancel := context.WithTimeout(ctx, time.Second)
-				defer cancel()
-				return waitForEnd(ctx, item)
-			}),
-			"around": func(ctx context.Context, items []int) []Result {
-				ctx, cancel := context.WithTimeout(ctx, time.Second)
-				defer cancel()
-				return adapt(waitForEnd)(ctx, items)
+					return run(ctx)
+				})
 			},
-		}
-		for place, handler := range handlers {
-			t.Run(name+"/"+place, func(t *testing.T) {
+			interrupted: 2,
+		},
+		"WholeBatch": {
+			handler: func(run operation) intBatchHandler {
+				return WholeBatch(func(ctx context.Context, _ []int) error { return run(ctx) })
+			},
+			interrupted: 3,
+		},
+		"WholeBatch changed to successes": {
+			handler: func(run operation) intBatchHandler {
+				batch := WholeBatch(func(ctx context.Context, _ []int) error { return run(ctx) })
+				return func(ctx context.Context, items []int) []Result {
+					results := batch(ctx, items)
+					for index := range results {
+						results[index].State = ResultSucceeded
+						results[index].Err = nil
+					}
+					return results
+				}
+			},
+			succeeded: 3,
+		},
+		"PeerCanceled": {
+			handler: func(run operation) intBatchHandler {
+				return func(ctx context.Context, _ []int) []Result {
+					_ = run(ctx)
+					return []Result{PeerCanceled(ctx), PeerCanceled(ctx), PeerCanceled(ctx)}
+				}
+			},
+			interrupted: 3,
+		},
+	}
+	ends := map[string]struct {
+		timeout    time.Duration
+		abortOther bool
+		abortOwn   bool
+	}{
+		"timeout":                 {timeout: time.Second},
+		"abort of another runner": {timeout: time.Hour, abortOther: true},
+		"abort of both":           {timeout: time.Hour, abortOther: true, abortOwn: true},
+	}
+	for name, test := range handlers {
+		for endName, end := range ends {
+			t.Run(name+"/"+endName, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					run, err := New(Config[int]{
-						Capacity: 1, Workers: 1, FailureMode: FailureModeContinue, Handler: handler,
-					})
+					other, err := New(validConfig())
 					require.NoError(t, err)
-					require.NoError(t, run.Submit(t.Context(), 1))
+					defer func() { _ = other.Shutdown(t.Context()) }()
+					var run *Runner[int]
+					handler := test.handler(func(ctx context.Context) error {
+						if end.abortOther {
+							other.Abort(errors.New("stop the other runner"))
+						}
+						<-ctx.Done()
+						if end.abortOwn {
+							run.Abort(nil)
+						}
+						return ctx.Err()
+					})
+					config := validConfig()
+					config.Workers = 1
+					config.FailureMode = FailureModeContinue
+					config.Handler = func(ctx context.Context, items []int) []Result {
+						ctx, cancelTimeout := context.WithTimeout(ctx, end.timeout)
+						defer cancelTimeout()
+						ctx, cancel := context.WithCancelCause(ctx)
+						defer cancel(nil)
+						stop := context.AfterFunc(other.ctx, func() {
+							cancel(context.Cause(other.ctx))
+						})
+						defer stop()
+						return handler(ctx, items)
+					}
+					run, err = New(config)
+					require.NoError(t, err)
+					_, err = run.SubmitBatch(t.Context(), []int{1, 2, 3})
+					require.NoError(t, err)
 
-					require.ErrorIs(t, run.Shutdown(t.Context()), context.DeadlineExceeded)
+					err = run.Shutdown(t.Context())
 					summary := run.Summary()
-					assert.Equal(t, uint64(1), summary.Failed)
-					assert.Equal(t, BoundaryHandler, summary.Failures[0].Boundary)
-					assert.NoError(t, summary.AbortCause)
+					abandoned := 0
+					if end.abortOwn {
+						abandoned = test.interrupted
+					} else {
+						assert.NoError(t, summary.AbortCause)
+					}
+					assert.EqualValues(t, test.succeeded, summary.Succeeded)
+					assert.EqualValues(t, abandoned, summary.Abandoned)
+					assert.EqualValues(t, 3-test.succeeded-abandoned, summary.Failed)
+					assert.Equal(t, name == "Items", errors.Is(err, first))
 				})
 			})
 		}
 	}
 }
 
-func TestWholeBatchErrorTakesOnePlace(t *testing.T) {
-	const (
-		batches   = 3
-		batchSize = 100
-	)
-	var outcomes []ItemOutcome
-	var batchErrs []error
-	run, err := New(Config[int]{
-		Capacity:    256,
-		Workers:     1,
-		FailureMode: FailureModeContinue,
-		Queue:       QueueConfig{MaxPushBatch: batchSize, MaxReceiveBatch: batchSize},
-		Handler: WholeBatch(func(_ context.Context, items []int) error {
-			err := fmt.Errorf("batch starting at %d failed", items[0])
-			batchErrs = append(batchErrs, err)
-			return err
-		}),
-		OnTerminal: func(_ int, outcome ItemOutcome) error {
-			outcomes = append(outcomes, outcome)
-			return nil
-		},
-	})
-	require.NoError(t, err)
-	for range batches {
-		_, err := run.SubmitBatch(t.Context(), make([]int, batchSize))
-		require.NoError(t, err)
-	}
-
-	err = run.Shutdown(t.Context())
-	for _, batchErr := range batchErrs {
-		require.ErrorIs(t, err, batchErr)
-	}
-	summary := run.Summary()
-	assert.Len(t, summary.Failures, len(batchErrs))
-	assert.Zero(t, summary.OmittedFailures)
-	assert.Equal(t, uint64(batches*batchSize), summary.Failed)
-	require.Len(t, outcomes, batches*batchSize)
-	for _, outcome := range outcomes {
-		assert.Equal(t, TerminalFailed, outcome.State)
-		assert.Error(t, outcome.Err)
-	}
-}
-
-// The errors of two WholeBatch calls in one response are two errors.
-func TestTwoWholeBatchCallsInOneResponse(t *testing.T) {
-	first := errors.New("first half")
-	second := errors.New("second half")
+func TestWholeBatchFailureRecords(t *testing.T) {
+	first := errors.New("first call")
+	second := errors.New("second call")
+	replaced := errors.New("replaced by the handler")
 	fail := func(err error) intBatchHandler {
 		return WholeBatch(func(context.Context, []int) error { return err })
 	}
 	config := validConfig()
-	config.Workers = 1
 	config.FailureMode = FailureModeContinue
-	config.Queue = QueueConfig{MaxPushBatch: 4, MaxReceiveBatch: 4}
 	config.Handler = func(ctx context.Context, items []int) []Result {
-		return append(fail(first)(ctx, items[:2]), fail(second)(ctx, items[2:])...)
+		results := append(fail(first)(ctx, items[:3]), fail(second)(ctx, items[3:])...)
+		results[1].Err = replaced
+		return results
+	}
+	var outcomeErrs []error
+	config.OnTerminal = func(_ int, outcome ItemOutcome) error {
+		outcomeErrs = append(outcomeErrs, outcome.Err)
+		return nil
 	}
 	run := newRunnerState[int](nil, 16, 1, nil)
 	run.config = config
-	run.processBatch(0, []int{1, 2, 3, 4}, make([]ItemOutcome, 4))
+	run.processBatch(0, []int{1, 2, 3, 4, 5}, make([]ItemOutcome, 5))
 
-	summary := run.Summary()
-	assert.Equal(t, uint64(4), summary.Failed)
-	require.Len(t, summary.Failures, 2)
-	assert.Same(t, first, summary.Failures[0].Err)
-	assert.Same(t, second, summary.Failures[1].Err)
+	assert.Equal(t, []error{first, replaced, first, second, second}, outcomeErrs)
+	assert.Equal(t, []FailureRecord{
+		{Boundary: BoundaryHandler, Err: first},
+		{Boundary: BoundaryHandler, Err: replaced},
+		{Boundary: BoundaryHandler, Err: second},
+	}, run.Summary().Failures)
 }
 
-// An abandoned item still tells its owner what the interrupted handler reported.
-func TestInterruptedOutcomeKeepsTheHandlerError(t *testing.T) {
-	cause := errors.New("stop")
-	rollback := errors.New("rollback failed")
-	for name, adapt := range adapters {
-		t.Run(name, func(t *testing.T) {
-			started := make(chan struct{})
-			var outcome ItemOutcome
-			run, err := New(Config[int]{
-				Capacity: 1,
-				Workers:  1,
-				Handler: adapt(func(ctx context.Context, _ int) error {
-					close(started)
-					<-ctx.Done()
-					return errors.Join(ctx.Err(), rollback)
-				}),
-				OnTerminal: func(_ int, got ItemOutcome) error {
-					outcome = got
-					return nil
-				},
-			})
-			require.NoError(t, err)
-			require.NoError(t, run.Submit(t.Context(), 1))
-			<-started
-			run.Abort(cause)
-
-			require.ErrorIs(t, run.Wait(), cause)
-			assert.Equal(t, TerminalAbandoned, outcome.State)
-			assert.ErrorIs(t, outcome.Err, cause)
-			assert.ErrorIs(t, outcome.Err, rollback)
-		})
-	}
-}
-
-// One item of the batch has no attempts left, so the call fails it and asks Delay for the others.
-func TestWholeBatchRetriesWithDifferentAttempts(t *testing.T) {
+// The first item has no attempts left, so it fails, and Delay decides about the others.
+func TestRetriesOfOneResponseWithDifferentAttempts(t *testing.T) {
 	cases := map[string]struct {
-		delay time.Duration
-		calls int
-		want  []FailureBoundary
+		adapter string
+		delay   time.Duration
+		want    []FailureBoundary
 	}{
-		"retried": {
-			calls: 2,
-			want:  []FailureBoundary{BoundaryHandler, BoundaryHandler},
+		"WholeBatch retried": {
+			adapter: "WholeBatch",
+			want:    []FailureBoundary{BoundaryHandler, BoundaryHandler},
 		},
-		"negative delay": {
-			delay: -time.Second,
-			calls: 1,
-			want:  []FailureBoundary{BoundaryHandler, BoundaryRetryPolicy},
+		"WholeBatch with a negative delay": {
+			adapter: "WholeBatch",
+			delay:   -time.Second,
+			want:    []FailureBoundary{BoundaryHandler, BoundaryRetryPolicy},
+		},
+		"Items with a negative delay": {
+			adapter: "Items",
+			delay:   -time.Second,
+			want: []FailureBoundary{
+				BoundaryHandler, BoundaryHandler, BoundaryRetryPolicy, BoundaryHandler,
+			},
 		},
 	}
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
-			calls := 0
+			failure := errors.New("failure")
 			run := newRunnerState[int](nil, 16, 1, func() {})
 			run.config = Config[int]{
 				FailureMode: FailureModeContinue,
-				Handler: WholeBatch(func(context.Context, []int) error {
-					calls++
-					return fmt.Errorf("call %d failed", calls)
+				Handler: adapters[test.adapter](func(context.Context, int) error {
+					return failure
 				}),
 				Retry: &RetryConfig{
 					MaxAttempts: 2,
-					Delay: func(FailedAttempt) (time.Duration, bool) {
+					Delay: func(failed FailedAttempt) (time.Duration, bool) {
+						assert.Same(t, failure, failed.Err)
 						return test.delay, true
 					},
 				},
@@ -552,9 +466,8 @@ func TestWholeBatchRetriesWithDifferentAttempts(t *testing.T) {
 			for _, failure := range run.Summary().Failures {
 				boundaries = append(boundaries, failure.Boundary)
 			}
-			assert.Equal(t, test.calls, calls)
 			assert.Equal(t, test.want, boundaries)
-			assert.Equal(t, uint64(3), run.Summary().Failed)
+			assert.EqualValues(t, 3, run.Summary().Failed)
 			assert.Equal(t, test.delay < 0, run.AbortCause() != nil)
 		})
 	}

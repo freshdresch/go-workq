@@ -71,7 +71,8 @@ type QueueConfig struct {
 type RetryConfig struct {
 	// MaxAttempts must be positive and includes the original handler invocation.
 	MaxAttempts int
-	// Delay is called once per eligible ordinary failure. Returning false declines the retry.
+	// Delay is called once for each failed item that has attempts left. Returning false declines
+	// the retry.
 	// It must return promptly, support concurrency and return a nonnegative duration even
 	// when declining retry. It must not wait for terminal callbacks or runner completion.
 	Delay func(FailedAttempt) (time.Duration, bool)

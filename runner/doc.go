@@ -20,7 +20,7 @@
 // The runner provides neither durable acknowledgment nor deduplication. Applications must reconcile
 // uncertain effects before retrying.
 //
-// Items checks cancellation between calls but applies failure policy only when the entire batch
+// Items checks for an abort between calls but applies failure policy only when the entire batch
 // returns. Set Queue.MaxReceiveBatch to one if that boundary must be one item. WholeBatch cannot
 // infer partial effects. Prefer native results for partially successful bulk operations.
 //

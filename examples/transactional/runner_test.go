@@ -151,7 +151,7 @@ func TestRunnerSignalsTerminalFailureAndJoinsBeforeClose(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("feeder did not join")
 	}
-	// Continue finishes the already accepted items. No worker or callback outlives Wait.
+	// FailureModeContinue finishes the already accepted items. No worker or callback outlives Wait.
 	workers.StopAdmission()
 	require.Error(t, workers.Wait())
 	outcomesMu.Lock()

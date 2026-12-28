@@ -47,13 +47,13 @@ func New[T any](config Config[T]) (*Runner[T], error) {
 	return runner, nil
 }
 
-// abortRecord is also the cause of the handlers' context, where its address identifies the abort.
-type abortRecord struct {
+// abortError is the cause of the context of a runner that aborted.
+type abortError struct {
 	cause error
 }
 
-func (a *abortRecord) Error() string { return a.cause.Error() }
-func (a *abortRecord) Unwrap() error { return a.cause }
+func (e *abortError) Error() string { return e.cause.Error() }
+func (e *abortError) Unwrap() error { return e.cause }
 
 type lifecycle struct {
 	mu                 sync.Mutex
@@ -61,7 +61,7 @@ type lifecycle struct {
 	active             int
 	admissionsDone     chan struct{}
 	coordinatorStarted bool
-	abortRecord        atomic.Pointer[abortRecord]
+	abortErr           atomic.Pointer[abortError]
 	aborting           chan struct{}
 	done               chan struct{}
 	completed          bool
