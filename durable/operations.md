@@ -66,7 +66,7 @@ The sentence is for people and can change with each release. A program uses `Rea
 | `ReasonReady` | The record is ready, but the queue has not loaded it yet. | Compare `Held` and `Loaded` with `ItemsLimit` in `Delivery`. If they reach it together, records must end first, or [raise `Delivery.Items`](README.md#process-records). Otherwise, others go first, or the queue loads the record in a moment. If `Record.Canceled` is true, it does not run, and the next `Open` drops it. |
 | `ReasonMemory` | The record is ready, but the next record to load does not fit in the free part of `Delivery.Retained`. The next one can be this record or another one, also of another priority or limit. Nothing else loads before it, even if it would fit. | Held and loaded records must end first, or [raise `Delivery.Retained`](README.md#process-records). |
 | `ReasonLimited` | The record is ready, but its [limit](README.md#limit-how-often-records-start) allows no further start now, or none beyond those of its loaded records, which go first. | Look at `LimitCause`. After `LimitCauseRate`, the next start is at `NextStart`. After `LimitCauseLoaded`, the limit has room, and its loaded records wait for a `Receive`. If `Delivery.Receivers` is then zero, all workers are busy, or none runs. After `LimitCauseRunning`, `LongestHeld` is the record that has been held the longest. After `LimitCauseMissing`, add the limit to `Config.Limits`. |
-| `ReasonScheduled` | The record waits for `Record.DueAt`, for its `RunAt`, a retry, or a snooze. | To run it at once, call `RetryNow`. |
+| `ReasonScheduled` | The record waits for `Record.DueAt`, for its `RunAt`, a retry, or a snooze. The queue does not know why a handler snoozed a record, so [log the reason](README.md#the-destination-is-down-or-the-record-is-bad). | To run it at once, call `RetryNow`. |
 | `ReasonBlocked` | An earlier record of the same `SerialKey` is not finished. `Head` is the one that holds the key. | Look at `Head`. If it is dead, it [stops its key](README.md#run-records-in-order), and `ExpiresAt` is when it expires. |
 | `ReasonDead` | The record has no attempts left. `ExpiresAt` is when it expires, or zero if this session does not expire it. | [Retry or drop it](README.md#handle-dead-records). |
 
@@ -329,6 +329,7 @@ Your application can link to a record. Its address is `Prefix + "/records/" + ID
 
 - **Payloads are hidden by default, because they can hold personal data.** With `FormatPayload`, everyone who can open the page can read them. Your function can leave out what they should not see.
 - **The page of a record always shows the text of its last error.** It holds whatever your handler put into it, which can be sensitive.
+- **The list of scheduled records can show runs that will do nothing.** After you change or remove a [schedule](README.md#change-schedules-while-the-program-runs), its stored runs stay in the list at their old times, and each finishes without a call when it comes due.
 - **To log who changed what, set `OnChange` and let your sign-in put the user into the context of the request.** The [tested example](statuspage/example_test.go) shows both. `OnChange` runs after the change and before the answer, also for a change that the queue refused, but not for a request that the page refused before it asked the queue, such as one from another site or one that found the queue too busy. Its context has the values of the request, but it does not end if the browser leaves and has no deadline, so give slow work a time limit of its own. If the process dies right after a change, `OnChange` does not see it.
 - **`AllowChanges` has no roles.** Everyone who can open the page can then drop a record or cancel a running one, which deletes its payload for good. To let some people only read, mount two handlers at two paths.
 - **Everyone who can open the page can slow the queue down**, because its reads run between the commands of your application. In a test on a busy laptop with `ProcessCrash`, one caller made about 600 submissions a second in the median. Beside one loop that reloaded a filtered list over 33,000 records, it made about 250. The handler lets only one request at a time ask the queue, so 64 such loops were not much worse, with about 240 a second. Each handler has a line of its own, so two of them can ask at the same time.
@@ -365,7 +366,16 @@ To start over with an empty queue, close it and delete the whole directory. **Th
 
 ## Back up and restore
 
-To back up, close the queue, and then copy `queue.sqlite3` and, if it exists, `queue.sqlite3-wal`. **Keep the service stopped until the copy ends.** No call of this package holds the lock during a copy, so a program that opens the queue before the end can spoil the backup. Copying the files of an open queue is not supported.
+To back up, close the queue, and then copy `queue.sqlite3` and, if it exists, `queue.sqlite3-wal`. **Keep the service stopped until the copy ends.** No call of this package holds the lock during a copy, so a program that opens the queue before the end can spoil the backup. Copying the files of an open queue is not supported. Give each backup a new directory.
+
+A service can do this while the rest of the program runs on. In the [tested example](jobs/example_backup_test.go), `runWithBackups` runs the jobs, and for each request it stops them, closes the queue, copies the store, and opens it again. You can copy that function and `copyStore`, which syncs the files and gives the directory its name only once the copy is complete:
+
+- Each `Open` needs all kinds and schedules again, so register them in the function that opens the queue.
+- While `current` holds nil, answer with an error that clients repeat, such as the HTTP status 503. Do the same after `ErrStopped`, which a request gets if it took the queue right before. Build the handlers of the [metrics](#export-metrics) and the status page for each request, because the queue changes.
+- The pause is the time that the running jobs need, at most `StopTimeout` if they obey their context, plus the copy and the `Open`. The jobs that the stop canceled run again afterward.
+- If the copy fails, the service goes on without a backup, so raise an alert for the error in `result`.
+- A job can request a backup, but it must not wait for the result, because the backup waits for the job.
+- In a server, cancel `ctx` only after the HTTP server has stopped, [as for `Run`](README.md#run-the-queue-in-a-server). If `open` also starts `RelayOutbox`, `Close` stops it.
 
 A restore also brings back the past. Records submitted after the backup are missing, and work that finished after it runs again, so its effects must be safe to repeat.
 
@@ -390,7 +400,7 @@ In this release, no call changes the format of a store. A store that a developme
 
 ## Offline operations
 
-`Inspect`, `Maintain`, `ChangeDurability`, and `Resize` work on a closed queue. Stop and join the workers, and close the queue first. While another owner has the directory open, they return `ErrInUse`, and while they run, no other owner can open it. They never create a store or finish a creation. For a directory without `queue.sqlite3` or without `LOCK`, they return `ErrStorage` and name the missing file.
+`Inspect`, `Maintain`, `ChangeDurability`, and `Resize` work on a closed queue. Stop and join the workers, and close the queue first. While another owner has the directory open, they return `ErrInUse`, and while they run, no other owner can open it. They never create a store or finish a creation. For a directory without `queue.sqlite3` or without `LOCK`, they return `ErrStorage` and name the missing file. A restored backup has no `LOCK` until you open it once.
 
 `Inspect(ctx, directory, ids)` validates and syncs the store, including a WAL that a crash left, and returns its counts and the status of up to 256 IDs. With an error, the whole result is zero. It cannot bring back operations that a power loss undid. Do not open the store between several calls that must agree.
 
@@ -408,7 +418,7 @@ If a `MaintenanceError` comes back, read `WALBytes` only if `WALValid` is set, a
 2. Call `Inspect`. Use its `Store.UUID` as `UUID`, and its `Store.Policy` as `Expected`.
 3. Copy `Expected` to `Next`, and edit the limits.
 4. Call `Resize`.
-5. Open the queue. Each field of `Config.Policy` that your program sets must have its new value. If you set `Config.Runtime`, start again from what `DefaultRuntime` returns for them.
+5. Open the queue. Each field of `Config.Policy` that your program sets must have its new value, so [leave them at zero](README.md#limits-of-a-store) in a service. If you set `Config.Runtime`, start again from what `DefaultRuntime` returns for them.
 
 If the new limits are lower, they must fit all pending records, all receipts, and all producers. `MaxPayload` and `MaxCodec` can become lower only if no finished record has a receipt left, because the store no longer knows the lengths of finished records. Otherwise, `Resize` returns `ErrCapacity`. In that case, open the queue with the old limits, retire the IDs or let their receipts reach the end of their period, wait until `Snapshot().Store.Counts` shows that their receipts are gone, close the queue, and call `Resize` again. A lower `DatabaseLimit` must fit the pages and the length of the file, and free pages still count. Call `Maintain` first, more than once if needed, to return them.
 
