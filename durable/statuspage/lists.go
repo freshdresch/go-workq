@@ -19,19 +19,32 @@ const (
 )
 
 // listNames are the names of the lists in the addresses of the page.
-type listNames struct{ Ready, Held, Scheduled, Retries, Blocked, Dead string }
+type listNames struct {
+	Ready     string
+	Held      string
+	Scheduled string
+	Retries   string
+	Blocked   string
+	Dead      string
+}
 
 var names = listNames{
-	Ready: "ready", Held: "held", Scheduled: "scheduled",
-	Retries: "retries", Blocked: "blocked", Dead: "dead",
+	Ready:     "ready",
+	Held:      "held",
+	Scheduled: "scheduled",
+	Retries:   "retries",
+	Blocked:   "blocked",
+	Dead:      "dead",
 }
 
 // list is one of the lists of the queue, with the time that matters for its state.
 type list struct {
-	Name, Title, Order string
-	TimeName           string
-	timeOf             func(durable.Record) time.Time
-	query              durable.RecordQuery
+	Name     string
+	Title    string
+	Order    string
+	TimeName string
+	timeOf   func(durable.Record) time.Time
+	query    durable.RecordQuery
 }
 
 var lists = []list{
@@ -82,7 +95,8 @@ type listPage struct {
 	Rows []row
 	Kind string
 	// After is the cursor of this page, and Next that of the following one. Either can be empty.
-	After, Next durable.Cursor
+	After durable.Cursor
+	Next  durable.Cursor
 }
 
 type row struct {
@@ -90,7 +104,7 @@ type row struct {
 	Time time.Time
 }
 
-func (p listPage) Short() bool    { return len(p.Rows) < recordsPerPage }
+func (p listPage) NotFull() bool  { return len(p.Rows) < recordsPerPage }
 func (p listPage) MayRetry() bool { return p.Name == names.Dead && len(p.Rows) > 0 }
 
 // PagePath is one value, because html/template escapes the = in a query that follows a path.
@@ -121,10 +135,14 @@ func handleList(turns queueTurns) http.Handler {
 		if index < 0 {
 			return site.problem(noSuchPage)
 		}
+
 		given := r.URL.Query()
 		page := listPage{
-			list: lists[index], Kind: given.Get("kind"), After: durable.Cursor(given.Get("after")),
+			list:  lists[index],
+			Kind:  given.Get("kind"),
+			After: durable.Cursor(given.Get("after")),
 		}
+
 		longest := turns.queue.Snapshot().Store.Policy.MaxCodec
 		if durable.Bytes(len(page.Kind)) > longest {
 			return site.problem(problem{
@@ -132,43 +150,50 @@ func handleList(turns queueTurns) http.Handler {
 				fmt.Sprintf("This kind is too long. The queue allows at most %d bytes.", longest),
 			})
 		}
+
 		return turns.take(r, site, func(ctx context.Context, queue *durable.Queue) answer {
 			return readList(ctx, r.Context(), queue, site, page)
 		})
 	})
 }
 
-// readList stops between two calls to the queue if client has ended, because nobody then reads the
-// page.
+// readList stops between two calls to the queue if the client has left, because nobody then reads
+// the page. Only clientCtx says so, because ctx outlives the client.
 func readList(
-	ctx, client context.Context,
+	ctx, clientCtx context.Context,
 	queue *durable.Queue,
 	site siteInfo,
 	page listPage,
 ) answer {
 	query := page.query
-	query.Codec, query.After = page.Kind, page.After
+	query.Codec = page.Kind
+	query.After = page.After
+
 	// A page of the queue can be short, or empty, although more records follow.
-	for range maxCallsPerPage {
-		if client.Err() != nil {
+	for call := range maxCallsPerPage {
+		if clientCtx.Err() != nil {
 			return site.problem(busy)
 		}
+
 		query.Limit = recordsPerPage - len(page.Rows)
 		found, err := queue.ListRecords(ctx, query)
-		// Only the first call has a cursor from outside.
-		if page.After != "" && page.Next == "" && errors.Is(err, durable.ErrInvalidInput) {
+		cursorFromAddress := call == 0 && page.After != ""
+		if cursorFromAddress && errors.Is(err, durable.ErrInvalidInput) {
 			return site.problem(badCursor)
 		}
 		if err != nil {
 			return site.problem(problemOf(err))
 		}
+
 		for _, record := range found.Records {
 			page.Rows = append(page.Rows, row{Record: record, Time: page.timeOf(record)})
 		}
-		page.Next, query.After = found.Next, found.Next
-		if page.Next == "" || !page.Short() {
+		page.Next = found.Next
+		query.After = found.Next
+		if page.Next == "" || !page.NotFull() {
 			break
 		}
 	}
+
 	return site.page(http.StatusOK, "list", page.Title, page)
 }

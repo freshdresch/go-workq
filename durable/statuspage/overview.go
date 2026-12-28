@@ -10,13 +10,10 @@ import (
 )
 
 const (
-	// nearlyFull is the share of a limit, in percent, from which the page warns.
-	nearlyFull = 80
-	// A store for one or two known producers normally uses all of a limit below this.
-	leastProducers = 10
+	nearlyFullPercent = 80
+	// A lower MaxProducers is normally the exact number of known producers, so it is always full.
+	minProducersToWarn = 10
 )
-
-const pageSize durable.Bytes = 4096
 
 type overview struct {
 	durable.Snapshot
@@ -33,14 +30,15 @@ type backlog struct {
 	Since    time.Time
 }
 
-// usage compares one limit of the store with what counts toward it.
+// usage compares one capacity of the store with what counts toward it.
 type usage struct {
-	Name        string
-	Used, Limit string
-	Known       bool
-	Empty       bool
-	Percent     uint64
-	// Warning is empty if there is enough room.
+	Name     string
+	Used     string
+	Capacity string
+	// Known is false while the queue has no valid sizes of its files.
+	Known   bool
+	Empty   bool
+	Percent uint64
 	Warning string
 }
 
@@ -51,7 +49,6 @@ func (u usage) Share() string {
 	return fmt.Sprintf("%d%%", u.Percent)
 }
 
-// limitRow has methods for the template.
 type limitRow struct{ durable.LimitStats }
 
 // Settings is empty for a limit that the session does not have.
@@ -80,8 +77,9 @@ func (l limitRow) HeldText() string {
 	return countText(l.Held) + " of " + countText(l.Limit.MaxRunning)
 }
 
-// Alert leaves out a limit that the store keeps only for its rate.
-func (l limitRow) Alert() bool { return !l.Configured && l.Pending > 0 }
+// Stuck reports whether records wait for a limit that this session does not have. Without records,
+// the store keeps such a limit only for its rate.
+func (l limitRow) Stuck() bool { return !l.Configured && l.Pending > 0 }
 
 // shortDuration leaves out the zeros at the end of a text such as 24h0m0s.
 func shortDuration(duration time.Duration) string {
@@ -105,67 +103,91 @@ func handleOverview(queue *durable.Queue, site siteInfo) http.Handler {
 }
 
 func newOverview(snapshot durable.Snapshot, limits []durable.LimitStats) overview {
-	store, since := snapshot.Store, snapshot.BacklogByPriority
-	counts, policy := store.Counts, store.Policy
+	store := snapshot.Store
 	scheduled := store.Scheduled + store.Retries.Scheduled
-	others := scheduled + store.Retries.Dead + store.Blocked + snapshot.Delivery.Held
+	notReady := scheduled + store.Retries.Dead + store.Blocked + snapshot.Delivery.Held
+	pending := store.Counts.PendingItems
+	// The number of held records can be a moment older than the others.
+	ready := pending - min(notReady, pending)
 
-	usedPages := durable.Bytes(store.PageCount-store.FreePages) * pageSize
-	database := usageOf("Database for new records", usedPages, store.RecordLimit, bytesText)
-	log := usageOf("Write-ahead log", store.WALBytes, snapshot.Disk.WALRefusal, bytesText)
-	producers := usageOf("Producers", counts.Producers, policy.MaxProducers, countText)
-	if policy.MaxProducers < leastProducers {
-		producers.Warning = ""
-	}
 	limitRows := make([]limitRow, len(limits))
 	for index, limit := range limits {
 		limitRows[index] = limitRow{limit}
 	}
-	database.Known, log.Known = snapshot.Disk.Valid, snapshot.Disk.Valid
+
+	backlogSince := snapshot.BacklogByPriority
 	return overview{
-		Snapshot: snapshot,
-		State:    stateText(snapshot),
-		// The number of held records can be a moment older than the others.
-		Ready:     counts.PendingItems - min(others, counts.PendingItems),
+		Snapshot:  snapshot,
+		State:     stateText(snapshot),
+		Ready:     ready,
 		Scheduled: scheduled,
 		Limits:    limitRows,
 		Backlog: []backlog{
-			{durable.PriorityHigh, since.High},
-			{durable.PriorityNormal, since.Normal},
-			{durable.PriorityLow, since.Low},
+			{durable.PriorityHigh, backlogSince.High},
+			{durable.PriorityNormal, backlogSince.Normal},
+			{durable.PriorityLow, backlogSince.Low},
 		},
-		Usage: []usage{
-			usageOf("Pending records", counts.PendingItems, policy.MaxPendingItems, countText),
-			usageOf("Pending payloads", counts.PendingPayload, policy.MaxPendingPayload, bytesText),
-			usageOf("Receipts", counts.Receipts, policy.MaxReceipts, countText),
-			producers,
-			database,
-			log,
-		},
+		Usage: usageOfStore(store, snapshot.Disk),
+	}
+}
+
+func usageOfStore(store durable.StoreInfo, disk durable.DiskStats) []usage {
+	counts := store.Counts
+	policy := store.Policy
+
+	producers := usageOf("Producers", counts.Producers, policy.MaxProducers, countText)
+	if policy.MaxProducers < minProducersToWarn {
+		producers.Warning = ""
+	}
+
+	const databasePageSize durable.Bytes = 4096
+	usedBytes := durable.Bytes(store.PageCount-store.FreePages) * databasePageSize
+	database := usageOf("Database for new records", usedBytes, store.RecordLimit, bytesText)
+	database.Known = disk.Valid
+	wal := usageOf("Write-ahead log", store.WALBytes, disk.WALRefusal, bytesText)
+	wal.Known = disk.Valid
+
+	return []usage{
+		usageOf("Pending records", counts.PendingItems, policy.MaxPendingItems, countText),
+		usageOf("Pending payloads", counts.PendingPayload, policy.MaxPendingPayload, bytesText),
+		usageOf("Receipts", counts.Receipts, policy.MaxReceipts, countText),
+		producers,
+		database,
+		wal,
 	}
 }
 
 func usageOf[T durable.Count | durable.Bytes](
 	name string,
-	used, limit T,
+	used, capacity T,
 	text func(T) string,
 ) usage {
-	// The reserve of the database can leave nothing for new records.
-	percent := uint64(100)
-	if limit > 0 {
-		percent = uint64(min(100*float64(used)/float64(limit), 100))
-	}
+	percent := percentOf(used, capacity)
 	warning := ""
 	switch {
 	case percent == 100:
 		warning = "full"
-	case percent >= nearlyFull:
+	case percent >= nearlyFullPercent:
 		warning = "nearly full"
 	}
+
 	return usage{
-		Name: name, Used: text(used), Limit: text(limit),
-		Known: true, Empty: used == 0, Percent: percent, Warning: warning,
+		Name:     name,
+		Used:     text(used),
+		Capacity: text(capacity),
+		Known:    true,
+		Empty:    used == 0,
+		Percent:  percent,
+		Warning:  warning,
 	}
+}
+
+func percentOf[T durable.Count | durable.Bytes](used, capacity T) uint64 {
+	// The reserve of the database can leave nothing for new records.
+	if capacity == 0 {
+		return 100
+	}
+	return uint64(min(100*float64(used)/float64(capacity), 100))
 }
 
 func (o overview) NeedsMaintenance() bool {
@@ -203,20 +225,4 @@ func stateText(snapshot durable.Snapshot) string {
 	default:
 		return snapshot.State.String()
 	}
-}
-
-// refusedID is a text that is not an ID. The form shows it again.
-type refusedID string
-
-func handleLookup(site siteInfo) http.Handler {
-	return answerWith(func(r *http.Request) answer {
-		text := strings.TrimSpace(r.URL.Query().Get("id"))
-		id, err := durable.ParseID(text)
-		if err != nil {
-			return site.page(
-				http.StatusBadRequest, "lookup", "Look up a record", refusedID(text),
-			)
-		}
-		return redirect(site.recordPath(id), nil)
-	})
 }

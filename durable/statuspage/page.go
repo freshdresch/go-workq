@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	_ "embed" // For the template and the style.
+	_ "embed"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -90,22 +90,29 @@ func (v view) RecordPath(id durable.ID) string { return v.site.recordPath(id) }
 
 func (v view) MaintenanceStopsChanges() bool { return v.site.maintenanceStopsChanges }
 
-// Outcome leaves out a drop or a cancellation if the page shows the record in another state.
-func (v view) Outcome() outcome {
-	result := v.site.outcome
-	status, _ := v.Body.(statusPage)
-	if !status.Dropped() && !v.Problem() {
-		result.Dropped = 0
+// ShownOutcome leaves out a drop or a cancellation if the page shows the record in another state. A
+// canceled record is dropped once it has ended.
+func (v view) ShownOutcome() outcome {
+	shown := v.site.outcome
+	if v.IsProblem() {
+		return shown
 	}
+
+	ended, _ := v.Body.(notPendingPage)
 	pending, _ := v.Body.(recordPage)
-	if !pending.Record.Canceled && !status.Dropped() && !v.Problem() {
-		result.Canceled = 0
+	dropped := ended.Dropped()
+	canceled := pending.Record.Canceled || dropped
+	if !dropped {
+		shown.Dropped = 0
 	}
-	return result
+	if !canceled {
+		shown.Canceled = 0
+	}
+	return shown
 }
 
-// Problem reports whether the page stands in place of the one that was asked for.
-func (v view) Problem() bool {
+// IsProblem reports whether the page stands in place of the one that was asked for.
+func (v view) IsProblem() bool {
 	_, ok := v.Body.(problem)
 	return ok
 }
@@ -117,26 +124,29 @@ func (v view) Subject() string {
 		return body.Record.ID.String()
 	case durable.Record:
 		return body.ID.String()
-	case statusPage:
+	case notPendingPage:
 		return body.ID.String()
 	default:
 		return ""
 	}
 }
 
-func (v view) Refused() string {
+func (v view) RefusedID() string {
 	text, _ := v.Body.(refusedID)
 	return string(text)
 }
 
 type recordLink struct {
-	Path, Producer string
-	Sequence       uint64
+	Path     string
+	Producer string
+	Sequence uint64
 }
 
 func (v view) Link(id durable.ID) recordLink {
 	return recordLink{
-		Path: v.site.recordPath(id), Producer: fmt.Sprintf("%x", id.Producer), Sequence: id.Sequence,
+		Path:     v.site.recordPath(id),
+		Producer: fmt.Sprintf("%x", id.Producer),
+		Sequence: id.Sequence,
 	}
 }
 
@@ -158,8 +168,9 @@ func (s siteInfo) page(status int, name, title string, body any) answer {
 
 // problem is a page in place of the one that was asked for.
 type problem struct {
-	status      int
-	Title, Text string
+	status int
+	Title  string
+	Text   string
 }
 
 func (p problem) withoutChange() problem {
@@ -232,7 +243,9 @@ func roundLatency(duration time.Duration) string {
 }
 
 type when struct {
-	Exact, Machine, Age string
+	Exact   string
+	Machine string
+	Age     string
 }
 
 // newWhen returns an empty Exact for a time that the queue does not know.

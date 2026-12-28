@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -15,7 +16,7 @@ type recordPage struct {
 	Payload payloadText
 }
 
-// Sentence is that of Explain, which starts with the state.
+// Sentence makes a sentence of the text of the embedded Explanation.
 func (p recordPage) Sentence() string {
 	text := p.String()
 	first, size := utf8.DecodeRuneInString(text)
@@ -34,14 +35,14 @@ func (p recordPage) MayRetry() bool {
 	return p.Record.State == durable.RecordScheduled || p.Dead()
 }
 
-// statusPage has methods for the template.
-type statusPage struct{ durable.Status }
+// notPendingPage says what became of a record, or that the queue does not know it.
+type notPendingPage struct{ durable.Status }
 
-func (p statusPage) Finished() bool { return p.Kind == durable.StatusAcknowledged }
-func (p statusPage) Dropped() bool  { return p.Kind == durable.StatusDropped }
-func (p statusPage) Expired() bool  { return p.Kind == durable.StatusExpired }
-func (p statusPage) Retired() bool  { return p.Kind == durable.StatusRetired }
-func (p statusPage) Absent() bool   { return p.Kind == durable.StatusAbsent }
+func (p notPendingPage) Finished() bool { return p.Kind == durable.StatusAcknowledged }
+func (p notPendingPage) Dropped() bool  { return p.Kind == durable.StatusDropped }
+func (p notPendingPage) Expired() bool  { return p.Kind == durable.StatusExpired }
+func (p notPendingPage) Retired() bool  { return p.Kind == durable.StatusRetired }
+func (p notPendingPage) Absent() bool   { return p.Kind == durable.StatusAbsent }
 
 func pathID(r *http.Request) (durable.ID, error) {
 	return durable.ParseID(r.PathValue("producer") + "/" + r.PathValue("sequence"))
@@ -71,17 +72,18 @@ func readRecord(
 ) answer {
 	explanation, err := queue.Explain(ctx, id)
 	if errors.Is(err, durable.ErrNotFound) {
-		return readStatus(ctx, queue, site, id)
+		return readNotPending(ctx, queue, site, id)
 	}
 	if err != nil {
 		return site.problem(problemOf(err))
 	}
+
 	page := recordPage{Explanation: explanation, Payload: payloadText{Hidden: true}}
 	if format == nil {
 		return site.page(http.StatusOK, "record", "Record", page)
 	}
 
-	payload, err := queue.ReadPayload(ctx, id, readPayloadBytes)
+	payload, err := queue.ReadPayload(ctx, id, maxReadBytes)
 	if errors.Is(err, durable.ErrNotFound) {
 		page.Payload = payloadText{Problem: "The record finished while this page was read."}
 		return site.page(http.StatusOK, "record", "Record", page)
@@ -89,6 +91,7 @@ func readRecord(
 	if err != nil {
 		return site.problem(problemOf(err))
 	}
+
 	return func(w http.ResponseWriter, r *http.Request) {
 		// The function of the application can take long, so it runs after the turn.
 		page.Payload = newPayloadText(r.Context(), payload, format)
@@ -96,16 +99,37 @@ func readRecord(
 	}
 }
 
-// readStatus says what became of a record that is not pending.
-func readStatus(ctx context.Context, queue *durable.Queue, site siteInfo, id durable.ID) answer {
+func readNotPending(
+	ctx context.Context,
+	queue *durable.Queue,
+	site siteInfo,
+	id durable.ID,
+) answer {
 	statuses, err := queue.Lookup(ctx, []durable.ID{id})
 	if err != nil {
 		return site.problem(problemOf(err))
 	}
-	page := statusPage{statuses[0]}
-	code := http.StatusOK
+
+	page := notPendingPage{statuses[0]}
+	httpStatus := http.StatusOK
 	if page.Absent() {
-		code = http.StatusNotFound
+		httpStatus = http.StatusNotFound
 	}
-	return site.page(code, "status", "Record", page)
+	return site.page(httpStatus, "notPending", "Record", page)
+}
+
+// refusedID is a text that is not an ID. The form for a lookup shows it again.
+type refusedID string
+
+func handleLookup(site siteInfo) http.Handler {
+	return answerWith(func(r *http.Request) answer {
+		text := strings.TrimSpace(r.URL.Query().Get("id"))
+		id, err := durable.ParseID(text)
+		if err != nil {
+			return site.page(
+				http.StatusBadRequest, "lookup", "Look up a record", refusedID(text),
+			)
+		}
+		return redirect(site.recordPath(id), nil)
+	})
 }

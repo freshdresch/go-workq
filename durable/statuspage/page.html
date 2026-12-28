@@ -32,15 +32,15 @@
 {{end}}
 
 {{define "outcome"}}
-{{- with .Outcome}}
+{{- with .ShownOutcome}}
 {{- if or .Retried .Dropped .Canceled .MovedOn .NotRetried .HasUnconfirmed .NoneSelected}}
 <div class="notice" role="status">
 {{- if .NoneSelected}}<p>No record was selected.</p>{{end}}
 {{- if eq .Retried 1}}<p>1 record will run again.</p>
 {{- else if .Retried}}<p>{{.Retried}} records will run again.</p>{{end}}
-{{- if and .Dropped $.Problem}}<p>The queue confirmed the drop, but this page cannot show the record.</p>
+{{- if and .Dropped $.IsProblem}}<p>The queue confirmed the drop, but this page cannot show the record.</p>
 {{- else if .Dropped}}<p>The record was dropped.</p>{{end}}
-{{- if and .Canceled $.Problem}}<p>The queue confirmed that the record is canceled, but this page cannot show it.</p>
+{{- if and .Canceled $.IsProblem}}<p>The queue confirmed that the record is canceled, but this page cannot show it.</p>
 {{- else if .Canceled}}<p>The record was canceled.</p>{{end}}
 {{- if eq .MovedOn 1}}<p>1 record is no longer as the page showed it, so this request did nothing to it. An earlier click or someone else may have changed it.</p>
 {{- else if .MovedOn}}<p>{{.MovedOn}} records are no longer as the page showed them, so this request did nothing to them. An earlier click or someone else may have changed them.</p>{{end}}
@@ -68,7 +68,7 @@
 {{define "find"}}
 <form class="find" action="{{.Base}}/lookup" method="get">
 <label for="id">Look up a record by its ID</label>
-<div class="field"><input id="id" name="id" required spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="producer/sequence"{{with .Refused}} value="{{display .}}"{{end}}><button>Look up</button></div>
+<div class="field"><input id="id" name="id" required spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="producer/sequence"{{with .RefusedID}} value="{{display .}}"{{end}}><button>Look up</button></div>
 <p class="quiet">An ID is 32 hexadecimal digits, a slash, and a number.</p>
 </form>
 {{end}}
@@ -149,12 +149,25 @@
 {{if .Limits}}
 <h2>Limits</h2>
 <table class="records" role="table">
-<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Limit</th><th scope="col" role="columnheader">Pending</th><th scope="col" role="columnheader">Ready</th><th scope="col" role="columnheader">Held</th><th scope="col" role="columnheader">Next by rate</th><th scope="col" role="columnheader">Oldest held since</th><th scope="col" role="columnheader">Backlog since</th></tr></thead>
+<thead role="rowgroup"><tr role="row">
+<th scope="col" role="columnheader">Limit</th>
+<th scope="col" role="columnheader">Pending</th>
+<th scope="col" role="columnheader">Ready</th>
+<th scope="col" role="columnheader">Held</th>
+<th scope="col" role="columnheader">Next by rate</th>
+<th scope="col" role="columnheader">Oldest held since</th>
+<th scope="col" role="columnheader">Backlog since</th>
+</tr></thead>
 <tbody role="rowgroup">
 {{- $stopped := .DeliveryStopped}}
 {{- range .Limits}}
-<tr role="row"{{if .Alert}} class="alert"{{end}}><th scope="row" role="rowheader" data-label="Limit"><span><bdi>{{display .Limit.Name}}</bdi> {{if .Alert}}<strong>not configured, so its records do not start</strong>{{else if not .Configured}}<small>not configured</small>{{else}}<small>{{.Settings}}</small>{{end}}</span></th>
-<td role="cell" data-label="Pending" class="number">{{count .Pending}}</td><td role="cell" data-label="Ready" class="number">{{count .Ready}}</td><td role="cell" data-label="Held" class="number">{{.HeldText}}</td><td role="cell" data-label="Next by rate">{{if or $stopped (not .Configured)}}not in this session{{else if not .Limit.Starts}}no rate{{else if .NextStart.IsZero}}now{{else}}{{template "when" (when $.Now .NextStart)}}{{end}}</td><td role="cell" data-label="Oldest held since">{{if .HeldSince.IsZero}}<span class="quiet">none held</span>{{else}}{{template "when" (when $.Now .HeldSince)}}{{end}}</td><td role="cell" data-label="Backlog since">{{if $stopped}}not in this session{{else if .BacklogSince.IsZero}}<span class="quiet">no backlog</span>{{else}}{{template "when" (when $.Now .BacklogSince)}}{{end}}</td></tr>
+<tr role="row"{{if .Stuck}} class="alert"{{end}}><th scope="row" role="rowheader" data-label="Limit"><span><bdi>{{display .Limit.Name}}</bdi> {{if .Stuck}}<strong>not configured, so its records do not start</strong>{{else if not .Configured}}<small>not configured</small>{{else}}<small>{{.Settings}}</small>{{end}}</span></th>
+<td role="cell" data-label="Pending" class="number">{{count .Pending}}</td>
+<td role="cell" data-label="Ready" class="number">{{count .Ready}}</td><td role="cell" data-label="Held" class="number">{{.HeldText}}</td>
+<td role="cell" data-label="Next by rate">{{if or $stopped (not .Configured)}}not in this session{{else if not .Limit.Starts}}no rate{{else if .NextStart.IsZero}}now{{else}}{{template "when" (when $.Now .NextStart)}}{{end}}</td>
+<td role="cell" data-label="Oldest held since">{{if .HeldSince.IsZero}}<span class="quiet">none held</span>{{else}}{{template "when" (when $.Now .HeldSince)}}{{end}}</td>
+<td role="cell" data-label="Backlog since">{{if $stopped}}not in this session{{else if .BacklogSince.IsZero}}<span class="quiet">no backlog</span>{{else}}{{template "when" (when $.Now .BacklogSince)}}{{end}}</td>
+</tr>
 {{- end}}
 </tbody>
 </table>
@@ -162,11 +175,11 @@
 
 <h2>Store</h2>
 <table class="usage">
-<thead><tr><th scope="col">Limit</th><th scope="col">Used</th><th scope="col" class="share">Share</th></tr></thead>
+<thead><tr><th scope="col">Capacity</th><th scope="col">Used</th><th scope="col" class="share">Share</th></tr></thead>
 <tbody>
 {{- range .Usage}}
 <tr{{if and .Known .Warning}} class="alert"{{end}}><th scope="row">{{.Name}}</th>
-{{- if .Known}}<td class="number">{{.Used}} of {{.Limit}}</td><td class="share"><svg class="bar" aria-hidden="true"><rect class="track" width="100%" height="100%" rx="4"/><rect width="{{.Percent}}%" height="100%" rx="4"/></svg> {{.Share}}{{with .Warning}} <strong>{{.}}</strong>{{end}}</td>
+{{- if .Known}}<td class="number">{{.Used}} of {{.Capacity}}</td><td class="share"><svg class="bar" aria-hidden="true"><rect class="track" width="100%" height="100%" rx="4"/><rect width="{{.Percent}}%" height="100%" rx="4"/></svg> {{.Share}}{{with .Warning}} <strong>{{.}}</strong>{{end}}</td>
 {{- else}}<td class="number">unknown</td><td class="share"></td>{{end}}</tr>
 {{- end}}
 </tbody>
@@ -192,13 +205,23 @@
 <table class="records" role="table">
 <thead role="rowgroup"><tr role="row">
 {{- if $select}}<th scope="col" role="columnheader">Select</th>{{end -}}
-<th scope="col" role="columnheader">ID</th><th scope="col" role="columnheader">Kind</th><th scope="col" role="columnheader">Priority</th><th scope="col" role="columnheader">Failed attempts</th><th scope="col" role="columnheader">{{.TimeName}}</th></tr></thead>
+<th scope="col" role="columnheader">ID</th>
+<th scope="col" role="columnheader">Kind</th>
+<th scope="col" role="columnheader">Priority</th>
+<th scope="col" role="columnheader">Failed attempts</th>
+<th scope="col" role="columnheader">{{.TimeName}}</th>
+</tr></thead>
 <tbody role="rowgroup">
 {{- $timeName := .TimeName}}
 {{- range .Rows}}
 <tr role="row">
 {{- if $select}}<td role="cell" data-label="Select"><label class="check"><input type="checkbox" name="record" value="{{.ID}} {{stamp .Record}}" aria-label="Select record {{.ID}}"></label><input type="hidden" name="listed" value="{{.ID}} {{stamp .Record}}"></td>{{end -}}
-<td role="cell" data-label="ID">{{template "id" ($.Link .ID)}}</td><td role="cell" data-label="Kind"><span>{{template "kind" .Codec}}{{if .StopsKey}}, <strong>stops its serial key</strong>{{end}}{{if .Canceled}}, <strong>{{template "canceled" (and .Held (not $.MaintenanceStopsChanges))}}</strong>{{end}}</span></td><td role="cell" data-label="Priority">{{.Priority}}</td><td role="cell" data-label="Failed attempts" class="number">{{.FailedAttempts}} of {{.MaxAttempts}}</td><td role="cell" data-label="{{$timeName}}">{{template "when" (when $.Now .Time)}}</td></tr>
+<td role="cell" data-label="ID">{{template "id" ($.Link .ID)}}</td>
+<td role="cell" data-label="Kind"><span>{{template "kind" .Codec}}{{if .StopsKey}}, <strong>stops its serial key</strong>{{end}}{{if .Canceled}}, <strong>{{template "canceled" (and .Held (not $.MaintenanceStopsChanges))}}</strong>{{end}}</span></td>
+<td role="cell" data-label="Priority">{{.Priority}}</td>
+<td role="cell" data-label="Failed attempts" class="number">{{.FailedAttempts}} of {{.MaxAttempts}}</td>
+<td role="cell" data-label="{{$timeName}}">{{template "when" (when $.Now .Time)}}</td>
+</tr>
 {{- end}}
 </tbody>
 </table>
@@ -206,7 +229,7 @@
 {{end}}
 {{if $select}}</form>{{end}}
 
-{{if and .Next .Short}}<p>{{if not .Rows}}No record found so far. {{end}}Not all records were searched yet. The next page continues the search.</p>{{end}}
+{{if and .Next .NotFull}}<p>{{if not .Rows}}No record found so far. {{end}}Not all records were searched yet. The next page continues the search.</p>{{end}}
 {{if or .After .Next}}
 <nav class="pages" aria-label="Pages">
 {{- if .After}}<a href="{{$.PagePath .Name .Kind ""}}">First page</a>{{end}}
@@ -279,7 +302,7 @@
 {{end}}
 {{template "foot" .}}{{end}}
 
-{{define "status"}}{{template "head" .}}
+{{define "notPending"}}{{template "head" .}}
 {{with .Body}}
 <p class="id-line"><span class="id"><span>{{printf "%x" .ID.Producer}}/</span><wbr>{{.ID.Sequence}}</span></p>
 <section class="state">
