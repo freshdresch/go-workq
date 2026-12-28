@@ -12,7 +12,7 @@ These calls show the state of the queue. `Snapshot` returns cached counts for th
 | `Store.RecordLimit` | The part of `DatabaseLimit` that new records can use now, without the [reserve](README.md#what-fills-the-store). Compare it with `(PageCount - FreePages) * 4096`. It is zero if the reserve is larger. |
 | `Store.Retries.Dead` | Dead records. Alert when it rises above zero, because they expire. |
 | `Store.Retries.Scheduled` | Scheduled records with a failed attempt |
-| `Store.Delayed` | Scheduled records that never failed |
+| `Store.Scheduled` | Scheduled records that never failed |
 | `Store.Blocked` | Records that wait for an earlier one with the same `SerialKey` |
 | `Store.StoppedKeys` | Keys that a dead record [stops](README.md#run-records-in-order). Alert when it rises above zero, because the later records of these keys do not run. `StopsKey` is true for the dead records that cause it. Records with [`FreeSerialKeyWhenDead`](README.md#let-later-records-run) do not count. |
 | `Store.ReceiptRetention`, `Store.DeadRetention` | [The stored periods](README.md#how-the-store-keeps-the-periods), negative for forever |

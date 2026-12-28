@@ -252,14 +252,14 @@ func (c collector) addFlagsAndCounters(snapshot durable.Snapshot) {
 
 func (c collector) addRecords(snapshot durable.Snapshot) {
 	store, held := snapshot.Store, snapshot.Delivery.Held
-	others := held + store.Delayed + store.Retries.Scheduled + store.Blocked + store.Retries.Dead
+	others := held + store.Scheduled + store.Retries.Scheduled + store.Blocked + store.Retries.Dead
 	for _, each := range []struct {
 		state string
 		count durable.Count
 	}{
 		{"ready", differenceOrZero(store.Counts.PendingItems, others)},
 		{"held", held},
-		{"scheduled", store.Delayed},
+		{"scheduled", store.Scheduled},
 		{"retrying", store.Retries.Scheduled},
 		{"blocked", store.Blocked},
 		{"dead", store.Retries.Dead},

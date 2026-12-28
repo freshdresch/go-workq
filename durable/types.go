@@ -396,7 +396,7 @@ type StoreCounts struct {
 }
 
 // RetryCounts counts failed records that remain pending. StoreCounts.PendingItems includes them.
-// StoreInfo.Delayed counts the scheduled records that never failed.
+// StoreInfo.Scheduled counts the scheduled records that never failed.
 type RetryCounts struct {
 	Scheduled Count
 	Dead      Count

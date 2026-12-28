@@ -126,7 +126,7 @@ func (p *promotions) promoteNext(
 
 	metadata.blocked--
 	if state == receiptScheduled {
-		metadata.delayed++
+		metadata.scheduled++
 		due, err := decodeTime(stateAt)
 		if err != nil {
 			return storeMetadata{}, err

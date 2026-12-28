@@ -160,7 +160,7 @@ func TestRetryNowDropAndCancelByState(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, inspection.Store.Retries, queue.Snapshot().Store.Retries)
 				assert.Equal(t, inspection.Store.Counts, queue.Snapshot().Store.Counts)
-				assert.Equal(t, inspection.Store.Delayed, queue.Snapshot().Store.Delayed)
+				assert.Equal(t, inspection.Store.Scheduled, queue.Snapshot().Store.Scheduled)
 			})
 		}
 	}

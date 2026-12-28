@@ -24,7 +24,7 @@ const moveDueQuery = `UPDATE receipts SET state=0 WHERE id IN (
 
 func (q *Queue) refreshNextDue(ctx context.Context) error {
 	var next time.Time
-	if q.opened.metadata.retries.Scheduled > 0 || q.opened.metadata.delayed > 0 {
+	if q.opened.metadata.retries.Scheduled > 0 || q.opened.metadata.scheduled > 0 {
 		var err error
 		next, err = q.opened.storage.earliestStateAt(ctx, receiptScheduled)
 		if err != nil {

@@ -32,7 +32,7 @@ func TestSnoozedRecordReturnsWithItsAttempts(t *testing.T) {
 		submitSequences(t, queue, 1)
 		first := snoozeOne(t, queue, delay)
 		assert.True(t, first.DueAt.Equal(time.Now().Add(delay)))
-		assert.Equal(t, Count(1), queue.Snapshot().Store.Delayed)
+		assert.Equal(t, Count(1), queue.Snapshot().Store.Scheduled)
 		assert.Equal(t, RetryCounts{}, queue.Snapshot().Store.Retries)
 
 		failOne(t, queue, FailRequest{})
@@ -41,7 +41,7 @@ func TestSnoozedRecordReturnsWithItsAttempts(t *testing.T) {
 		require.NoError(t, err)
 		second := snoozeOne(t, queue, 2*delay)
 		assert.Equal(t, RetryCounts{Scheduled: 1}, queue.Snapshot().Store.Retries)
-		assert.Zero(t, queue.Snapshot().Store.Delayed)
+		assert.Zero(t, queue.Snapshot().Store.Scheduled)
 		checkRecord(t, queue, Record{
 			State: RecordScheduled, FailedAttempts: 1, MaxAttempts: 25, FailedAt: failed.FailedAt,
 			DueAt: second.DueAt, LastError: errWork.Error(),

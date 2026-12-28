@@ -711,7 +711,7 @@ func (m storeMetadata) withoutWaiting(state int, failed bool, limit limitNumber)
 			m.limited[limit].retrying--
 		}
 	default:
-		m.delayed--
+		m.scheduled--
 	}
 	return m
 }

@@ -33,8 +33,8 @@ func checkCounts(t *testing.T, queue *Queue, directory string) {
 	want := inspection.Store
 	assert.Equal(t, want.Counts, got.Counts)
 	assert.Equal(t, want.Retries, got.Retries)
-	assert.Equal(t, []Count{want.Delayed, want.Blocked, want.StoppedKeys},
-		[]Count{got.Delayed, got.Blocked, got.StoppedKeys})
+	assert.Equal(t, []Count{want.Scheduled, want.Blocked, want.StoppedKeys},
+		[]Count{got.Scheduled, got.Blocked, got.StoppedKeys})
 }
 
 type deathCase struct {

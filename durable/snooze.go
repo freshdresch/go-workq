@@ -81,7 +81,7 @@ func (q *Queue) applySnooze(
 	if attempt.Attempt > 1 {
 		metadata = metadata.withRetry(attempt.limit)
 	} else {
-		metadata.delayed++
+		metadata.scheduled++
 	}
 	return metadata, nil
 }

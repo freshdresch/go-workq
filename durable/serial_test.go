@@ -220,7 +220,7 @@ func TestEveryEndPromotesTheNextRecord(t *testing.T) {
 					overdue, later := keyed(1, "a"), keyed(2, "a")
 					overdue.RunAt, later.RunAt = due, far
 					submitEntries(t, queue, keyed(0, "a"), overdue, later, keyed(3, "a"))
-					assert.Zero(t, queue.Snapshot().Store.Delayed, "blocked records do not count")
+					assert.Zero(t, queue.Snapshot().Store.Scheduled, "blocked records do not count")
 					if drain {
 						queue.StopAdmission()
 					}
@@ -237,9 +237,9 @@ func TestEveryEndPromotesTheNextRecord(t *testing.T) {
 					require.NoError(t, err)
 					assert.Equal(t, RecordScheduled, record.State)
 					assert.Equal(t, far, record.DueAt)
-					want := StoreInfo{Delayed: 1, Blocked: 1}
+					want := StoreInfo{Scheduled: 1, Blocked: 1}
 					got := queue.Snapshot().Store
-					assert.Equal(t, want, StoreInfo{Delayed: got.Delayed, Blocked: got.Blocked})
+					assert.Equal(t, want, StoreInfo{Scheduled: got.Scheduled, Blocked: got.Blocked})
 
 					if drain {
 						_, err = queue.Receive(t.Context(), 1)
@@ -255,7 +255,7 @@ func TestEveryEndPromotesTheNextRecord(t *testing.T) {
 					require.NoError(t, err)
 					got = queue.Snapshot().Store
 					assert.Equal(t, inspection.Store.Counts, got.Counts)
-					assert.Equal(t, inspection.Store.Delayed, got.Delayed)
+					assert.Equal(t, inspection.Store.Scheduled, got.Scheduled)
 					assert.Equal(t, inspection.Store.Blocked, got.Blocked)
 				})
 			})
