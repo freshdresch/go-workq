@@ -16,8 +16,9 @@
 //
 // A handler borrows its batch until return and must not retain or modify its slots. Nil results
 // establish success for every position. Otherwise return one valid Result per position. A Result
-// whose State is not set is invalid. Failed or abandoned work may already have external effects. The runner provides neither durable
-// acknowledgment nor deduplication. Applications must reconcile uncertain effects before retrying.
+// whose State is not set is invalid. Failed or abandoned work may already have external effects.
+// The runner provides neither durable acknowledgment nor deduplication. Applications must reconcile
+// uncertain effects before retrying.
 //
 // Items checks cancellation between calls but applies failure policy only when the entire batch
 // returns. Set Queue.MaxReceiveBatch to one if that boundary must be one item. WholeBatch cannot
@@ -38,11 +39,12 @@
 // guarantees exclude runtime.Goexit in handlers, retry policies and terminal callbacks.
 //
 // Abort publishes runner cancellation and closes Aborting without joining. Its first cause is
-// preserved. Done closes only after submissions, workers and cleanup finish. A graceful run,
-// including Continue with failures, leaves Aborting open. Supervisors must watch both channels,
-// propagate abort to dependent runners before joining, and remain active during ordered shutdown.
-// Continue provides no early operational-failure notification. See the executable examples and
-// README for application-owned supervision and forwarding reconciliation.
+// preserved, and context.Cause of a handler's context returns it. Done closes only after
+// submissions, workers and cleanup finish. A graceful run, including Continue with failures, leaves
+// Aborting open. Supervisors must watch both channels, propagate abort to dependent runners before
+// joining, and remain active during ordered shutdown. Continue provides no early
+// operational-failure notification. See the executable examples and README for application-owned
+// supervision and forwarding reconciliation.
 //
 // # Accounting and storage
 //

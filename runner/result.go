@@ -26,10 +26,12 @@ const (
 type Result struct {
 	// State selects the validation and classification rules for this position.
 	State ResultState
-	// Err must be non-nil only for ResultFailed or a valid PeerCanceled result.
-	Err error
 	// Capture validity at helper invocation, without retaining the handler context.
 	peerCanceled bool
+	// Err must be non-nil only for ResultFailed or a valid PeerCanceled result.
+	Err error
+	// batchErr is shared by the results of one failed WholeBatch call, which is one failure.
+	batchErr *error
 }
 
 // TerminalState describes final ownership disposition, not exactly-once external effects.

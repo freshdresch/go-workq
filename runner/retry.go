@@ -2,6 +2,7 @@ package runner
 
 import (
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -124,6 +125,7 @@ func (r *Runner[T]) invokeHeld(
 		}
 		return
 	}
+	var recordedBatchErrs []*error
 	for position := range batch {
 		result := Result{State: ResultSucceeded}
 		if results != nil {
@@ -138,7 +140,11 @@ func (r *Runner[T]) invokeHeld(
 		switch result.State {
 		case ResultFailed:
 			item.lastErr = result.Err
-			item.pending, item.due = r.classifyFailure(index, item.attempts, result.Err)
+			repeated := slices.Contains(recordedBatchErrs, result.batchErr)
+			item.pending, item.due = r.classifyFailure(index, item.attempts, result.Err, repeated)
+			if !item.pending && !repeated && result.batchErr != nil {
+				recordedBatchErrs = append(recordedBatchErrs, result.batchErr)
+			}
 			outcome.State = TerminalFailed
 			outcome.Err = result.Err
 		case ResultUnattempted, ResultInterrupted:
@@ -149,15 +155,19 @@ func (r *Runner[T]) invokeHeld(
 	}
 }
 
-func (r *Runner[T]) classifyFailure(index, attempts int, err error) (bool, time.Time) {
+// classifyFailure retries the item or records its failure. A repeated failure is on record already.
+func (r *Runner[T]) classifyFailure(
+	index int,
+	attempts int,
+	err error,
+	repeated bool,
+) (retry bool, due time.Time) {
 	policy := r.config.Retry
 	if policy != nil && attempts < policy.MaxAttempts {
 		delay, retry := policy.Delay(attempts, err)
 		if delay < 0 {
 			failure := fmt.Errorf("runner: retry policy returned negative delay: %s", delay)
-			r.accounting.recordFailure(FailureRecord{
-				Boundary: BoundaryHandler, Worker: index, Err: err,
-			})
+			r.recordHandlerFailure(index, err, repeated)
 			r.recordFailureAndAbort(BoundaryRetryPolicy, index, failure)
 			return false, time.Time{}
 		}
@@ -165,11 +175,18 @@ func (r *Runner[T]) classifyFailure(index, attempts int, err error) (bool, time.
 			return true, time.Now().Add(delay)
 		}
 	}
-	r.accounting.recordFailure(FailureRecord{Boundary: BoundaryHandler, Worker: index, Err: err})
+	r.recordHandlerFailure(index, err, repeated)
 	if r.config.FailureMode == Abort {
 		r.abort(err)
 	}
 	return false, time.Time{}
+}
+
+func (r *Runner[T]) recordHandlerFailure(index int, err error, repeated bool) {
+	if repeated {
+		return
+	}
+	r.accounting.recordFailure(FailureRecord{Boundary: BoundaryHandler, Worker: index, Err: err})
 }
 
 func (r *Runner[T]) abandonmentError(item retryItem) error {

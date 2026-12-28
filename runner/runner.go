@@ -14,7 +14,7 @@ import (
 type Runner[T any] struct {
 	queue      *workq.Queue[T]
 	ctx        context.Context
-	cancel     context.CancelFunc
+	cancel     context.CancelCauseFunc
 	accounting accounting
 	lifecycle  lifecycle
 	config     Config[T]
@@ -68,10 +68,10 @@ func newRunnerState[T any](
 	workerCount int,
 	finish func(),
 ) *Runner[T] {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	return &Runner[T]{
 		queue:  queue,
-		ctx:    ctx,
+		ctx:    context.WithValue(ctx, runnerContextKey{}, ctx),
 		cancel: cancel,
 		accounting: accounting{
 			errorLimit:     errorLimit,
@@ -112,7 +112,8 @@ func (r *Runner[T]) SubmitBatch(ctx context.Context, items []T) (int, error) {
 		return 0, err
 	}
 	submitCtx := r.ctx
-	if ctx.Done() != nil {
+	cancelable := ctx.Done() != nil
+	if cancelable {
 		var cancel context.CancelCauseFunc
 		submitCtx, cancel = context.WithCancelCause(context.Background())
 		callerRegistration := registerCancellation(ctx, func() { cancel(ctx.Err()) })
@@ -129,7 +130,7 @@ func (r *Runner[T]) SubmitBatch(ctx context.Context, items []T) (int, error) {
 	}
 	accepted, err := r.queue.PushBatch(submitCtx, items)
 	r.accounting.recordAccepted(uint64(accepted))
-	if errors.Is(err, context.Canceled) {
+	if cancelable && errors.Is(err, context.Canceled) {
 		err = context.Cause(submitCtx)
 	}
 	return accepted, r.classifyPushError(err)

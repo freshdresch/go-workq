@@ -458,12 +458,12 @@ func TestWorkerFinishWaitsForAbortPublicationBeforeCleanup(t *testing.T) {
 		defer releaseTestBarrier(cancelRelease)
 		cancel := runner.cancel
 		var firstCancel atomic.Bool
-		runner.cancel = func() {
+		runner.cancel = func(cause error) {
 			if firstCancel.CompareAndSwap(false, true) {
 				close(cancelEntered)
 				<-cancelRelease
 			}
-			cancel()
+			cancel(cause)
 		}
 		abortReturned := make(chan struct{})
 		go func() {

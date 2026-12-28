@@ -329,10 +329,10 @@ func TestRequiredAbortPublishesBeforeNextPolicy(t *testing.T) {
 		cancelRelease := make(chan struct{})
 		defer releaseTestBarrier(cancelRelease)
 		cancel := runner.cancel
-		runner.cancel = func() {
+		runner.cancel = func(cause error) {
 			close(cancelEntered)
 			<-cancelRelease
-			cancel()
+			cancel(cause)
 		}
 		calls := 0
 		runner.config.Retry = &RetryPolicy{MaxAttempts: 2,
@@ -855,12 +855,12 @@ func TestNextCallbackWaitsForCommittedAbort(t *testing.T) {
 				}()
 				cancel := runner.cancel
 				var firstCancel atomic.Bool
-				runner.cancel = func() {
+				runner.cancel = func(cause error) {
 					if firstCancel.CompareAndSwap(false, true) {
 						close(cancelEntered)
 						<-cancelRelease
 					}
-					cancel()
+					cancel(cause)
 				}
 				cause := errors.New("abort before second callback")
 				var handlerCtx context.Context

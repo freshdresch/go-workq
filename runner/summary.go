@@ -54,7 +54,8 @@ type Summary struct {
 	Abandoned uint64
 	// Attempts counts handler attempts, excluding positions reported unattempted.
 	Attempts uint64
-	// Failures retains the earliest operational failures in insertion order.
+	// Failures retains the earliest operational failures in insertion order. A failed WholeBatch
+	// call is one failure.
 	Failures []FailureRecord
 	// OmittedFailures counts operational failures excluded by the retention limit.
 	OmittedFailures uint64

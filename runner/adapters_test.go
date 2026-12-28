@@ -3,7 +3,10 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,4 +101,207 @@ func TestPeerCanceled(t *testing.T) {
 	require.Error(t, validateResults([]Result{
 		{State: ResultInterrupted, Err: context.Canceled},
 	}, 1, true))
+}
+
+type intBatchHandler = func(context.Context, []int) []Result
+
+var adapters = map[string]func(func(context.Context, int) error) intBatchHandler{
+	"Items": Items[int],
+	"WholeBatch": func(handler func(context.Context, int) error) intBatchHandler {
+		return WholeBatch(func(ctx context.Context, items []int) error {
+			return handler(ctx, items[0])
+		})
+	},
+}
+
+func TestAdaptersTellAnAbortFromAFailure(t *testing.T) {
+	failure := errors.New("disk failure")
+	cases := map[string]struct {
+		handlerErr func(context.Context) error
+		want       error
+		abandoned  uint64
+		failed     uint64
+	}{
+		"context error": {
+			handlerErr: func(ctx context.Context) error { return fmt.Errorf("write: %w", ctx.Err()) },
+			want:       context.DeadlineExceeded,
+			abandoned:  1,
+		},
+		"cause": {
+			handlerErr: context.Cause,
+			want:       context.DeadlineExceeded,
+			abandoned:  1,
+		},
+		"failure during the abort": {
+			handlerErr: func(context.Context) error { return failure },
+			want:       failure,
+			failed:     1,
+		},
+	}
+	for name, adapt := range adapters {
+		for caseName, test := range cases {
+			t.Run(name+"/"+caseName, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					run, err := New(Config[int]{
+						Capacity: 1,
+						Workers:  1,
+						Handler: adapt(func(ctx context.Context, _ int) error {
+							<-ctx.Done()
+							return test.handlerErr(ctx)
+						}),
+					})
+					require.NoError(t, err)
+					require.NoError(t, run.Submit(t.Context(), 1))
+					grace, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+
+					require.ErrorIs(t, run.Shutdown(grace), test.want)
+					summary := run.Summary()
+					assert.Equal(t, test.abandoned, summary.Abandoned)
+					assert.Equal(t, test.failed, summary.Failed)
+					assert.Equal(t, uint64(1), summary.Attempts)
+				})
+			})
+		}
+	}
+}
+
+func TestFailureOfOneItemDoesNotFailItsPeers(t *testing.T) {
+	failure := errors.New("disk failure")
+	for name, adapt := range adapters {
+		t.Run(name, func(t *testing.T) {
+			peerStarted := make(chan struct{})
+			run, err := New(Config[int]{
+				Capacity: 2,
+				Workers:  2,
+				Queue:    QueueConfig{MaxReceiveBatch: 1},
+				Handler: adapt(func(ctx context.Context, item int) error {
+					if item == 1 {
+						<-peerStarted
+						return failure
+					}
+					close(peerStarted)
+					<-ctx.Done()
+					assert.Same(t, failure, context.Cause(ctx))
+					return ctx.Err()
+				}),
+			})
+			require.NoError(t, err)
+			_, err = run.SubmitBatch(t.Context(), []int{1, 2})
+			require.NoError(t, err)
+
+			require.ErrorIs(t, run.Shutdown(t.Context()), failure)
+			summary := run.Summary()
+			assert.Equal(t, uint64(1), summary.Failed)
+			assert.Equal(t, uint64(1), summary.Abandoned)
+			assert.Len(t, summary.Failures, 1)
+		})
+	}
+}
+
+// A timeout of the application is a failure, inside the operation or around the adapter.
+func TestOwnTimeoutStaysAFailure(t *testing.T) {
+	waitForEnd := func(ctx context.Context, _ int) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	for name, adapt := range adapters {
+		handlers := map[string]intBatchHandler{
+			"inside": adapt(func(ctx context.Context, item int) error {
+				ctx, cancel := context.WithTimeout(ctx, time.Second)
+				defer cancel()
+				return waitForEnd(ctx, item)
+			}),
+			"around": func(ctx context.Context, items []int) []Result {
+				ctx, cancel := context.WithTimeout(ctx, time.Second)
+				defer cancel()
+				return adapt(waitForEnd)(ctx, items)
+			},
+		}
+		for place, handler := range handlers {
+			t.Run(name+"/"+place, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					run, err := New(Config[int]{
+						Capacity: 1, Workers: 1, FailureMode: Continue, Handler: handler,
+					})
+					require.NoError(t, err)
+					require.NoError(t, run.Submit(t.Context(), 1))
+
+					require.ErrorIs(t, run.Shutdown(t.Context()), context.DeadlineExceeded)
+					summary := run.Summary()
+					assert.Equal(t, uint64(1), summary.Failed)
+					assert.Equal(t, BoundaryHandler, summary.Failures[0].Boundary)
+					assert.NoError(t, summary.AbortCause)
+				})
+			})
+		}
+	}
+}
+
+func TestWholeBatchErrorTakesOnePlace(t *testing.T) {
+	const (
+		batches   = 3
+		batchSize = 100
+	)
+	var outcomes []ItemOutcome
+	var batchErrs []error
+	run, err := New(Config[int]{
+		Capacity:    256,
+		Workers:     1,
+		FailureMode: Continue,
+		Queue:       QueueConfig{MaxPushBatch: batchSize, MaxReceiveBatch: batchSize},
+		Handler: WholeBatch(func(_ context.Context, items []int) error {
+			err := fmt.Errorf("batch starting at %d failed", items[0])
+			batchErrs = append(batchErrs, err)
+			return err
+		}),
+		OnTerminal: func(_ int, outcome ItemOutcome) error {
+			outcomes = append(outcomes, outcome)
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	for range batches {
+		_, err := run.SubmitBatch(t.Context(), make([]int, batchSize))
+		require.NoError(t, err)
+	}
+
+	err = run.Shutdown(t.Context())
+	for _, batchErr := range batchErrs {
+		require.ErrorIs(t, err, batchErr)
+	}
+	summary := run.Summary()
+	assert.Len(t, summary.Failures, len(batchErrs))
+	assert.Zero(t, summary.OmittedFailures)
+	assert.Equal(t, uint64(batches*batchSize), summary.Failed)
+	require.Len(t, outcomes, batches*batchSize)
+	for _, outcome := range outcomes {
+		assert.Equal(t, TerminalFailed, outcome.State)
+		assert.Error(t, outcome.Err)
+	}
+}
+
+// The errors of two WholeBatch calls in one response are two errors.
+func TestTwoWholeBatchCallsInOneResponse(t *testing.T) {
+	first := errors.New("first half")
+	second := errors.New("second half")
+	fail := func(err error) intBatchHandler {
+		return WholeBatch(func(context.Context, []int) error { return err })
+	}
+	config := validConfig()
+	config.Workers = 1
+	config.FailureMode = Continue
+	config.Queue = QueueConfig{MaxPushBatch: 4, MaxReceiveBatch: 4}
+	config.Handler = func(ctx context.Context, items []int) []Result {
+		return append(fail(first)(ctx, items[:2]), fail(second)(ctx, items[2:])...)
+	}
+	run := newRunnerState[int](nil, 16, 1, nil)
+	run.config = config
+	run.processBatch(0, []int{1, 2, 3, 4}, make([]ItemOutcome, 4))
+
+	summary := run.Summary()
+	assert.Equal(t, uint64(4), summary.Failed)
+	require.Len(t, summary.Failures, 2)
+	assert.Same(t, first, summary.Failures[0].Err)
+	assert.Same(t, second, summary.Failures[1].Err)
 }

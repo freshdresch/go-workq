@@ -48,7 +48,7 @@ func (r *Runner[T]) abort(cause error) {
 	r.lifecycle.mu.Unlock()
 
 	// Cancellation can run context registrations, so it stays outside the lifecycle lock.
-	r.cancel()
+	r.cancel(cause)
 	close(r.lifecycle.aborting)
 }
 
@@ -73,7 +73,7 @@ func (r *Runner[T]) coordinate() {
 }
 
 func (r *Runner[T]) publishCompletion() {
-	r.cancel()
+	r.cancel(nil)
 	summary := r.accounting.snapshot(nil)
 	for {
 		r.awaitAbortPublication()
