@@ -29,7 +29,7 @@ var pageTemplate = template.Must(template.New("").Funcs(template.FuncMap{
 	"total":   countText[uint64],
 	"display": display,
 	"latency": roundLatency,
-	"shown":   shownState,
+	"stamp":   stateStamp,
 	"names":   func() listNames { return names },
 	"when":    newWhen,
 }).Parse(pageSource))

@@ -12,75 +12,9 @@ import (
 	"github.com/freshdresch/go-workq/durable"
 )
 
-// maxFormBytes holds a full page of records, all of them selected. Each one is there twice, with
-// less than 100 bytes each time.
+// maxFormBytes holds a full page of records. A selected one is there twice, as "listed" and as
+// "record", with less than 100 bytes each time.
 const maxFormBytes = 16 << 10
-
-// outcome is what changes did. It travels in the query of the redirect after them.
-type outcome struct {
-	Retried, Dropped, Canceled, Changed, Left uint64
-	// Unknown is the only record whose change may still happen, or a zero ID without HasUnknown.
-	Unknown    durable.ID
-	HasUnknown bool
-	Nothing    bool
-}
-
-func (o outcome) query() url.Values {
-	query := url.Values{}
-	for name, count := range map[string]uint64{
-		"retried": o.Retried, "dropped": o.Dropped, "canceled": o.Canceled,
-		"changed": o.Changed, "left": o.Left,
-	} {
-		if count > 0 {
-			query.Set(name, strconv.FormatUint(count, 10))
-		}
-	}
-	if o.HasUnknown {
-		query.Set("unknown", o.Unknown.String())
-	}
-	if len(query) == 0 {
-		query.Set("nothing", "1")
-	}
-	return query
-}
-
-// Each page reads only the outcomes that a change can leave there, because anyone can write a link.
-
-func listOutcome(r *http.Request) outcome {
-	if r.PathValue("list") != names.Dead {
-		return outcome{}
-	}
-	query := r.URL.Query()
-	unknown, err := durable.ParseID(query.Get("unknown"))
-	return outcome{
-		Retried: countOf(query, "retried", pageRecords), Changed: countOf(query, "changed", pageRecords),
-		Left: countOf(query, "left", pageRecords), Nothing: countOf(query, "nothing", 1) > 0,
-		Unknown: unknown, HasUnknown: err == nil,
-	}
-}
-
-func recordOutcome(r *http.Request, id durable.ID) outcome {
-	query := r.URL.Query()
-	return outcome{
-		Retried: countOf(query, "retried", 1), Dropped: countOf(query, "dropped", 1),
-		Canceled: countOf(query, "canceled", 1), Changed: countOf(query, "changed", 1),
-		Unknown: id, HasUnknown: query.Get("unknown") == id.String(),
-	}
-}
-
-// countOf returns zero for anything but a number up to most.
-func countOf(query url.Values, name string, most uint64) uint64 {
-	count, err := strconv.ParseUint(query.Get(name), 10, 64)
-	if err != nil || count > most {
-		return 0
-	}
-	return count
-}
-
-// shownState is what a form carries, so that a change does nothing to a record that has moved on.
-func shownState(record durable.Record) string {
-	return fmt.Sprintf("%s %d", record.State, record.FailedAttempts)
-}
 
 // Action is what someone asked the page to do with a record.
 type Action uint8
@@ -126,13 +60,25 @@ type Change struct {
 
 type changeFunc func(context.Context, Change)
 
-// changeShown reports ErrConflict without a change if the record is not as it was shown anymore. It
-// checks this right before the change, so a change at the same moment can slip through.
-func changeShown(
+// shownRecord is a record as the page showed it.
+type shownRecord struct {
+	id    durable.ID
+	stamp string
+}
+
+// stateStamp returns the state and the failed attempts, such as "dead 3". While a record has the
+// same stamp, the page takes it for unchanged.
+func stateStamp(record durable.Record) string {
+	return fmt.Sprintf("%s %d", record.State, record.FailedAttempts)
+}
+
+// changeIfAsShown reports ErrConflict without a change if the record has moved on. It checks this
+// right before the change, so a change at the same moment can slip through.
+func changeIfAsShown(
 	ctx context.Context,
 	queue *durable.Queue,
 	action Action,
-	record selected,
+	record shownRecord,
 ) Change {
 	change := Change{Action: action, ID: record.id, Decision: durable.NotApplied}
 	current, err := queue.LookupRecord(ctx, record.id)
@@ -140,7 +86,7 @@ func changeShown(
 		change.Err = asConflict(err)
 		return change
 	}
-	if shownState(current) != record.shown {
+	if stateStamp(current) != record.stamp {
 		change.Err = durable.ErrConflict
 		return change
 	}
@@ -156,15 +102,17 @@ func (a Action) run(
 	id durable.ID,
 ) (durable.Decision, error) {
 	switch a {
-	case ActionCancel:
-		result, err := queue.Cancel(ctx, id)
+	case ActionRetry:
+		result, err := queue.RetryNow(ctx, id)
 		return result.Decision, err
 	case ActionDrop:
 		result, err := queue.Drop(ctx, id)
 		return result.Decision, err
-	default:
-		result, err := queue.RetryNow(ctx, id)
+	case ActionCancel:
+		result, err := queue.Cancel(ctx, id)
 		return result.Decision, err
+	default:
+		return durable.NotApplied, fmt.Errorf("run %v: %w", a, durable.ErrInvalidInput)
 	}
 }
 
@@ -186,7 +134,7 @@ func reportThen(report changeFunc, changes []Change, next answer) answer {
 	}
 }
 
-// movedOn reports whether the queue refused a change because of the state of the record.
+// movedOn reports whether err means that the record is not in the state that the page showed.
 func movedOn(err error) bool {
 	return errors.Is(err, durable.ErrConflict) || errors.Is(err, durable.ErrNotFound) ||
 		errors.Is(err, durable.ErrRetired)
@@ -201,6 +149,7 @@ func withForm(site siteInfo, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+
 		found := problem{http.StatusBadRequest, "The form cannot be read", "Nothing was changed."}
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
@@ -228,32 +177,23 @@ func handleChange(turns queueTurns, action Action, report changeFunc) http.Handl
 		if err != nil {
 			return site.problem(noSuchPage)
 		}
+
+		record := shownRecord{id: id, stamp: r.PostForm.Get("shown")}
 		return turns.take(r, site, func(ctx context.Context, queue *durable.Queue) answer {
-			record := selected{id: id, shown: r.PostForm.Get("shown")}
-			change := changeShown(ctx, queue, action, record)
+			change := changeIfAsShown(ctx, queue, action, record)
+			changes := []Change{change}
+
 			var result outcome
-			switch {
-			case change.Decision == durable.Applied && action == ActionDrop:
-				result.Dropped = 1
-			case change.Decision == durable.Applied && action == ActionCancel:
-				result.Canceled = 1
-			case change.Decision == durable.Applied:
-				result.Retried = 1
-			case change.Decision == durable.Unknown:
-				result.Unknown, result.HasUnknown = id, true
-			case movedOn(change.Err):
-				result.Changed = 1
-			default:
-				failed := site.problem(problemOf(change.Err).withoutChange())
-				return reportThen(report, []Change{change}, failed)
+			if !result.add(change) {
+				failed := problemOf(change.Err).withoutChange()
+				return reportThen(report, changes, site.problem(failed))
 			}
-			return reportThen(report, []Change{change}, redirect(site.recordPath(id), result.query()))
+			return reportThen(report, changes, redirect(site.recordPath(id), result.query()))
 		})
 	})
 }
 
-// handleConfirmation asks for a confirmation, because the queue cannot undo a Drop or a Cancel. The
-// page offers a Cancel only for a held record, and a Drop only for any other.
+// handleConfirmation asks for a confirmation, because the queue cannot undo a Drop or a Cancel.
 func handleConfirmation(turns queueTurns, action Action, title string) http.Handler {
 	return answerWith(func(r *http.Request) answer {
 		site := turns.currentSite()
@@ -261,37 +201,51 @@ func handleConfirmation(turns queueTurns, action Action, title string) http.Hand
 		if err != nil {
 			return site.problem(noSuchPage)
 		}
+
 		return turns.take(r, site, func(ctx context.Context, queue *durable.Queue) answer {
 			record, err := queue.LookupRecord(ctx, id)
-			offered := record.Held == (action == ActionCancel) && !record.Canceled
-			if movedOn(err) || (err == nil && !offered) {
-				return redirect(site.recordPath(id), outcome{Changed: 1}.query())
-			}
-			if err != nil {
+			if err != nil && !movedOn(err) {
 				return site.problem(problemOf(err))
+			}
+			if err != nil || !canEnd(action, record) {
+				return redirect(site.recordPath(id), outcome{MovedOn: 1}.query())
 			}
 			return site.page(http.StatusOK, action.String(), title, record)
 		})
 	})
 }
 
-type selected struct {
-	id    durable.ID
-	shown string
+// canEnd reports whether action can end the record now. A worker holds only some records, and
+// those can only be canceled. All others can only be dropped.
+func canEnd(action Action, record durable.Record) bool {
+	if record.Canceled {
+		return false
+	}
+	if record.Held {
+		return action == ActionCancel
+	}
+	return action == ActionDrop
 }
 
-func parseSelected(values []string) ([]selected, bool) {
-	if len(values) > pageRecords {
+// chosenRecords returns false for a form that the page does not send. "Retry all on this page"
+// takes each record that the page listed, and "Retry selected" only those with a check mark.
+func chosenRecords(form url.Values) ([]shownRecord, bool) {
+	chosen := form["record"]
+	if form.Get("scope") == "page" {
+		chosen = form["listed"]
+	}
+	if len(chosen) > recordsPerPage {
 		return nil, false
 	}
-	records := make([]selected, 0, len(values))
-	for _, value := range values {
-		text, shown, _ := strings.Cut(value, " ")
+
+	records := make([]shownRecord, 0, len(chosen))
+	for _, value := range chosen {
+		text, stamp, _ := strings.Cut(value, " ")
 		id, err := durable.ParseID(text)
 		if err != nil {
 			return nil, false
 		}
-		records = append(records, selected{id: id, shown: shown})
+		records = append(records, shownRecord{id: id, stamp: stamp})
 	}
 	return records, true
 }
@@ -299,21 +253,19 @@ func parseSelected(values []string) ([]selected, bool) {
 func handleRetrySelected(turns queueTurns, report changeFunc) http.Handler {
 	return answerWith(func(r *http.Request) answer {
 		site := turns.currentSite()
-		chosen := r.PostForm["record"]
-		if r.PostForm.Get("scope") == "page" {
-			chosen = r.PostForm["listed"]
-		}
-		records, ok := parseSelected(chosen)
+		records, ok := chosenRecords(r.PostForm)
 		if !ok {
 			return site.problem(problem{
 				http.StatusBadRequest, "The form cannot be read",
-				fmt.Sprintf("It must name at most %d records. Nothing was changed.", pageRecords),
+				fmt.Sprintf("It must name at most %d records. Nothing was changed.", recordsPerPage),
 			})
 		}
+
 		return turns.take(r, site, func(ctx context.Context, queue *durable.Queue) answer {
 			result, changes := retrySelected(ctx, queue, records)
 			query := result.query()
-			// A form would change a kind that is not valid UTF-8 or that has a line break.
+			// These are in the address of the form, because a field of the form would change a kind that
+			// is not valid UTF-8 or that has a line break.
 			for _, name := range []string{"kind", "after"} {
 				if given := r.URL.Query().Get(name); given != "" {
 					query.Set(name, given)
@@ -325,28 +277,27 @@ func handleRetrySelected(turns queueTurns, report changeFunc) http.Handler {
 }
 
 // retrySelected stops at the first error that is not about its record, because the rest would fail
-// too. So at most one record is unknown.
+// too. So at most one record is unconfirmed. Only OnChange gets the error. The operator sees how
+// many records are left, on a list that asks the queue again and shows a problem that lasts.
 func retrySelected(
 	ctx context.Context,
 	queue *durable.Queue,
-	records []selected,
+	records []shownRecord,
 ) (result outcome, changes []Change) {
-	for index, record := range records {
-		change := changeShown(ctx, queue, ActionRetry, record)
+	left := len(records)
+	for _, record := range records {
+		change := changeIfAsShown(ctx, queue, ActionRetry, record)
 		changes = append(changes, change)
-		switch {
-		case change.Decision == durable.Applied:
-			result.Retried++
-		case change.Decision == durable.Unknown:
-			result.Unknown, result.HasUnknown = record.id, true
-			result.Left = uint64(len(records) - index - 1)
-			return result, changes
-		case movedOn(change.Err):
-			result.Changed++
-		default:
-			result.Left = uint64(len(records) - index)
-			return result, changes
+		if !result.add(change) {
+			break
+		}
+		left--
+		if result.HasUnconfirmed {
+			break
 		}
 	}
+
+	result.NotRetried = uint64(left)
+	result.NoneSelected = len(records) == 0
 	return result, changes
 }

@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	pageRecords = 50
-	// pageCalls search at most 32,768 rows for one page, and other commands run between two calls.
-	pageCalls = 32
+	recordsPerPage = 50
+	// Each call reads at most 1,024 rows, and other commands run between two calls.
+	maxCallsPerPage = 32
 )
 
 // listNames are the names of the lists in the addresses of the page.
@@ -90,7 +90,7 @@ type row struct {
 	Time time.Time
 }
 
-func (p listPage) Short() bool    { return len(p.Rows) < pageRecords }
+func (p listPage) Short() bool    { return len(p.Rows) < recordsPerPage }
 func (p listPage) MayRetry() bool { return p.Name == names.Dead && len(p.Rows) > 0 }
 
 // PagePath is one value, because html/template escapes the = in a query that follows a path.
@@ -149,11 +149,11 @@ func readList(
 	query := page.query
 	query.Codec, query.After = page.Kind, page.After
 	// A page of the queue can be short, or empty, although more records follow.
-	for range pageCalls {
+	for range maxCallsPerPage {
 		if client.Err() != nil {
 			return site.problem(busy)
 		}
-		query.Limit = pageRecords - len(page.Rows)
+		query.Limit = recordsPerPage - len(page.Rows)
 		found, err := queue.ListRecords(ctx, query)
 		// Only the first call has a cursor from outside.
 		if page.After != "" && page.Next == "" && errors.Is(err, durable.ErrInvalidInput) {

@@ -6,6 +6,7 @@ go_library(
         "changes.go",
         "doc.go",
         "lists.go",
+        "outcome.go",
         "overview.go",
         "page.go",
         "payload.go",
