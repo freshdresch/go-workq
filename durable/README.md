@@ -652,16 +652,16 @@ A due record that is older than the ones of its priority that are now being deli
 A job can run long after its time, such as after a downtime or a failure. With typed jobs, `job.ScheduledAt` is the time for which the job was planned, so the function can compare it with the clock:
 
 ```go
-jobs.Handle(queue, func(ctx context.Context, job jobs.Job[Reminder]) error {
+jobs.Handle(queue, func(ctx context.Context, job jobs.Job[MorningNews]) error {
     planned := job.ScheduledAt
-    if !planned.IsZero() && time.Since(planned) > 10*time.Minute {
-        return nil // The meeting has begun.
+    if !planned.IsZero() && time.Since(planned) > 2*time.Hour {
+        return nil // The morning is over.
     }
-    return remind(ctx, job.Args.MeetingID)
+    return sendNews(ctx, job.Args.UserID)
 })
 
-_, err := queue.SubmitWith(ctx, Reminder{MeetingID: meeting.ID}, jobs.Options{
-    RunAt: meeting.Start.Add(-10 * time.Minute),
+_, err := queue.SubmitWith(ctx, MorningNews{UserID: user.ID}, jobs.Options{
+    RunAt: user.NextMorning(),
 })
 ```
 

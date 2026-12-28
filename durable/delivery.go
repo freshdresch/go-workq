@@ -521,7 +521,10 @@ func (q *Queue) readDelivery(
 					copied := make([]byte, len(payload))
 					copy(copied, payload)
 					delivery = Delivery{ID: id, Token: token, Codec: codecCopy, Payload: copied}
-					err = q.setAttempt(&delivery, failed, maximum, readyAt, runAt)
+					err = q.setAttempt(&delivery, failed, maximum, readyAt)
+					if err == nil {
+						delivery.RunAt, err = decodeRunAt(runAt)
+					}
 				}
 			}
 		}

@@ -373,7 +373,7 @@ func TestLayoutStartupValidationScratch(t *testing.T) {
 		8, 8, // planned time source/Scan copies
 		int(reflect.TypeOf(sha256.New()).Elem().Size()), 32, 32, 8, 8,
 		136, 32, 48, // metadata, counts, decoded policy integers
-		11 * 16, 11 * 16, 2 * 16, 11 * 8, 8 * 24, 2 * 24, 2 * 16, // scan arguments and headers
+		18 * 16, 18 * 16, 2 * 16, 18 * 8, 8 * 24, 2 * 24, 2 * 16, // scan arguments and headers
 	}
 	for _, size := range logicalSizes {
 		logical += expectedAllocation(size)

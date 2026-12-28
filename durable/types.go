@@ -532,7 +532,7 @@ const (
 	// RecordBlocked waits until the records before it with the same Entry.SerialKey have finished or
 	// have freed the key. It then becomes ready, or scheduled if its Entry.RunAt is still ahead. A
 	// record that RetryNow put back into the line of its key can be blocked too. It has failed
-	// attempts, and it does not expire.
+	// attempts, does not expire, and does not wait for its RunAt again.
 	RecordBlocked
 )
 

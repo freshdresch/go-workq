@@ -25,16 +25,12 @@ func (c RetryConfig) maximum() Count {
 	return cmp.Or(c.MaxAttempts, defaultMaxAttempts)
 }
 
-func (q *Queue) setAttempt(delivery *Delivery, failed, maximum, readyAt, runAt []byte) error {
+func (q *Queue) setAttempt(delivery *Delivery, failed, maximum, readyAt []byte) error {
 	if len(failed) != 4 || len(maximum) != 4 {
 		return ErrStorage
 	}
 	var err error
 	delivery.ReadyAt, err = decodeTime(readyAt)
-	if err != nil {
-		return err
-	}
-	delivery.RunAt, err = decodeRunAt(runAt)
 	if err != nil {
 		return err
 	}

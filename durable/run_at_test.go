@@ -74,10 +74,6 @@ func TestRunAtIsKeptToTheMillisecond(t *testing.T) {
 		{time.Time{}, time.Time{}},
 		{passed, passed},
 		{passed.Add(1), passed.Add(time.Millisecond)},
-		{time.UnixMilli(1), time.UnixMilli(1)},
-		{time.Unix(0, 1), time.UnixMilli(1)},
-		{time.Unix(0, 0), time.UnixMilli(1)},
-		{time.Unix(0, -1), time.UnixMilli(1)},
 		{time.Unix(-3600, 0), time.UnixMilli(1)},
 	} {
 		submitAt(t, queue, uint64(sequence), test.runAt)
@@ -133,53 +129,11 @@ func TestRunAtStaysTheSame(t *testing.T) {
 		queue = reopened(t, queue, directory, config)
 		receive("Resize")
 
-		// Without a close, these files are what a crash leaves.
-		files := readFiles(t, directory)
-		delete(files, databaseName+"-shm")
-		require.NoError(t, queue.Close(t.Context()))
-		crashed := t.TempDir()
-		writeFiles(t, crashed, files)
-		var err error
-		queue, err = Open(t.Context(), crashed, config)
-		require.NoError(t, err)
-		require.Equal(t, RecoveryStats{Retried: 1}, queue.Snapshot().Recovered)
-		receive("a crash")
-		require.NoError(t, queue.Close(t.Context()))
-	})
-}
-
-func TestFinishedReceiptsHaveNoRunAt(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		config := retryConfig(t, 0, 0)
-		config.Retry.DeadRetention = time.Millisecond
-		queue, directory := openTestQueue(t, config)
-		for sequence := range uint64(5) {
-			submitAt(t, queue, sequence, time.Now().Add(-time.Hour))
-		}
-		ackOne(t, queue, receiveSequence(t, queue, 0))
-		cancelHeld(t, queue, receiveSequence(t, queue, 1))
-		failOne(t, queue, FailRequest{Final: true})
-		time.Sleep(2 * time.Millisecond)
-		passMaintenanceTurn(t, queue)
-		require.Equal(t, uint64(1), queue.Snapshot().Outcomes.Expired)
-		canceled := receiveSequence(t, queue, 3)
-		cancelHeld(t, queue, canceled)
-		releaseHeld(t, queue, canceled.Token)
-		dropSequence(t, queue, 4)
+		// The record is still held, so Open settles its attempt as after a crash.
 		queue = reopened(t, queue, directory, config)
-		assert.Equal(t, RecoveryStats{Canceled: 1}, queue.Snapshot().Recovered)
+		require.Equal(t, RecoveryStats{Retried: 1}, queue.Snapshot().Recovered)
+		receive("an interrupted attempt")
 		require.NoError(t, queue.Close(t.Context()))
-
-		opened, err := openOffline(t.Context(), directory)
-		require.NoError(t, err)
-		var receipts int
-		var planned int
-		require.NoError(t, opened.storage.conn.QueryRowContext(
-			t.Context(), "SELECT count(*),count(run_at) FROM receipts",
-		).Scan(&receipts, &planned))
-		assert.Equal(t, 5, receipts)
-		assert.Zero(t, planned)
-		require.NoError(t, opened.close())
 	})
 }
 

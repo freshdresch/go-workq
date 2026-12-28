@@ -604,20 +604,25 @@ func (a attemptColumns) anyFailed() bool {
 	return binary.BigEndian.Uint32(a.failed) != 0
 }
 
+func validMillis(stored []byte, name string) (uint64, error) {
+	if len(stored) != 8 {
+		return 0, corrupt(name + " shape")
+	}
+	millis := binary.BigEndian.Uint64(stored)
+	if millis == 0 || millis > math.MaxInt64 {
+		return 0, corrupt(name)
+	}
+	return millis, nil
+}
+
 func (a attemptColumns) validate(state int, pending bool) error {
-	if len(a.stateAt) != 8 {
-		return corrupt("state time shape")
+	stateAt, err := validMillis(a.stateAt, "state time")
+	if err != nil {
+		return err
 	}
-	stateAt := binary.BigEndian.Uint64(a.stateAt)
-	if stateAt == 0 || stateAt > math.MaxInt64 {
-		return corrupt("state time")
-	}
-	if len(a.acceptedAt) != 8 {
-		return corrupt("acceptance time shape")
-	}
-	acceptedAt := binary.BigEndian.Uint64(a.acceptedAt)
-	if acceptedAt == 0 || acceptedAt > math.MaxInt64 {
-		return corrupt("acceptance time")
+	acceptedAt, err := validMillis(a.acceptedAt, "acceptance time")
+	if err != nil {
+		return err
 	}
 	if !pending {
 		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil &&
@@ -655,12 +660,8 @@ func (a attemptColumns) validate(state int, pending bool) error {
 		return err
 	}
 	if a.runAt != nil {
-		if len(a.runAt) != 8 {
-			return corrupt("planned time shape")
-		}
-		runAt := binary.BigEndian.Uint64(a.runAt)
-		if runAt == 0 || runAt > math.MaxInt64 {
-			return corrupt("planned time")
+		if _, err := validMillis(a.runAt, "planned time"); err != nil {
+			return err
 		}
 	}
 	if a.priority < int64(PriorityLow) || a.priority > int64(PriorityHigh) {
