@@ -41,11 +41,11 @@ type round struct {
 	accepted     map[uint64]int64     // acceptance times by acceptance order, in ms
 	orders       map[recordRef]uint64 // of records whose order did not change during the session
 	ordersBefore map[recordRef]uint64
+	acceptedAt   map[recordRef]int64 // as stored before or after the session
 	moves        map[recordRef]moveWindow
 	rated        map[limitID][]*limitedStart // all starts that count for a rate
 
-	began               time.Time
-	driftLow, driftHigh int64 // of the wall clock against the monotonic one, in ns
+	clock *wallClock
 
 	sessions, kills, calls, deliveries int
 	covered                            map[string]int
@@ -68,7 +68,7 @@ func newRound(dir string, rng *rand.Rand) (*round, error) {
 		maybeFloor: map[int][]int64{},
 		accepted:   map[uint64]int64{},
 		rated:      map[limitID][]*limitedStart{},
-		began:      time.Now(),
+		clock:      newWallClock(),
 		covered:    map[string]int{},
 	}
 	if r.big {
@@ -97,6 +97,10 @@ func (r *round) summary() string {
 }
 
 func (r *round) run(ctx context.Context) {
+	watching, stop := context.WithCancel(ctx)
+	defer stop()
+	go r.clock.watch(watching)
+
 	start := time.Now()
 	store := &storeCopy{}
 	for !r.settling {
@@ -108,7 +112,7 @@ func (r *round) run(ctx context.Context) {
 		} else {
 			store = r.online(ctx, store)
 		}
-		if ctx.Err() != nil || len(r.model.violations) > 0 {
+		if ctx.Err() != nil || r.clock.step() != 0 || len(r.model.violations) > 0 {
 			return
 		}
 		r.adopt(store)
@@ -318,7 +322,6 @@ func (r *round) online(ctx context.Context, before *storeCopy) *storeCopy {
 		r.model.checkStalled(after, lastBusy(events), events)
 	}
 	r.model.compare(after, time.Now().UnixNano())
-	r.measureDrift()
 	r.model.checkBounds()
 	if len(r.model.violations) == 0 {
 		r.checkEnding(after, session, events)
@@ -346,10 +349,12 @@ func (r *round) countEnd(session *Session, events []Event, killed bool) {
 func (r *round) noteOrders(before, after *storeCopy, events []Event) {
 	r.findMoves(before, events)
 	r.orders, r.ordersBefore = map[recordRef]uint64{}, map[recordRef]uint64{}
+	r.acceptedAt = map[recordRef]int64{}
 	for ref, stored := range after.records {
-		r.orders[ref] = stored.order
+		r.orders[ref], r.acceptedAt[ref] = stored.order, stored.acceptedAt
 	}
 	for ref, stored := range before.records {
+		r.acceptedAt[ref] = cmp.Or(r.acceptedAt[ref], stored.acceptedAt)
 		r.ordersBefore[ref] = stored.order
 		_, moved := r.moves[ref]
 		if now, ok := r.orders[ref]; ok && now != stored.order && !moved {

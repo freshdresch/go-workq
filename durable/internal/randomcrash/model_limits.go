@@ -25,18 +25,6 @@ type limitedStart struct {
 	endedBy int32
 }
 
-// clockSlack covers rounding between the wall clock of the log and the monotonic clock of the
-// queue. The parent adds the drift that it measured.
-const clockSlack = int64(time.Millisecond)
-
-func (r *round) measureDrift() {
-	now := time.Now()
-	drift := now.UnixNano() - r.began.UnixNano() - int64(now.Sub(r.began))
-	r.driftLow, r.driftHigh = min(r.driftLow, drift), max(r.driftHigh, drift)
-}
-
-func (r *round) slack() int64 { return clockSlack + r.driftHigh - r.driftLow }
-
 func (m *model) noteStart(event Event, rec *recordModel) {
 	limits := map[limitID]bool{}
 	for state := range rec.states {
@@ -60,7 +48,7 @@ func (m *model) noteSince(event Event) {
 	if begun == nil {
 		return
 	}
-	slack := m.round.slack()
+	slack := m.round.clock.slack()
 	if event.At < begun.from-slack || event.At > begun.to+slack {
 		m.fail("%v: HeldSince is %d, but the Receive ran from %d to %d",
 			begun.ref, event.At, begun.from, begun.to)
@@ -168,7 +156,7 @@ func (m *model) checkRate(limit durable.Limit, all []*limitedStart, known int) {
 	if len(all) == known {
 		return
 	}
-	interval, slack := limitInterval(limit), m.round.slack()
+	interval, slack := limitInterval(limit), m.round.clock.slack()
 	newest := all[known].to
 	for _, each := range all[known:] {
 		newest = min(newest, each.to)
@@ -239,7 +227,7 @@ func (m *model) leastNextFree(id limitID, limit durable.Limit) int64 {
 
 func (m *model) leastNextStart(id limitID, limit durable.Limit) int64 {
 	debt := int64(limit.Burst-1) * limitInterval(limit)
-	return m.leastNextFree(id, limit) - debt - m.round.slack()
+	return m.leastNextFree(id, limit) - debt - m.round.clock.slack()
 }
 
 // holding returns the attempts of a limit that are certainly held, and all that can be.
@@ -353,7 +341,7 @@ func (m *model) countReady(id limitID) (certain, possible int) {
 
 func (m *model) checkNextStart(id limitID, stats durable.LimitStats, event Event) {
 	limit, _ := m.session.limit(id)
-	next, slack := nanos(stats.NextStart), m.round.slack()
+	next, slack := nanos(stats.NextStart), m.round.clock.slack()
 	if limit.Starts == 0 {
 		if next != 0 {
 			m.fail("Limits() shows %+v without a rate", stats)
@@ -444,7 +432,7 @@ func (m *model) explains(event Event, state recordState) bool {
 		if limit.Starts == 0 || full {
 			return false
 		}
-		slack := m.round.slack()
+		slack := m.round.clock.slack()
 		earliest := max(event.Began-slack, m.leastNextStart(state.limit, limit))
 		latest := event.Time + limitInterval(limit) + slack
 		return earliest <= why.Next && why.Next <= latest
@@ -472,6 +460,9 @@ func (m *model) checkStalled(store *storeCopy, at int64, events []Event) {
 	const window = 6 * time.Second
 	settling := find(events, "settle")
 	if settling == nil || at-settling.Time < int64(window) {
+		return
+	}
+	if slowDuring(events, at-int64(window), at) {
 		return
 	}
 	last := map[limitID]int64{}

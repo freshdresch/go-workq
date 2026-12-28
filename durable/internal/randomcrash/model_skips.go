@@ -103,7 +103,7 @@ func (m *model) observe(ref recordRef, rec *recordModel) {
 			// The other fields do not matter here, and would only make more states.
 			watched.seen[ref][recordState{
 				kind: state.kind, variant: state.variant, failed: state.failed,
-				maximum: state.maximum, dueAt: state.dueAt, exact: state.exact,
+				maximum: state.maximum, due: state.due,
 				spent: state.spent, limit: state.limit, leaves: state.leaves,
 			}] = struct{}{}
 		}
@@ -285,7 +285,7 @@ func (m *model) checkSkip(watched *watch, i int, skip Skip, stored batch) {
 			return false
 		}
 		if state.kind == scheduled {
-			return skip.Due == state.dueAt || !state.exact && skip.Due > state.dueAt
+			return state.due.fits(skip.Due, watched.until/1e6+1)
 		}
 		return skip.Due == 0
 	}
@@ -300,7 +300,7 @@ func (m *model) checkSkip(watched *watch, i int, skip Skip, stored batch) {
 	}
 	for other, states := range watched.seen {
 		sooner := func(state recordState) bool {
-			isSooner := state.kind != scheduled || state.exact && state.dueAt < skip.Due
+			isSooner := state.kind != scheduled || state.due.exact && state.due.at < skip.Due
 			return isSooner && m.refusal(other, state, want) == ""
 		}
 		if skip.Due > 0 && every(states, sooner) {
@@ -411,7 +411,7 @@ func (m *model) reasons(
 	for state := range states {
 		why := cmp.Or(m.refusal(ref, state, entry), "waits")
 		all = append(all, fmt.Sprintf("{%v variant=%d failed=%d maximum=%d dueAt=%d: %s}",
-			state.kind, state.variant, state.failed, state.maximum, state.dueAt, why))
+			state.kind, state.variant, state.failed, state.maximum, state.due.at, why))
 	}
 	slices.Sort(all)
 	return fmt.Sprintf(

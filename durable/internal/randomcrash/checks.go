@@ -141,8 +141,7 @@ func (r *round) checkLastSnapshot(last *durable.Snapshot) {
 	}
 }
 
-// quietMoment returns when a session had nothing left to do. A slow disk can make a working queue
-// look quiet, but then more deliveries follow.
+// quietMoment returns when a session had nothing left to do.
 func quietMoment(events []Event) *Event {
 	var quiet *Event
 	for i, event := range events {
@@ -213,13 +212,21 @@ func (r *round) checkDrained(store *storeCopy, session *Session, events []Event)
 	}
 }
 
+// slowDuring reports whether the queue answered slowly in a time, such as on a busy disk. What it
+// did not do then proves nothing.
+func slowDuring(events []Event, from, to int64) bool {
+	return slices.ContainsFunc(events, func(event Event) bool {
+		return event.Kind == "slow" && from <= event.Time && event.Time <= to
+	})
+}
+
 // checkUndrained requires that a drain that did not end left nothing that was due long before. A
 // slow disk can keep a drain busy for longer than the child waits.
 func (r *round) checkUndrained(store *storeCopy, session *Session, events []Event, at int64) {
 	busy := slices.ContainsFunc(events, func(event Event) bool {
 		return event.Kind == "got" && event.Time > at-3e9
 	})
-	if busy {
+	if busy || slowDuring(events, at-3e9, at) {
 		return
 	}
 	for ref, stored := range store.records {

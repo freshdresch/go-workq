@@ -74,14 +74,14 @@ type Event struct {
 	Held     bool             `json:",omitempty"`
 	Blocking bool             `json:",omitempty"`
 	Priority int              `json:",omitempty"`
-	Times    [][2]int64       `json:",omitempty"` // accepted and finished in ms, 0 for unknown
+	Times    [][2]int64       `json:",omitempty"` // in ms, 0 for none, accepted and finished or failed
 	At       int64            `json:",omitempty"` // in ms for the due time of a result
 	Statuses []int            `json:",omitempty"`
 	Versions []uint64         `json:",omitempty"` // raised by a submission, or read
 	Skips    []Skip           `json:",omitempty"`
 	Limits   []int            `json:",omitempty"` // limitID of each entry or record
 	Began    int64            `json:",omitempty"` // when the call began
-	Since    []int64          `json:",omitempty"` // when each record was held or died
+	Since    []int64          `json:",omitempty"` // when each was held or died, or 3 times of one
 	Stops    []bool           `json:",omitempty"` // of each record
 	Leave    []bool           `json:",omitempty"` // of each entry with a key, or each record
 	Dropped  bool             `json:",omitempty"` // of the end of an attempt, or of a Failure

@@ -107,6 +107,7 @@ func (c *child) online() error {
 	rng := c.rand(1)
 	c.logLimits()
 	c.logKeys()
+	c.logList(rng, durable.ListRetrying) // Open has just scheduled some of them.
 	for _, ref := range c.logList(rng, durable.ListDead) {
 		c.noteDead(ref)
 	}
@@ -280,18 +281,32 @@ func (c *child) drain(running *workers, rng *rand.Rand) {
 		running.consumers.Wait()
 		close(done)
 	}()
-	select {
-	case <-done:
-		c.log(Event{Kind: "drained"})
-	case <-time.After(12 * time.Second):
-		c.log(Event{Kind: "nodrain"})
+	for start := time.Now(); time.Since(start) < 12*time.Second; c.poll() {
+		select {
+		case <-done:
+			c.log(Event{Kind: "drained"})
+			return
+		default:
+		}
+	}
+	c.log(Event{Kind: "nodrain"})
+}
+
+// poll waits for a moment and then for an answer of the queue, which answers in order. After a slow
+// one, the silence of the log does not prove that the queue has nothing left to do.
+func (c *child) poll() {
+	began := time.Now()
+	time.Sleep(20 * time.Millisecond)
+	_, _ = c.queue.Lookup(context.Background(), nil) // An error means that the session ended.
+	if time.Since(began) > 100*time.Millisecond {
+		c.log(Event{Kind: "slow"})
 	}
 }
 
 func (c *child) awaitQuiet(running *workers, rng *rand.Rand) {
 	c.settle(running, rng)
 	for start := time.Now(); time.Since(start) < 15*time.Second; {
-		time.Sleep(20 * time.Millisecond)
+		c.poll()
 		if time.Now().UnixNano()-c.lastLog.Load() > c.session.quietAfter() {
 			snapshot := c.queue.Snapshot()
 			c.log(Event{Kind: "quiet", Snapshot: &snapshot})

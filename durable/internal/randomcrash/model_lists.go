@@ -55,6 +55,17 @@ func (m *model) checkListed(event Event) {
 // listedAs compares the fields of an element of a list.
 func (m *model) listedAs(event Event, index int, state recordState) bool {
 	key := m.session.job(event.Records[index], 0).key
+	since, now := event.Since[index]/1e6, event.Time/1e6+1
+	switch state.kind {
+	case scheduled:
+		if !state.due.fits(since, now) {
+			return false
+		}
+	case dead:
+		if since < state.endedAt || since > now {
+			return false
+		}
+	}
 	return int(state.limit) == event.Limits[index] && state.leaves == event.Leave[index] &&
 		state.stops(key) == event.Stops[index] &&
 		(state.cancel != notCanceled) == event.Canceled[index]

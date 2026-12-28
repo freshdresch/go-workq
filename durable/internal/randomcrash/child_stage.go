@@ -160,7 +160,7 @@ func (c *child) list(rng *rand.Rand, list durable.RecordList) (Event, error) {
 			switch list {
 			case durable.ListDead:
 				since = found.DeadAt
-			case durable.ListScheduled:
+			case durable.ListScheduled, durable.ListRetrying:
 				since = found.DueAt
 			}
 			event.Since = append(event.Since, nanos(since))

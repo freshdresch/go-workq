@@ -9,6 +9,7 @@ go_library(
         "child_commands.go",
         "child_consumers.go",
         "child_stage.go",
+        "clock.go",
         "event.go",
         "launch.go",
         "main.go",

@@ -85,6 +85,7 @@ func (m *model) delivered(event Event) {
 	if event.Closed[0] {
 		m.round.saw("deliveries that arrived with a closed channel")
 	}
+	m.taken[event.Serial] = event
 	m.noteStart(event, rec)
 	if len(event.Versions) > 0 {
 		work := m.session.job(ref, max(event.Variants[0], 0))
@@ -352,24 +353,14 @@ func (rec *recordModel) forgetOutcomes() {
 func (m *model) confirms(call, result Event, state *recordState) bool {
 	switch call.Command {
 	case "fail", "snooze", "release":
-		if result.Dropped != (state.outcome == appliedDropped) {
+		if result.Dropped != (state.outcome == appliedDropped) ||
+			result.Dead != (state.outcome == appliedDead) {
 			return false
 		}
-		if result.Dropped {
-			return !result.Dead && result.At == 0
+		if call.Command == "release" || state.outcome != applied {
+			return result.At == 0 && m.attemptFits(call, result)
 		}
-		if result.Dead != (state.outcome == appliedDead) {
-			return false
-		}
-		if state.kind != scheduled || state.exact {
-			return true
-		}
-		// The delay counts from some time during the call.
-		latest := result.Time/1e6 + call.Delay/1e6 + 1
-		if result.At < state.dueAt || call.Command == "snooze" && result.At > latest {
-			return false
-		}
-		state.dueAt, state.exact = result.At, true
+		return m.attemptFits(call, result) && m.waits(call, result, state)
 	case "cancel":
 		if result.Held != (state.outcome == appliedHeld) {
 			return false
@@ -378,11 +369,55 @@ func (m *model) confirms(call, result Event, state *recordState) bool {
 			state.cancel = cancelAnswered
 		}
 	case "lookup":
-		return state.seen.kind.status() == durable.StatusKind(result.Statuses[0])
+		return state.seen.kind.status() == durable.StatusKind(result.Statuses[0]) &&
+			m.confirmsTimes(call.Records[0], result, state.seen)
 	case "record":
 		return m.confirmsRecord(call.Records[0], result, state.seen)
 	}
 	return true
+}
+
+// attemptFits compares the number of the attempt that Fail reports.
+func (m *model) attemptFits(call, result Event) bool {
+	if call.Command != "fail" || result.Dropped && result.Attempt == 0 {
+		return true
+	}
+	return result.Attempt == m.taken[call.Tokens[0]].Attempt
+}
+
+// waits compares when a record is due after a failure or a snooze, and gives the state that time.
+func (m *model) waits(call, result Event, state *recordState) bool {
+	now := result.Time/1e6 + 1
+	due := dueAfter(call.Time/1e6, call.Delay, m.taken[call.Tokens[0]].Attempt)
+	if !due.fits(result.At, now) {
+		return false
+	}
+	if state.kind != scheduled {
+		return result.At <= now
+	}
+	fits := state.due.fits(result.At, now)
+	state.due = exactly(result.At)
+	return fits
+}
+
+// confirmsTimes compares the two times of a Status.
+func (m *model) confirmsTimes(ref recordRef, result Event, seen observation) bool {
+	accepted, finished := result.Times[0][0], result.Times[0][1]
+	switch seen.kind {
+	case absent, retired:
+		return accepted == 0 && finished == 0
+	case acked, dropped, expired:
+		return m.acceptedFits(ref, accepted) &&
+			seen.endedAt <= finished && finished <= result.Time/1e6+1
+	}
+	return m.acceptedFits(ref, accepted) && finished == 0
+}
+
+// acceptedFits compares a reported acceptance time with the one that the store holds.
+func (m *model) acceptedFits(ref recordRef, reported int64) bool {
+	stored, known := m.round.acceptedAt[ref]
+	unclear := !known || m.session.Retention > 0 && m.submitted[ref] > 1
+	return reported == stored || unclear && reported > 0
 }
 
 func (m *model) confirmsRecord(ref recordRef, result Event, seen observation) bool {
@@ -402,17 +437,30 @@ func (m *model) confirmsRecord(ref recordRef, result Event, seen observation) bo
 		result.Priority == int(priorityOf(m.session.Priorities, ref)) &&
 		result.Leave[0] == seen.leaves && result.Stops[0] == state.stops(key) &&
 		result.Canceled[0] == (seen.cancel != notCanceled) &&
-		(!result.Blocking || key != "" && leads(state))
-	if !fits || seen.kind != taken && result.Held != (seen.kind == held) {
-		return false
-	}
+		(!result.Blocking || key != "" && leads(state)) &&
+		result.Limits[0] == int(seen.limit) && m.confirmsRecordTimes(ref, result, seen)
+	return fits && (seen.kind == taken || result.Held == (seen.kind == held))
+}
+
+// confirmsRecordTimes compares the times of a Record. Since has ReadyAt, DueAt, and DeadAt, and
+// only the one for the state of the record can be set.
+func (m *model) confirmsRecordTimes(ref recordRef, result Event, seen observation) bool {
+	accepted, failed, now := result.Times[0][0], result.Times[0][1], result.Time/1e6+1
+	readyAt, dueAt, deadAt := result.Since[0], result.Since[1], result.Since[2]
+	isReady := seen.kind == ready || seen.kind == taken || seen.kind == held
+	fits := m.acceptedFits(ref, accepted) &&
+		(readyAt != 0) == isReady && (dueAt != 0) == (seen.kind == scheduled) &&
+		(deadAt != 0) == (seen.kind == dead) && (failed != 0) == (seen.failed > 0)
+	// AcceptedAt is rounded up.
+	failedFits := failed == 0 || accepted-1 <= failed && failed <= now
+	readyFits := readyAt == 0 || accepted-1 <= readyAt && readyAt <= now
 	switch seen.kind {
 	case scheduled:
-		return result.At == seen.dueAt || !seen.exact && result.At > seen.dueAt
+		fits = fits && seen.due.fits(dueAt, now)
 	case dead:
-		return result.At >= seen.endedAt
+		fits = fits && seen.endedAt <= deadAt && deadAt <= now
 	}
-	return true
+	return fits && failedFits && readyFits
 }
 
 // sameFailure allows that a full database had no room for the text of an error.

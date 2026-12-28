@@ -29,9 +29,9 @@ func (m *model) apply(run *command, state recordState, now int64) []recordState 
 			return []recordState{state.returns(refusedNotFound)}
 		}
 		state.seen = observation{
-			kind: state.kind, failed: state.failed, maximum: state.maximum,
-			dueAt: state.dueAt, endedAt: state.endedAt, exact: state.exact,
-			failure: state.failure, leaves: state.leaves, cancel: state.cancel,
+			kind: state.kind, variant: state.variant, failed: state.failed, maximum: state.maximum,
+			due: state.due, endedAt: state.endedAt, failure: state.failure, limit: state.limit,
+			leaves: state.leaves, cancel: state.cancel,
 		}
 		return []recordState{state.returns(applied)}
 	}
@@ -74,7 +74,7 @@ func (m *model) applySubmit(run *command, state recordState, now int64) []record
 		leaves: run.Leave[run.index], done: state.done, outcome: applied,
 	}
 	runAt := run.RunAt[run.index]
-	dueAt := (runAt + 999_999) / 1e6
+	due := exactly((runAt + 999_999) / 1e6)
 	if runAt <= now*1e6 {
 		stored.kind = ready
 		nexts = append(nexts, stored)
@@ -84,10 +84,10 @@ func (m *model) applySubmit(run *command, state recordState, now int64) []record
 		}
 	}
 	if runAt > run.Time {
-		stored.kind, stored.dueAt, stored.exact = scheduled, dueAt, true
+		stored.kind, stored.due = scheduled, due
 		nexts = append(nexts, stored)
 		if work.key != "" {
-			stored.kind, stored.exact = blocked, false
+			stored.kind = blocked
 			nexts = append(nexts, stored)
 		}
 	}
@@ -126,7 +126,7 @@ func (m *model) applyEnd(run *command, state recordState) []recordState {
 	case "release":
 		state.kind = ready
 	case "snooze":
-		state.kind, state.dueAt, state.exact = scheduled, from+run.Delay/1e6, false
+		state.kind, state.due = scheduled, dueAfter(from, run.Delay, state.failed)
 	case "fail":
 		// The queue cuts the text to its share of the budget.
 		most := int(m.session.Runtime.Progress.Retained-384) / 2
@@ -135,11 +135,7 @@ func (m *model) applyEnd(run *command, state recordState) []recordState {
 			state.kind, state.endedAt = dead, from
 			return []recordState{state.returns(appliedDead)}
 		}
-		delay := run.Delay / 1e6
-		if run.Delay < 0 {
-			delay = leastDefaultDelay(state.failed)
-		}
-		state.kind, state.dueAt, state.exact = scheduled, from+delay, false
+		state.kind, state.due = scheduled, dueAfter(from, run.Delay, state.failed)
 	}
 	return []recordState{state.returns(applied)}
 }
@@ -155,9 +151,14 @@ func (m *model) countFailure(state *recordState, final bool) bool {
 	return again
 }
 
-// leastDefaultDelay is n^4 seconds after n failed attempts, less 10% jitter, in ms.
-func leastDefaultDelay(failed int) int64 {
-	return int64(900*math.Pow(float64(failed), 4)) - 1
+// dueAfter returns when a record is due if its delay in ns counts from some time after from in ms.
+// A negative delay is the default one, n^4 seconds after n failed attempts with 10% jitter.
+func dueAfter(from, delay int64, failed int) dueTime {
+	if delay >= 0 {
+		return dueTime{at: from + delay/1e6, delay: delay/1e6 + 1}
+	}
+	usual := 1000 * math.Pow(float64(failed), 4)
+	return dueTime{at: from + int64(0.9*usual) - 1, delay: int64(1.1*usual) + 1}
 }
 
 func applyRetryNow(state recordState) []recordState {
@@ -169,7 +170,7 @@ func applyRetryNow(state recordState) []recordState {
 		return []recordState{state.returns(applied)}
 	case scheduled, dead:
 		left := state.left()
-		state.kind, state.dueAt, state.exact, state.endedAt = ready, 0, false, 0
+		state.kind, state.due, state.endedAt = ready, dueTime{}, 0
 		nexts := []recordState{state.returns(applied)}
 		if left { // checkKeys and checkAlone require that the right one of the two happened.
 			state.kind = blocked
@@ -226,8 +227,7 @@ func (m *model) open(at int64, opened *Event) {
 				interrupted++
 				state.token, state.failure = 0, errInterrupted
 				if m.countFailure(&state, false) {
-					state.kind = scheduled
-					state.dueAt = at/1e6 + leastDefaultDelay(state.failed)
+					state.kind, state.due = scheduled, dueAfter(at/1e6, -1, state.failed)
 				} else {
 					died++
 					state.kind, state.endedAt = dead, at/1e6

@@ -62,6 +62,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	logger := log.New(stdout, "", log.Ltime)
 	logger.Printf("seed %d, files in %s", *seed, dir)
 	covered := map[string]int{}
+	judged, unjudged := 0, 0
 	for number, start := uint64(1), time.Now(); time.Since(start) < *length; number++ {
 		roundDir := filepath.Join(dir, fmt.Sprintf("round-%d", number))
 		current, err := newRound(roundDir, rand.New(rand.NewPCG(*seed, number)))
@@ -70,11 +71,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		current.run(ctx)
 		if ctx.Err() != nil {
-			logger.Print("interrupted")
-			break
+			logger.Printf("interrupted, no violation in %d complete rounds", judged)
+			return os.RemoveAll(dir)
+		}
+		if moved := current.clock.step(); moved != 0 {
+			logger.Printf("round %d: not judged, because the wall clock moved by %v", number, moved)
+			unjudged++
+			if err := os.RemoveAll(roundDir); err != nil {
+				return err
+			}
+			continue
 		}
 
 		logger.Printf("round %d: %s", number, current.summary())
+		judged++
 		for what, count := range current.covered {
 			covered[what] += count
 		}
@@ -90,7 +100,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
-	report := "no violation, and this is what happened:"
+	if judged == 0 {
+		err := fmt.Errorf("no round could be judged, because the wall clock moved in all %d", unjudged)
+		return errors.Join(err, os.RemoveAll(dir))
+	}
+	report := fmt.Sprintf(
+		"no violation in %d rounds, %d not judged, and this is what happened:", judged, unjudged,
+	)
 	for _, what := range slices.Sorted(maps.Keys(covered)) {
 		report += fmt.Sprintf("\n%8d %s", covered[what], what)
 	}

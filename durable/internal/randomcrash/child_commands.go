@@ -470,6 +470,7 @@ func (c *child) lookup(ctx context.Context, ref recordRef) {
 			return durable.Unknown, err
 		}
 		result.Statuses = []int{int(found[0].Kind)}
+		result.Times = [][2]int64{{millis(found[0].AcceptedAt), millis(found[0].FinishedAt)}}
 		return durable.Applied, nil
 	})
 }
@@ -493,7 +494,9 @@ func (c *child) lookupRecord(ctx context.Context, ref recordRef) {
 		result.Priority = int(found.Priority)
 		result.Leave, result.Stops = []bool{found.LeaveKeyWhenDead}, []bool{found.StopsKey}
 		result.Canceled = []bool{found.Canceled}
-		result.At = max(millis(found.DueAt), millis(found.DeadAt))
+		result.Limits = []int{int(limitNamed(found.LimitName))}
+		result.Times = [][2]int64{{millis(found.AcceptedAt), millis(found.FailedAt)}}
+		result.Since = []int64{millis(found.ReadyAt), millis(found.DueAt), millis(found.DeadAt)}
 		return durable.Applied, nil
 	})
 }

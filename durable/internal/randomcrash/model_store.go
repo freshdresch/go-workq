@@ -31,7 +31,7 @@ func (m *model) compare(store *storeCopy, at int64) {
 		below := retires && int64(ref.Sequence) <= floor
 		why := fmt.Sprintf("the store holds exists=%t belowFloor=%t %+v", exists, below, stored)
 		m.keep(ref, rec, why, func(state *recordState) bool {
-			return m.matches(ref, *state, stored, exists, below)
+			return m.matches(ref, *state, stored, exists, below, at/1e6+1)
 		})
 		isTaken := func(state recordState) bool { return state.kind == taken }
 		// A Cancel can come before the start is stored, so such a record can have used no turn.
@@ -50,6 +50,7 @@ func (m *model) compare(store *storeCopy, at int64) {
 	}
 
 	clear(m.running)
+	clear(m.taken)
 	clear(m.watches)
 	m.batches, m.cancels = nil, newCancels()
 	m.skips, m.maybeSkips = 0, 0
@@ -121,6 +122,7 @@ func (m *model) matches(
 	state recordState,
 	stored storedRecord,
 	exists, below bool,
+	now int64,
 ) bool {
 	if below { // The cleanup has not removed the receipt yet.
 		return state.kind == retired && (!exists || !stored.pending())
@@ -131,13 +133,14 @@ func (m *model) matches(
 	if !exists || int(state.variant) != stored.variant {
 		return false
 	}
+	ended := state.endedAt <= stored.stateAt && stored.stateAt <= now
 	switch state.kind {
 	case acked:
-		return stored.state == storedAcked && stored.stateAt >= state.endedAt
+		return stored.state == storedAcked && ended
 	case dropped:
-		return stored.state == storedDropped && stored.stateAt >= state.endedAt
+		return stored.state == storedDropped && ended
 	case expired:
-		return stored.state == storedExpired && stored.stateAt >= state.endedAt
+		return stored.state == storedExpired && ended
 	}
 
 	absorbs := m.session.job(ref, stored.variant).flagged && !state.spent
@@ -156,13 +159,12 @@ func (m *model) matches(
 	case held:
 		return stored.state == storedReady && stored.started
 	case scheduled:
-		return stored.state == storedScheduled &&
-			(stored.stateAt == state.dueAt || !state.exact && stored.stateAt > state.dueAt)
+		return stored.state == storedScheduled && state.due.fits(stored.stateAt, now)
 	case blocked: // Without a due time, it is there since it was accepted.
 		return stored.state == storedBlocked &&
-			stored.stateAt == cmp.Or(state.dueAt, stored.acceptedAt)
+			stored.stateAt == cmp.Or(state.due.at, stored.acceptedAt)
 	case dead:
-		return stored.state == storedDead && stored.stateAt >= state.endedAt
+		return stored.state == storedDead && ended
 	}
 	return false
 }
@@ -189,7 +191,7 @@ func (m *model) stateOf(ref recordRef, stored storedRecord) recordState {
 	case storedAcked:
 		state.kind, state.endedAt, state.token = acked, stored.stateAt, endedTogether
 	case storedScheduled:
-		state.kind, state.dueAt, state.exact = scheduled, stored.stateAt, true
+		state.kind, state.due = scheduled, exactly(stored.stateAt)
 	case storedDead:
 		state.kind, state.endedAt = dead, stored.stateAt
 	case storedDropped:
@@ -199,7 +201,7 @@ func (m *model) stateOf(ref recordRef, stored storedRecord) recordState {
 	case storedBlocked:
 		state.kind = blocked
 		if stored.stateAt > stored.acceptedAt {
-			state.dueAt = stored.stateAt
+			state.due.at = stored.stateAt
 		}
 	}
 	return state

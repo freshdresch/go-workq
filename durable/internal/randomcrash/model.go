@@ -6,10 +6,9 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
-
-	"maps"
 
 	"github.com/freshdresch/go-workq/durable"
 )
@@ -59,15 +58,28 @@ func (k kind) status() durable.StatusKind {
 	return durable.StatusPending
 }
 
-// recordState is one state that a record can be in. Times are lower bounds in ms, unless exact.
+// dueTime is when a scheduled record is due, in ms. If it is not exact, it is at the earliest at,
+// and at the latest delay after the time at which the model learns it.
+type dueTime struct {
+	at, delay int64
+	exact     bool
+}
+
+func exactly(at int64) dueTime { return dueTime{at: at, exact: true} }
+
+// fits reports whether the queue can show a due time at a time now.
+func (d dueTime) fits(shown, now int64) bool {
+	return shown == d.at || !d.exact && d.at < shown && shown <= now+d.delay
+}
+
+// recordState is one state that a record can be in.
 type recordState struct {
 	kind    kind
 	variant uint8 // of the content
 	failed  int
 	maximum int // as stored, 0 for the one of the session
-	dueAt   int64
-	exact   bool
-	endedAt int64 // when it died or finished
+	due     dueTime
+	endedAt int64 // when it died or finished at the earliest, in ms
 	token   int32 // of the attempt that holds or acknowledged it
 	failure int   // errorNumber of the last one
 	spent   bool  // It lost the flag SkipIfWaiting through a failure.
@@ -114,14 +126,16 @@ func (o outcome) succeeded() bool { return o >= applied && o <= appliedDropped }
 
 // observation is the state that a lookup saw.
 type observation struct {
-	kind           kind
-	failed         int
-	maximum        int
-	dueAt, endedAt int64
-	exact          bool
-	failure        int
-	leaves         bool
-	cancel         cancelMark
+	kind    kind
+	variant uint8
+	failed  int
+	maximum int
+	due     dueTime
+	endedAt int64
+	failure int
+	limit   limitID
+	leaves  bool
+	cancel  cancelMark
 }
 
 // command is one that may not have taken effect yet, for one of its records.
@@ -158,7 +172,8 @@ type model struct {
 	inflight    int   // calls of Receive and worker.Run
 	receiveStop bool
 	running     map[int32]*command
-	batches     []Event // that must be applied to all of their records or to none
+	taken       map[int32]Event // of kind "got", by token
+	batches     []Event         // that must be applied to all of their records or to none
 
 	watches           map[int32]*watch
 	live              map[string]map[recordRef]struct{} // records that can be pending, by group
@@ -179,8 +194,9 @@ type model struct {
 func newModel(r *round) *model {
 	return &model{
 		round: r, records: map[recordRef]*recordModel{}, ofKey: map[string][]recordRef{},
-		floors: map[int]int64{}, running: map[int32]*command{}, watches: map[int32]*watch{},
-		live: map[string]map[recordRef]struct{}{}, starts: map[int32]*limitedStart{},
+		floors: map[int]int64{}, running: map[int32]*command{}, taken: map[int32]Event{},
+		watches: map[int32]*watch{},
+		live:    map[string]map[recordRef]struct{}{}, starts: map[int32]*limitedStart{},
 		receiving: map[int32]int64{}, moving: map[int32]certainMove{}, cancels: newCancels(),
 	}
 }
@@ -295,18 +311,18 @@ func (m *model) background(state recordState, now int64) []recordState {
 	next := state
 	switch state.kind {
 	case scheduled:
-		if state.dueAt <= now {
-			next.kind, next.dueAt, next.exact = ready, 0, false
+		if state.due.at <= now {
+			next.kind, next.due = ready, dueTime{}
 			return []recordState{next}
 		}
 	case blocked: // checkSerial and checkKeys require that the head ended first.
 		var nexts []recordState
-		if state.dueAt > 0 { // The promotion can come before the due time, although now is later.
-			next.kind, next.exact = scheduled, true
+		if state.due.at > 0 { // The promotion can come before the due time, although now is later.
+			next.kind, next.due.exact = scheduled, true
 			nexts = append(nexts, next)
 		}
-		if state.dueAt <= now {
-			next.kind, next.dueAt, next.exact = ready, 0, false
+		if state.due.at <= now {
+			next.kind, next.due = ready, dueTime{}
 			nexts = append(nexts, next)
 		}
 		return nexts
@@ -427,7 +443,7 @@ func (rec *recordModel) describe() string {
 		}
 		fmt.Fprintf(&text, "\n    {%v variant=%d failed=%d maximum=%d dueAt=%d exact=%t endedAt=%d "+
 			"token=%d failure=%d spent=%t limit=%v leaves=%t cancel=%d done=%b outcome=%d}",
-			state.kind, state.variant, state.failed, state.maximum, state.dueAt, state.exact,
+			state.kind, state.variant, state.failed, state.maximum, state.due.at, state.due.exact,
 			state.endedAt, state.token, state.failure, state.spent, state.limit, state.leaves,
 			state.cancel, state.done, state.outcome)
 	}
