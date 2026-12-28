@@ -47,9 +47,13 @@ func New[T any](config Config[T]) (*Runner[T], error) {
 	return runner, nil
 }
 
+// abortRecord is also the cause of the handlers' context, where its address identifies the abort.
 type abortRecord struct {
 	cause error
 }
+
+func (a *abortRecord) Error() string { return a.cause.Error() }
+func (a *abortRecord) Unwrap() error { return a.cause }
 
 type lifecycle struct {
 	mu                 sync.Mutex

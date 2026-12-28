@@ -6,9 +6,9 @@ import (
 )
 
 // Items adapts a per-item handler. An error fails its item, unless a runner abort interrupted it.
-// An item is interrupted if the runner has aborted and the error matches the error or the cause of
-// the runner's context. Any other error is a failure, also during an abort, and so is a timeout of
-// the handler while the runner has not aborted.
+// An item is interrupted if the abort ended ctx and the error wraps ctx.Err() or
+// context.Cause(ctx). Any other error is a failure, also during an abort, such as a timeout of the
+// handler or an error that equals the reason of the abort.
 //
 // Items continues after failures and checks cancellation between items. Uncalled positions are
 // unattempted. Failure policy therefore takes effect after the entire batch response returns.
@@ -66,15 +66,19 @@ func WholeBatch[T any](
 }
 
 func failedOrInterrupted(ctx context.Context, err error) Result {
+	failed := Result{State: ResultFailed, Err: err}
 	if ctx.Err() == nil {
-		return Result{State: ResultFailed, Err: err}
+		return failed
 	}
-	if errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx)) {
-		return Result{
-			State: ResultInterrupted, Err: err, peerCanceled: true, failedWithoutAbort: true,
-		}
+	var abort *abortRecord
+	if !errors.As(context.Cause(ctx), &abort) {
+		return failed
 	}
-	return Result{State: ResultFailed, Err: err}
+	// Some calls, such as those of net/http, return the cause of the context.
+	if !errors.Is(err, ctx.Err()) && !errors.Is(err, abort) {
+		return failed
+	}
+	return Result{State: ResultInterrupted, Err: err, abort: abort}
 }
 
 // PeerCanceled reports an attempted operation that a runner abort interrupted. Call it only after

@@ -42,13 +42,14 @@ func (r *Runner[T]) abort(cause error) {
 		<-published
 		return
 	}
-	r.lifecycle.abortRecord.Store(&abortRecord{cause: cause})
+	record := &abortRecord{cause: cause}
+	r.lifecycle.abortRecord.Store(record)
 	r.closeAdmissionLocked()
 	r.startCoordinatorLocked()
 	r.lifecycle.mu.Unlock()
 
 	// Cancellation can run context registrations, so it stays outside the lifecycle lock.
-	r.cancel(cause)
+	r.cancel(record)
 	close(r.lifecycle.aborting)
 }
 

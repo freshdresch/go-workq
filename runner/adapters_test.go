@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -115,47 +117,77 @@ var adapters = map[string]func(func(context.Context, int) error) intBatchHandler
 }
 
 func TestAdaptersTellAnAbortFromAFailure(t *testing.T) {
+	const grace = time.Second
 	failure := errors.New("disk failure")
 	cases := map[string]struct {
-		handlerErr func(context.Context) error
-		want       error
-		abandoned  uint64
-		failed     uint64
+		timeoutAround time.Duration
+		handlerErr    func(context.Context) error
+		want          error
+		abandoned     uint64
+		failed        uint64
 	}{
 		"context error": {
-			handlerErr: func(ctx context.Context) error { return fmt.Errorf("write: %w", ctx.Err()) },
-			want:       context.DeadlineExceeded,
-			abandoned:  1,
+			timeoutAround: time.Hour,
+			handlerErr:    func(ctx context.Context) error { return fmt.Errorf("write: %w", ctx.Err()) },
+			want:          context.DeadlineExceeded,
+			abandoned:     1,
 		},
 		"cause": {
-			handlerErr: context.Cause,
-			want:       context.DeadlineExceeded,
-			abandoned:  1,
+			timeoutAround: time.Hour,
+			handlerErr:    context.Cause,
+			want:          context.DeadlineExceeded,
+			abandoned:     1,
 		},
 		"failure during the abort": {
-			handlerErr: func(context.Context) error { return failure },
-			want:       failure,
-			failed:     1,
+			timeoutAround: time.Hour,
+			handlerErr:    func(context.Context) error { return failure },
+			want:          failure,
+			failed:        1,
+		},
+		"own timeout during the abort": {
+			timeoutAround: time.Hour,
+			handlerErr: func(ctx context.Context) error {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				defer cancel()
+				<-ctx.Done()
+				return ctx.Err()
+			},
+			want:   context.DeadlineExceeded,
+			failed: 1,
+		},
+		"timeout around the adapter before the abort": {
+			timeoutAround: grace / 2,
+			handlerErr: func(ctx context.Context) error {
+				time.Sleep(2 * grace)
+				return ctx.Err()
+			},
+			want:   context.DeadlineExceeded,
+			failed: 1,
 		},
 	}
 	for name, adapt := range adapters {
 		for caseName, test := range cases {
 			t.Run(name+"/"+caseName, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
+					handler := adapt(func(ctx context.Context, _ int) error {
+						<-ctx.Done()
+						return test.handlerErr(ctx)
+					})
 					run, err := New(Config[int]{
 						Capacity: 1,
 						Workers:  1,
-						Handler: adapt(func(ctx context.Context, _ int) error {
-							<-ctx.Done()
-							return test.handlerErr(ctx)
-						}),
+						Handler: func(ctx context.Context, items []int) []Result {
+							ctx, cancel := context.WithTimeout(ctx, test.timeoutAround)
+							defer cancel()
+							return handler(ctx, items)
+						},
 					})
 					require.NoError(t, err)
 					require.NoError(t, run.Submit(t.Context(), 1))
-					grace, cancel := context.WithTimeout(t.Context(), time.Second)
+					graceCtx, cancel := context.WithTimeout(t.Context(), grace)
 					defer cancel()
 
-					require.ErrorIs(t, run.Shutdown(grace), test.want)
+					require.ErrorIs(t, run.Shutdown(graceCtx), test.want)
 					summary := run.Summary()
 					assert.Equal(t, test.abandoned, summary.Abandoned)
 					assert.Equal(t, test.failed, summary.Failed)
@@ -166,35 +198,168 @@ func TestAdaptersTellAnAbortFromAFailure(t *testing.T) {
 	}
 }
 
-func TestFailureOfOneItemDoesNotFailItsPeers(t *testing.T) {
-	failure := errors.New("disk failure")
+// fieldError is comparable, but comparing two of them panics if problems holds a slice.
+type fieldError struct{ problems any }
+
+func (e fieldError) Error() string { return fmt.Sprint(e.problems) }
+
+func TestAbortByOneItemAndTheErrorOfItsPeer(t *testing.T) {
+	outage := errors.New("database is down")
+	cases := map[string]struct {
+		first     error
+		peerErr   func(context.Context) error
+		failed    uint64
+		abandoned uint64
+	}{
+		"interrupted": {
+			first:     outage,
+			peerErr:   func(ctx context.Context) error { return ctx.Err() },
+			failed:    1,
+			abandoned: 1,
+		},
+		"same sentinel": {
+			first:   outage,
+			peerErr: func(context.Context) error { return outage },
+			failed:  2,
+		},
+		"errors that cannot be compared": {
+			first:   fieldError{[]string{"name"}},
+			peerErr: func(context.Context) error { return fieldError{[]string{"tags"}} },
+			failed:  2,
+		},
+	}
 	for name, adapt := range adapters {
+		for caseName, test := range cases {
+			t.Run(name+"/"+caseName, func(t *testing.T) {
+				peerStarted := make(chan struct{})
+				run, err := New(Config[int]{
+					Capacity: 2,
+					Workers:  2,
+					Queue:    QueueConfig{MaxReceiveBatch: 1},
+					Handler: adapt(func(ctx context.Context, item int) error {
+						if item == 1 {
+							<-peerStarted
+							return test.first
+						}
+						close(peerStarted)
+						<-ctx.Done()
+						assert.EqualError(t, context.Cause(ctx), test.first.Error())
+						return test.peerErr(ctx)
+					}),
+				})
+				require.NoError(t, err)
+				_, err = run.SubmitBatch(t.Context(), []int{1, 2})
+				require.NoError(t, err)
+
+				require.Error(t, run.Shutdown(t.Context()))
+				summary := run.Summary()
+				assert.Equal(t, test.first, summary.AbortCause)
+				assert.Equal(t, test.failed, summary.Failed)
+				assert.Equal(t, test.abandoned, summary.Abandoned)
+				assert.Len(t, summary.Failures, int(test.failed))
+			})
+		}
+	}
+}
+
+// net/http returns the cause of the context, not its error.
+func TestAbortInterruptsAnHTTPCall(t *testing.T) {
+	cause := errors.New("stop")
+	received := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(received)
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	run, err := New(Config[string]{
+		Capacity: 1,
+		Workers:  1,
+		Handler: Items(func(ctx context.Context, url string) error {
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+			if err != nil {
+				return err
+			}
+			response, err := server.Client().Do(request)
+			if err != nil {
+				return err
+			}
+			return response.Body.Close()
+		}),
+	})
+	require.NoError(t, err)
+	require.NoError(t, run.Submit(t.Context(), server.URL))
+	<-received
+	run.Abort(cause)
+
+	require.ErrorIs(t, run.Wait(), cause)
+	assert.Equal(t, uint64(1), run.Summary().Abandoned)
+}
+
+// A stage that ends its call when the stage before it aborts has a failed item, not an abort.
+func TestAbortOfAnotherRunnerIsAFailure(t *testing.T) {
+	type request struct{ ctx context.Context }
+	cases := map[string]struct {
+		wrap      func([]Result) []Result
+		succeeded uint64
+		failed    uint64
+	}{
+		"reported": {
+			wrap:   func(results []Result) []Result { return results },
+			failed: 1,
+		},
+		"changed to a success by the handler": {
+			wrap: func(results []Result) []Result {
+				results[0].State = ResultSucceeded
+				results[0].Err = nil
+				return results
+			},
+			succeeded: 1,
+		},
+	}
+	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
-			peerStarted := make(chan struct{})
-			run, err := New(Config[int]{
-				Capacity: 2,
-				Workers:  2,
-				Queue:    QueueConfig{MaxReceiveBatch: 1},
-				Handler: adapt(func(ctx context.Context, item int) error {
-					if item == 1 {
-						<-peerStarted
-						return failure
+			started := make(chan struct{})
+			wait := WholeBatch(func(ctx context.Context, _ []request) error {
+				close(started)
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			second, err := New(Config[request]{
+				Capacity:    1,
+				Workers:     1,
+				FailureMode: FailureModeContinue,
+				Handler: func(ctx context.Context, items []request) []Result {
+					ctx, cancel := context.WithCancelCause(ctx)
+					defer cancel(nil)
+					requestCtx := items[0].ctx
+					stop := context.AfterFunc(requestCtx, func() { cancel(context.Cause(requestCtx)) })
+					defer stop()
+					return test.wrap(wait(ctx, items))
+				},
+			})
+			require.NoError(t, err)
+			first, err := New(Config[int]{
+				Capacity: 1,
+				Workers:  1,
+				Handler: Items(func(ctx context.Context, _ int) error {
+					if err := second.Submit(ctx, request{ctx}); err != nil {
+						return err
 					}
-					close(peerStarted)
 					<-ctx.Done()
-					assert.Same(t, failure, context.Cause(ctx))
 					return ctx.Err()
 				}),
 			})
 			require.NoError(t, err)
-			_, err = run.SubmitBatch(t.Context(), []int{1, 2})
-			require.NoError(t, err)
+			require.NoError(t, first.Submit(t.Context(), 1))
+			<-started
+			first.Abort(errors.New("stage 1 stops"))
+			require.Error(t, first.Wait())
+			_ = second.Shutdown(t.Context())
 
-			require.ErrorIs(t, run.Shutdown(t.Context()), failure)
-			summary := run.Summary()
-			assert.Equal(t, uint64(1), summary.Failed)
-			assert.Equal(t, uint64(1), summary.Abandoned)
-			assert.Len(t, summary.Failures, 1)
+			summary := second.Summary()
+			assert.Equal(t, test.succeeded, summary.Succeeded)
+			assert.Equal(t, test.failed, summary.Failed)
+			assert.NoError(t, summary.AbortCause)
 		})
 	}
 }
