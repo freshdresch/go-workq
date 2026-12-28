@@ -362,13 +362,19 @@ func (c SQLiteConfig) validate() error {
 // runtime settings whose zero value means a default.
 func (c Config) forPolicy(policy Policy) (Config, error) {
 	c.Policy, c.Limits = policy, slices.Clone(c.Limits)
+	if c.Deliveries < 0 || c.Deliveries > maxDeliveryItems {
+		return Config{}, fmt.Errorf(
+			"Config.Deliveries of %d must be from 0 to %d: %w",
+			c.Deliveries, maxDeliveryItems, ErrInvalidInput,
+		)
+	}
 	if c.Deliveries != 0 && c.Runtime != (RuntimeConfig{}) {
 		return Config{}, fmt.Errorf(
 			"both Runtime and Deliveries, set Runtime.Delivery instead: %w", ErrInvalidInput,
 		)
 	}
 	if c.Runtime == (RuntimeConfig{}) {
-		runtime, err := defaultRuntime(policy, c.Deliveries)
+		runtime, err := defaultRuntime(policy, Count(c.Deliveries))
 		if err != nil {
 			return Config{}, err
 		}

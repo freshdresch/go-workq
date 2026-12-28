@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -100,8 +99,9 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 		return nil, err
 	}
 	config.Workers = cmp.Or(config.Workers, defaults.Workers)
-	if config.Store.Runtime == (durable.RuntimeConfig{}) {
-		config.Store.Deliveries = max(config.Store.Deliveries, durable.Count(config.Workers))
+	// durable.Open refuses negative Deliveries.
+	if config.Store.Runtime == (durable.RuntimeConfig{}) && config.Store.Deliveries >= 0 {
+		config.Store.Deliveries = max(config.Store.Deliveries, config.Workers)
 	}
 	store, err := durable.Open(ctx, directory, config.Store)
 	if err != nil {
@@ -137,7 +137,7 @@ func validate(config Config) error {
 			"Config.OnFailure is required, for example LogFailures(logger): %w", durable.ErrInvalidInput,
 		)
 	}
-	if config.Workers < 0 || uint64(config.Workers) > math.MaxUint32 {
+	if config.Workers < 0 {
 		return fmt.Errorf("%d workers: %w", config.Workers, durable.ErrInvalidInput)
 	}
 	if config.Store.Policy.MaxProducers != 0 {

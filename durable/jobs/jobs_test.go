@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -158,13 +159,17 @@ func TestOpenRefusesUnsuitableConfigAndStores(t *testing.T) {
 	t.Parallel()
 	valid := jobs.Config{OnFailure: jobs.LogFailures(slog.New(slog.DiscardHandler))}
 	valid.Store.Durability = durable.ProcessCrash
-	noFailures, noWorkers, one, forever := valid, valid, valid, valid
+	noFailures, noWorkers, manyWorkers, noDeliveries := valid, valid, valid, valid
+	one, forever := valid, valid
 	noFailures.OnFailure = nil
-	noWorkers.Workers = -1
+	noWorkers.Workers, manyWorkers.Workers = -1, math.MaxInt
+	noDeliveries.Store.Deliveries = -1
 	one.Store.Policy.MaxProducers = 1
 	forever.Store.ReceiptRetention = -1
 	directory := filepath.Join(t.TempDir(), "queue")
-	for _, config := range []jobs.Config{noFailures, noWorkers, one, forever} {
+	for _, config := range []jobs.Config{
+		noFailures, noWorkers, manyWorkers, noDeliveries, one, forever,
+	} {
 		_, err := jobs.Open(t.Context(), directory, config)
 		assert.ErrorIs(t, err, durable.ErrInvalidInput)
 		assert.NoDirExists(t, directory)
