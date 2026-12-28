@@ -70,9 +70,10 @@ func submissionTimes(events []Event) map[recordRef][][2]int64 {
 }
 
 // checkEnding checks what a session promised at its end.
-func (r *round) checkEnding(store *storeCopy, session *Session, events []Event) {
+func (r *round) checkEnding(before, store *storeCopy, session *Session, events []Event) {
 	end := find(events, "end")
 	if end != nil {
+		r.checkRemovals(before, store, session, end.Snapshot.Outcomes)
 		r.checkCounts(store, end.Snapshot.Store)
 		r.checkLastSnapshot(end.Snapshot)
 	}
@@ -93,6 +94,41 @@ func (r *round) checkEnding(store *storeCopy, session *Session, events []Event) 
 	if stuck := find(events, "nodrain"); stuck != nil {
 		r.checkUndrained(store, session, events, stuck.Time)
 	}
+}
+
+// checkRemovals bounds what a session counted by itself with the records before and after it.
+func (r *round) checkRemovals(
+	before, after *storeCopy,
+	session *Session,
+	shown durable.OutcomeStats,
+) {
+	expired, removed := tally{}, tally{}
+	for ref, stored := range after.records {
+		if stored.state == storedExpired && before.records[ref].state != storedExpired {
+			expired.sure++
+		}
+	}
+	for ref := range before.records {
+		_, exists := after.records[ref]
+		floor, retires := after.floors[ref.Producer]
+		isRetired := retires && int64(ref.Sequence) <= floor
+		if !exists && !isRetired {
+			removed.sure++
+		}
+	}
+	if session.DeadRetention >= 0 {
+		// Open can make the interrupted records dead.
+		died := before.dead + before.started + int(shown.Dead)
+		expired.maybe = died - after.dead - expired.sure
+	}
+	if session.Retention > 0 {
+		for _, submitted := range r.model.submitted {
+			removed.maybe += submitted
+		}
+		removed.maybe -= len(after.records) + removed.sure
+	}
+	r.model.checkOutcome("Expired", shown.Expired, expired)
+	r.model.checkOutcome("ReceiptsRemoved", shown.ReceiptsRemoved, removed)
 }
 
 // checkCounts compares the counters of StoreInfo with the records.
@@ -185,20 +221,30 @@ func slowDuring(events []Event, from, to int64) bool {
 	})
 }
 
-// checkUndrained requires that a drain that did not end left nothing that was due long before. A
-// slow disk can keep a drain busy for longer than the child waits.
+// checkUndrained requires that a drain that did not end left something to wait for, but nothing
+// that was due long before. A slow disk can keep a drain busy for longer than the child waits.
 func (r *round) checkUndrained(store *storeCopy, session *Session, events []Event, at int64) {
 	busy := slices.ContainsFunc(events, func(event Event) bool {
-		return event.Kind == "got" && event.Time > at-3e9
+		ends := event.Kind == "got" || event.Code == "drained"
+		return event.Time > at-3e9 && (event.Time < at || ends)
 	})
-	if busy || slowDuring(events, at-3e9, at) {
+	if busy {
 		return
 	}
+	awaited := false
 	for ref, stored := range store.records {
 		waits := stored.state == storedReady && !stored.started || stored.state == storedScheduled
 		if waits && stored.stateAt < at/1e6-1000 && !session.heldBack(stored) {
 			r.model.fail("%v: %+v was not delivered by a drain", ref, stored)
 		}
+		// An expiry that is due can unblock a record.
+		expiresAt := stored.stateAt + session.DeadRetention.Milliseconds()
+		expires := stored.state == storedDead && store.blocked > 0 &&
+			session.DeadRetention >= 0 && expiresAt <= at/1e6+2
+		awaited = awaited || expires || r.model.drainAwaits(r.model.stateOf(ref, stored), at+2e6)
+	}
+	if !awaited {
+		r.model.fail("a drain did not end, although no record was left to run")
 	}
 }
 

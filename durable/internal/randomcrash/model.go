@@ -147,6 +147,7 @@ type command struct {
 	batch     bool
 	unknownAt int64 // when it returned Unknown, or 0
 	alone     bool  // a Cancel of a held record that no other one can have canceled
+	known     bool  // a RetireThrough of a producer that the store certainly has
 }
 
 type recordModel struct {
@@ -186,6 +187,7 @@ type model struct {
 	// StopAdmission ran between stopping and stopped, and StopDelivery ended at undelivered. They are
 	// 0 without such a call.
 	stopping, stopped, undelivered int64
+	closing, stopsDelivery         bool    // Close, Abort, or StopDelivery began.
 	batches                        []Event // that must be applied to all of their records or to none
 
 	watches   map[int32]*watch

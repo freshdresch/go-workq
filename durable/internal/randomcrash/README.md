@@ -117,5 +117,7 @@ If a state is possible only sometimes, add it. A missing state blames a correct 
 - The order of deliveries while several goroutines receive, and the turns of records that were released, retried, or limited.
 - A record that starts later than it could, unless it waits for about a second in a queue that has nothing else to do.
 - The packages `jobs`, `outbox`, and `statuspage`, and periods of days, such as the default retention.
+- Small mistakes in `Outcomes.Expired` and `Outcomes.ReceiptsRemoved` in some sessions, because it often has only a lower and an upper bound for them.
+- An `ErrStopped` or another error of a list or of `Explain`, which the program ignores.
 - Mistakes that need many records, because a round has some thousands.
 - Wrong values that the documentation does not define exactly, such as whether a repeated Ack counts in `Outcomes.Acks`.

@@ -83,8 +83,8 @@ type storeCopy struct {
 	pages     int64
 	free      int64
 
-	pending, retrying, delayed, dead, blocked, stoppedKeys, canceled int
-	bytes, canceledBytes                                             int64
+	pending, retrying, delayed, dead, blocked, stoppedKeys, started, canceled int
+	bytes, canceledBytes                                                      int64
 }
 
 func (s *storeCopy) policy() durable.Policy {
@@ -315,6 +315,9 @@ func (s *storeCopy) count(stored storedRecord) {
 	if stored.pending() {
 		s.pending++
 		s.bytes += stored.size
+	}
+	if stored.started {
+		s.started++
 	}
 	if stored.canceled {
 		s.canceled++

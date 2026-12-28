@@ -25,8 +25,12 @@ Outcomes.Canceled checked, exact false
 Outcomes.Canceled checked, exact true
 Outcomes.Dead checked, exact false
 Outcomes.Dead checked, exact true
+Outcomes.Expired checked, exact false
+Outcomes.Expired checked, exact true
 Outcomes.Failures checked, exact false
 Outcomes.Failures checked, exact true
+Outcomes.ReceiptsRemoved checked, exact false
+Outcomes.ReceiptsRemoved checked, exact true
 Outcomes.Skipped checked, exact false
 Outcomes.Skipped checked, exact true
 Queue.Limits compared

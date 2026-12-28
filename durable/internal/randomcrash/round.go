@@ -345,7 +345,7 @@ func (r *round) online(ctx context.Context, before *storeCopy) (*storeCopy, erro
 	r.model.compare(after, time.Now().UnixNano())
 	r.model.checkBounds()
 	if len(r.model.violations) == 0 {
-		r.checkEnding(after, session, events)
+		r.checkEnding(before, after, session, events)
 	}
 	return after, nil
 }

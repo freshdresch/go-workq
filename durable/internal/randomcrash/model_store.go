@@ -66,6 +66,7 @@ func (m *model) compare(store *storeCopy, at int64) {
 	clear(m.watches)
 	m.batches, m.cancels = nil, newCancels()
 	m.inflight, m.receiveStop, m.started, m.staged = 0, false, false, false
+	m.closing, m.stopsDelivery = false, false
 }
 
 func (m *model) compareCounts(store *storeCopy) {
