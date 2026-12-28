@@ -160,7 +160,7 @@ func roundUp8(size durable.Bytes) durable.Bytes { return (size + 7) &^ 7 }
 
 // largestDelivery is what one record can need of Delivery.Retained.
 func largestDelivery(policy durable.Policy) durable.Bytes {
-	return 2*roundUp8(policy.MaxPayload) + 2*roundUp8(policy.MaxCodec) + 576
+	return 2*roundUp8(policy.MaxPayload) + 2*roundUp8(policy.MaxCodec) + 592
 }
 
 func (r *round) randomRuntime() durable.RuntimeConfig {

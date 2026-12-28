@@ -71,6 +71,8 @@ canceled attempts that ended with release
 canceled attempts that ended with snooze
 channels compared, closed false
 channels compared, closed true
+deliveries after a failure with a planned time
+deliveries before the planned time
 deliveries in the order of acceptance
 deliveries that arrived with a closed channel
 deliveries that were alone

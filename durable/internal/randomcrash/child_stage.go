@@ -153,6 +153,7 @@ func (c *child) list(rng *rand.Rand, list durable.RecordList) (Event, error) {
 		event.FreesKey = append(event.FreesKey, found.FreeSerialKeyWhenDead)
 		event.Stops = append(event.Stops, found.StopsKey)
 		event.Canceled = append(event.Canceled, found.Canceled)
+		event.RunAt = append(event.RunAt, millis(found.RunAt))
 		since := found.HeldSince
 		switch list {
 		case durable.ListDead:

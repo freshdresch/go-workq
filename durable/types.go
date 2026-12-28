@@ -132,6 +132,9 @@ type Entry struct {
 	// time that has passed means now. A repeated submission keeps the first accepted value. To
 	// change it, drop the record and submit it under a new ID. A time that 64 bits of milliseconds
 	// cannot hold is refused.
+	//
+	// Delivery.RunAt and Record.RunAt report the time, also one that had passed. A time before 1970
+	// is kept as 1 ms after the start of 1970.
 	RunAt time.Time
 	// SerialKey makes the records with the same key run one at a time, in the order in which the
 	// queue accepted them, whatever their producers. Empty means no key. Each other record of the key
@@ -583,6 +586,9 @@ type Record struct {
 	MaxAttempts Count
 	// AcceptedAt is when the queue first accepted the record.
 	AcceptedAt time.Time
+	// RunAt is the Entry.RunAt of the first accepted submission, rounded up to a millisecond, or zero
+	// without one. Nothing changes it. DueAt is when the record runs next.
+	RunAt time.Time
 	// FailedAt is zero if no attempt failed.
 	FailedAt time.Time
 	// ReadyAt is when the record became ready. It is zero unless the record is ready.
@@ -757,6 +763,9 @@ type Delivery struct {
 	// ReadyAt is Record.ReadyAt, when the record became ready: when it was accepted, due,
 	// unblocked, or retried with RetryNow. A Release does not change it.
 	ReadyAt time.Time
+	// RunAt is Record.RunAt, the time for which the record was planned, or zero without one. It is
+	// the same in every attempt. After RetryNow, it can still be ahead.
+	RunAt time.Time
 
 	// canceled is not exported, because encoding/json and slog cannot encode a channel.
 	canceled chan struct{}

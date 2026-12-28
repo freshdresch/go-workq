@@ -86,7 +86,8 @@ type recordState struct {
 	failure  int   // errorNumber of the last one
 	spent    bool  // It lost the flag SkipIfWaiting through a failure.
 	limit    limitID
-	freesKey bool // FreeSerialKeyWhenDead, and false without a key
+	freesKey bool  // FreeSerialKeyWhenDead, and false without a key
+	runAt    int64 // Record.RunAt in ms, 0 for none
 	// cancel can be set in the state ready, which means that nobody holds the record anymore. It then
 	// does not start, and the next Open drops it.
 	cancel cancelMark
@@ -139,6 +140,7 @@ type observation struct {
 	failure  int
 	limit    limitID
 	freesKey bool
+	runAt    int64
 	cancel   cancelMark
 }
 
@@ -461,10 +463,11 @@ func (rec *recordModel) describe() string {
 		}
 		fmt.Fprintf(&text, "\n    {%v variant=%d failed=%d maximum=%d dueAt=%d exact=%t "+
 			"readyAt=%d exact=%t endedAt=%d token=%d failure=%d spent=%t limit=%v freesKey=%t "+
-			"cancel=%d done=%b outcome=%d}",
+			"runAt=%d cancel=%d done=%b outcome=%d}",
 			state.kind, state.variant, state.failed, state.maximum, state.due.at, state.due.exact,
 			state.ready.at, state.ready.exact, state.endedAt, state.token, state.failure,
-			state.spent, state.limit, state.freesKey, state.cancel, state.done, state.outcome)
+			state.spent, state.limit, state.freesKey, state.runAt, state.cancel, state.done,
+			state.outcome)
 	}
 	return text.String()
 }

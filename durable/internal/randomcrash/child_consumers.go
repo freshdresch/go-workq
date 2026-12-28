@@ -62,6 +62,7 @@ func (c *child) got(delivery durable.Delivery, began, returned time.Time) attemp
 		Variants: []int{variant}, Maximums: []int{int(delivery.MaxAttempts)},
 		Attempt: int(delivery.Attempt), Began: began.UnixNano(), At: returned.UnixNano(),
 		Since:   []int64{millis(delivery.ReadyAt)},
+		RunAt:   []int64{millis(delivery.RunAt)},
 		watched: []durable.Delivery{delivery},
 	}
 	c.log(event)

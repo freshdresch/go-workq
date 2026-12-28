@@ -29,6 +29,7 @@ const producersDDL = `CREATE TABLE producers (
 // Every extension, even a new state, must raise the schema version in the same transaction, before
 // it writes anything new. Otherwise an older release reports ErrStorage, not ErrUnsupported.
 // The constraints have names, so that a later release can replace one with ALTER TABLE.
+// run_at is only reported. state_at alone decides when a record runs.
 const receiptsDDL = `CREATE TABLE receipts (
  id BLOB NOT NULL PRIMARY KEY CHECK(typeof(id)='blob' AND length(id)=24),
  digest BLOB NOT NULL CHECK(typeof(digest)='blob' AND length(digest)=32),
@@ -54,6 +55,7 @@ const receiptsDDL = `CREATE TABLE receipts (
  frees_serial_key INTEGER NOT NULL
   CONSTRAINT frees_serial_key_flag
    CHECK(typeof(frees_serial_key)='integer' AND frees_serial_key IN (0,1)),
+ run_at BLOB,
  CONSTRAINT token_shape
   CHECK(ack_token IS NULL OR (typeof(ack_token)='blob' AND length(ack_token)=16)),
  CONSTRAINT token_of_ack CHECK(state<>1 OR ack_token IS NOT NULL),
@@ -67,7 +69,9 @@ const receiptsDDL = `CREATE TABLE receipts (
   typeof(serial_key)='blob' AND length(serial_key)=16 AND serial_key<>zeroblob(16))),
  CONSTRAINT absorbs_equal_use CHECK(absorbs_equal=0 OR (failed_attempts IS NOT NULL AND state<>3)),
  CONSTRAINT limit_use CHECK(limit_number=0 OR failed_attempts IS NOT NULL),
- CONSTRAINT frees_serial_key_use CHECK(frees_serial_key=0 OR serial_key IS NOT NULL)
+ CONSTRAINT frees_serial_key_use CHECK(frees_serial_key=0 OR serial_key IS NOT NULL),
+ CONSTRAINT run_at_shape CHECK(run_at IS NULL OR (failed_attempts IS NOT NULL AND
+  typeof(run_at)='blob' AND length(run_at)=8 AND run_at<>zeroblob(8)))
 ) WITHOUT ROWID;
 `
 
@@ -124,7 +128,7 @@ const schemaDDL = metadataDDL + producersDDL + receiptsDDL + payloadsDDL + failu
 
 // withoutChoices clears what a finished record has no use for, which keeps its receipt small.
 const withoutChoices = `serial_key=NULL,priority=0,absorbs_equal=0,limit_number=0,` +
-	`frees_serial_key=0`
+	`frees_serial_key=0,run_at=NULL`
 
 func (s *store) createSchema(ctx context.Context) error {
 	if _, err := s.conn.ExecContext(ctx, schemaDDL); err != nil {

@@ -55,6 +55,7 @@ type storedRecord struct {
 	absorbs    bool // It can take the place of equal work.
 	limit      limitID
 	freesKey   bool
+	runAt      int64 // 0 for none
 	failure    int
 	order      uint64
 	size       int64 // of the payload
@@ -236,11 +237,12 @@ func (s *storeCopy) readProducers(db *sql.DB) error {
 func (r *round) readRecords(store *storeCopy, db *sql.DB) error {
 	const query = `SELECT r.id,r.digest,r.state,r.accept_order,p.payload_length,
  r.failed_attempts,r.max_attempts,r.state_at,coalesce(r.started,0),f.error,
- r.accepted_at,r.serial_key,r.priority,r.absorbs_equal,r.limit_number,r.frees_serial_key
+ r.accepted_at,r.serial_key,r.priority,r.absorbs_equal,r.limit_number,r.frees_serial_key,r.run_at
  FROM receipts r LEFT JOIN payloads p ON p.id=r.id LEFT JOIN failures f ON f.id=r.id`
 	orders := map[uint64]bool{}
 	return eachRow(db, query, func(rows *sql.Rows) error {
 		var id, digest, order, failed, maximum, stateAt, acceptedAt []byte
+		var runAt []byte
 		var size sql.NullInt64
 		var lastError sql.NullString
 		var stored storedRecord
@@ -249,6 +251,7 @@ func (r *round) readRecords(store *storeCopy, db *sql.DB) error {
 			&id, &digest, &stored.state, &order, &size,
 			&failed, &maximum, &stateAt, &started, &lastError,
 			&acceptedAt, &stored.key, &stored.priority, &stored.absorbs, &limit, &stored.freesKey,
+			&runAt,
 		)
 		if err != nil {
 			return err
@@ -260,6 +263,9 @@ func (r *round) readRecords(store *storeCopy, db *sql.DB) error {
 		stored.order = binary.BigEndian.Uint64(order)
 		stored.stateAt = int64(binary.BigEndian.Uint64(stateAt))
 		stored.acceptedAt = int64(binary.BigEndian.Uint64(acceptedAt))
+		if runAt != nil {
+			stored.runAt = int64(binary.BigEndian.Uint64(runAt))
+		}
 		stored.limit = store.limits[limit]
 		if stored.pending() {
 			stored.failed = int(binary.BigEndian.Uint32(failed))
@@ -301,8 +307,8 @@ func (s storedRecord) problem(hasPayload, hasError bool) string {
 		return "it is finished and has an error text"
 	case hasError && s.failed == 0:
 		return "it has an error text without a failure"
-	case !s.pending() && (s.freesKey || s.limit != noLimit):
-		return "it is finished and still has a limit or frees_serial_key"
+	case !s.pending() && (s.freesKey || s.limit != noLimit || s.runAt != 0):
+		return "it is finished and still has a limit, frees_serial_key, or run_at"
 	case s.freesKey && s.key == nil:
 		return "it frees a key that it does not have"
 	case s.state == storedBlocked && s.failed > 0 && !retried:

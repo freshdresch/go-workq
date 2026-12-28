@@ -160,7 +160,7 @@ func TestExplainReadyRecordWithoutRoom(t *testing.T) {
 		receiveSequence(t, queue, 0)
 		settleLoads(t, queue)
 		checkReason(t, queue, 2, ReasonReady, "ready since 00:00 UTC, but not loaded yet, "+
-			"with 1 held and 1 loaded of at most 2 records and 1.1 KiB of at most 4.0 MiB of memory")
+			"with 1 held and 1 loaded of at most 2 records and 1.2 KiB of at most 4.0 MiB of memory")
 		queue.StopAdmission()
 		explanation, err := queue.Explain(t.Context(), ID{Sequence: 2})
 		require.NoError(t, err)

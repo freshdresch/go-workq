@@ -192,6 +192,10 @@ func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
 		"UPDATE receipts SET state_at=zeroblob(8)",
 		"UPDATE receipts SET state_at=zeroblob(7)",
 		"UPDATE receipts SET state_at=x'8000000000000000'",
+		"UPDATE receipts SET run_at='12345678'",
+		"UPDATE receipts SET run_at=zeroblob(65536)",
+		"UPDATE receipts SET run_at=zeroblob(8)",
+		"UPDATE receipts SET run_at=x'8000000000000000'",
 		"UPDATE receipts SET failed_attempts=x'ffffffff',failed_at=x'0000000000000001'",
 		makeDead + ",started=1",
 		makeDead + ",started=2",
@@ -207,6 +211,7 @@ func TestValidationRejectsBrokenAttemptRelations(t *testing.T) {
 		makeDropped + ",failed_at=zeroblob(8)" + noPending,
 		makeDropped + ",started=0" + noPending,
 		makeDropped + ",started=2" + noPending,
+		makeDropped + ",run_at=x'0000000000000001'" + noPending,
 		makeDropped + failure + noPending,
 		makeDropped + ",state_at=zeroblob(8)" + noPending,
 		makeExpired + retired + ",cleanup_needed=0" + noPending + twoRetired + noMarkers,
@@ -251,6 +256,10 @@ func TestStoresOfOtherReleasesAreRefusedUnchanged(t *testing.T) {
 	}
 }
 
+// withoutRunAt gives a store the layout of a development build from before the column.
+const withoutRunAt = "ALTER TABLE receipts DROP CONSTRAINT run_at_shape; " +
+	"ALTER TABLE receipts DROP COLUMN run_at"
+
 func TestUnsupportedStoreInWALIsRefusedUnchanged(t *testing.T) {
 	config := largeConfig(t, Synchronized)
 	created := offlineFixture(t, config)
@@ -260,8 +269,8 @@ func TestUnsupportedStoreInWALIsRefusedUnchanged(t *testing.T) {
 	for statement, text := range map[string]string{
 		"UPDATE meta SET value=x'0000000000000009' WHERE key=1":           "but this build supports 1",
 		"UPDATE meta SET value=CAST('sqlite-wal-v2' AS BLOB) WHERE key=2": "delete its directory",
-		"ALTER TABLE receipts DROP COLUMN accepted_at":                    "restore a backup",
-		"DROP INDEX cleanup_producers":                                    "restore a backup",
+		withoutRunAt:                   "restore a backup",
+		"DROP INDEX cleanup_producers": "restore a backup",
 	} {
 		t.Run(statement, func(t *testing.T) {
 			directory := t.TempDir()

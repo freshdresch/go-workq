@@ -25,12 +25,16 @@ func (c RetryConfig) maximum() Count {
 	return cmp.Or(c.MaxAttempts, defaultMaxAttempts)
 }
 
-func (q *Queue) setAttempt(delivery *Delivery, failed, maximum, readyAt []byte) error {
+func (q *Queue) setAttempt(delivery *Delivery, failed, maximum, readyAt, runAt []byte) error {
 	if len(failed) != 4 || len(maximum) != 4 {
 		return ErrStorage
 	}
 	var err error
 	delivery.ReadyAt, err = decodeTime(readyAt)
+	if err != nil {
+		return err
+	}
+	delivery.RunAt, err = decodeRunAt(runAt)
 	if err != nil {
 		return err
 	}
@@ -136,6 +140,23 @@ func decodeTime(stored []byte) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return time.UnixMilli(int64(millis)), nil
+}
+
+// encodeRunAt returns nil, which binds SQL NULL, for an entry without a planned time.
+func encodeRunAt(at time.Time) []byte {
+	if at.IsZero() {
+		return nil
+	}
+	stored := storedMillis(ceilMillis(at))
+	return stored[:]
+}
+
+// decodeRunAt returns the zero time for a stored NULL.
+func decodeRunAt(stored []byte) (time.Time, error) {
+	if stored == nil {
+		return time.Time{}, nil
+	}
+	return decodeTime(stored)
 }
 
 // failAttempt counts an attempt that started. A zero dueAt makes the record dead at failedAt. With

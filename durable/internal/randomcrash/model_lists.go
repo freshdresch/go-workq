@@ -67,7 +67,7 @@ func (m *model) listedAs(event Event, index int, state recordState) bool {
 		}
 	}
 	return int(state.limit) == event.Limits[index] && state.freesKey == event.FreesKey[index] &&
-		state.stops(key) == event.Stops[index] &&
+		state.stops(key) == event.Stops[index] && state.runAt == event.RunAt[index] &&
 		(state.cancel != notCanceled) == event.Canceled[index]
 }
 

@@ -18,11 +18,12 @@ import (
 )
 
 // fillDatabase submits records from sequence 0 and returns the first one that did not fit. Unless
-// keys is zero, that many serial keys take turns.
+// keys is zero, that many serial keys take turns. Every second record has a planned time.
 func fillDatabase(t *testing.T, queue *Queue, payload int, keys uint64) Entry {
 	t.Helper()
 	entry := Entry{Payload: make([]byte, payload)}
 	for {
+		entry.RunAt = plannedForSome(entry.ID.Sequence)
 		if keys > 0 {
 			entry.SerialKey = fmt.Sprint(entry.ID.Sequence % keys)
 			// Unlike the others, this priority takes a byte in each record.
@@ -37,6 +38,14 @@ func fillDatabase(t *testing.T, queue *Queue, payload int, keys uint64) Entry {
 		}
 		entry.ID.Sequence++
 	}
+}
+
+// plannedForSome returns a time that has passed, so that no record waits.
+func plannedForSome(sequence uint64) time.Time {
+	if sequence%2 == 0 {
+		return time.Time{}
+	}
+	return time.Unix(1, 0)
 }
 
 func TestFullDatabaseFinishesItsWork(t *testing.T) {
@@ -130,7 +139,8 @@ func TestFullDatabaseKeepsReserveWhenRecordsFailInFallingOrder(t *testing.T) {
 	queue, _ := openTestQueue(t, config)
 	last := uint64(1 << 20)
 	for ; ; last-- {
-		_, err := queue.SubmitBatch(t.Context(), []Entry{{ID: ID{Sequence: last - 1}}})
+		entry := Entry{ID: ID{Sequence: last - 1}, RunAt: plannedForSome(last)}
+		_, err := queue.SubmitBatch(t.Context(), []Entry{entry})
 		if err != nil {
 			require.ErrorIs(t, err, ErrCapacity)
 			break
