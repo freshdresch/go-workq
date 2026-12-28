@@ -40,9 +40,7 @@ type planned struct {
 }
 
 func (q *Queue) runWithSchedules(ctx context.Context) error {
-	q.mu.Lock()
-	scheduled := len(q.schedules) > 0
-	q.mu.Unlock()
+	scheduled := q.hasSchedules()
 	if scheduled {
 		// After the end of ctx, worker.Run says how the queue is.
 		if err := q.checkPeriodicStore(ctx); err != nil && ctx.Err() == nil {
@@ -85,11 +83,19 @@ func (q *Queue) checkPeriodicStore(ctx context.Context) error {
 func (q *Queue) beginStoring() *storing {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.began = wallClock()
+	now := wallClock()
 	added := &storing{queue: q, wake: make(chan struct{}, 1)}
-	for _, found := range q.schedules {
-		found.latest = time.Time{}
-		added.planned = append(added.planned, &planned{schedule: found, plan: plan{times: found.times}})
+	for _, state := range q.names {
+		state.latest = time.Time{}
+		if state.present == nil {
+			continue
+		}
+		restarted := *state.present
+		restarted.restart(now)
+		state.present = &restarted
+		added.planned = append(
+			added.planned, &planned{schedule: &restarted, plan: plan{times: restarted.times}},
+		)
 	}
 	if len(added.planned) > 0 {
 		q.storing = added

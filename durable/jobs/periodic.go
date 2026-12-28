@@ -73,7 +73,7 @@ var (
 	)
 )
 
-// schedule is a registered Periodic.
+// schedule is a checked Periodic. A change replaces it as a whole, so it needs no lock.
 type schedule struct {
 	name       string
 	hash       uint64
@@ -83,8 +83,24 @@ type schedule struct {
 	entry durable.Entry
 	run   func(ctx context.Context, delivery durable.Delivery) error
 
-	// The mutex of the queue guards the fields below, which are for LatestOnly.
+	start *start
+	// since is when times took its place, which is after start if a set did not change the times.
+	since time.Time
+}
 
+// start is the last start of Run or the last change of the times, whichever came later. Its
+// address says whether a schedule has restarted.
+type start struct {
+	at    time.Time
+	times Times
+}
+
+// nameState is what the queue keeps for a name until it is closed, also without a schedule. The
+// mutex of the queue guards all but the name.
+type nameState struct {
+	name string
+	// present is nil after a removal.
+	present *schedule
 	// running is how many calls of the function have not returned.
 	running int
 	// latest is the time of the latest run that has started since Run began. One that is still ahead
@@ -112,66 +128,101 @@ type schedule struct {
 // after Run, RelayOutbox, or Close. It also panics if two names have the same hash of 29 bits, and
 // another name then helps.
 func (q *Queue) Schedule(periodic Periodic) {
-	if periodic.Name == "" {
-		panic("jobs: Schedule with an empty name")
+	added, err := q.newSchedule(periodic)
+	if err != nil {
+		panic("jobs: " + err.Error())
+	}
+	added.restart(wallClock())
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.sealed != "" {
+		panic(fmt.Sprintf("jobs: Schedule %q after %s", added.name, q.sealed))
+	}
+	state, err := q.stateOf(added)
+	if err != nil {
+		panic("jobs: " + err.Error())
+	}
+	if state.present != nil {
+		panic(fmt.Sprintf("jobs: schedule %q exists already", added.name))
+	}
+	state.present = added
+}
+
+// newSchedule checks a Periodic. Apart from [ErrUnknownKind], its errors are mistakes in the input,
+// also those that do not wrap durable.ErrInvalidInput.
+func (q *Queue) newSchedule(periodic Periodic) (*schedule, error) {
+	name := periodic.Name
+	if name == "" {
+		return nil, errors.New("Schedule with an empty name")
 	}
 	if q.onProblem == nil {
-		panic(fmt.Sprintf(
-			"jobs: schedule %q needs a Config.OnScheduleProblem", periodic.Name,
-		))
+		return nil, fmt.Errorf("schedule %q needs a Config.OnScheduleProblem", name)
 	}
 	entry, err := q.entry(Request{Args: periodic.Args})
 	if err != nil {
-		panic(fmt.Sprintf("jobs: Args of schedule %q: %v", periodic.Name, err))
+		return nil, fmt.Errorf("Args of schedule %q: %w", name, err)
 	}
 	size, limit := durable.Bytes(len(entry.Payload)), q.durable.Snapshot().Store.Policy.MaxPayload
 	if size > limit {
-		panic(fmt.Sprintf(
-			"jobs: Args of schedule %q have %d bytes, above MaxPayload of %d",
-			periodic.Name, size, limit,
-		))
+		return nil, fmt.Errorf(
+			"Args of schedule %q have %d bytes, above MaxPayload of %d", name, size, limit,
+		)
 	}
 	if periodic.Times == nil {
-		panic(fmt.Sprintf("jobs: schedule %q without Times", periodic.Name))
+		return nil, fmt.Errorf("schedule %q without Times", name)
 	}
 	// A rule with a fault at a single moment, such as at a change of the clocks, must not keep a
 	// program from starting at that moment.
 	reference := time.Date(2025, time.June, 15, 12, 0, 0, 0, time.UTC)
 	if err := checkRule(periodic.Times, wallClock()); err != nil {
 		if checkRule(periodic.Times, reference) != nil {
-			panic(fmt.Sprintf("jobs: Times of schedule %q: %v", periodic.Name, err))
+			return nil, fmt.Errorf("Times of schedule %q: %w", name, err)
 		}
 	}
 	found, err := q.registered(entry.Codec)
 	if err != nil {
-		panic(fmt.Sprintf("jobs: schedule %q: %v", periodic.Name, err))
+		return nil, fmt.Errorf("schedule %q: %w", name, err)
 	}
-	q.addSchedule(&schedule{
-		name:       periodic.Name,
-		hash:       hashName(periodic.Name),
+	return &schedule{
+		name:       name,
+		hash:       hashName(name),
 		times:      periodic.Times,
 		latestOnly: periodic.LatestOnly,
 		entry:      entry,
 		run:        found.run,
-	})
+	}, nil
 }
 
-func (q *Queue) addSchedule(added *schedule) {
+// restart is for a schedule that no other goroutine has yet.
+func (s *schedule) restart(now time.Time) {
+	s.start, s.since = &start{at: now, times: s.times}, now
+}
+
+// stateOf returns the state of the name, and creates it if needed. The caller holds the mutex.
+func (q *Queue) stateOf(added *schedule) (*nameState, error) {
+	state := q.names[added.hash]
+	if state == nil {
+		state = &nameState{name: added.name}
+		q.names[added.hash] = state
+	}
+	if state.name != added.name {
+		return nil, fmt.Errorf(
+			"schedules %q and %q have the same hash, so rename one of them", state.name, added.name,
+		)
+	}
+	return state, nil
+}
+
+func (q *Queue) hasSchedules() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.sealed != "" {
-		panic(fmt.Sprintf("jobs: Schedule %q after %s", added.name, q.sealed))
-	}
-	if existing, found := q.schedules[added.hash]; found {
-		if existing.name == added.name {
-			panic(fmt.Sprintf("jobs: schedule %q exists already", added.name))
+	for _, state := range q.names {
+		if state.present != nil {
+			return true
 		}
-		panic(fmt.Sprintf(
-			"jobs: schedules %q and %q have the same hash, so rename one of them",
-			existing.name, added.name,
-		))
 	}
-	q.schedules[added.hash] = added
+	return false
 }
 
 func hashName(name string) uint64 {
@@ -206,7 +257,7 @@ func (q *Queue) PeriodicRun(id durable.ID) (name string, at time.Time, ok bool) 
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	found := q.schedules[hash]
+	found := q.names[hash]
 	if found == nil {
 		return "", time.Time{}, false
 	}
@@ -220,13 +271,17 @@ func (q *Queue) warnWithoutRun(ctx context.Context) {
 	if q.running.Load() || q.warned.Load() {
 		return
 	}
-	q.mu.Lock()
-	scheduled := len(q.schedules) > 0
-	q.mu.Unlock()
-	if scheduled && q.warned.CompareAndSwap(false, true) {
+	if q.hasSchedules() && q.warned.CompareAndSwap(false, true) {
 		q.onProblem(ctx, ScheduleProblem{Err: errNotRunning})
 	}
 }
+
+var (
+	// errRestarted says that the schedule changed while Dispatch asked its rule.
+	errRestarted = errors.New("the schedule has restarted or was removed")
+	// errSuperseded says that a later run has started, which needs no report.
+	errSuperseded = errors.New("a later run has started")
+)
 
 // dispatchRun handles an attempt of a run. The schedule decides what to call, whatever the stored
 // kind and the stored payload are.
@@ -237,66 +292,101 @@ func (q *Queue) dispatchRun(
 	at time.Time,
 ) error {
 	q.mu.Lock()
-	found, began, storing := q.schedules[hash], q.began, q.storing
+	state, storing := q.names[hash], q.storing
 	q.mu.Unlock()
 	if storing != nil {
 		storing.noteStart(delivery.ID)
 	}
-	if found == nil {
+	if state == nil {
+		state = &nameState{}
+	}
+
+	present, err := q.startRun(state, at)
+	for errors.Is(err, errRestarted) {
+		if ctx.Err() != nil {
+			return contextError(ctx)
+		}
+		present, err = q.startRun(state, at)
+	}
+	if errors.Is(err, errSuperseded) {
+		return nil
+	}
+	if errors.Is(err, ErrStaleRun) || errors.Is(err, ErrSkippedRun) {
+		problem := ScheduleProblem{
+			ID: delivery.ID, Name: state.name, ScheduledAt: at, Kind: delivery.Codec, Err: err,
+		}
+		if present != nil {
+			problem.Kind = present.entry.Codec
+		}
 		if q.onProblem != nil {
-			q.onProblem(ctx, ScheduleProblem{
-				ID: delivery.ID, ScheduledAt: at, Kind: delivery.Codec, Err: ErrStaleRun,
-			})
+			q.onProblem(ctx, problem)
 		}
 		return nil
 	}
-	if at.After(began) {
-		next, err := nextTime(found.times, at.Add(-time.Second))
-		if err != nil {
-			return err
-		}
-		if !next.Equal(at) {
-			q.onProblem(ctx, found.problem(at, ErrStaleRun))
-			return nil
-		}
-	}
-
-	start, err := q.startRun(found, at)
 	if err != nil {
-		q.onProblem(ctx, found.problem(at, err))
+		return err
 	}
-	if !start {
+
+	defer q.endRun(state)
+	delivery.Codec, delivery.Payload = present.entry.Codec, bytes.Clone(present.entry.Payload)
+	return present.run(ctx, delivery)
+}
+
+// startRun counts the function of the present schedule as running, or returns why not to call it.
+func (q *Queue) startRun(state *nameState, at time.Time) (*schedule, error) {
+	q.mu.Lock()
+	judged := state.present
+	q.mu.Unlock()
+	if judged == nil {
+		return nil, ErrStaleRun
+	}
+	verdict := judged.judge(at)
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	present := state.present
+	if present == nil || present.start != judged.start {
+		return nil, errRestarted
+	}
+	if verdict != nil {
+		return present, verdict
+	}
+	if state.latest.After(wallClock()) {
+		state.latest = time.Time{}
+	}
+	if present.latestOnly && state.latest.After(at) {
+		return present, errSuperseded
+	}
+	if present.latestOnly && state.running > 0 {
+		return present, fmt.Errorf("another run is still running: %w", ErrSkippedRun)
+	}
+	state.running++
+	if at.After(state.latest) {
+		state.latest = at
+	}
+	return present, nil
+}
+
+// judge returns ErrStaleRun, or an error of the rule, or nil if the time belongs to the schedule.
+func (s *schedule) judge(at time.Time) error {
+	if !at.After(s.start.at) {
 		return nil
 	}
-	defer q.endRun(found)
-	delivery.Codec, delivery.Payload = found.entry.Codec, bytes.Clone(found.entry.Payload)
-	return found.run(ctx, delivery)
+	found, err := hasTime(s.times, at)
+	if err == nil && !found && !at.After(s.since) {
+		// The time had passed when the present rule took its place, so the old one also counts.
+		found, err = hasTime(s.start.times, at)
+	}
+	if err == nil && !found {
+		return ErrStaleRun
+	}
+	return err
 }
 
-// startRun reports whether to call the function. An error says that the callback must know why not.
-func (q *Queue) startRun(found *schedule, at time.Time) (start bool, err error) {
+func (q *Queue) endRun(state *nameState) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if found.latest.After(wallClock()) {
-		found.latest = time.Time{}
-	}
-	if found.latestOnly && found.latest.After(at) {
-		return false, nil
-	}
-	if found.latestOnly && found.running > 0 {
-		return false, fmt.Errorf("another run is still running: %w", ErrSkippedRun)
-	}
-	found.running++
-	if at.After(found.latest) {
-		found.latest = at
-	}
-	return true, nil
-}
-
-func (q *Queue) endRun(found *schedule) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	found.running--
+	state.running--
 }
 
 // problem describes a problem of the run at a time, or of the whole schedule if at is zero.

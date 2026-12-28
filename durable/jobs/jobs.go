@@ -75,10 +75,8 @@ type Queue struct {
 
 	mu    sync.Mutex
 	kinds map[string]registration
-	// schedules has the hash of the name as its key.
-	schedules map[uint64]*schedule
-	// began is the wall clock at the start of the last Run, or at Open before that.
-	began time.Time
+	// names has the hash of the name as its key.
+	names map[uint64]*nameState
 	// storing is nil unless Run stores the runs of schedules.
 	storing *storing
 	// sealed is why Handle and Schedule are too late, or empty.
@@ -120,8 +118,7 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 		maxKind:   store.Snapshot().Store.Policy.MaxCodec,
 		onProblem: config.OnScheduleProblem,
 		kinds:     make(map[string]registration),
-		schedules: make(map[uint64]*schedule),
-		began:     wallClock(),
+		names:     make(map[uint64]*nameState),
 		active:    make(map[*activeCall]struct{}),
 	}
 	queue.ids.start()

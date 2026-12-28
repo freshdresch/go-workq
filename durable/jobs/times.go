@@ -125,6 +125,11 @@ func nextTime(times Times, after time.Time) (next time.Time, err error) {
 	return time.Unix(next.Unix(), 0), nil
 }
 
+func hasTime(times Times, at time.Time) (bool, error) {
+	next, err := nextTime(times, at.Add(-time.Second))
+	return next.Equal(at), err
+}
+
 func unusable(next, after time.Time) error {
 	if !next.After(after) {
 		return errors.New("the time is not later")
