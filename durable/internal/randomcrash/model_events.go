@@ -86,9 +86,6 @@ func (m *model) delivered(event Event) {
 	if m.undelivered > 0 && event.Began > m.undelivered {
 		m.fail("%v was delivered by a Receive after StopDelivery", ref)
 	}
-	if m.staged {
-		m.checkOrder(event)
-	}
 	m.checkSerial(ref, event.Time)
 	rec := m.rec(ref)
 	m.closure(ref, rec, event.Time)
@@ -103,6 +100,9 @@ func (m *model) delivered(event Event) {
 	})
 	if event.Closed[0] {
 		m.round.saw("deliveries that arrived with a closed channel")
+	}
+	if m.staged {
+		m.checkOrder(event)
 	}
 	m.taken[event.Serial] = event
 	m.noteStart(event, rec)

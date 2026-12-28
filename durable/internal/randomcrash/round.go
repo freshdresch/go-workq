@@ -230,13 +230,15 @@ func (r *round) newSession(offline string) *Session {
 		Run:  time.Duration(20+rng.IntN(500)) * time.Millisecond,
 		End: pick(
 			rng, "kill", "kill", "kill", "kill",
-			"abort", "close", "closecanceled", "cancel", "stopdelivery", "drain", "drain", "quiet",
+			"abort", "close", "closecanceled", "cancel", "stopdelivery",
+			"drain", "drain", "drain", "drain", "quiet",
 		),
 		Submitters: pick(rng, 1, 2, 4), Consumers: pick(rng, 1, 2, 4),
 		Worker: rng.IntN(3) == 0, Peek: rng.IntN(4) > 0, Cancels: pick(rng, 0, 5, 15, 40),
 		Offline: offline,
 	}
-	stages := r.keys > 0 && rng.IntN(4) == 0 || len(r.limits) > 0 && rng.IntN(6) == 0
+	stages := r.keys > 0 && rng.IntN(4) == 0 || len(r.limits) > 0 && rng.IntN(6) == 0 ||
+		r.priorities && rng.IntN(8) == 0
 	if stages {
 		session.End = "stage"
 	}
