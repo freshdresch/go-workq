@@ -2,6 +2,8 @@ package durable_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -67,6 +69,49 @@ func submitAndAcknowledge() (err error) {
 		return err
 	}
 	fmt.Println(statuses[0].Kind)
+	return nil
+}
+
+// eventID returns the ID of an event whose source names it with a string, such as a UUID.
+func eventID(name string) durable.ID {
+	hash := sha256.Sum256([]byte(name))
+	return durable.ID{
+		Producer: durable.ProducerID("events"), Sequence: binary.BigEndian.Uint64(hash[:8]),
+	}
+}
+
+func ExampleProducerID_stringIDs() {
+	if err := submitEventTwice(); err != nil {
+		fmt.Println(err)
+	}
+	// Output:
+	// applied, repeats: 0
+	// applied, repeats: 1
+}
+
+func submitEventTwice() (err error) {
+	directory, err := os.MkdirTemp("", "durable-events-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(directory)) }()
+	ctx := context.Background()
+	queue, err := durable.Open(ctx, directory, durable.Config{})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, queue.Close(ctx)) }()
+
+	name := "device-7/0b9fd6a2-8f0e-4c53-9d0a-5c1d3f1f8f55"
+	// The payload has the whole name, so another event with the same hash is a conflict.
+	entry := durable.Entry{ID: eventID(name), Payload: []byte(name + "\n" + "door opened")}
+	for range 2 {
+		result, err := queue.SubmitBatch(ctx, []durable.Entry{entry})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s, repeats: %d\n", result.Decision, len(result.Existing))
+	}
 	return nil
 }
 

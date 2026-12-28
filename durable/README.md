@@ -85,9 +85,9 @@ A second start within 7 days prints nothing, because the [`Key`](#repeat-a-submi
 
 **Watch for dead jobs.** A job that fails is retried after a delay. It is dead after 25 failed attempts, or at once if its function returns `jobs.Final(err)`. After 7 days more, the queue deletes its data for good. `LogFailures` logs a dead job as an error. **A job that crashes the process on its last attempt is dead without a call of `OnFailure`**, so also [list the dead jobs](#handle-dead-records) at each start. That section shows how to retry them.
 
-By default, 16 functions run at the same time, and the context of each attempt ends after 1 minute. A stop waits 20 seconds before it cancels the functions that still run. An attempt that a stop canceled does not count, and the next start runs the job again. `Workers`, `Timeout`, and `StopTimeout` in `jobs.Config` change this. **If you raise `Timeout`, raise `StopTimeout` too**, or a long job is canceled at every restart and never finishes. `Open` makes room for the largest jobs of all workers, and returns an error if several need more than [512 MiB](#process-records).
+By default, 16 functions run at the same time, and the context of each attempt ends after 1 minute. A stop waits 20 seconds before it cancels the functions that still run. An attempt that a stop canceled does not count, and the next start runs the job again. `Workers`, `Timeout`, and `StopTimeout` in `jobs.Config` change this. If one kind needs a shorter time, call `context.WithTimeout` in its function. **If you raise `Timeout`, raise `StopTimeout` too**, or a long job is canceled at every restart and never finishes. `Open` makes room for the largest jobs of all workers, and returns an error if several need more than [512 MiB](#process-records).
 
-**You need few of the options at first.** `jobs.Config` needs only `OnFailure`, and its defaults suit most services. Give a job a [`Key`](#repeat-a-submission) if its submission can be repeated, such as after a restart or from another job. Then add only what your work needs: [a limit for the kind](#set-the-limit-of-a-kind) if the jobs call an API that allows a certain rate, and a [`SerialKey`](#run-records-in-order) if two jobs for the same thing must not run at once. Leave all other options at zero until you have a reason to set them.
+**You need few of the options at first.** `jobs.Config` needs only `OnFailure`, and its defaults suit most services. [Choose your settings](#choose-your-settings) lists the questions that lead to the others. Leave an option at zero until you have a reason to set it.
 
 The [runnable example](../examples/jobs/main.go) is a similar program that takes the users as arguments:
 
@@ -224,6 +224,18 @@ Jobs are stored as JSON and can wait for days, so a new release of your program 
 
 A new store also holds at most 100,000 pending jobs with 1 GiB of data, 64 KiB for each job, and a database of 8 GiB. To choose [other limits](#limits-of-a-store), set them in `Config.Store.Policy` before the first start, with a `MaxProducers` of at least 2, or change them later with [`Resize`](operations.md#change-the-limits).
 
+## Choose your settings
+
+| Question | Setting |
+| --- | --- |
+| Can a submission be repeated, such as after a restart or from another job? | A [`Key`](#repeat-a-submission), and a [`ReceiptRetention`](#remove-receipts-automatically) longer than the time after which it can be repeated |
+| Must two jobs for the same thing not run at once, or keep their order? | A [`SerialKey`](#run-records-in-order). If a bad job must not stop the later ones, also [`FreeSerialKeyWhenDead`](#let-later-records-run) and few attempts. |
+| Can the destination be down, or a job be bad? | [Return an error, `Final`, or `Snooze`](#the-destination-is-down-or-the-record-is-bad) |
+| Does an API allow only a certain rate? | [A limit for the kind](#set-the-limit-of-a-kind) |
+| Do jobs take longer than 1 minute? | `Timeout`, and a longer `StopTimeout` |
+| Do more than 8 jobs arrive a second on average, or can more than 100,000 wait? | [`ReceiptRetention`, `MaxReceipts`, and `MaxPendingItems`](#process-more-jobs) |
+| Can your source repeat everything that a power loss undid? | If so, [`ProcessCrash`](#guarantees-and-requirements) is faster. Otherwise, keep `Synchronized`. |
+
 ## Read on
 
 To use your own bytes and IDs in place of types, read [use your own bytes and IDs](#use-your-own-bytes-and-ids), [submit records](#submit-records), and [process records](#process-records). Read the other sections when you need them:
@@ -247,7 +259,7 @@ To use your own bytes and IDs in place of types, read [use your own bytes and ID
 | Term | Meaning |
 | --- | --- |
 | Record | One job. You submit it as a `durable.Entry` with an ID, a codec, and a payload. With a `SerialKey`, it also [runs in order](#run-records-in-order) with the other records of that key. Its [`Priority`](#set-priorities) says how urgent it is. Its `LimitName` names a [limit](#limit-how-often-records-start) for starts. With `SkipIfWaiting`, the queue [skips the entry](#skip-work-that-already-waits) if an equal record already waits. |
-| ID | A producer and a sequence. The producer is 16 bytes that name a source, such as a table, a stream, or a schedule. The sequence is the position of the record in that source, a 64-bit number. |
+| ID | A producer and a sequence. The producer is 16 bytes that name a source, such as a table, a stream, or a schedule. The sequence is a 64-bit number, usually the position of the record in that source. |
 | Payload and codec | Your bytes, and your own label for their encoding. The queue stores both and returns them, but interprets neither. |
 | Attempt | One delivery of a record to a handler. |
 | Ack | The report that an attempt succeeded. The record is then acknowledged. |
@@ -271,6 +283,8 @@ Two durability settings decide what a crash can undo:
 - With `Synchronized`, the default, operations that returned `Applied` survive a crash of the application or of the system, if the storage honors sync.
 - With `ProcessCrash`, an OS crash or a power loss can undo recent operations that returned `Applied`: submissions, Acks, failures, and retirement floors. Nothing limits how far back the loss reaches. A crash of only the application loses nothing, and a batch is never stored in part.
 
+**Keep `Synchronized` unless your source can submit everything again.** On an Apple M3 Pro, one caller stored about 260 records of 256 bytes a second with `Synchronized` and 7,900 with `ProcessCrash`, each in a call of its own. With 16 callers, it was 2,200 and 13,600, because calls that arrive together share a commit. `SubmitBatch` with many entries narrows the gap too.
+
 With both settings, a power loss can also undo the start or the release of an attempt, so an attempt can go uncounted or count once too often. The [profile](PROFILE.md#retries) says which operation syncs in which mode.
 
 The queue supports Linux on local ext4 and macOS on local APFS, on amd64 or arm64. It needs the Go toolchain of the module, cgo, a C compiler, a private directory, working file locks, and storage that honors sync. On other operating systems and architectures, `Open` returns `ErrUnsupported`. Without cgo, the package does not compile.
@@ -283,7 +297,7 @@ On macOS, `Synchronized` commits are slower, because each one flushes the cache 
 
 ## Use your own bytes and IDs
 
-Use `durable` with `durable/worker` directly if your jobs are not Go types, or if their source gives each of them an ID. You then choose the ID and the byte encoding of each job.
+Use `durable` with `durable/worker` directly if your source numbers its records, such as a table or a stream, or if you want to choose the ID and the codec of each record. **If your IDs are strings or UUIDs, [typed jobs](#submit-typed-jobs) need less code**, also for bytes of your own. Put the bytes into a `[]byte` field, and use the ID as the [`Key`](#repeat-a-submission). JSON stores such a field as base64, which takes a third more space.
 
 This program submits three orders, processes them, and runs until you stop it with Ctrl+C or SIGTERM:
 
@@ -390,7 +404,7 @@ The program leaves out `Config.Runtime`, so the queue uses the defaults for its 
 
 ### Limits of a store
 
-The store keeps the limits and the durability. In every `Open`, a field of `Config.Policy` that is zero means the value that the store holds, and a field that is set must match it, or `Open` returns `ErrConfigMismatch`. The durability must always match. The store also keeps the periods for receipts and dead records, which `Open` can change. The other settings belong to one session. The comments of `Policy` explain each limit, and `Snapshot().Store.Policy` shows the values that apply.
+The store keeps the limits and the durability. In every `Open`, a field of `Config.Policy` that is zero means the value that the store holds, and a field that is set must match it, or `Open` returns `ErrConfigMismatch`. The durability must always match. The store also keeps the periods for receipts and dead records, which `Open` can change. The other settings belong to one session. **Set the fields of `Policy` only to create a store, and leave them at zero in a service whose store exists.** Otherwise, the service does not start after an operator has [changed a limit](operations.md#change-the-limits). The comments of `Policy` explain each limit, and `Snapshot().Store.Policy` shows the values that apply.
 
 A new store takes these defaults for the fields that are zero:
 
@@ -436,6 +450,20 @@ bazelisk run //examples/durable -- -directory /path/on/local/disk/demo-queue
 
 **Use few producers.** Every new producer counts toward `MaxProducers`. If each record gets a producer of its own, such as a random UUID with a sequence of 1, the queue [above](#use-your-own-bytes-and-ids) refuses new producers with `ErrCapacity` after 256 records.
 
+**If your IDs are strings or UUIDs, make the sequence from a hash.** Use one producer for the whole source:
+
+```go
+// eventID returns the ID of an event whose source names it with a string, such as a UUID.
+func eventID(name string) durable.ID {
+    hash := sha256.Sum256([]byte(name))
+    return durable.ID{
+        Producer: durable.ProducerID("events"), Sequence: binary.BigEndian.Uint64(hash[:8]),
+    }
+}
+```
+
+Put the whole name into the payload too. If two names ever have the same 64 bits, the payloads then differ, and the second submission returns `ErrConflict`. With equal payloads, the queue would take the second record for a repeat and never run it. Do not call [`RetireThrough`](#retire-ids) for such a producer, because its sequences have no order. The [tested example](example_test.go) submits an event twice.
+
 If the queue is full, that is, if a submission would exceed `MaxPendingItems`, `MaxPendingPayload`, `MaxReceipts`, or `MaxProducers`, or if it does not fit in the database, it returns `NotApplied` with `ErrCapacity`. The session continues, and you can submit again once there is room. These submissions return `NotApplied` with `ErrInvalidInput`:
 
 - a payload above `MaxPayload` or a codec above `MaxCodec`
@@ -466,6 +494,7 @@ If nobody holds the record, it is dropped at once, and no handler gets it. If a 
 
 `Drop` does the same for a record that nobody holds, such as an order that was canceled before its processing began. It never disturbs a running handler, and returns `ErrConflict` for a record that one holds. Once that attempt is released, snoozed, or failed, `Drop` works again.
 
+- **Neither can cancel a row of an [outbox table](#submit-jobs-with-a-database-transaction) that is not settled yet.** The queue does not have its record, so both return `ErrNotFound`, and the record runs later. Let the handler check in your own database whether the work is still wanted.
 - Both keep the receipt, so submitting the same entry again changes nothing.
 - If submissions were [skipped](#skip-work-that-already-waits) because of the record, both withdraw them too. An equal entry that you submit while the record runs is stored.
 - You can repeat both, such as after `Unknown`. For a record that is already dropped, they change nothing and return `Applied`. For an acknowledged one, they return `ErrConflict`.
@@ -502,8 +531,6 @@ The first row that applies decides what happens to the record. If it was [cancel
 
 The context of a handler ends after `Timeout`, which is 1 minute by default, and when someone [cancels](#cancel-a-record) the record. If the handler returns an ordinary error after `Timeout`, the attempt failed, so a record that always takes too long becomes dead. The context also ends when the handler returns. Work that must outlive the handler needs a context of its own.
 
-Return `worker.Snooze(retryAfter)` when the work cannot run yet, such as when a service asks you to wait. The record keeps its number of failed attempts and its last error, and nothing limits how often you can snooze it.
-
 After a panic, the process continues, so data that handlers share can be damaged. To stop instead, cancel `ctx` from `OnFailure`, let `Run` return, and exit. The queue stores the text of an error or a panic value, which can hold sensitive data. If a method of the error or the retry policy panics, the record is dead at once, and `HandlerErr` in the `*worker.PanicError` holds the original error.
 
 `OnFailure` is also called when an attempt ended a canceled record. `Failure.Canceled` is then true, so check it before the other fields. `OnFailure` does not see attempts that the end of a session interrupted. `ListRecords` finds the records of those, except canceled ones, which `Open` has dropped. `Snapshot().Outcomes.Canceled` counts the records that this session dropped in this way, and `Snapshot().Recovered` what `Open` did with the attempts that the last session left unresolved.
@@ -527,6 +554,16 @@ config.Runtime = runtime
 
 `DefaultRuntime` takes the defaults of a new store for zero fields. If your store holds a larger `MaxPayload` or `MaxCodec`, set it there. With typed jobs, assign the result to `Config.Store.Runtime`. The room then no longer follows `Workers`. The profile has [starting values for memory and disk](PROFILE.md#calibration-and-provision), measured with an earlier development format and with lower limits.
 
+### The destination is down or the record is bad
+
+The queue cannot tell these cases apart, so the handler must:
+
+- **The record is bad**, and no retry can fix it: return `worker.Final(err)`. The record is dead at once.
+- **The destination is down, or it asks you to wait:** return `worker.Snooze(delay)`. The attempt does not count, so an outage makes no record dead, and nothing limits how often you can snooze a record.
+- **You do not know:** return the error. With the default 25 attempts, a record survives an outage of days. With 5, it is dead after about 6 minutes, and an outage then kills every record that needs the destination.
+
+**The queue does not store why a record was snoozed**, and it does not call `OnFailure`. The record keeps its last error, and [`Explain`](operations.md#find-out-why-a-job-does-not-run) says only until when it waits. Wrap the reason, such as in `fmt.Errorf("mail server is down: %w", worker.Snooze(time.Minute))`, and log `Err` in `OnAttempt` if the outcome is `worker.OutcomeSnoozed`. With typed jobs, use `jobs.Final` and `jobs.Snooze`.
+
 ### Stop the workers
 
 To stop one `Run`, cancel its `ctx`. To stop every `Run` on the queue for the rest of the session, call `StopDelivery`. In both cases, `Run` takes no new records and waits for the running handlers. After `StopTimeout`, it cancels their contexts with the cause `worker.ErrStopping`. It is 20 seconds by default. With a negative `StopTimeout`, `Run` waits for as long as they run.
@@ -546,7 +583,7 @@ If the queue itself stops, because of `Close`, `Abort`, a fault, or [maintenance
 
 After n failed attempts, a record waits n^4 seconds by default, with 10% jitter either way. The first delays are about 1, 16, 81, and 256 seconds. After 25 failed attempts, about 20 days after the first failure, the record is dead. `worker.Final` makes it dead at once.
 
-To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. `FailedAttempt.Codec` tells it what kind of work failed, and for a typed job, it is the kind. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries.
+To change the delays, set `Config.Retry.Policy`. The policy must support concurrent calls. `FailedAttempt.Codec` tells it what kind of work failed, and for a typed job, it is the kind that was stored. To change the maximum, set `Config.Retry.MaxAttempts` for the session or `Entry.MaxAttempts` for one record, which takes precedence. A maximum of 1 disables retries.
 
 If you lower the maximum of the session, a ready or scheduled record that has already used it up still gets one more attempt, and is dead if that attempt fails. In that attempt, `Delivery.Attempt` is larger than `Delivery.MaxAttempts`. A record with its own maximum keeps it. Raising the maximum does not revive dead records. Call `RetryNow` for each one before it [expires](#handle-dead-records).
 
@@ -561,6 +598,43 @@ Due times, the retention of dead records, the removal of receipts, and all repor
 In every other program that opens the store, such as an operator's tool, set `Config.PauseRetention`. The session then expires no dead records, removes no receipts because of their age, and leaves the stored periods as they are. Also set the `MaxAttempts` of the service, because the store does not keep it and `Open` applies it to attempts that were interrupted.
 
 To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero, such as with the [metrics](operations.md#export-metrics). `Records` [lists](operations.md#list-the-records) the dead records, the longest dead first, and `ReadPayload` returns the payload of one. `LookupRecord` returns one pending record. Each result has the codec, the failed attempts, and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts.
+
+**`OnFailure` does not see every dead record.** It misses those whose last attempt a crash interrupted, and those whose process ended before the call. The metric and the list have them all, but the list also has the old ones at each start. With typed jobs, let both places submit an alert as a job, whose `Key` names this death of the job. `DeadJob` stands for your own type, and its function sends the alert:
+
+```go
+// reportDead submits one alert for each death of a job, however often it is called for it.
+func reportDead(
+    ctx context.Context,
+    queue *jobs.Queue,
+    id durable.ID,
+    kind string,
+    attempts durable.Count,
+) error {
+    if kind == (DeadJob{}).Kind() {
+        return nil // An alert that fails must not cause another one.
+    }
+    key := fmt.Sprintf("%s/%d", id, attempts)
+    _, err := queue.SubmitWith(ctx, DeadJob{ID: id.String()}, jobs.Options{Key: key})
+    return err
+}
+
+// reportDeadJobs also finds the jobs that died without a call of OnFailure.
+func reportDeadJobs(ctx context.Context, queue *jobs.Queue) error {
+    dead := durable.RecordQuery{List: durable.ListDead}
+    for record, err := range queue.Durable().Records(ctx, dead) {
+        if err != nil {
+            return err
+        }
+        err := reportDead(ctx, queue, record.ID, record.Codec, record.FailedAttempts)
+        if err != nil {
+            return err
+        }
+    }
+    return nil
+}
+```
+
+Call `reportDead` in `OnFailure` if `failure.Result.Dead` is true, with the `ID`, the `Codec`, and the `Attempt` of `failure.Delivery`. Call `reportDeadJobs` at each start, after you have registered the kinds. Each death then causes one alert, and a job that dies again after `RetryNow` causes another. **Log an error of either call and go on**, because a full queue refuses the alert, and the program must still start to empty it. The next start reports what is missing. If dead jobs stay longer than [receipts](#how-the-store-keeps-the-periods), a start can repeat an old alert. The [tested example](jobs/example_test.go) has the whole setup.
 
 List, retry, and drop records from the service itself, such as in an admin endpoint. While the service has the store open, no other program can open it.
 
@@ -646,6 +720,8 @@ The reserve does not set aside disk space, so a full disk stops the session. If 
 `Delivery.RunAt` and `Record.RunAt` keep the accepted time, rounded up to a millisecond, in every attempt and also after a retry, a snooze, `RetryNow`, or a restart. They keep a time that had passed too, and they are zero without one.
 
 A due record that is older than the ones of its priority that are now being delivered shares one load in ten of that priority with released and retried records. While a backlog never empties, delayed work above that share falls behind. Many records that become due at the same moment are made ready in the order of their due times, whatever their [priority](#set-priorities).
+
+**With a `SerialKey`, a record holds its key from its submission on, and not only from its `RunAt` on.** A reminder for tomorrow with the key of a customer therefore holds back all other work of that customer until then. To run work at a certain time and then in order, submit a job with `RunAt` and no `SerialKey`. Its function submits the real job with the `SerialKey`, and with a [`Key`](#repeat-a-submission) made from the ID of the running job.
 
 ### Skip a job that comes too late
 
@@ -900,6 +976,8 @@ entry := durable.Entry{
 }
 ```
 
+**The key is free only once the record is dead. Until then, its retries hold the key, for about 20 days with the defaults.** If the later records must run sooner, also set a low `MaxAttempts`, or return [`worker.Final`](#the-destination-is-down-or-the-record-is-bad) for an error that no retry can fix.
+
 **It fits if the key only keeps two records from running at once, or if a failed record means nothing for the later ones.** In a shop, one charge that failed for good then does not hold back the later orders of the customer. **Do not set it if a later record builds on the result of an earlier one**, such as the steps of one process or the changes of a balance.
 
 - The next record becomes ready, or scheduled if its `RunAt` is still ahead, in the transaction that makes the first one dead. This also holds after `worker.Final` and after a crash during the last attempt, which `OnFailure` does not see.
@@ -985,7 +1063,7 @@ entry := durable.Entry{
 | `MaxRunning` | How many records callers can hold at once |
 | `Unlimited` | Lifts the limit. The other numbers must then be zero. |
 
-**In any span of time T, at most `Burst + Starts * T / Per` records of a limit start.** With `Starts: 10` and the default `Burst`, that is at most 12 in one second. Stay below the real limit of the API, for two reasons. The queue counts when `Receive` chooses a record, and the handler gets it after a commit, so the calls can be closer together than the starts. And every attempt counts, also a retry, a snoozed or released one, and one that never reached the API.
+**In any span of time T, at most `Burst + Starts * T / Per` records of a limit start.** With `Starts: 10` and the default `Burst`, that is at most 12 in one second. If an API must never get more than N calls in a span, set `Burst: 1` and `Starts` to at most N - 1, such as `Starts: 9` for 10 a second. Leave a margin below that too, for two reasons. The queue counts when `Receive` chooses a record, and the handler gets it after a commit, so the calls can be closer together than the starts. And every attempt counts, also a retry, a snoozed or released one, and one that never reached the API.
 
 A record that waits for its limit takes no worker and no memory of the queue, and other records go on. Within a limit, the [priorities](#set-priorities) and their shares apply as usual, and retried records get one start in ten. With a slow limit and a long backlog, a retry can therefore wait for ten other starts. `RetryNow` does not go past a limit. **A record that waits for its limit also holds up the later records of its [`SerialKey`](#run-records-in-order),** whatever their limit. If its limit is not configured, they wait until it is.
 
@@ -1144,13 +1222,14 @@ CREATE TABLE IF NOT EXISTS outbox(
     codec TEXT NOT NULL,
     payload BLOB NOT NULL,
     serial_key TEXT NOT NULL,
+    run_at INTEGER,
     settled_at INTEGER,
     refused TEXT CHECK(refused IS NULL OR settled_at IS NOT NULL)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS outbox_unsettled ON outbox(sequence) WHERE settled_at IS NULL;
 ```
 
-If you use `Priority`, `RunAt`, `MaxAttempts`, `LimitName`, `SkipIfWaiting`, or `FreeSerialKeyWhenDead`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the record gets the default, or with [typed jobs](#relay-typed-jobs) the option of its kind. Store the time of `RunAt` in the row, and do not compute it from the clock in `Unsettled`.
+`run_at` is the time of `RunAt` in milliseconds, such as `at.UnixMilli()`, or NULL for a record that runs at once. If you use `Priority`, `MaxAttempts`, `LimitName`, `SkipIfWaiting`, or `FreeSerialKeyWhenDead`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the record gets the default, or with [typed jobs](#relay-typed-jobs) the option of its kind. Do not compute `RunAt` from the clock in `Unsettled`.
 
 **Set `synchronous=FULL`, or a power loss can keep the record and lose the change.** The driver `mattn/go-sqlite3` selects `NORMAL` by default. In its data source name, use `?_journal_mode=WAL&_synchronous=FULL&_txlock=immediate`. With `_txlock=immediate`, a transaction waits for the write lock at its start. Without it, one that reads first and then writes fails if the relay or another writer commits in between. On macOS, also run `PRAGMA fullfsync=1` on each connection, as the example does.
 
@@ -1195,7 +1274,7 @@ The source reads the rows that are not settled yet, and records what happened to
 ```go
 func (s *orderStore) Unsettled(ctx context.Context, limit int) ([]durable.Entry, error) {
     rows, err := s.db.QueryContext(ctx, `
-        SELECT producer, sequence, codec, payload, serial_key FROM outbox
+        SELECT producer, sequence, codec, payload, serial_key, run_at FROM outbox
         WHERE settled_at IS NULL ORDER BY sequence LIMIT ?`, limit)
     if err != nil {
         return nil, err
@@ -1206,14 +1285,18 @@ func (s *orderStore) Unsettled(ctx context.Context, limit int) ([]durable.Entry,
     for rows.Next() {
         var entry durable.Entry
         var producer []byte
+        var runAt sql.NullInt64
         err := rows.Scan(
-            &producer, &entry.ID.Sequence, &entry.Codec, &entry.Payload, &entry.SerialKey,
+            &producer, &entry.ID.Sequence, &entry.Codec, &entry.Payload, &entry.SerialKey, &runAt,
         )
         if err != nil {
             return nil, err
         }
         // The schema allows only 16 bytes.
         entry.ID.Producer = [16]byte(producer)
+        if runAt.Valid {
+            entry.RunAt = time.UnixMilli(runAt.Int64)
+        }
         entries = append(entries, entry)
     }
     return entries, rows.Err()
@@ -1351,13 +1434,14 @@ CREATE TABLE IF NOT EXISTS outbox(
     codec text NOT NULL,
     payload bytea NOT NULL,
     serial_key text NOT NULL,
+    run_at timestamptz,
     settled_at timestamptz,
     refused text CHECK(refused IS NULL OR settled_at IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS outbox_unsettled ON outbox(sequence) WHERE settled_at IS NULL;
 ```
 
-In the queries, write `$1`, `$2`, and so on for each `?`, and `now()` for `unixepoch()`. Pass times as `time.Time`. Leave `synchronous_commit` on. If it is `off`, a crash of the database can lose the change and keep the record.
+In the queries, write `$1`, `$2`, and so on for each `?`, and `now()` for `unixepoch()`. Pass times as `time.Time`, and scan `run_at` into a `sql.NullTime`. Leave `synchronous_commit` on. If it is `off`, a crash of the database can lose the change and keep the record.
 
 **With a `SerialKey`, lock before you insert.** Postgres gives out numbers before the commit, so a higher number can commit first. Start the transaction with a lock on what the key stands for, and hold it until the commit. The statement must return a row, because it locks nothing if the row does not exist. `FOR NO KEY UPDATE` is enough, and unlike `FOR UPDATE`, it does not block inserts of rows that refer to this one. Leave the cache of the sequence at 1, its default, because sessions that cache numbers use them out of order:
 

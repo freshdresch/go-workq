@@ -287,8 +287,9 @@ func (q *Queue) Close() error {
 }
 
 // LogFailures returns a function for Config.OnFailure. It logs a dead job as an error, one that is
-// retried as a warning, and one that was canceled or that a stop interrupted as information. After
-// a panic, it also logs the stack. LogFailures panics if logger is nil.
+// retried as a warning, and one that was canceled or that a stop interrupted as information. The
+// kind in the log is the one that was stored. After a panic, it also logs the stack. LogFailures
+// panics if logger is nil.
 func LogFailures(logger *slog.Logger) func(context.Context, worker.Failure) {
 	if logger == nil {
 		panic("jobs: LogFailures with a nil logger")

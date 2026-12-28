@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/mattn/go-sqlite3"
 
@@ -29,6 +30,7 @@ CREATE TABLE IF NOT EXISTS outbox(
 	codec TEXT NOT NULL,
 	payload BLOB NOT NULL,
 	serial_key TEXT NOT NULL,
+	run_at INTEGER,
 	settled_at INTEGER,
 	refused TEXT CHECK(refused IS NULL OR settled_at IS NOT NULL)
 ) STRICT;
@@ -102,9 +104,18 @@ func (s *orderStore) PlaceOrder(ctx context.Context, customer, item string) erro
 	return nil
 }
 
+// AskForReview stores a record that runs later. With a serial key, it would hold back the next
+// orders of the customer until then.
+func (s *orderStore) AskForReview(ctx context.Context, customer string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO outbox(producer, codec, payload, serial_key, run_at) VALUES(?, ?, ?, '', ?)`,
+		s.producer[:], "review-v1", []byte(customer), at.UnixMilli())
+	return err
+}
+
 func (s *orderStore) Unsettled(ctx context.Context, limit int) ([]durable.Entry, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT producer, sequence, codec, payload, serial_key FROM outbox
+		SELECT producer, sequence, codec, payload, serial_key, run_at FROM outbox
 		WHERE settled_at IS NULL ORDER BY sequence LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -115,14 +126,18 @@ func (s *orderStore) Unsettled(ctx context.Context, limit int) ([]durable.Entry,
 	for rows.Next() {
 		var entry durable.Entry
 		var producer []byte
+		var runAt sql.NullInt64
 		err := rows.Scan(
-			&producer, &entry.ID.Sequence, &entry.Codec, &entry.Payload, &entry.SerialKey,
+			&producer, &entry.ID.Sequence, &entry.Codec, &entry.Payload, &entry.SerialKey, &runAt,
 		)
 		if err != nil {
 			return nil, err
 		}
 		// The schema allows only 16 bytes.
 		entry.ID.Producer = [16]byte(producer)
+		if runAt.Valid {
+			entry.RunAt = time.UnixMilli(runAt.Int64)
+		}
 		entries = append(entries, entry)
 	}
 	return entries, rows.Err()
@@ -167,8 +182,9 @@ func ExampleRun() {
 		fmt.Println(err)
 	}
 	// Output:
-	// ship book
-	// ship lamp
+	// ship-v1 book
+	// ship-v1 lamp
+	// review-v1 42 on time: true
 }
 
 func shipOrders() (err error) {
@@ -216,13 +232,19 @@ func shipOrders() (err error) {
 			return err
 		}
 	}
+	reviewAt := time.Now().Add(500 * time.Millisecond)
+	if err := store.AskForReview(ctx, "42", reviewAt); err != nil {
+		return err
+	}
 	return worker.Run(ctx, queue, worker.Config{
 		Workers: 1,
 		Handler: func(_ context.Context, delivery durable.Delivery) error {
-			fmt.Printf("ship %s\n", delivery.Payload)
-			if string(delivery.Payload) == "lamp" {
+			fmt.Printf("%s %s", delivery.Codec, delivery.Payload)
+			if delivery.Codec == "review-v1" {
+				fmt.Print(" on time: ", !time.Now().Before(delivery.RunAt))
 				stop()
 			}
+			fmt.Println()
 			return nil
 		},
 	})
