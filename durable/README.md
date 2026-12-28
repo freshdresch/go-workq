@@ -734,7 +734,14 @@ func applyTable(
     inTable := make(map[string]bool)
     for _, row := range table {
         inTable[operatorPrefix+row.name] = true
-        if err := setFromRow(ctx, queue, row); err != nil {
+        err := setFromRow(ctx, queue, row)
+        if ctx.Err() != nil {
+            return ctx.Err()
+        }
+        if errors.Is(err, durable.ErrStopped) {
+            return err // The other rows would fail, too.
+        }
+        if err != nil {
             logger.WarnContext(ctx, "schedule refused", "name", row.name, "err", err)
         }
     }
@@ -750,13 +757,14 @@ func applyTable(
 
 - **Give the names of operators a prefix**, because all schedules share one set of names. Without one, a row can replace a schedule from the source code.
 - **You can set all rows again and again.** If the next two times stay the same, the times count as unchanged, and only the `Args`, the function, and `LatestOnly` are replaced. They apply at once, also to stored runs and to retries.
-- **If the times change, the schedule starts again from now**, as after a restart of the program. A stored run of the old times that is still ahead finishes without a call when it comes due, and `OnScheduleProblem` gets `jobs.ErrStaleRun`. One that is late still runs, and the schedule stores no further run until then. If that run is stuck, such as behind a limit, free the schedule with `queue.Durable().Drop(ctx, jobs.PeriodicID(name, at))`.
+- **If the times change, the schedule starts again from now**, as after a restart of the program. A stored run of the old times that is still ahead finishes without a call when it comes due, and `OnScheduleProblem` gets `jobs.ErrStaleRun`. One that is late still runs, and the schedule stores no further run until then. A run that has failed before keeps its retries. If a late run is stuck, such as behind a limit, free the schedule with `queue.Durable().Drop(ctx, jobs.PeriodicID(name, at))`.
 - To replace a schedule, call only `SetSchedule`. If you remove it first, a run that comes due in between is lost.
-- After `RemoveSchedule` has returned, no run of the schedule calls its function. Functions that are running go on.
+- After `RemoveSchedule` has returned, no further run of the schedule starts, and one that is just starting counts as running. Functions that are running go on. A failed run gets no further attempts.
 - Check a value from a table before you pass it to `jobs.Every` or `jobs.Daily`, because they panic for one that is out of range.
-- A rule that is a list of dates must keep its past dates while their runs can still wait or retry. Otherwise, such a run can finish without a call.
+- **A rule must keep its past times while their runs can still wait.** Otherwise, a run that is late or snoozed can finish without a call. A list of dates must therefore not lose its past dates at once. A change from daily to weekdays loses nothing by itself, because the rule from the last start of the schedule still counts for past times. But on a Monday, a change from weekdays to daily leaves the next two times as they are and does not start the schedule again. If you change it back to weekdays on the next Monday, Sunday's run finishes without a call if it is still late or snoozed.
 - Each change of the times can leave two runs of the old times in the store until they come due, and they count toward `MaxPendingItems`. To move a single job again and again, use [`Submit` with `Options.RunAt`](#run-work-later) and not a schedule.
-- `SetSchedule` asks the old rule, too, so a schedule whose rule hangs can only be removed.
+- **A rule that hangs stops the storing for all schedules**, without a report, until it returns or the program restarts. Removing the schedule does not help. `SetSchedule` for it hangs too, because it asks the old rule.
+- The queue keeps a small state for each name until it is closed, also after a removal. Do not generate names without end, such as one with a date for each day.
 
 After an error, `SetSchedule` has changed nothing, and an old schedule with the name goes on:
 

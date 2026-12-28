@@ -333,7 +333,14 @@ func applyTable(
 	inTable := make(map[string]bool)
 	for _, row := range table {
 		inTable[operatorPrefix+row.name] = true
-		if err := setFromRow(ctx, queue, row); err != nil {
+		err := setFromRow(ctx, queue, row)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, durable.ErrStopped) {
+			return err // The other rows would fail, too.
+		}
+		if err != nil {
 			logger.WarnContext(ctx, "schedule refused", "name", row.name, "err", err)
 		}
 	}

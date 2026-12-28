@@ -19,15 +19,17 @@ import (
 // The maximum of attempts, the priority, and the limit of a stored run stay as stored. If the next
 // two times are those of the old rule, everything else goes on, so a loop can set all rows of a
 // table again and again. Otherwise, the schedule restarts as after a restart of the program, and
-// a stored run that is still ahead and does not fit the new rule finishes without a call.
+// a stored run that is still ahead and does not fit the new rule finishes without a call. A run
+// that has failed before keeps its retries.
 //
-// Concurrent calls take effect in no promised order, so make them from one goroutine. A rule must
-// not call the queue. SetSchedule asks the old rule, too, so one that hangs can only be removed.
+// Concurrent calls take effect in no promised order, so make them from one goroutine. SetSchedule
+// asks the old rule, too, so it hangs if that one does. See [Times] for what a rule must not do.
 //
 // After an error, nothing has changed. The errors are [durable.ErrInvalidInput] for what Schedule
 // panics for and for a store that [Queue.Run] would refuse, [ErrUnknownKind] for a kind without a
 // function, [durable.ErrRetired] as for Run, [durable.ErrStopped] if the queue accepts no more
-// records, and that of ctx. A name also keeps its hash after a removal, until the queue is closed.
+// records, and that of ctx. A name keeps its hash and a small state until the queue is closed, also
+// after a removal, so do not generate names without end.
 func (q *Queue) SetSchedule(ctx context.Context, periodic Periodic) error {
 	if ctx == nil {
 		return fmt.Errorf("nil context: %w", durable.ErrInvalidInput)
@@ -101,8 +103,8 @@ func (q *Queue) swapSchedule(old, next *schedule) (swapped bool, err error) {
 }
 
 // RemoveSchedule removes a schedule and reports whether there was one. After it has returned, no
-// further run starts, and one that is just starting counts as running. Functions that are running go
-// on. Stored runs, also failed ones, finish without a call when they come due, and
+// further run starts, and one that is just starting counts as running. Functions that are running
+// go on. Stored runs, also failed ones, finish without a call when they come due, and
 // Config.OnScheduleProblem gets [ErrStaleRun]. To replace a schedule, call only
 // [Queue.SetSchedule], or a run that comes due in between is lost.
 func (q *Queue) RemoveSchedule(name string) bool {

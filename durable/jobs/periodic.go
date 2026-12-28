@@ -69,7 +69,8 @@ var (
 	ErrSkippedRun = errors.New("skipped run")
 	// ErrStaleRun identifies a stored run that finished without a call, because the program has no
 	// schedule with its name, such as after [Queue.RemoveSchedule], or because its time does not
-	// belong to the schedule anymore, such as after [Queue.SetSchedule] with other Times.
+	// belong to the schedule anymore, such as after [Queue.SetSchedule] with other Times. A run that
+	// has failed before is stale only without a schedule.
 	ErrStaleRun = errors.New("stale run")
 
 	errNotRunning = errors.New(
