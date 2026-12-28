@@ -981,7 +981,7 @@ entry := durable.Entry{
 | Field | Meaning |
 | --- | --- |
 | `Starts` | How many records start in each `Per`, which is one second by default |
-| `Burst` | How many can start at once after a pause. The default is one if `Per / Starts` is a second or longer. Otherwise, it is the starts of a tenth of a second, and at least two. |
+| `Burst` | How many can start at once after a pause. The default is one if `Per / Starts` is 200 ms or longer, so for at most 5 starts a second. Otherwise, it is the starts of a tenth of a second, and at least two. |
 | `MaxRunning` | How many records callers can hold at once |
 | `Unlimited` | Lifts the limit. The other numbers must then be zero. |
 
@@ -989,7 +989,7 @@ entry := durable.Entry{
 
 A record that waits for its limit takes no worker and no memory of the queue, and other records go on. Within a limit, the [priorities](#set-priorities) and their shares apply as usual, and retried records get one start in ten. With a slow limit and a long backlog, a retry can therefore wait for ten other starts. `RetryNow` does not go past a limit. **A record that waits for its limit also holds up the later records of its [`SerialKey`](#run-records-in-order),** whatever their limit. If its limit is not configured, they wait until it is.
 
-- **With a `Burst` of one, two starts are never closer together than `Per / Starts`,** but the rate stays a little below the limit, because each delay of the queue is lost. A larger burst makes up for delays.
+- **With a `Burst` of one, two starts are never closer together than `Per / Starts`,** but the rate stays a little below the limit, because each delay of the queue is lost. In a [measurement](PROFILE.md#retries), a limit of 5 a second lost 1%, and 10% to 20% while other records used all the places of `Delivery.Items`. If the full rate matters more than the distance between two starts, set a `Burst` of two, which makes up for delays.
 - **A restart gives no new burst and takes no start away.** The store keeps the state of each rate, so a limit of one start a day also works in a service that restarts every hour. If the wall clock jumps forward between two sessions, one more burst can start. If it jumps back, the limit waits for at most `Burst` times `Per / Starts`. After a machine has slept, a limit can wait longer than it must, by the time of the sleep, until the next restart.
 - **`MaxRunning` counts records and not handlers.** It counts from `Receive` until the Ack, `Fail`, `Snooze`, or `Release`. A handler that hangs therefore keeps its place, also after a [`Cancel`](#cancel-a-record), and one that still runs after its session has ended does not count. `worker.Run` cancels each attempt after its `Timeout`.
 - Each queue counts on its own. If two queues call one API, give each a share.

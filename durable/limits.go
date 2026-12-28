@@ -17,6 +17,8 @@ const (
 	maxStoredLimits = 64
 	maxLimitName    = 64
 	defaultPer      = time.Second
+	// longInterval is the shortest one between two starts whose default Burst is one.
+	longInterval = 200 * time.Millisecond
 	// longestDebt keeps each next free time within the years that 64 bits of nanoseconds hold.
 	longestDebt = 64 * 365 * 24 * time.Hour
 )
@@ -59,8 +61,8 @@ func (l Limit) settings() (limitSettings, error) {
 	interval := (l.Per-1)/time.Duration(l.Starts) + 1
 	inTenth := int64(l.Starts) * int64(100*time.Millisecond) / int64(l.Per)
 	burst := max(2, inTenth)
-	if interval >= time.Second {
-		// The second start makes up for delays of milliseconds, which do not matter here.
+	if interval >= longInterval {
+		// A second start would only make up for delays of milliseconds, which matter little here.
 		burst = 1
 	}
 	l.Burst = cmp.Or(l.Burst, Count(min(burst, math.MaxUint32)))
