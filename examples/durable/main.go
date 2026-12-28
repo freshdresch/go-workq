@@ -1,6 +1,12 @@
-// Durable submits three fixed source records to a durable queue, prints them with a worker, and
-// ends when no more work remains. A failed write is tried up to three times. If a record was not
+// Durable submits three fixed records to a durable queue, prints them with a worker, and ends when
+// no more work remains. A failed write is tried up to three times. If a record was not
 // acknowledged, the command returns an error that describes it.
+//
+//	go run ./examples/durable -directory /path/on/local/disk/demo-queue
+//
+// It uses the queue without durable/jobs, so its records are plain bytes with IDs that it chooses.
+// Most programs are simpler with typed jobs, as in examples/jobs. An Entry is what you submit, and
+// a Delivery is one attempt to process the record that the queue made of it.
 //
 // A repeated run uses the same IDs and bytes, so acknowledged records do not print again until the
 // queue removes their receipts after 7 days. A crash between printing and the Ack can repeat
@@ -29,7 +35,6 @@ func main() {
 		context.Background(),
 		os.Args,
 		os.Getenv,
-		os.Stdin,
 		os.Stdout,
 		os.Stderr,
 	); err != nil {
@@ -42,7 +47,6 @@ func run(
 	ctx context.Context,
 	args []string,
 	getenv func(string) string,
-	_ io.Reader,
 	stdout, stderr io.Writer,
 ) (err error) {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
@@ -54,12 +58,13 @@ func run(
 	if *directory == "" || flags.NArg() != 0 {
 		return errors.New("use -directory or DURABLE_DIRECTORY with no positional arguments")
 	}
+
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	// After the first signal, a second one ends the program at once.
 	context.AfterFunc(ctx, stop)
-	config := exampleConfig()
-	queue, err := durable.Open(ctx, *directory, config)
+
+	queue, err := durable.Open(ctx, *directory, exampleConfig())
 	if err != nil {
 		return err
 	}
@@ -72,14 +77,12 @@ func processSource(ctx context.Context, queue *durable.Queue, output io.Writer) 
 	entries := sourceEntries()
 	result, err := queue.SubmitBatch(ctx, entries)
 	if err != nil {
-		return fmt.Errorf(
-			"submit source records (%s, retain IDs for reconciliation): %w",
-			result.Decision, err,
-		)
+		return fmt.Errorf("submit source records (%s): %w", result.Decision, err)
 	}
 	queue.StopAdmission()
+
 	err = worker.Run(ctx, queue, worker.Config{
-		// One worker makes the output writer single-owner.
+		// With one worker, only one handler at a time writes to output.
 		Workers: 1,
 		Handler: printRecord(output),
 	})
@@ -98,13 +101,18 @@ func processSource(ctx context.Context, queue *durable.Queue, output io.Writer) 
 }
 
 func exampleConfig() durable.Config {
-	policy := durable.Policy{
-		MaxPayload: 64 << 10, MaxCodec: 256,
-		MaxPendingItems: 10000, MaxPendingPayload: 64 << 20,
-		MaxReceipts: 20000, MaxProducers: 512, DatabaseLimit: 2 << 30,
-	}
 	return durable.Config{
-		Policy: policy, Durability: durable.Synchronized,
+		// Every limit has a default, so set only those that you need to change.
+		Policy: durable.Policy{
+			MaxPayload:        64 << 10,
+			MaxCodec:          256,
+			MaxPendingItems:   10000,
+			MaxPendingPayload: 64 << 20,
+			MaxReceipts:       20000,
+			MaxProducers:      512,
+			DatabaseLimit:     2 << 30,
+		},
+		Durability: durable.Synchronized,
 		// The default delays before the two retries are about 1 and 16 seconds.
 		Retry: durable.RetryConfig{MaxAttempts: 3},
 	}
@@ -124,12 +132,13 @@ func checkAcknowledged(
 	if err != nil {
 		return fmt.Errorf("look up source records: %w", err)
 	}
+
 	var problems []error
 	for _, status := range statuses {
 		switch status.Kind {
 		case durable.StatusAcknowledged:
 		case durable.StatusDead:
-			problems = append(problems, describeDead(ctx, queue, status.ID))
+			problems = append(problems, deadError(ctx, queue, status.ID))
 		default:
 			problems = append(problems, fmt.Errorf(
 				"source sequence %d is %s, not acknowledged", status.ID.Sequence, status.Kind,
@@ -139,7 +148,7 @@ func checkAcknowledged(
 	return errors.Join(problems...)
 }
 
-func describeDead(ctx context.Context, queue *durable.Queue, id durable.ID) error {
+func deadError(ctx context.Context, queue *durable.Queue, id durable.ID) error {
 	record, err := queue.LookupRecord(ctx, id)
 	if err != nil {
 		return fmt.Errorf("look up attempts of source sequence %d: %w", id.Sequence, err)
@@ -152,7 +161,7 @@ func describeDead(ctx context.Context, queue *durable.Queue, id durable.ID) erro
 }
 
 func sourceEntries() []durable.Entry {
-	// The producer identifies this fixed source. Repeated runs keep IDs and bytes identical.
+	// The IDs and payloads are fixed, so a second run submits the same records again.
 	producer := [16]byte{'d', 'e', 'm', 'o'}
 	return []durable.Entry{
 		{ID: durable.ID{Producer: producer, Sequence: 1}, Codec: "text", Payload: []byte("one")},
@@ -163,7 +172,6 @@ func sourceEntries() []durable.Entry {
 
 func printRecord(output io.Writer) worker.Handler {
 	return func(_ context.Context, delivery durable.Delivery) error {
-		// Printing is a demonstration effect and can repeat, such as after a crash before the Ack.
 		_, err := fmt.Fprintf(output, "%d: %s\n", delivery.ID.Sequence, delivery.Payload)
 		return err
 	}
