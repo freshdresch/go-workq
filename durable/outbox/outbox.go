@@ -13,8 +13,10 @@ import (
 const (
 	defaultBatchItems   = 64
 	defaultPollInterval = time.Second
-	callTimeout         = 10 * time.Second
 )
+
+// callTimeout limits each call of Source and of OnProblem.
+const callTimeout = 10 * time.Second
 
 // Source is the outbox table of the application. [Run] calls it from one goroutine and waits for
 // each call, also when the queue stops, so its methods must return soon after their ctx ends.
@@ -24,6 +26,7 @@ type Source interface {
 	// context, and Run then returns. It also ends after 10 seconds, and Run then reports the error
 	// and calls Unsettled again.
 	Unsettled(ctx context.Context, limit int) ([]durable.Entry, error)
+
 	// Settle records what happened to rows. It must store all results or return an error, and Run
 	// then calls it again with the same ones. It can also get a row that it has settled before. Its
 	// ctx carries the values of Run's context but does not end with it, and is limited to 10 seconds.
@@ -34,34 +37,40 @@ type Source interface {
 // Result says what happened to one row. Later releases can add fields.
 type Result struct {
 	ID durable.ID
+
 	// Skipped is set if the queue left out the entry because of durable.Entry.SkipIfWaiting. The row
 	// is done, because the waiting record will do its work.
 	Skipped *durable.SkippedEntry
-	// Refused is nil if the queue has the job or skipped it. Otherwise, it says why this submission
+
+	// Refused is nil if the queue has the record or skipped it. Otherwise, it says why this submission
 	// stored nothing. After [durable.ErrInvalidInput], remove the cause, such as a low MaxPayload, and
-	// make the row unsettled again. After [durable.ErrConflict], the queue has or had a job with this
-	// ID and other content, so find out which one before you use a new ID, or the work can run twice.
-	// After [durable.ErrRetired], the queue never accepts the ID again. If the work is still owed, add
-	// a row with a new ID whose payload carries the original effect key.
+	// make the row unsettled again. After [durable.ErrConflict], the queue has or had a record with
+	// this ID and other content, so find out which one before you use a new ID, or the work can run
+	// twice. After [durable.ErrRetired], the queue never accepts the ID again. If the work is still
+	// owed, add a row with a new ID whose payload carries the original effect key.
 	Refused error
 }
 
 // Config configures [Run].
 type Config struct {
 	Source Source
+
 	// OnProblem is told about everything that delays or refuses rows. Log it and raise an alert,
 	// because Run otherwise goes on without a sign. The relay waits for the call. Its context
 	// carries the values of Run's context but does not end with it, and is limited to 10 seconds.
 	OnProblem func(ctx context.Context, problem Problem)
+
 	// BatchItems is the most rows of one read and one submission. Zero means 64. If the queue refuses
 	// a batch, such as one above durable.BatchLimits, Run submits it in smaller parts.
 	BatchItems int
+
 	// PollInterval is the wait after a pass that did not fill a batch, and after a problem. Zero
 	// means 1 second. A refused row is a problem too, so a table with a bad row in every batch moves
 	// at most BatchItems rows for each PollInterval.
 	PollInterval time.Duration
-	// Wake, if set, ends the wait after a pass without a problem, so that a job starts soon after its
-	// transaction commits. Make a channel with room for one value, and after each commit, send
+
+	// Wake, if set, ends the wait after a pass without a problem, so that a record starts soon after
+	// its transaction commits. Make a channel with room for one value, and after each commit, send
 	// without blocking, in a select with an empty default.
 	Wake <-chan struct{}
 }
@@ -80,12 +89,12 @@ const (
 	// ProblemSettling is an error of Source.Settle. Until it succeeds, Run reads and submits
 	// nothing. It tries again after Config.PollInterval.
 	ProblemSettling
-	// ProblemNoRoom is a row that the queue cannot take now, with [durable.ErrCapacity] if it does
-	// not fit, or with [durable.ErrUnknownLimit] if Config.Limits of the queue does not have its
-	// limit. It and the rows behind it wait, and Run tries again after Config.PollInterval. Err
-	// names the limit. Queue.RelayOutbox of durable/jobs also reports a row of an unknown kind this
-	// way. Some causes do not end by themselves, such as a payload that DatabaseLimit has no room
-	// for.
+	// ProblemNoRoom is a row that the queue cannot take now. Err matches [durable.ErrCapacity] and
+	// names the limit that is reached, or it matches [durable.ErrUnknownLimit] and names the
+	// durable.Entry.LimitName that durable.Config.Limits does not have. The row and those behind it
+	// wait, and Run tries again after Config.PollInterval. Queue.RelayOutbox of durable/jobs also
+	// reports a row of an unknown kind this way. Some causes do not end by themselves, such as a
+	// payload that DatabaseLimit has no room for.
 	ProblemNoRoom
 	// ProblemRefused is a row that the queue refused. Run settles it with the reason and goes on.
 	ProblemRefused
@@ -126,14 +135,15 @@ type Problem struct {
 //
 // At a stop, Run calls Source.Settle a last time if rows that the queue accepted are not settled
 // yet, unless a call or the report of its failure was running when the stop came. A stop can take
-// 10 seconds for a call of the source and 10 more for one of OnProblem. If that last
-// call fails, Run returns its error, and the next Run submits the rows again. This changes
-// nothing while the queue keeps their receipts. A row that was skipped because of
+// 10 seconds for a call of the source and 10 more for one of OnProblem.
+//
+// If the last call of Settle fails, Run returns its error, and the next Run submits the rows again.
+// This changes nothing while the queue keeps their receipts. A row that was skipped because of
 // durable.Entry.SkipIfWaiting has none, so the queue can accept it then, and its work runs once
 // more.
 //
 // Run does not close the queue. It returns [durable.ErrInvalidInput] for an invalid argument and
-// for a queue with [durable.ProcessCrash], because a power loss could remove a job whose row is
+// for a queue with [durable.ProcessCrash], because a power loss could remove a record whose row is
 // already settled.
 func Run(ctx context.Context, queue *durable.Queue, config Config) error {
 	if err := validate(ctx, queue, config); err != nil {

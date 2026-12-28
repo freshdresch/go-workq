@@ -78,7 +78,7 @@ if err != nil {
 return nil
 ```
 
-The [complete worker](../examples/transactional/worker.go) adds bounded retries and Ack reconciliation. The owner keeps a separate bounded Ack lifetime available after worker cancellation so a known success can still be recorded. A returned error leaves responsibility with that owner. It never authorizes an unguarded second inventory update.
+The [complete worker](../examples/transactional/worker.go) adds bounded retries of `Store.Apply`. It does not resolve an unknown Ack itself, because the next run either finds the record acknowledged, or receives it again and gets the saved result. The owner keeps a separate bounded Ack lifetime available after worker cancellation so a known success can still be recorded. A returned error leaves responsibility with that owner. It never authorizes an unguarded second inventory update.
 
 An uncertain destination commit requires authoritative recovery with the same key and bytes. In this example, a commit or cleanup error marks the Store failed before releasing its connection. Waiting and later operations cannot reuse it. The owner stops, joins its workers, closes the Store, and opens a fresh Store on the next command invocation. A new immediate transaction can then recover a matching receipt or perform the still-owed atomic operation. A failed lookup proves neither success nor absence.
 
@@ -88,7 +88,7 @@ An uncertain destination commit requires authoritative recovery with the same ke
 
 The [HTTP client](../examples/idempotency/client.go) sends `POST /adjustments` with the canonical key in `Idempotency-Key`, the codec in `X-Adjustment-Codec`, and the original payload body. The [server](../examples/idempotency/server.go) uses the same atomic inventory transaction. `GET /adjustments/{key}` reads a persisted receipt in an authoritative transaction.
 
-A successful reply includes the key, codec, exact original request, adjustment ID, and original result. The client checks this binding and the result shape before permitting Ack. A 2xx status alone does not establish success. A POST can return either a newly committed or a saved receipt. The remote example reports `post_successes` and `lookup_recoveries`, not a count of new commits inferred from POST replies. The persistent adjustment count measures committed business effects.
+A successful reply includes the key, codec, exact original request, adjustment ID, and original result. The client checks this binding and the result shape before permitting Ack. A 2xx status alone does not establish success. A POST can return either a newly committed or a saved receipt, and the header `Idempotent-Replayed` marks a saved one. The remote example reports the two as `applied` and `already_applied`, and a receipt that only a GET found as `found_by_lookup`. The persistent adjustment count measures committed business effects.
 
 If a reply is lost, malformed, mismatched, canceled, or uncertain, keep the queue entry pending. Query the same key or retry the identical POST within the destination's contract. A matching successful receipt permits Ack. A rejection or conflict stops for application or operator action. A 503 or transport error remains unresolved.
 
@@ -106,7 +106,7 @@ Keep the logical key, queue ID, destination outcome, and queue decision separate
 | --- | --- |
 | Destination success, Ack `Applied` | Finish this attempt and retain the destination receipt. |
 | Destination success, Ack `NotApplied` | Resolve the refusal before another valid Ack. |
-| Success, Ack `Unknown` | Use healthy ordered Lookup or retry the exact current token. |
+| Success, Ack `Unknown` | Use healthy ordered Lookup, retry the exact current token, or end the program. After the next start, the record is acknowledged or comes again. |
 | Destination unresolved | Resolve or retry the original key at the destination. Do not Ack yet. `Fail` schedules the retry. |
 | Queue `StatusPending` after reopen | Receive a current token, resolve or apply the same key, then Ack. |
 | Queue `StatusAcknowledged` | Do not apply the effect again. |
@@ -162,11 +162,11 @@ The relay needs no Lookup after an `Unknown`. The rows stay unsettled, and the n
 
 A row that the queue refuses with `ErrRetired` is not accepted. Retirement includes holes that were never submitted, so neither the refusal nor `StatusRetired` proves that the work ran. The relay settles such a row with the reason and reports it. Keep the row, raise an alert, and resolve the original key at the destination. If the effect is still owed, the queue never accepts the old ID again, so add a row with a new ID. The destination must still get the original key, so carry that key in the payload if you otherwise derive it from the ID.
 
-A row that the queue refuses with `ErrConflict` has the ID of another job, or of the same job with other bytes. Resolve the original key at the destination before you use a new ID, or the work can run twice.
+A row that the queue refuses with `ErrConflict` has the ID of another record, or of the same record with other bytes. Resolve the original key at the destination before you use a new ID, or the work can run twice.
 
 Do not use the largest observed sequence as a scan cursor. Sequence 12 can commit before 11, and a cursor advanced to 12 would skip the later row forever. Select rows by their mark. A settled row records accepted intent, not completion. Only a contiguous frontier of established business and queue completion, plus durably excluded holes, can inform retirement and source replay policy.
 
-`outbox.Run` refuses a queue with `ProcessCrash` (NORMAL), because a power loss could remove a job whose row is already settled. If you relay to such a queue on your own, a mark cannot end the recovery obligations of the source. Retain the original intent until destination completion is reconciled, and also scan the marked rows whose completion is unproved. For each one, query the original destination key. A matching successful receipt establishes the effect. Otherwise, preserve uncertainty or retry through destination idempotency.
+`outbox.Run` refuses a queue with `ProcessCrash` (NORMAL), because a power loss could remove a record whose row is already settled. If you relay to such a queue on your own, a mark cannot end the recovery obligations of the source. Retain the original intent until destination completion is reconciled, and also scan the marked rows whose completion is unproved. For each one, query the original destination key. A matching successful receipt establishes the effect. Otherwise, preserve uncertainty or retry through destination idempotency.
 
 Rows with the same `Entry.SerialKey` take effect in order if the source returns them in order. The exception is a row with `Entry.FreeSerialKeyWhenDead` whose record became dead: the later rows of its key do not wait for it. After a retry, it takes effect after the rows of its key that the queue accepted before the retry. Without a key, effects can commit in any order. If operations then depend on order, enforce the sequence at the destination.
 

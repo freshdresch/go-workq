@@ -20,7 +20,7 @@ import (
 
 func runExample(t *testing.T, args []string, output io.Writer) error {
 	t.Helper()
-	err := run(t.Context(), args, nil, nil, output, io.Discard)
+	err := run(t.Context(), args, output, io.Discard)
 	if errors.Is(err, durable.ErrUnsupported) {
 		t.Skipf("queue storage unsupported: %v", err)
 	}
@@ -53,7 +53,8 @@ func TestStopAfterCommitAndRestart(t *testing.T) {
 	destination := filepath.Join(root, "inventory.sqlite")
 	args := []string{"transactional", "-directory", directory, "-destination", destination}
 	var output bytes.Buffer
-	require.ErrorIs(t, runExample(t, append(args, "-stop-after-commit"), &output), errInterrupted)
+	err := runExample(t, append(args, "-stop-after-commit"), &output)
+	require.ErrorIs(t, err, errStoppedAfterCommit)
 	assertDestination(t, destination, 13, 1)
 	inspection, err := durable.Inspect(t.Context(), directory, sourceIDs())
 	require.NoError(t, err)
@@ -126,7 +127,7 @@ func assertCompleted(t *testing.T, directory string) {
 func TestRunInvalidArguments(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{nil, {"transactional"}, {"transactional", "-unknown"}} {
-		assert.Error(t, run(t.Context(), args, nil, nil, io.Discard, io.Discard))
+		assert.Error(t, run(t.Context(), args, io.Discard, io.Discard))
 	}
 }
 
@@ -147,6 +148,42 @@ func TestOutputFailureClosesOwners(t *testing.T) {
 	assertCompleted(t, directory)
 }
 
+func TestRunReportsUnacknowledgedSource(t *testing.T) {
+	t.Parallel()
+	for want, end := range map[string]func(*durable.Queue, durable.Delivery) error{
+		"source sequence 1 is dead": func(queue *durable.Queue, delivery durable.Delivery) error {
+			_, err := queue.Fail(t.Context(), durable.FailRequest{
+				Token: delivery.Token, Err: io.ErrUnexpectedEOF, Final: true,
+			})
+			return err
+		},
+		"source sequence 1 is dropped": func(queue *durable.Queue, delivery durable.Delivery) error {
+			_, err := queue.Release(t.Context(), delivery.Token)
+			if err != nil {
+				return err
+			}
+			_, err = queue.Drop(t.Context(), delivery.ID)
+			return err
+		},
+	} {
+		t.Run(want, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			directory := filepath.Join(root, "queue")
+			queue := openRecoveryQueue(t, directory)
+			require.NoError(t, submitSource(t.Context(), queue))
+			require.NoError(t, end(queue, receiveRecoveryEntry(t, queue)))
+			require.NoError(t, queue.Close(t.Context()))
+
+			args := []string{"transactional", "-directory", directory,
+				"-destination", filepath.Join(root, "inventory.sqlite")}
+			var output bytes.Buffer
+			assert.ErrorContains(t, runExample(t, args, &output), want)
+			assert.Contains(t, output.String(), "quantity=11 adjustments=2", "the others are applied")
+		})
+	}
+}
+
 func TestCanceledRun(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -154,7 +191,7 @@ func TestCanceledRun(t *testing.T) {
 	cancel()
 	args := []string{"transactional", "-directory", filepath.Join(root, "queue"),
 		"-destination", filepath.Join(root, "inventory.sqlite")}
-	assert.ErrorIs(t, run(ctx, args, nil, nil, io.Discard, io.Discard), context.Canceled)
+	assert.ErrorIs(t, run(ctx, args, io.Discard, io.Discard), context.Canceled)
 }
 
 func TestApplyRetriesHealthyBusyStore(t *testing.T) {
@@ -163,7 +200,8 @@ func TestApplyRetriesHealthyBusyStore(t *testing.T) {
 	directory := filepath.Join(root, "queue")
 	destination := filepath.Join(root, "inventory.sqlite")
 	args := []string{"transactional", "-directory", directory, "-destination", destination}
-	require.ErrorIs(t, runExample(t, append(args, "-stop-after-commit"), io.Discard), errInterrupted)
+	err := runExample(t, append(args, "-stop-after-commit"), io.Discard)
+	require.ErrorIs(t, err, errStoppedAfterCommit)
 	store, err := inventory.Open(t.Context(), destination, 64)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, store.Close()) }()
@@ -186,7 +224,7 @@ func TestApplyRetriesHealthyBusyStore(t *testing.T) {
 	})
 	result, attempts, err := apply(t.Context(), store, request)
 	assert.Error(t, err)
-	assert.Equal(t, maxAttempts, attempts)
+	assert.Equal(t, maxApplyTries, attempts)
 	assert.Equal(t, inventory.Result{}, result)
 	select {
 	case <-store.Failed():

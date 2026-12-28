@@ -26,7 +26,7 @@ import (
 )
 
 type ownerFixture struct {
-	execution execution
+	resources resources
 	queuePath string
 	storePath string
 	address   string
@@ -57,9 +57,9 @@ func newOwnerFixture(t *testing.T) ownerFixture {
 	require.NoError(t, err)
 	t.Cleanup(client.closeIdleConnections)
 	return ownerFixture{
-		execution: execution{
+		resources: resources{
 			queue: queue, store: store, listener: listener,
-			admission: newRequestAdmission(store, newServer(store)), client: client, output: io.Discard,
+			gate: newRequestGate(store, newHandler(store)), client: client, output: io.Discard,
 		},
 		queuePath: queuePath, storePath: storePath, address: address,
 	}
@@ -110,7 +110,7 @@ func ownerPOST(
 func TestOwnerCommitFailureJoinsAndRestarts(t *testing.T) {
 	t.Parallel()
 	fixture := newOwnerFixture(t)
-	owned := fixture.execution
+	owned := fixture.resources
 	entries := sourceEntries()
 	requests := make([]inventory.Request, len(entries))
 	for index, entry := range entries {
@@ -156,8 +156,8 @@ func TestOwnerCommitFailureJoinsAndRestarts(t *testing.T) {
 	require.NoError(t, err)
 	waiterKey, err := requests[2].Key.Encode()
 	require.NoError(t, err)
-	handler := owned.admission.handler
-	owned.admission.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := owned.gate.handler
+	owned.gate.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Header.Get("Idempotency-Key") {
 		case failingKey:
 			close(failingEntered)
@@ -178,14 +178,14 @@ func TestOwnerCommitFailureJoinsAndRestarts(t *testing.T) {
 		}
 		handler.ServeHTTP(w, r)
 	})
-	owned.admission.afterCutoff = func() { close(cutoff) }
+	owned.gate.afterClose = func() { close(cutoff) }
 	owned.afterJoin = func() {
 		select {
 		case <-waiterJoined:
 		default:
 			assert.Fail(t, "owner reached resource closure before waiter joined")
 		}
-		assert.Empty(t, owned.admission.slots)
+		assert.Empty(t, owned.gate.slots)
 		close(joined)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -221,7 +221,7 @@ func TestOwnerCommitFailureJoinsAndRestarts(t *testing.T) {
 	waitOwnerStage(t, ownerDone)
 	require.ErrorIs(t, ownerErr, inventory.ErrUnresolved)
 	waitOwnerStage(t, joined)
-	assert.False(t, owned.admission.admit())
+	assert.False(t, owned.gate.admit())
 	assertInventory(
 		t,
 		fixture.storePath,
@@ -245,8 +245,6 @@ func TestOwnerCommitFailureJoinsAndRestarts(t *testing.T) {
 		[]string{
 			"idempotency", "-directory", fixture.queuePath, "-destination", fixture.storePath,
 		},
-		nil,
-		nil,
 		&output,
 		&output,
 	))
@@ -269,7 +267,7 @@ func TestOwnerCommitFailureJoinsAndRestarts(t *testing.T) {
 func TestOwnerCancellationCutsOffLateHandler(t *testing.T) {
 	t.Parallel()
 	fixture := newOwnerFixture(t)
-	owned := fixture.execution
+	owned := fixture.resources
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	handlerJoined := make(chan struct{})
@@ -283,32 +281,32 @@ func TestOwnerCancellationCutsOffLateHandler(t *testing.T) {
 	joinsObserved := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	var storeCalls atomic.Int64
-	handler := owned.admission.handler
-	owned.admission.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := owned.gate.handler
+	owned.gate.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Idempotency-Key") == lateKey {
 			storeCalls.Add(1)
 		} else {
 			defer close(admittedJoined)
 			close(admittedEntered)
 			<-admittedRelease
-			// The owner closes admission before it cancels requests, so release alone could commit.
+			// The owner closes the gate before it cancels requests, so release alone could commit.
 			<-r.Context().Done()
 		}
 		handler.ServeHTTP(w, r)
 	})
-	owned.admission.afterRequest = func(r *http.Request) {
+	owned.gate.afterRequest = func(r *http.Request) {
 		if r.Header.Get("Idempotency-Key") == lateKey {
 			close(handlerJoined)
 		}
 	}
-	owned.admission.beforeAdmission = func(r *http.Request) {
+	owned.gate.beforeAdmit = func(r *http.Request) {
 		if r.Header.Get("Idempotency-Key") != lateKey {
 			return
 		}
 		close(entered)
 		<-release
 	}
-	owned.admission.afterCutoff = func() { close(cutoff) }
+	owned.gate.afterClose = func() { close(cutoff) }
 	owned.afterJoin = func() {
 		select {
 		case <-admittedJoined:
@@ -317,7 +315,7 @@ func TestOwnerCancellationCutsOffLateHandler(t *testing.T) {
 		}
 		_, err := owned.store.Snapshot(context.Background())
 		assert.NoError(t, err, "Store must remain open until all joins finish")
-		assert.Empty(t, owned.admission.slots)
+		assert.Empty(t, owned.gate.slots)
 		close(joinsObserved)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -355,14 +353,14 @@ func TestOwnerCancellationCutsOffLateHandler(t *testing.T) {
 	require.NoError(t, err, "owner must retain Store while admitted handler is paused")
 	unblockAdmitted()
 	waitOwnerStage(t, admittedJoined)
-	owned.admission.waitHandlers()
+	owned.gate.waitHandlers()
 	unblock()
 	waitOwnerStage(t, handlerJoined)
 	waitOwnerStage(t, ownerDone)
 	waitOwnerStage(t, joinsObserved)
 	require.ErrorIs(t, ownerErr, context.Canceled)
 	assert.Zero(t, storeCalls.Load())
-	assert.False(t, owned.admission.admit())
+	assert.False(t, owned.gate.admit())
 	_, err = owned.store.Snapshot(t.Context())
 	assert.ErrorIs(t, err, inventory.ErrUnresolved)
 	assertInventory(t, fixture.storePath, 10, 0)
@@ -376,7 +374,7 @@ func TestOwnerCancellationCutsOffLateHandler(t *testing.T) {
 func TestOwnerForcedClosureJoinsAdmittedHandler(t *testing.T) {
 	t.Parallel()
 	fixture := newOwnerFixture(t)
-	owned := fixture.execution
+	owned := fixture.resources
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	handlerReturned := make(chan struct{})
@@ -387,7 +385,7 @@ func TestOwnerForcedClosureJoinsAdmittedHandler(t *testing.T) {
 	unblock := sync.OnceFunc(func() { close(release) })
 	storeCtx, cancelStore := context.WithTimeout(context.Background(), 6*operationTimeout)
 	defer cancelStore()
-	owned.admission.handler = http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+	owned.gate.handler = http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 		defer close(handlerReturned)
 		close(entered)
 		// Admitted work may retain the Store after its client connection closes.
@@ -395,8 +393,8 @@ func TestOwnerForcedClosureJoinsAdmittedHandler(t *testing.T) {
 		_, err := owned.store.Snapshot(storeCtx)
 		handlerResult <- err
 	})
-	owned.admission.afterCutoff = func() { close(cutoff) }
-	owned.admission.beforeWait = sync.OnceFunc(func() { close(waitEntered) })
+	owned.gate.afterClose = func() { close(cutoff) }
+	owned.gate.beforeWait = sync.OnceFunc(func() { close(waitEntered) })
 	type joinObservation struct {
 		handlerReturned bool
 		activeSlots     int
@@ -404,7 +402,7 @@ func TestOwnerForcedClosureJoinsAdmittedHandler(t *testing.T) {
 	}
 	joinResult := make(chan joinObservation, 1)
 	owned.afterJoin = func() {
-		observation := joinObservation{activeSlots: len(owned.admission.slots)}
+		observation := joinObservation{activeSlots: len(owned.gate.slots)}
 		select {
 		case <-handlerReturned:
 			observation.handlerReturned = true
@@ -495,6 +493,6 @@ func TestOwnerForcedClosureJoinsAdmittedHandler(t *testing.T) {
 	assert.ErrorIs(t, ownerErr, context.Canceled)
 	_, err = owned.store.Snapshot(t.Context())
 	assert.ErrorIs(t, err, inventory.ErrUnresolved)
-	assert.False(t, owned.admission.admit())
+	assert.False(t, owned.gate.admit())
 	assertInventory(t, fixture.storePath, 10, 0)
 }

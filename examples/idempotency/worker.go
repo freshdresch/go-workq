@@ -9,140 +9,121 @@ import (
 	"github.com/freshdresch/go-workq/durable"
 )
 
-const maxAttempts = 3
+var errStoppedAfterCommit = errors.New("stopped after destination commit before Ack")
 
-var errInterrupted = errors.New(
-	"stopped after destination commit before Ack: restart with the same paths",
-)
-
-type observations struct {
-	attempts         int
-	postSuccesses    int
-	lookupRecoveries int
-	acknowledged     int
+type workCounts struct {
+	// attempts counts the received records, not the HTTP requests.
+	attempts       int
+	applied        int
+	alreadyApplied int
+	foundByLookup  int
+	acknowledged   int
 }
 
+// submitSource submits every source record. After an error, even an unknown result, the next run
+// can submit them all again, because the IDs are fixed and the queue ignores those that it has.
 func submitSource(ctx context.Context, queue *durable.Queue) error {
-	entries := sourceEntries()
-	for range maxAttempts {
-		result, err := queue.SubmitBatch(ctx, entries)
-		if result.Decision == durable.Applied {
-			return err
-		}
-		if result.Decision != durable.Unknown {
-			return fmt.Errorf("submit source (%s), reconcile original IDs: %w", result.Decision, err)
-		}
-		if err := queueHealth(queue); err != nil {
-			return err
-		}
-		statuses, err := queue.Lookup(ctx, sourceIDs())
-		if err != nil {
-			return fmt.Errorf("resolve submission, retain original IDs: %w", err)
-		}
-		entries = nil
-		originals := sourceEntries()
-		for index, status := range statuses {
-			switch status.Kind {
-			case durable.StatusPending, durable.StatusAcknowledged:
-			case durable.StatusAbsent:
-				entries = append(entries, originals[index])
-			default:
-				return fmt.Errorf(
-					"source sequence %d is %s: reconciliation required",
-					status.ID.Sequence, status.Kind,
-				)
-			}
-		}
-		if len(entries) == 0 {
-			return nil
-		}
+	result, err := queue.SubmitBatch(ctx, sourceEntries())
+	if err != nil {
+		return fmt.Errorf("submit source records (%s): %w", result.Decision, err)
 	}
-	return errors.New("submission reconciliation exhausted: retain original IDs and restart")
+	return nil
 }
 
-func queueHealth(queue *durable.Queue) error {
-	select {
-	case <-queue.Stopping():
-		return errors.New("queue stopped: close, inspect, and restart before reconciliation")
-	default:
-		return nil
+// checkAcknowledged returns an error for each source record that ended in another way, such as one
+// that is dead. A repeated submission does not run it again, so the command would look successful.
+func checkAcknowledged(ctx context.Context, queue *durable.Queue) error {
+	statuses, err := queue.Lookup(ctx, sourceIDs())
+	if err != nil {
+		return fmt.Errorf("look up source records: %w", err)
 	}
+
+	var problems []error
+	for _, status := range statuses {
+		if status.Kind != durable.StatusAcknowledged {
+			problems = append(problems, fmt.Errorf(
+				"source sequence %d is %s, not acknowledged", status.ID.Sequence, status.Kind,
+			))
+		}
+	}
+	return errors.Join(problems...)
 }
 
-// work returns observations even on failure so diagnostics do not imply completion.
+// work applies and acknowledges records until the queue is drained, and stops at the first error.
+// It returns the counts also with an error. It reports to the queue with uncanceled, so a stop
+// cannot keep the result of an attempt from the queue.
 func work(
-	ctx, ackParent context.Context,
+	ctx, uncanceled context.Context,
 	queue *durable.Queue,
 	client *adjustmentClient,
 	output io.Writer,
 	stopAfterCommit bool,
-) (observations, error) {
-	var observed observations
+) (workCounts, error) {
+	var counts workCounts
 	for {
-		if err := ctx.Err(); err != nil {
-			return observed, err
-		}
-		if err := queueHealth(queue); err != nil {
-			return observed, err
-		}
 		deliveries, err := queue.Receive(ctx, 1)
 		if errors.Is(err, durable.ErrDrained) {
-			return observed, nil
+			return counts, nil
 		}
 		if err != nil {
-			return observed, err
+			return counts, err
 		}
 		delivery := deliveries[0]
-		observed.attempts++
+
+		counts.attempts++
 		result, err := client.apply(ctx, effectRequest(delivery))
 		if err != nil {
-			err = fmt.Errorf("apply source sequence %d, leave pending: %w", delivery.ID.Sequence, err)
-			return observed, errors.Join(err, endAttempt(ctx, ackParent, queue, delivery, err))
+			err = fmt.Errorf("apply source sequence %d: %w", delivery.ID.Sequence, err)
+			return counts, errors.Join(err, releaseOrFail(ctx, uncanceled, queue, delivery, err))
 		}
-		if result.Duplicate {
-			observed.lookupRecoveries++
-		} else {
-			observed.postSuccesses++
+		switch result.outcome {
+		case applied:
+			counts.applied++
+		case alreadyApplied:
+			counts.alreadyApplied++
+		case foundByLookup:
+			counts.foundByLookup++
 		}
+
 		if stopAfterCommit {
 			err := fmt.Errorf(
 				"key=%s producer=%x sequence=%d destination=succeeded queue=pending: %w",
-				result.AdjustmentID, delivery.ID.Producer, delivery.ID.Sequence, errInterrupted,
+				result.AdjustmentID, delivery.ID.Producer, delivery.ID.Sequence, errStoppedAfterCommit,
 			)
-			return observed, errors.Join(err, endAttempt(ctx, ackParent, queue, delivery, err))
+			return counts, errors.Join(err, releaseOrFail(ctx, uncanceled, queue, delivery, err))
 		}
-		ackCtx, cancel := context.WithTimeout(ackParent, operationTimeout)
+
+		// Acknowledge only now, because the destination has the change.
+		ackCtx, cancel := context.WithTimeout(uncanceled, operationTimeout)
 		err = acknowledge(ackCtx, queue, delivery)
 		cancel()
 		if err != nil {
-			return observed, fmt.Errorf(
-				"destination key %s succeeded, queue unresolved: %w",
-				result.AdjustmentID, err,
-			)
+			return counts, fmt.Errorf("key=%s destination=succeeded: %w", result.AdjustmentID, err)
 		}
-		observed.acknowledged++
+		counts.acknowledged++
+
 		_, err = fmt.Fprintf(
 			output,
-			"key=%s producer=%x sequence=%d destination=succeeded lookup_recovery=%t queue=acknowledged\n",
-			result.AdjustmentID, delivery.ID.Producer, delivery.ID.Sequence, result.Duplicate,
+			"key=%s producer=%x sequence=%d destination=succeeded outcome=%s queue=acknowledged\n",
+			result.AdjustmentID, delivery.ID.Producer, delivery.ID.Sequence, result.outcome,
 		)
 		if err != nil {
-			return observed, err
+			return counts, err
 		}
 	}
 }
 
-// endAttempt reports a failed attempt, and the queue delivers the record again after a delay. An
-// attempt that only a stop ended does not count, so endAttempt gives it back.
-func endAttempt(
-	ctx, reportParent context.Context,
+// releaseOrFail ends an attempt without an Ack, so a later run gets the record again. It releases
+// an attempt that only a stop ended, so that it does not count as failed.
+func releaseOrFail(
+	ctx, uncanceled context.Context,
 	queue *durable.Queue,
 	delivery durable.Delivery,
 	cause error,
 ) error {
-	reportCtx, cancel := context.WithTimeout(reportParent, operationTimeout)
+	reportCtx, cancel := context.WithTimeout(uncanceled, operationTimeout)
 	defer cancel()
-	if ctx.Err() != nil || errors.Is(cause, errInterrupted) {
+	if ctx.Err() != nil || errors.Is(cause, errStoppedAfterCommit) {
 		_, err := queue.Release(reportCtx, delivery.Token)
 		return err
 	}
@@ -150,32 +131,12 @@ func endAttempt(
 	return err
 }
 
+// acknowledge needs no retry. After an unknown result, the next run either finds the record
+// acknowledged, or gets it again, and the destination answers the repeat with its receipt.
 func acknowledge(ctx context.Context, queue *durable.Queue, delivery durable.Delivery) error {
-	for range maxAttempts {
-		result, err := queue.AckBatch(ctx, []durable.Token{delivery.Token})
-		if result.Decision == durable.Applied {
-			return err
-		}
-		if result.Decision != durable.Unknown {
-			return fmt.Errorf(
-				"acknowledge (%s), restart to receive a current token: %w",
-				result.Decision, err,
-			)
-		}
-		if err := queueHealth(queue); err != nil {
-			return err
-		}
-		statuses, err := queue.Lookup(ctx, []durable.ID{delivery.ID})
-		if err != nil {
-			return fmt.Errorf("resolve Ack: %w", err)
-		}
-		switch statuses[0].Kind {
-		case durable.StatusAcknowledged:
-			return nil
-		case durable.StatusPending:
-		default:
-			return fmt.Errorf("resolve Ack: unexpected %s, reconciliation required", statuses[0].Kind)
-		}
+	result, err := queue.AckBatch(ctx, []durable.Token{delivery.Token})
+	if err != nil {
+		return fmt.Errorf("acknowledge (%s): %w", result.Decision, err)
 	}
-	return errors.New("acknowledgment reconciliation exhausted: leave pending and restart")
+	return nil
 }

@@ -1525,7 +1525,7 @@
         "Scheduled": 0,
         "Dead": 0
       },
-      "Delayed": 0,
+      "Scheduled": 0,
       "Blocked": 0,
       "StoppedKeys": 0,
       "RecordLimit": 1073606656,
@@ -1706,7 +1706,7 @@
         "Scheduled": 0,
         "Dead": 0
       },
-      "Delayed": 0,
+      "Scheduled": 0,
       "Blocked": 0,
       "StoppedKeys": 0,
       "RecordLimit": 1073606656,
@@ -1913,7 +1913,7 @@
         "Scheduled": 0,
         "Dead": 0
       },
-      "Delayed": 0,
+      "Scheduled": 0,
       "Blocked": 0,
       "StoppedKeys": 0,
       "RecordLimit": 1073606656,

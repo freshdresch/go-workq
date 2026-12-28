@@ -84,8 +84,8 @@ type storeCopy struct {
 	pages     int64
 	free      int64
 
-	pending, retrying, delayed, dead, blocked, stoppedKeys, started, canceled int
-	bytes, canceledBytes                                                      int64
+	pending, retrying, scheduled, dead, blocked, stoppedKeys, started, canceled int
+	bytes, canceledBytes                                                        int64
 }
 
 func (s *storeCopy) policy() durable.Policy {
@@ -333,7 +333,7 @@ func (s *storeCopy) count(stored storedRecord) {
 	case stored.state == storedScheduled && stored.failed > 0:
 		s.retrying++
 	case stored.state == storedScheduled:
-		s.delayed++
+		s.scheduled++
 	case stored.state == storedDead:
 		s.dead++
 		if stored.key != nil && !stored.freesKey { // Only the first record of a key can be dead.

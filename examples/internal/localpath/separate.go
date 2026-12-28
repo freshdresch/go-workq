@@ -9,8 +9,9 @@ import (
 	"strings"
 )
 
-// Separate returns both paths resolved, or an error if they are equal or one is inside the other.
-func Separate(directory, destination string) (string, string, error) {
+// ResolveSeparate returns both paths without symlinks, or an error if they are equal or one is
+// inside the other.
+func ResolveSeparate(directory, destination string) (string, string, error) {
 	queuePath, err := resolve(directory)
 	if err != nil {
 		return "", "", err
@@ -19,6 +20,7 @@ func Separate(directory, destination string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+
 	for _, pair := range [][2]string{{queuePath, destinationPath}, {destinationPath, queuePath}} {
 		inside, err := contains(pair[0], pair[1])
 		if err != nil {
@@ -39,6 +41,7 @@ func contains(outer, inner string) (bool, error) {
 	if relative != ".." && !strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
 		return true, nil
 	}
+
 	outerInfo, err := os.Stat(outer)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -74,6 +77,7 @@ func resolve(path string) (string, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
+
 	parent, err := filepath.EvalSymlinks(filepath.Dir(absolute))
 	if err != nil {
 		return "", fmt.Errorf("path requires an existing private parent directory: %w", err)

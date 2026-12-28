@@ -1,6 +1,6 @@
 // Shop is a small web shop on a durable queue. It shows how an outbox table, limits, retries,
-// priorities, order, the status page, and metrics work together. Its payment API and its mail are
-// simulated.
+// priorities, jobs that run in turn, the status page, and metrics work together. The payment API
+// and the mail are simulated.
 //
 //	go run ./examples/shop -directory /path/on/local/disk/shop -every 400ms
 //
@@ -8,7 +8,7 @@
 // metrics at /metrics need too. Stop it with Ctrl+C and start it again with the same directory, and
 // the jobs go on.
 //
-// Start to read in shop.go, where place stores an order and charge pays it.
+// Start reading in shop.go, where place stores an order and charge pays it.
 package main
 
 import (
@@ -60,8 +60,9 @@ func run(
 	if !filepath.IsAbs(*directory) {
 		return errors.New("use -directory with an absolute path")
 	}
-	// The list of processes would show a flag.
+	// This is not a flag, because the list of processes would show it.
 	password := cmp.Or(getenv("SHOP_PASSWORD"), rand.Text())
+
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// After the first signal, a second one ends the program at once.
@@ -72,23 +73,29 @@ func run(
 		return fmt.Errorf("open the database of the shop: %w", err)
 	}
 	defer func() { err = errors.Join(err, database.Close()) }()
+
 	shop := &teaShop{
-		database: database, logger: slog.New(slog.NewTextHandler(stderr, nil)),
-		payments: &paymentAPI{database: database}, newJob: make(chan struct{}, 1),
+		database:  database,
+		logger:    slog.New(slog.NewTextHandler(stderr, nil)),
+		payments:  &paymentAPI{database: database},
+		wakeRelay: make(chan struct{}, 1),
 	}
 	shop.queue, err = jobs.Open(ctx, filepath.Join(*directory, "queue"), jobs.Config{
 		OnFailure: shop.handleFailure,
 		OnAttempt: shop.attempts.Record,
 		Store: durable.Config{Limits: []durable.Limit{{
-			Name: paymentLimit, Starts: startsPerSecond, Burst: startsAtOnce, MaxRunning: maxRunning,
+			Name:       paymentLimit,
+			Starts:     startsPerSecond,
+			Burst:      startBurst,
+			MaxRunning: maxRunning,
 		}}},
 	})
 	if err != nil {
 		return fmt.Errorf("open the queue: %w", err)
 	}
-	// After serve, this only returns the error of its Close again.
 	defer func() { err = errors.Join(err, shop.queue.Close()) }()
-	shop.handleJobs()
+
+	shop.registerHandlers()
 	if err := shop.flagLostOrders(ctx); err != nil {
 		return fmt.Errorf("look for orders without a job: %w", err)
 	}
@@ -99,6 +106,7 @@ func run(
 	if err != nil {
 		return err
 	}
+
 	listener, err := net.Listen("tcp", *address)
 	if err != nil {
 		return err
@@ -109,10 +117,12 @@ func run(
 	if err != nil {
 		return errors.Join(err, listener.Close())
 	}
-	var customers sync.WaitGroup
+
+	var simulation sync.WaitGroup
 	if *every > 0 {
-		customers.Go(func() { shop.orderEvery(ctx, *every) })
+		simulation.Go(func() { shop.orderEvery(ctx, *every) })
 	}
+
 	server := &http.Server{
 		Handler:      handler,
 		ReadTimeout:  10 * time.Second,
@@ -121,7 +131,7 @@ func run(
 	}
 	err = shop.serve(ctx, server, listener)
 	stop()
-	customers.Wait()
+	simulation.Wait()
 	return err
 }
 
@@ -130,24 +140,27 @@ func run(
 func (s *teaShop) serve(ctx context.Context, server *http.Server, listener net.Listener) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	// Close stops the jobs and the relay, not the signal.
-	working := context.WithoutCancel(ctx)
-	var running sync.WaitGroup
-	var runErr, relayErr, serveErr error
+	// The jobs and the relay go on after the end of ctx, until the server has stopped.
+	workCtx, stopWork := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopWork()
+
+	var (
+		running  sync.WaitGroup
+		runErr   error
+		relayErr error
+		serveErr error
+	)
 	running.Go(func() {
 		defer stop()
-		// After an early stop, Run would only report that the queue is closed.
-		if ctx.Err() == nil {
-			runErr = s.queue.Run(working)
-		}
+		runErr = s.queue.Run(workCtx)
 	})
 	running.Go(func() {
 		defer stop()
-		if ctx.Err() == nil {
-			relayErr = s.queue.RelayOutbox(working, outbox.Config{
-				Source: outboxTable{s.database}, OnProblem: s.logOutboxProblem, Wake: s.newJob,
-			})
-		}
+		relayErr = s.queue.RelayOutbox(workCtx, outbox.Config{
+			Source:    outboxTable{s.database},
+			OnProblem: s.logOutboxProblem,
+			Wake:      s.wakeRelay,
+		})
 	})
 	running.Go(func() {
 		defer stop()
@@ -155,12 +168,12 @@ func (s *teaShop) serve(ctx context.Context, server *http.Server, listener net.L
 	})
 
 	<-ctx.Done()
-	closing, cancel := context.WithTimeout(working, 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	shutdownErr := server.Shutdown(closing)
-	// run handles the error of its own Close, which is the same.
-	_ = s.queue.Close()
+	shutdownErr := server.Shutdown(shutdownCtx)
+	stopWork()
 	running.Wait()
+
 	if errors.Is(serveErr, http.ErrServerClosed) {
 		serveErr = nil
 	}

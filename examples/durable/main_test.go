@@ -35,11 +35,11 @@ func TestRunGracefulAndIdenticalSourceRetry(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "queue")
 	getenv := func(string) string { return directory }
 	var output, diagnostics bytes.Buffer
-	require.NoError(t, run(t.Context(), []string{"durable"}, getenv, nil, &output, &diagnostics))
+	require.NoError(t, run(t.Context(), []string{"durable"}, getenv, &output, &diagnostics))
 	assert.Contains(t, output.String(), "1: one\n")
 	assert.Contains(t, output.String(), "3: three\n")
 	output.Reset()
-	require.NoError(t, run(t.Context(), []string{"durable"}, getenv, nil, &output, &diagnostics))
+	require.NoError(t, run(t.Context(), []string{"durable"}, getenv, &output, &diagnostics))
 	assert.Equal(t, "all source records acknowledged\n", output.String())
 	inspection, err := durable.Inspect(t.Context(), directory, []durable.ID{sourceEntries()[0].ID})
 	require.NoError(t, err)
@@ -62,9 +62,9 @@ func TestInterruptedRunKeepsRemainingRecords(t *testing.T) {
 		return nil
 	})
 	args := []string{"durable"}
-	require.ErrorIs(t, run(ctx, args, getenv, nil, interrupt, io.Discard), context.Canceled)
+	require.ErrorIs(t, run(ctx, args, getenv, interrupt, io.Discard), context.Canceled)
 	var output bytes.Buffer
-	require.NoError(t, run(t.Context(), args, getenv, nil, &output, io.Discard))
+	require.NoError(t, run(t.Context(), args, getenv, &output, io.Discard))
 	assert.Equal(t, "2: two\n3: three\nall source records acknowledged\n", output.String())
 }
 
@@ -87,7 +87,7 @@ func TestFailedRecordRetriesOrDies(t *testing.T) {
 	var repeated bytes.Buffer
 	getenv := func(string) string { return directory }
 	runAgain := func() error {
-		return run(t.Context(), []string{"durable"}, getenv, nil, &repeated, io.Discard)
+		return run(t.Context(), []string{"durable"}, getenv, &repeated, io.Discard)
 	}
 	assert.ErrorContains(t, runAgain(), "sequence 2 died")
 
@@ -109,7 +109,6 @@ func TestRunRequiresDirectory(t *testing.T) {
 		t.Context(),
 		[]string{"durable"},
 		func(string) string { return "" },
-		nil,
 		io.Discard,
 		io.Discard,
 	)

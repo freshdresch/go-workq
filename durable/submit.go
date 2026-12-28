@@ -410,7 +410,7 @@ func (q *Queue) validateStoredSubmit(
 		case roles[index] == entryBlocked:
 			metadata.blocked++
 		case !entry.firstDue(now).IsZero():
-			metadata.delayed++
+			metadata.scheduled++
 		default:
 			metadata = metadata.withReady(work.limit)
 		}

@@ -121,7 +121,7 @@ func TestStoreFailureFencesWaitingOperations(t *testing.T) {
 			}
 			admitted := make(chan struct{}, 1)
 			var admissions atomic.Int64
-			store.observeAdmission = func() {
+			store.lockHook = func() {
 				// The first Apply owns opMu. Each subsequent signal is a caller
 				// inside the Store at the ownership boundary while it is held.
 				if admissions.Add(1) > 1 {
@@ -132,7 +132,7 @@ func TestStoreFailureFencesWaitingOperations(t *testing.T) {
 				}
 			}
 			unknown := errors.New("commit observation lost")
-			store.observeCommit = func(err error) error {
+			store.commitHook = func(err error) error {
 				if committed {
 					assert.NoError(t, err)
 				} else {
@@ -178,7 +178,7 @@ func TestStoreFailureFencesWaitingOperations(t *testing.T) {
 				assert.ErrorIs(t, healthResult(t, waiter), ErrUnresolved)
 			}
 			// All callers joined, so hooks can be removed before synchronous calls.
-			store.observeAdmission = nil
+			store.lockHook = nil
 			canceled, cancel := context.WithCancel(t.Context())
 			cancel()
 			for _, operation := range healthOperations(t, store) {
@@ -217,7 +217,7 @@ func TestStoreWaitingCancellation(t *testing.T) {
 	store := openInventory(t, path, 2)
 	statements := countHealthSQL(t, store)
 	admitted := make(chan struct{}, 1)
-	store.observeAdmission = func() {
+	store.lockHook = func() {
 		select {
 		case admitted <- struct{}{}:
 		default:
@@ -234,7 +234,7 @@ func TestStoreWaitingCancellation(t *testing.T) {
 		unlock()
 		assert.ErrorIs(t, healthResult(t, result), context.Canceled, operation.name)
 	}
-	store.observeAdmission = nil
+	store.lockHook = nil
 	assert.Zero(t, statements.Load(), "cancellation after waiting must prevent SQL")
 	require.NoError(t, store.Close())
 	select {
@@ -260,7 +260,7 @@ func TestStoreConcurrentApplyAndCloseComplete(t *testing.T) {
 	}
 	admitted := make(chan struct{}, 1)
 	var admissions atomic.Int64
-	store.observeAdmission = func() {
+	store.lockHook = func() {
 		if admissions.Add(1) == 2 {
 			admitted <- struct{}{}
 		}

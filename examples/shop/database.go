@@ -23,6 +23,7 @@ func openDatabase(ctx context.Context, directory string) (*sql.DB, error) {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return nil, err
 	}
+
 	path := filepath.Join(directory, "shop.sqlite3")
 	// SQLite would create a file that other users can read.
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
@@ -32,14 +33,18 @@ func openDatabase(ctx context.Context, directory string) (*sql.DB, error) {
 	if err := file.Close(); err != nil {
 		return nil, err
 	}
+
 	// The URL escapes a character such as "?" in the path.
 	source := url.URL{
-		Scheme: "file", Path: path, RawQuery: "_journal_mode=WAL&_synchronous=FULL&_txlock=immediate",
+		Scheme:   "file",
+		Path:     path,
+		RawQuery: "_journal_mode=WAL&_synchronous=FULL&_txlock=immediate",
 	}
 	database, err := sql.Open("sqlite3", source.String())
 	if err != nil {
 		return nil, err
 	}
+
 	// With one connection, writers take turns here and never get SQLITE_BUSY from each other. The
 	// pragma in the schema also belongs to the connection.
 	database.SetMaxOpenConns(1)
@@ -49,16 +54,21 @@ func openDatabase(ctx context.Context, directory string) (*sql.DB, error) {
 	return database, nil
 }
 
+// outboxProducer names the outbox table in the IDs of its jobs. Use a new name after you restore a
+// backup of the shop. The table then gives out numbers again that it has used since the backup, and
+// the queue refuses a new job whose ID it already has with other content.
+const outboxProducer = "shop-outbox-1"
+
 // addJob writes a job into the outbox, in the transaction of the change that needs it. After the
-// commit, the relay copies the job into the queue, also if a crash or a full queue delays it.
+// commit, the relay copies the job into the queue, also if a crash or a full queue delays it. The
+// queue finds the function of the job by its kind, which it reads from the column codec.
 func addJob(ctx context.Context, tx *sql.Tx, args jobs.Args, serialKey string) (durable.ID, error) {
 	kind, payload, err := jobs.Encode(args)
 	if err != nil {
 		return durable.ID{}, err
 	}
-	// Change the name after you restore a backup of the shop, because the table uses old numbers
-	// again.
-	id := durable.ID{Producer: durable.ProducerID("shop-outbox-1")}
+
+	id := durable.ID{Producer: durable.ProducerID(outboxProducer)}
 	err = tx.QueryRowContext(ctx, `INSERT INTO outbox(producer,codec,payload,serial_key)
  VALUES(?,?,?,?) RETURNING sequence`, id.Producer[:], kind, payload, serialKey).Scan(&id.Sequence)
 	return id, err
@@ -74,6 +84,7 @@ func (t outboxTable) Unsettled(ctx context.Context, limit int) ([]durable.Entry,
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+
 	var entries []durable.Entry
 	for rows.Next() {
 		var entry durable.Entry
@@ -96,14 +107,16 @@ func (t outboxTable) Settle(ctx context.Context, results []outbox.Result) error 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }() // After a Commit, this does nothing.
+
 	for _, result := range results {
 		var refused sql.NullString
 		if result.Refused != nil {
 			refused = sql.NullString{String: result.Refused.Error(), Valid: true}
-			if _, err := tx.ExecContext(ctx, flagOrder, result.ID.String()); err != nil {
+			if _, err := tx.ExecContext(ctx, flagOrderSQL, result.ID.String()); err != nil {
 				return err
 			}
 		}
+
 		_, err := tx.ExecContext(ctx, `UPDATE outbox SET settled_at=unixepoch(),refused=?
  WHERE producer=? AND sequence=? AND settled_at IS NULL`,
 			refused, result.ID.Producer[:], result.ID.Sequence)

@@ -59,9 +59,25 @@ func TestCancelBeforeTheHandler(t *testing.T) {
 			require.NoError(t, pass(t, canceled, deliveries))
 			require.Len(t, failures, 1)
 			assert.ErrorIs(t, failures[0].Err, ErrCanceled)
-			assert.True(t, failures[0].Dropped)
+			assert.True(t, failures[0].Canceled)
 			assert.Equal(t, uint64(1), queue.Snapshot().Outcomes.Canceled)
 			require.NoError(t, queue.Close(t.Context()))
 		})
 	}
+}
+
+// canceledWhileRead is a context whose record is canceled right after the first call of Err.
+type canceledWhileRead struct {
+	context.Context
+	cancel context.CancelCauseFunc
+}
+
+func (c canceledWhileRead) Err() error {
+	defer c.cancel(ErrCanceled)
+	return c.Context.Err()
+}
+
+func TestACancelAtTheEndOfAHandlerIsNoStop(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	assert.False(t, interruptedByStop(canceledWhileRead{ctx, cancel}))
 }

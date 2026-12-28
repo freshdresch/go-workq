@@ -12,7 +12,7 @@ These calls show the state of the queue. `Snapshot` returns cached counts for th
 | `Store.RecordLimit` | The part of `DatabaseLimit` that new records can use now, without the [reserve](README.md#what-fills-the-store). Compare it with `(PageCount - FreePages) * 4096`. It is zero if the reserve is larger. |
 | `Store.Retries.Dead` | Dead records. Alert when it rises above zero, because they expire. |
 | `Store.Retries.Scheduled` | Scheduled records with a failed attempt |
-| `Store.Delayed` | Scheduled records that never failed |
+| `Store.Scheduled` | Scheduled records that never failed |
 | `Store.Blocked` | Records that wait for an earlier one with the same `SerialKey` |
 | `Store.StoppedKeys` | Keys that a dead record [stops](README.md#run-records-in-order). Alert when it rises above zero, because the later records of these keys do not run. `StopsKey` is true for the dead records that cause it. Records with [`FreeSerialKeyWhenDead`](README.md#let-later-records-run) do not count. |
 | `Store.ReceiptRetention`, `Store.DeadRetention` | [The stored periods](README.md#how-the-store-keeps-the-periods), negative for forever |
@@ -130,16 +130,16 @@ if err != nil {
     return err
 }
 // Register the kinds with jobs.Handle here, and then:
-recorder.Expect(queue.Kinds()...)
+recorder.AddKinds(queue.Kinds()...)
 mux.Handle("GET /metrics", metrics.NewHandler(metrics.Source{
     Name: "shop", Queue: queue.Durable(), Recorder: &recorder,
 }))
 ```
 
-With `worker.Run`, set `OnAttempt` in `worker.Config`, and pass your codecs to `Expect`. The [tested example](metrics/example_test.go) is a complete program.
+With `worker.Run`, set `OnAttempt` in `worker.Config`, and pass your codecs to `AddKinds`. The [tested example](metrics/example_test.go) is a complete program.
 
 - `Name` becomes the label `queue`. It can be empty if the program has one queue. Two sources need different names, and each queue needs a `Recorder` of its own, or `NewHandler` panics.
-- **Call `Expect`, or Prometheus misses the first failure of each kind**, because `increase` needs a value from before it. `Expect` exports the kinds with zeros. If the zeros of a kind that runs do not grow, `OnAttempt` is not connected.
+- **Call `AddKinds`, or Prometheus misses the first failure of each kind**, because `increase` needs a value from before it. `AddKinds` exports the kinds with zeros. If the zeros of a kind that runs do not grow, `OnAttempt` is not connected.
 - Without a `Recorder`, the page has no metrics of attempts.
 - **The page has no sign-in.** It shows the names of the queue, the kinds, and the limits, but no payloads and no IDs. Do not let the public read it.
 - A scrape reads the cached values of `Snapshot` and `Limits`, so it never waits for the queue and also works after the queue has stopped.
@@ -182,7 +182,7 @@ Each metric has the label `queue`. Times are in seconds, and sizes in bytes.
 | `workq_limit_records` | gauge | `limit`, `state`: ready, held, other | Pending records of each [limit](README.md#limit-how-often-records-start) |
 | `workq_limit_running_max`, `workq_limit_configured` | gauge | `limit` | `MaxRunning`, and 1 if the session has the limit |
 | `workq_limit_held_since_timestamp_seconds`, `workq_limit_ready_since_timestamp_seconds` | gauge | `limit` | As for all records |
-| `workq_attempts_total` | counter | `kind`, `outcome`: acknowledged, retried, dead, snoozed, released, dropped | Attempts, over all sessions of the process |
+| `workq_attempts_total` | counter | `kind`, `outcome`: acknowledged, retried, dead, snoozed, released, canceled | Attempts, over all sessions of the process |
 | `workq_attempt_duration_seconds` | histogram | `kind` | Time in the function, whatever the outcome |
 | `workq_attempt_wait_seconds` | histogram | `kind` | From the moment at which the record was ready to the call of the function |
 
@@ -317,7 +317,7 @@ mux.Handle("/admin/queue/", requireOperator(password, page))
 
 With typed jobs, pass `queue.Durable()`. The handler expects the full path of each request, so you do not need `http.StripPrefix`.
 
-Your application can link to a record. Its address is `Prefix + "/records/" + ID.String()`, and [`jobs.KeyID`](README.md#repeat-a-submission) returns the ID of a job with a key. For a job from an [outbox table](README.md#submit-jobs-with-a-database-transaction), the ID is the producer and the sequence of its row, and the [shop](../examples/shop/shop.go) links each order to its job this way. After the record has finished, its page says so while the queue has the [receipt](README.md#receipts-and-capacity). Once the receipt is gone, the address has the status 404.
+Your application can link to a record. Its address is `Prefix + "/records/" + ID.String()`, and [`jobs.KeyID`](README.md#repeat-a-submission) returns the ID of a job with a key. For a record from an [outbox table](README.md#submit-jobs-with-a-database-transaction), the ID is the producer and the sequence of its row, and the [shop](../examples/shop/shop.go) links each order to its job this way. After the record has finished, its page says so while the queue has the [receipt](README.md#receipts-and-capacity). Once the receipt is gone, the address has the status 404.
 
 | Field of `Config` | Effect |
 | --- | --- |
@@ -330,7 +330,7 @@ Your application can link to a record. Its address is `Prefix + "/records/" + ID
 - **Payloads are hidden by default, because they can hold personal data.** With `FormatPayload`, everyone who can open the page can read them. Your function can leave out what they should not see.
 - **The page of a record always shows the text of its last error.** It holds whatever your handler put into it, which can be sensitive.
 - **To log who changed what, set `OnChange` and let your sign-in put the user into the context of the request.** The [tested example](statuspage/example_test.go) shows both. `OnChange` runs after the change and before the answer, also for a change that the queue refused, but not for a request that the page refused before it asked the queue, such as one from another site or one that found the queue too busy. Its context has the values of the request, but it does not end if the browser leaves and has no deadline, so give slow work a time limit of its own. If the process dies right after a change, `OnChange` does not see it.
-- **`AllowChanges` has no roles.** Everyone who can open the page can then drop a record or cancel a running job, which deletes its payload for good. To let some people only read, mount two handlers at two paths.
+- **`AllowChanges` has no roles.** Everyone who can open the page can then drop a record or cancel a running one, which deletes its payload for good. To let some people only read, mount two handlers at two paths.
 - **Everyone who can open the page can slow the queue down**, because its reads run between the commands of your application. In a test on a busy laptop with `ProcessCrash`, one caller made about 600 submissions a second in the median. Beside one loop that reloaded a filtered list over 33,000 records, it made about 250. The handler lets only one request at a time ask the queue, so 64 such loops were not much worse, with about 240 a second. Each handler has a line of its own, so two of them can ask at the same time.
 - With `FormatPayload`, SQLite loads the whole payload for each view of a record, however large it is. This guide has the [times of `ReadPayload`](#list-the-records).
 - A change does nothing if the state or the number of failed attempts of the record has changed since the page was shown. The page checks this right before the change, so a retry at the same moment as a drop can slip through, and the drop then deletes work that was about to run again. If the page reports an unknown result, look at the record before you try again.

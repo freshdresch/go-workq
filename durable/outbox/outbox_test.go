@@ -2,6 +2,7 @@ package outbox_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -31,7 +32,8 @@ type table struct {
 	rows    []durable.Entry
 	settled []outbox.Result
 	reads   int
-	// turn shows the race detector that the relay runs after the test, which the fake clock hides.
+	// turn tells the race detector that the test and the relay take turns, because the fake clock,
+	// which orders them, does not.
 	turn     atomic.Int32
 	onRead   func() error
 	onSettle func(ctx context.Context, results []outbox.Result) error
@@ -139,8 +141,7 @@ func (r *relay) stop() error {
 	return <-r.done
 }
 
-// pass lets one PollInterval go by.
-func (s *table) pass() {
+func (s *table) waitPollInterval() {
 	s.turn.Add(1)
 	time.Sleep(pollInterval)
 	synctest.Wait()
@@ -154,8 +155,8 @@ func sequences(results []outbox.Result) []int {
 	return found
 }
 
-// finish acknowledges the next records, which must have the sequences first to last.
-func finish(t *testing.T, queue *durable.Queue, first, last int) {
+// receiveAndAck expects the next records to have the sequences first to last.
+func receiveAndAck(t *testing.T, queue *durable.Queue, first, last int) {
 	t.Helper()
 	for sequence := first; sequence <= last; sequence++ {
 		deliveries, err := queue.Receive(t.Context(), 1)
@@ -234,7 +235,7 @@ func TestBadRowsAreRefused(t *testing.T) {
 
 		// The application corrects a refused row and makes it unsettled again.
 		source.rows = rows(2, 2)
-		source.pass()
+		source.waitPollInterval()
 		assert.Len(t, relay.problems, 3)
 		assert.Equal(t, 5, pending(queue))
 	})
@@ -250,11 +251,11 @@ func TestLimitsKeepOrder(t *testing.T) {
 		source.rows[2].Payload = make([]byte, 700<<10)
 		relay := start(t, queue, outbox.Config{Source: source, PollInterval: pollInterval})
 		assert.Equal(t, []int{1, 2}, sequences(source.settled), "row 4 would fit")
-		finish(t, queue, 1, 1)
-		source.pass()
-		finish(t, queue, 2, 2)
-		source.pass()
-		finish(t, queue, 3, 4)
+		receiveAndAck(t, queue, 1, 1)
+		source.waitPollInterval()
+		receiveAndAck(t, queue, 2, 2)
+		source.waitPollInterval()
+		receiveAndAck(t, queue, 3, 4)
 		assert.Equal(t, []event{
 			{outbox.ProblemNoRoom, 3, 0}, {outbox.ProblemNoRoom, 3, pollInterval},
 		}, relay.problems)
@@ -282,7 +283,7 @@ func TestRowWaitsForTheConfigurationOfItsLimit(t *testing.T) {
 		source := &table{rows: rows(1, 3)}
 		source.rows[0].LimitName, source.rows[1].LimitName = "api", "missing"
 		relay := start(t, queue, outbox.Config{Source: source, PollInterval: pollInterval})
-		source.pass()
+		source.waitPollInterval()
 		assert.Equal(t, []int{1}, sequences(source.settled), "row 3 must not overtake row 2")
 		assert.Equal(t, []event{
 			{outbox.ProblemNoRoom, 2, 0}, {outbox.ProblemNoRoom, 2, pollInterval},
@@ -312,7 +313,7 @@ func TestOnlySettleIsRetried(t *testing.T) {
 		relay := start(t, queue, outbox.Config{Source: source, Wake: wake})
 		for range 3 {
 			assert.Equal(t, 1, source.reads)
-			source.pass()
+			source.waitPollInterval()
 		}
 		assert.Equal(t, []event{
 			{outbox.ProblemSettling, 0, 0}, {outbox.ProblemSettling, 0, pollInterval},
@@ -343,7 +344,7 @@ func TestWrongSourceIsReported(t *testing.T) {
 				wake <- struct{}{}
 				source := wrongSource{tc.source}
 				relay := start(t, queue, outbox.Config{Source: source, BatchItems: 2, Wake: wake})
-				source.pass()
+				source.waitPollInterval()
 				assert.Equal(t, []event{
 					{outbox.ProblemReading, tc.sequence, 0},
 					{outbox.ProblemReading, tc.sequence, pollInterval},
@@ -402,20 +403,20 @@ func TestFullBatchAndWakeStartNextPass(t *testing.T) {
 		close(wake)
 		synctest.Wait()
 		assert.Equal(t, 4, source.reads, "a closed channel is no value")
-		source.pass()
+		source.waitPollInterval()
 		assert.Equal(t, 5, source.reads)
 
 		// The application makes a row unsettled again after a read without it.
 		source.rows = rows(6, 6)
-		source.pass()
+		source.waitPollInterval()
 		assert.Len(t, source.settled, 7)
 		assert.Empty(t, relay.problems)
 
 		// Before the next read, it looks like a source that settles nothing.
 		source.rows = rows(6, 6)
-		source.pass()
+		source.waitPollInterval()
 		assert.Len(t, relay.problems, 1)
-		source.pass()
+		source.waitPollInterval()
 		assert.Len(t, source.settled, 8)
 		assert.Len(t, relay.problems, 1)
 	})
@@ -472,10 +473,11 @@ func TestStops(t *testing.T) {
 					}[name]()
 					close(leave)
 					assert.ErrorIs(t, <-relay.done, want)
+					allowed := time.Duration(0)
 					if name == "StopAdmission" && strings.HasPrefix(during, "the wait") {
-						stopped = stopped.Add(pollInterval)
+						allowed = pollInterval
 					}
-					assert.LessOrEqual(t, time.Since(stopped), time.Duration(0))
+					assert.LessOrEqual(t, time.Since(stopped), allowed)
 					assert.Equal(t, settled, sequences(source.settled))
 					assert.Equal(t, problems, relay.problems)
 				})
@@ -510,12 +512,66 @@ func TestStopDuringReportLeavesRefusedRow(t *testing.T) {
 	})
 }
 
+// TestStopBetweenPartsSettlesAcceptedRows stops the relay while the second half of a batch waits
+// for its commit.
+func TestStopBetweenPartsSettlesAcceptedRows(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := queueConfig(t)
+		config.Runtime.Batches.SubmitItems = 2
+		config.Runtime.Group.MaxDelay = time.Minute
+		source := &table{rows: rows(1, 4)}
+		relay := start(t, openQueue(t, config), outbox.Config{Source: source})
+		time.Sleep(90 * time.Second)
+		require.NoError(t, relay.stop())
+		assert.Equal(t, []int{1, 2}, sequences(source.settled))
+		assert.Empty(t, relay.problems)
+	})
+}
+
+// TestOtherSubmissionErrorEndsRun uses a queue that has one number of its acceptance order left.
+func TestOtherSubmissionErrorEndsRun(t *testing.T) {
+	t.Parallel()
+	directory := filepath.Join(t.TempDir(), "queue")
+	config := queueConfig(t)
+	queue, err := durable.Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	require.NoError(t, queue.Close(t.Context()))
+	database, err := sql.Open("sqlite3", filepath.Join(directory, "queue.sqlite3"))
+	require.NoError(t, err)
+	const lastOrder = 9
+	_, err = database.ExecContext(t.Context(),
+		"UPDATE meta SET value=x'fffffffffffffffe' WHERE key=?", lastOrder)
+	require.NoError(t, errors.Join(err, database.Close()))
+
+	config.Runtime.Batches.SubmitItems = 1
+	queue, err = durable.Open(t.Context(), directory, config)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, queue.Close(context.Background())) })
+
+	source := &table{rows: rows(1, 2)}
+	source.onSettle = func(context.Context, []outbox.Result) error { return errSource }
+	var problems []outbox.ProblemKind
+	// A relay that takes the error for one of the row repeats Settle until the end of ctx.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	err = outbox.Run(ctx, queue, outbox.Config{
+		Source: source, OnProblem: func(_ context.Context, problem outbox.Problem) {
+			problems = append(problems, problem.Kind)
+		},
+	})
+	assert.ErrorIs(t, err, durable.ErrExhausted)
+	assert.ErrorIs(t, err, errSource, "Run also returns the error of its last call of Settle")
+	assert.Equal(t, []outbox.ProblemKind{outbox.ProblemSettling}, problems)
+	assert.Equal(t, 1, pending(queue))
+}
+
 func TestCanceledSubmissionIsRepeated(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		config := queueConfig(t)
 		config.Runtime.Group.MaxDelay = time.Minute
 		queue := openQueue(t, config)
 		source := &table{rows: rows(1, 3)}
+		// Row 1 does not make row 2 redundant, because it has no SkipIfWaiting itself.
 		source.rows[1].SkipIfWaiting, source.rows[2].SkipIfWaiting = true, true
 		require.NoError(t, start(t, queue, outbox.Config{Source: source}).stop())
 		assert.Equal(t, uint64(1), queue.Snapshot().Outcomes.UnknownResponses)

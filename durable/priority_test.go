@@ -342,7 +342,7 @@ func TestUnloadedRecordDisplacesTheLastListedOne(t *testing.T) {
 	scan.addPromoted(position(4), 2)
 	scan.addUnloaded(position(8), 2)
 	assert.Equal(t, []scanPosition{position(8), position(5)}, scan.listed)
-	assert.Equal(t, 1, scan.released, "record 4 is only delayed")
+	assert.Equal(t, 1, scan.released, "record 4 is only scheduled")
 }
 
 // Each path runs with idle lanes and without the safety net, so only the path can wake its lane.
@@ -682,8 +682,8 @@ func TestEachReadyRecordIsInOneGroup(t *testing.T) {
 			metadata := queue.opened.metadata
 			assert.Equal(t, counts.limited, metadata.limited)
 			assert.Equal(t, counts.retries, metadata.retries)
-			assert.Equal(t, []Count{counts.delayed, counts.blocked, counts.stoppedKeys},
-				[]Count{metadata.delayed, metadata.blocked, metadata.stoppedKeys})
+			assert.Equal(t, []Count{counts.scheduled, counts.blocked, counts.stoppedKeys},
+				[]Count{metadata.scheduled, metadata.blocked, metadata.stoppedKeys})
 			for index, limit := range queue.Limits() {
 				held := queue.limited[index].held
 				assert.Equal(t, int(counts.limited[index+1].ready), int(limit.Ready)+held)

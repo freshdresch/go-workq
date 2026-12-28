@@ -345,7 +345,7 @@ func (c *child) fail(
 			Token: current.delivery.Token, Err: failed, Final: final,
 		})
 		result.Attempt, result.Dead = int(ended.Attempt), ended.Dead
-		result.Dropped, result.At = ended.Dropped, millis(ended.RetryAt)
+		result.WasCanceled, result.At = ended.Canceled, millis(ended.RetryAt)
 		died = ended.Dead
 		return ended.Decision, err
 	})
@@ -359,7 +359,7 @@ func (c *child) snooze(ctx context.Context, current attempt, delay time.Duration
 		ended, err := c.queue.Snooze(ctx, durable.SnoozeRequest{
 			Token: current.delivery.Token, Delay: delay,
 		})
-		result.Dropped, result.At = ended.Dropped, millis(ended.DueAt)
+		result.WasCanceled, result.At = ended.Canceled, millis(ended.DueAt)
 		return ended.Decision, err
 	})
 }
@@ -368,7 +368,7 @@ func (c *child) release(ctx context.Context, current attempt) (err error) {
 	c.do(current.event("release"), func(result *Event) (durable.Decision, error) {
 		var ended durable.ReleaseResult
 		ended, err = c.queue.Release(ctx, current.delivery.Token)
-		result.Dropped = ended.Dropped
+		result.WasCanceled = ended.Canceled
 		return ended.Decision, err
 	})
 	return err

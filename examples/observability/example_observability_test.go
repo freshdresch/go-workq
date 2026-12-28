@@ -44,7 +44,8 @@ func classifySubmission(err error) submissionOutcome {
 	}
 }
 
-// Each worker owns its counters until joined. Offered counts include retry attempts.
+// submissionCounts belongs to one producer until it has returned, so it needs no lock. An item that
+// is pushed again after an error counts as offered twice.
 type submissionCounts struct {
 	calls      int64
 	offered    int64
@@ -61,14 +62,6 @@ func (counts *submissionCounts) recordBatch(offered, accepted int, err error) {
 	counts.outcomes[classifySubmission(err)]++
 }
 
-func (counts *submissionCounts) recordSingle(err error) {
-	accepted := 0
-	if err == nil || errors.Is(err, workq.ErrClosedDuringPush) {
-		accepted = 1
-	}
-	counts.recordBatch(1, accepted, err)
-}
-
 func (counts *submissionCounts) merge(other submissionCounts) {
 	counts.calls += other.calls
 	counts.offered += other.offered
@@ -79,12 +72,16 @@ func (counts *submissionCounts) merge(other submissionCounts) {
 	}
 }
 
+// processingCounts says what happened to the items that the handlers got. In these examples, an
+// item is completed once the function that processes it has returned nil.
 type processingCounts struct {
-	acquired           int64
-	completed          int64
-	failed             int64
-	unattempted        int64
-	unresolved         int64
+	acquired    int64
+	completed   int64
+	failed      int64
+	unattempted int64
+	// unresolved counts the items of handlers that failed without saying which items were done.
+	unresolved int64
+	// failedHandlerCalls includes the calls that stopped early because their context ended.
 	failedHandlerCalls int64
 }
 
@@ -97,7 +94,8 @@ func (counts *processingCounts) merge(other processingCounts) {
 	counts.failedHandlerCalls += other.failedHandlerCalls
 }
 
-// processObservedItems uses a synchronous per-item success boundary and retains no payloads.
+// processObservedItems processes one item after the other, stops at the first error, and counts
+// what happened to each.
 func processObservedItems(
 	ctx context.Context,
 	batch []int,
@@ -121,91 +119,88 @@ func processObservedItems(
 	return counts, nil
 }
 
-// A nil result must mean that every item completed. Errors without per-item attribution
-// leave the entire batch unresolved, even if the handler performed some work.
-func processObservedBatch(
-	ctx context.Context,
-	batch []int,
-	process func(context.Context, []int) error,
-) (processingCounts, error) {
-	counts := processingCounts{acquired: int64(len(batch))}
-	if err := process(ctx, batch); err != nil {
-		counts.unresolved = counts.acquired
-		counts.failedHandlerCalls = 1
-		return counts, err
-	}
-	counts.completed = counts.acquired
-	return counts, nil
-}
-
 type finalProgress struct {
+	// deliveryValid is false if a push raced Close. Its items may be lost, so unacquired stays zero
+	// although the number is unknown.
 	deliveryValid bool
-	unacquired    int64
-	accounted     bool
-	drained       bool
+	// unacquired counts the items that stayed in the queue, such as after an abort.
+	unacquired int64
+	// countsAgree means that each acquired item has one result, and that the consumers did not acquire
+	// more items than the producers pushed.
+	countsAgree bool
+	// drained means that every accepted item is completed.
+	drained bool
 }
 
-// Call only after producers and consumers join and accounting finishes. The application
-// must also enforce producer join before Close. A detected close race invalidates the whole run.
+// reconcileProgress compares the counts of the producers and the consumers. Call it only after all
+// of them have returned.
 func reconcileProgress(
 	submissions submissionCounts,
 	processing processingCounts,
 	lifecycleErr error,
 ) finalProgress {
-	report := finalProgress{
-		deliveryValid: submissions.outcomes[submissionCloseRace] == 0,
-		accounted: processing.acquired == processing.completed+processing.failed+
-			processing.unattempted+processing.unresolved,
+	processed := processing.completed + processing.failed +
+		processing.unattempted + processing.unresolved
+	processingAgrees := processing.acquired == processed
+	if submissions.outcomes[submissionCloseRace] > 0 {
+		return finalProgress{countsAgree: processingAgrees}
 	}
-	if !report.deliveryValid {
-		return report
+
+	unacquired := submissions.accepted - processing.acquired
+	countsAgree := processingAgrees && unacquired >= 0
+	succeeded := lifecycleErr == nil && processing.failedHandlerCalls == 0
+	return finalProgress{
+		deliveryValid: true,
+		unacquired:    unacquired,
+		countsAgree:   countsAgree,
+		drained:       countsAgree && succeeded && submissions.accepted == processing.completed,
 	}
-	report.unacquired = submissions.accepted - processing.acquired
-	report.accounted = report.accounted && report.unacquired >= 0
-	report.drained = report.accounted && lifecycleErr == nil &&
-		submissions.accepted == processing.completed && processing.failedHandlerCalls == 0
-	return report
 }
 
+// Counting without a lock. Each producer and each consumer has counts of its own. After all have
+// returned, the example adds the counts up and checks that no item is missing.
 func Example_observabilityCounts() {
 	queue, err := workq.New[int](4, workq.WithMaxReceiveBatch(2))
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-	abortCtx, cancelAbort := context.WithCancel(context.Background())
-	defer cancelAbort()
-	var producerCounts [2]submissionCounts
+	abortCtx, abort := context.WithCancel(context.Background())
+	defer abort()
+
 	var consumerCounts [2]processingCounts
-	var producerErrors, consumerErrors [2]error
-	var producers, consumers sync.WaitGroup
+	var consumerErrors [2]error
+	var consumers sync.WaitGroup
 	for worker := range consumerCounts {
 		consumers.Go(func() {
 			consumerErrors[worker] = queue.Consume(abortCtx, func(ctx context.Context, batch []int) error {
-				progress, err := processObservedItems(ctx, batch, func(context.Context, int) error {
-					// This application defines synchronous handler success as completion.
+				counts, err := processObservedItems(ctx, batch, func(context.Context, int) error {
 					return nil
 				})
-				consumerCounts[worker].merge(progress)
+				consumerCounts[worker].merge(counts)
 				return err
 			})
 			if consumerErrors[worker] != nil {
-				cancelAbort()
+				abort()
 			}
 		})
 	}
+
+	var producerCounts [2]submissionCounts
+	var producerErrors [2]error
+	var producers sync.WaitGroup
 	for worker := range producerCounts {
 		producers.Go(func() {
-			// Each finite source owns one fixed batch, independent of queue capacity.
 			batch := [4]int{worker * 4, worker*4 + 1, worker*4 + 2, worker*4 + 3}
 			accepted, err := queue.PushBatch(abortCtx, batch[:])
 			producerCounts[worker].recordBatch(len(batch), accepted, err)
 			producerErrors[worker] = err
 			if err != nil {
-				cancelAbort()
+				abort()
 			}
 		})
 	}
+
 	producers.Wait()
 	queue.Close()
 	consumers.Wait()
@@ -218,11 +213,13 @@ func Example_observabilityCounts() {
 	for _, counts := range consumerCounts {
 		processing.merge(counts)
 	}
+
 	lifecycleErr := errors.Join(errors.Join(producerErrors[:]...), errors.Join(consumerErrors[:]...))
 	report := reconcileProgress(submissions, processing, lifecycleErr)
 	if lifecycleErr != nil {
 		fmt.Println("lifecycle failure:", lifecycleErr)
 	}
+
 	fmt.Printf(
 		"calls: %d, offered: %d, accepted: %d, unaccepted: %d\n",
 		submissions.calls,
@@ -250,24 +247,24 @@ func Example_observabilityCounts() {
 	// delivery valid: true, unacquired: 0, drained: true
 }
 
-// Value fields are initialized before publication and never restamped on a retry.
 type observedItem struct {
-	payload  int
-	sampled  bool
-	admitted time.Time
+	payload int
+	sampled bool
+	// createdAt is set only for a sampled item. A producer that pushes the item again keeps it.
+	createdAt time.Time
 }
 
-// Buckets are disjoint: <=1µs, (1µs, 1ms], (1ms, 1s], and >1s.
-// Each worker owns its histogram until joined. No raw samples are retained.
+// bucketBounds are the highest durations of the buckets. The last bucket has all longer ones.
+var bucketBounds = [...]time.Duration{time.Microsecond, time.Millisecond, time.Second}
+
 type durationHistogram struct {
-	buckets [4]int64
+	buckets [len(bucketBounds) + 1]int64
 	sum     time.Duration
 }
 
 func (histogram *durationHistogram) record(elapsed time.Duration) {
-	bounds := [...]time.Duration{time.Microsecond, time.Millisecond, time.Second}
-	bucket := len(bounds)
-	for i, bound := range bounds {
+	bucket := len(bucketBounds)
+	for i, bound := range bucketBounds {
 		if elapsed <= bound {
 			bucket = i
 			break
@@ -292,29 +289,34 @@ func (histogram *durationHistogram) merge(other durationHistogram) {
 	histogram.sum += other.sum
 }
 
-// The shared observation is at handler entry, not each item's processing start.
-func (histogram *durationHistogram) recordAcquisition(batch []observedItem, observed time.Time) {
+// recordSampledDelays uses one time for the whole batch, so a delay ends when the handler gets the
+// batch and not when it starts with the item.
+func (histogram *durationHistogram) recordSampledDelays(batch []observedItem, observed time.Time) {
 	for _, item := range batch {
 		if item.sampled {
-			histogram.record(observed.Sub(item.admitted))
+			histogram.record(observed.Sub(item.createdAt))
 		}
 	}
 }
 
-type submissionTiming [submissionOutcomeCount]durationHistogram
+// latencyByOutcome keeps the calls that succeeded apart from those that failed.
+type latencyByOutcome [submissionOutcomeCount]durationHistogram
 
-func (timing *submissionTiming) record(started, returned time.Time, err error) {
-	timing[classifySubmission(err)].record(returned.Sub(started))
+func (latency *latencyByOutcome) record(started, returned time.Time, err error) {
+	latency[classifySubmission(err)].record(returned.Sub(started))
 }
 
+// Measuring how long items wait and how long a push takes. The example reads the clock for only
+// some of the items, but it still counts all of them.
 func Example_observabilitySampledTiming() {
 	queue, err := workq.New[observedItem](4, workq.WithMaxReceiveBatch(2))
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-	abortCtx, cancelAbort := context.WithCancel(context.Background())
-	defer cancelAbort()
+	abortCtx, abort := context.WithCancel(context.Background())
+	defer abort()
+
 	var consumerCounts [2]processingCounts
 	var admissionDelays [2]durationHistogram
 	var consumerErrors [2]error
@@ -326,9 +328,8 @@ func Example_observabilitySampledTiming() {
 				abortCtx,
 				func(_ context.Context, batch []observedItem) error {
 					observed := time.Now()
-					admissionDelays[worker].recordAcquisition(batch, observed)
+					admissionDelays[worker].recordSampledDelays(batch, observed)
 					consumerCounts[worker].acquired += int64(len(batch))
-					// Synchronous summation is this application's completion boundary.
 					for _, item := range batch {
 						totals[worker] += item.payload
 					}
@@ -337,28 +338,29 @@ func Example_observabilitySampledTiming() {
 				},
 			)
 			if consumerErrors[worker] != nil {
-				cancelAbort()
+				abort()
 			}
 		})
 	}
 
-	// Independent per-item draws precede latency observation. The fixed seed makes this
-	// example reproducible. Set the probability to 1 for full timing with the same recipe.
+	// Decide before measuring, so that slow items are as likely as fast ones. The fixed seed makes
+	// the output of the example the same in every run. A probability of 1 measures all items.
 	const sampleProbability = 0.5
 	sampler := rand.New(rand.NewPCG(1, 2))
+
 	var submissions submissionCounts
-	var callLatency submissionTiming
+	var callLatency latencyByOutcome
 	var producerErr error
 	var batch [4]observedItem
 	for first := 0; first < 8; first += len(batch) {
 		for i := range batch {
-			// Admission is this finite source's handoff of each item to the application.
 			item := observedItem{payload: first + i, sampled: sampler.Float64() < sampleProbability}
 			if item.sampled {
-				item.admitted = time.Now()
+				item.createdAt = time.Now()
 			}
 			batch[i] = item
 		}
+
 		started := time.Now()
 		accepted, err := queue.PushBatch(abortCtx, batch[:])
 		returned := time.Now()
@@ -366,13 +368,12 @@ func Example_observabilitySampledTiming() {
 		callLatency.record(started, returned, err)
 		if err != nil {
 			producerErr = err
-			cancelAbort()
+			abort()
 			break
 		}
-		// The call returned, so its producer buffer can be reused. Published copies
-		// keep their original timestamps, even while consumers still own those items.
+		// The queue has copied the items, so the next round can use the batch again.
 	}
-	// This caller is the only producer. All its calls finished before Close.
+
 	queue.Close()
 	consumers.Wait()
 
@@ -388,11 +389,13 @@ func Example_observabilitySampledTiming() {
 	for _, histogram := range callLatency {
 		producerCallLatency.merge(histogram)
 	}
+
 	lifecycleErr := errors.Join(producerErr, errors.Join(consumerErrors[:]...))
 	if lifecycleErr != nil {
 		fmt.Println("lifecycle failure:", lifecycleErr)
 	}
 	report := reconcileProgress(submissions, processing, lifecycleErr)
+
 	fmt.Printf("item sampling probability: %.1f\n", sampleProbability)
 	fmt.Printf(
 		"offered: %d, accepted: %d, acquired: %d, completed: %d\n",
@@ -408,7 +411,7 @@ func Example_observabilitySampledTiming() {
 		"unacquired: %d, drained: %t, payload total: %d\n",
 		report.unacquired, report.drained, total,
 	)
-	// Acquisition samples exclude rejected items and accepted items left queued after abort.
+	// After an abort, the delays of the items that no handler got would be missing.
 	// Output:
 	// item sampling probability: 0.5
 	// offered: 8, accepted: 8, acquired: 8, completed: 8
@@ -418,19 +421,22 @@ func Example_observabilitySampledTiming() {
 	// unacquired: 0, drained: true, payload total: 28
 }
 
-// A fixed slot belongs to one worker. The collector reads only its atomic fields.
-// Never copy a slot after first use, and do not reuse it before its worker joins.
+// liveWorkerMetrics belongs to one producer or consumer, which is the only one that writes it. The
+// collector reads it at the same time, so all fields are atomic.
 type liveWorkerMetrics struct {
-	accepted           atomic.Int64
+	// accepted is for a producer, and the other fields are for a consumer.
+	accepted atomic.Int64
+
 	acquired           atomic.Int64
 	completed          atomic.Int64
 	failed             atomic.Int64
 	unattempted        atomic.Int64
 	failedHandlerCalls atomic.Int64
 	activeHandlers     atomic.Int64
-	handlerHeldItems   atomic.Int64
-	handlerLatency     [4]atomic.Int64
-	handlerLatencySum  atomic.Int64
+	// handlerHeldItems counts the whole batch until its handler returns, also the completed items.
+	handlerHeldItems  atomic.Int64
+	handlerLatency    [len(bucketBounds) + 1]atomic.Int64
+	handlerLatencySum atomic.Int64
 }
 
 func (metrics *liveWorkerMetrics) processItems(
@@ -447,10 +453,12 @@ func (metrics *liveWorkerMetrics) processItems(
 	started := time.Now()
 	counts, err := processObservedItems(ctx, batch, process)
 	elapsed := time.Since(started)
+
 	metrics.completed.Add(counts.completed)
 	metrics.failed.Add(counts.failed)
 	metrics.unattempted.Add(counts.unattempted)
 	metrics.failedHandlerCalls.Add(counts.failedHandlerCalls)
+
 	var histogram durationHistogram
 	histogram.record(elapsed)
 	metrics.handlerLatencySum.Add(int64(elapsed))
@@ -470,7 +478,8 @@ type liveSnapshot struct {
 	handlerLatency   durationHistogram
 }
 
-// The fields and slots can describe different instants while workers are active.
+// scrapeLiveMetrics adds up the metrics of all workers. While they work, the numbers in the
+// snapshot can come from different moments and may not agree.
 func scrapeLiveMetrics(workers []liveWorkerMetrics) liveSnapshot {
 	var snapshot liveSnapshot
 	for worker := range workers {
@@ -500,14 +509,15 @@ func completionRate(previous, current int64, elapsed time.Duration) completionsP
 	return completionsPerSecond(float64(current-previous) / elapsed.Seconds())
 }
 
-// Only run writes these fields. Its owner reads them after joining the collector.
+// liveCollector is for the goroutine of run. Read its fields only after run has returned.
 type liveCollector struct {
 	latest liveSnapshot
 	rate   completionsPerSecond
 }
 
-// The owner closes workersDone after joining all workers, waits for finalCollected,
-// then cancels ctx and joins run. Collection continues through a work abort.
+// run takes a snapshot in each interval, and a last one when workersDone is closed. It then closes
+// finalCollected and returns once ctx ends. Close workersDone only after all workers have returned,
+// so that the last snapshot is exact, also after an abort.
 func (collector *liveCollector) run(
 	ctx context.Context,
 	workers []liveWorkerMetrics,
@@ -519,6 +529,7 @@ func (collector *liveCollector) run(
 	defer ticker.Stop()
 	previousTime := time.Now()
 	collector.latest = scrapeLiveMetrics(workers)
+
 	for {
 		final := false
 		select {
@@ -526,6 +537,7 @@ func (collector *liveCollector) run(
 			final = true
 		case <-ticker.C:
 		}
+
 		now := time.Now()
 		snapshot := scrapeLiveMetrics(workers)
 		collector.rate = completionRate(
@@ -535,7 +547,8 @@ func (collector *liveCollector) run(
 		)
 		collector.latest = snapshot
 		previousTime = now
-		// An application can export this approximate sample here, outside worker paths.
+		// A real program exports the snapshot here.
+
 		if final {
 			close(finalCollected)
 			<-ctx.Done()
@@ -544,48 +557,53 @@ func (collector *liveCollector) run(
 	}
 }
 
+// Watching the progress while the work runs. A collector reads atomic metrics once a second, and
+// once more after all workers have returned, so the last numbers are exact.
 func Example_observabilityLive() {
 	queue, err := workq.New[int](4, workq.WithMaxReceiveBatch(2))
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-	abortCtx, cancelAbort := context.WithCancel(context.Background())
-	defer cancelAbort()
+	abortCtx, abort := context.WithCancel(context.Background())
+	defer abort()
 	collectorCtx, stopCollector := context.WithCancel(context.Background())
 	defer stopCollector()
-	// Slot zero belongs to this caller, the only producer. Slots 1 and 2 are consumers.
+
+	// This function is the producer and uses the first element. The consumers use the others.
 	var metrics [3]liveWorkerMetrics
 	workersDone := make(chan struct{})
 	finalCollected := make(chan struct{})
 	var collector liveCollector
-	var collectors, consumers sync.WaitGroup
+	var collectors sync.WaitGroup
 	collectors.Go(func() {
 		collector.run(collectorCtx, metrics[:], time.Second, workersDone, finalCollected)
 	})
+
 	var consumerErrors [2]error
+	var consumers sync.WaitGroup
 	for worker := range consumerErrors {
 		consumers.Go(func() {
 			consumerErrors[worker] = queue.Consume(abortCtx, func(ctx context.Context, batch []int) error {
 				return metrics[worker+1].processItems(ctx, batch, func(context.Context, int) error {
-					// Synchronous success defines completion for this application.
 					return nil
 				})
 			})
 			if consumerErrors[worker] != nil {
-				cancelAbort()
+				abort()
 			}
 		})
 	}
+
 	items := [8]int{0, 1, 2, 3, 4, 5, 6, 7}
 	accepted, producerErr := queue.PushBatch(abortCtx, items[:])
 	var submissions submissionCounts
 	submissions.recordBatch(len(items), accepted, producerErr)
 	metrics[0].accepted.Add(int64(accepted))
 	if producerErr != nil {
-		cancelAbort()
+		abort()
 	}
-	// The sole producer's call returned. Consumers finish accounting before final collection.
+
 	queue.Close()
 	consumers.Wait()
 	close(workersDone)
@@ -597,8 +615,10 @@ func Example_observabilityLive() {
 	if lifecycleErr != nil {
 		fmt.Println("lifecycle failure:", lifecycleErr)
 	}
+
 	final := collector.latest
 	report := reconcileProgress(submissions, final.processing, lifecycleErr)
+
 	fmt.Println("live scrapes: approximate across fields")
 	fmt.Printf(
 		"final accepted: %d, acquired: %d, completed: %d\n",
@@ -608,7 +628,7 @@ func Example_observabilityLive() {
 		"active handler calls: %d, handler_held_items: %d, drained: %t\n",
 		final.activeHandlers, final.handlerHeldItems, report.drained,
 	)
-	// Rates and histogram buckets depend on scheduling and are omitted from stable output.
+	// The rate and the latencies differ in every run, so they are not in the output.
 	// Output:
 	// live scrapes: approximate across fields
 	// final accepted: 8, acquired: 8, completed: 8

@@ -25,7 +25,7 @@ const (
 	// The payment API allows allowedPerSecond calls. The limit of the queue stays below that.
 	paymentLimit    = "payment-api"
 	startsPerSecond = 5
-	startsAtOnce    = 2
+	startBurst      = 2
 	maxRunning      = 3
 
 	// The payment API forgets an idempotency key after 24 hours, and a later call would charge the
@@ -34,8 +34,17 @@ const (
 	chargeAttempts = 12
 )
 
-// An order that needs attention may be paid, so a person must look at the payment API.
-const flagOrder = "UPDATE orders SET status='needs attention' WHERE job=? AND status='open'"
+// An order is open until its charge ends. It needs attention if its job will not run anymore. The
+// card may be charged then, so a person must look at the payment API.
+const (
+	statusOpen           = "open"
+	statusPaid           = "paid"
+	statusRefused        = "refused"
+	statusNeedsAttention = "needs attention"
+)
+
+const flagOrderSQL = "UPDATE orders SET status='" + statusNeedsAttention +
+	"' WHERE job=? AND status='" + statusOpen + "'"
 
 var (
 	errOtherOrder = errors.New("the number belongs to another order")
@@ -62,7 +71,10 @@ func (order) Kind() string   { return "charge_card" }
 func (receipt) Kind() string { return "send_receipt" }
 func (report) Kind() string  { return "rebuild_report" }
 
-type salesReport struct{ Orders, Cents int64 }
+type salesReport struct {
+	Orders int64
+	Cents  int64
+}
 
 var numberPattern = regexp.MustCompile(`^[A-Z2-7]{10}$`)
 
@@ -75,26 +87,28 @@ func (o order) valid() bool {
 }
 
 type teaShop struct {
-	queue    *jobs.Queue
-	database *sql.DB
-	logger   *slog.Logger
-	payments *paymentAPI
-	newJob   chan struct{}
-	report   atomic.Pointer[salesReport]
-	attempts metrics.Recorder
+	queue     *jobs.Queue
+	database  *sql.DB
+	logger    *slog.Logger
+	payments  *paymentAPI
+	wakeRelay chan struct{}
+	report    atomic.Pointer[salesReport]
+	attempts  metrics.Recorder
 }
 
-func (s *teaShop) handleJobs() {
-	// No payment can forget the limit, and a dead one does not stop later orders of the customer.
+func (s *teaShop) registerHandlers() {
+	// The limit is set for the kind, so it holds for every charge. A dead charge does not hold back
+	// the later orders of the customer.
 	jobs.HandleWith(s.queue, s.charge, jobs.KindOptions{
 		LimitName: paymentLimit, MaxAttempts: chargeAttempts, FreeSerialKeyWhenDead: true,
 	})
 	jobs.HandleWith(s.queue, s.sendReceipt, jobs.KindOptions{Priority: durable.PriorityHigh})
+
 	// A report that fails for good must not stop the next one for long.
 	jobs.HandleWith(s.queue, s.rebuildReport, jobs.KindOptions{
 		Priority: durable.PriorityLow, MaxAttempts: 3, FreeSerialKeyWhenDead: true,
 	})
-	s.attempts.Expect(s.queue.Kinds()...)
+	s.attempts.AddKinds(s.queue.Kinds()...)
 }
 
 // place stores an order and its job in one transaction, so there is never one without the other. It
@@ -132,16 +146,17 @@ func (s *teaShop) place(ctx context.Context, placed order) error {
 	if err != nil {
 		return err
 	}
-	return s.commit(tx)
+	return s.commitAndWakeRelay(tx)
 }
 
-// commit also wakes the relay of the outbox, so that the new job starts at once.
-func (s *teaShop) commit(tx *sql.Tx) error {
+// commitAndWakeRelay lets the new job start at once. Without the wake-up, the relay can take a
+// second to see it.
+func (s *teaShop) commitAndWakeRelay(tx *sql.Tx) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	select {
-	case s.newJob <- struct{}{}:
+	case s.wakeRelay <- struct{}{}:
 	default: // The relay is about to read the table anyway.
 	}
 	return nil
@@ -149,73 +164,76 @@ func (s *teaShop) commit(tx *sql.Tx) error {
 
 // charge can run again for the same order, such as after a crash, so each step is safe to repeat.
 func (s *teaShop) charge(ctx context.Context, job jobs.Job[order]) error {
-	payment, err := s.startCharge(ctx, job.Args.Number)
+	attempt, err := s.beginAttempt(ctx, job.Args.Number)
 	if err != nil {
 		return err
 	}
-	if payment.status == "paid" || payment.status == "refused" {
+	if attempt.orderStatus == statusPaid || attempt.orderStatus == statusRefused {
 		return nil
 	}
-	if payment.keyAge > keyLife {
+	if attempt.keyAge > keyLife {
 		return jobs.Final(errKeyExpired)
 	}
 
-	// The API charges only once for a key, so the key must be the same in every attempt and new for
-	// every order of every shop with this account. The ID of the job is not, because each new outbox
-	// table starts again at 1. The number is not either, because it comes from the customer.
-	err = s.payments.charge(ctx, payment.key, job.Args)
+	// The API charges once per key, so every attempt must send the same key, and no other order of any
+	// shop with this account may ever use it. The ID of the job is not safe, because each new outbox
+	// table starts again at 1. The number of the order is not safe, because the customer sends it.
+	err = s.payments.charge(ctx, attempt.paymentKey, job.Args)
 	switch {
 	case errors.Is(err, errTooManyRequests):
 		return jobs.Snooze(2 * time.Second)
 	case errors.Is(err, errCardRefused):
 		// This is an answer and not a failure, so the job is done.
 		_, err := s.database.ExecContext(
-			ctx, "UPDATE orders SET status='refused' WHERE number=?", job.Args.Number,
+			ctx, "UPDATE orders SET status=? WHERE number=?", statusRefused, job.Args.Number,
 		)
 		return err
 	case err != nil:
 		return err
 	}
 
-	if err := s.markPaid(ctx, job.Args.Number); err != nil {
+	if err := s.markPaidAndAddReceipt(ctx, job.Args.Number); err != nil {
 		return err
 	}
 	s.submitReport(ctx)
 	return nil
 }
 
-type payment struct {
-	status, key string
+type chargeAttempt struct {
+	orderStatus string
+	paymentKey  string
 	// keyAge is the time since the first attempt, which can have reached the payment API.
 	keyAge time.Duration
 }
 
-func (s *teaShop) startCharge(ctx context.Context, number string) (payment, error) {
-	var started payment
+// beginAttempt stores the time of the first attempt before the payment API can see the key.
+func (s *teaShop) beginAttempt(ctx context.Context, number string) (chargeAttempt, error) {
+	var attempt chargeAttempt
 	var seconds int64
 	err := s.database.QueryRowContext(ctx, `UPDATE orders
  SET first_charge=coalesce(first_charge,unixepoch()) WHERE number=?
  RETURNING status,payment_key,unixepoch()-first_charge`, number).
-		Scan(&started.status, &started.key, &seconds)
-	started.keyAge = time.Duration(seconds) * time.Second
-	return started, err
+		Scan(&attempt.orderStatus, &attempt.paymentKey, &seconds)
+	attempt.keyAge = time.Duration(seconds) * time.Second
+	return attempt, err
 }
 
-// markPaid also adds the job for the receipt, so that no paid order misses it.
-func (s *teaShop) markPaid(ctx context.Context, number string) error {
+// markPaidAndAddReceipt uses one transaction, so that no paid order misses its receipt.
+func (s *teaShop) markPaidAndAddReceipt(ctx context.Context, number string) error {
 	tx, err := s.database.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(ctx, "UPDATE orders SET status='paid' WHERE number=?", number)
+	defer func() { _ = tx.Rollback() }() // After a Commit, this does nothing.
+
+	_, err = tx.ExecContext(ctx, "UPDATE orders SET status=? WHERE number=?", statusPaid, number)
 	if err != nil {
 		return err
 	}
 	if _, err := addJob(ctx, tx, receipt{Order: number}, ""); err != nil {
 		return err
 	}
-	return s.commit(tx)
+	return s.commitAndWakeRelay(tx)
 }
 
 // sendReceipt only stores that it ran. A real mail can go out twice, because the program can end
@@ -241,9 +259,12 @@ func (s *teaShop) rebuildReport(ctx context.Context, _ jobs.Job[report]) error {
 	if err := pause(ctx, reportTime); err != nil {
 		return err
 	}
+
 	var sales salesReport
-	const query = "SELECT count(*),coalesce(sum(cents),0) FROM orders WHERE status='paid'"
-	if err := s.database.QueryRowContext(ctx, query).Scan(&sales.Orders, &sales.Cents); err != nil {
+	err := s.database.QueryRowContext(
+		ctx, "SELECT count(*),coalesce(sum(cents),0) FROM orders WHERE status=?", statusPaid,
+	).Scan(&sales.Orders, &sales.Cents)
+	if err != nil {
 		return err
 	}
 	s.report.Store(&sales)
@@ -256,7 +277,7 @@ func (s *teaShop) handleFailure(ctx context.Context, failure worker.Failure) {
 	if !failure.Result.Dead {
 		return
 	}
-	s.flag(ctx, failure.Delivery.ID)
+	s.flagOrder(ctx, failure.Delivery.ID)
 }
 
 // handleChange is called after an operator retried, dropped, or canceled a job on the status page.
@@ -265,17 +286,21 @@ func (s *teaShop) handleChange(ctx context.Context, change statuspage.Change) {
 		ctx, "operator", "action", change.Action, "job", change.ID,
 		"decision", change.Decision, "err", change.Err,
 	)
-	// A canceled charge can still succeed, and an Unknown change may not happen. The charge then sets
-	// the status again.
-	if change.Action != statuspage.ActionRetry && change.Decision != durable.NotApplied {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		s.flag(ctx, change.ID)
+	// Nobody knows if an Unknown change happens. If the charge runs after all, or if a canceled one
+	// still succeeds, it sets the status again.
+	jobMayBeGone := change.Action != statuspage.ActionRetry && change.Decision != durable.NotApplied
+	if !jobMayBeGone {
+		return
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	s.flagOrder(ctx, change.ID)
 }
 
-func (s *teaShop) flag(ctx context.Context, job durable.ID) {
-	if _, err := s.database.ExecContext(ctx, flagOrder, job.String()); err != nil {
+// flagOrder changes nothing if the job is a receipt or a report, because no order has its ID.
+func (s *teaShop) flagOrder(ctx context.Context, job durable.ID) {
+	if _, err := s.database.ExecContext(ctx, flagOrderSQL, job.String()); err != nil {
 		s.logger.ErrorContext(ctx, "order not flagged", "job", job, "err", err)
 	}
 }
@@ -284,14 +309,15 @@ func (s *teaShop) flag(ctx context.Context, job durable.ID) {
 // or expired. The shop missed that if it ended or if its database failed at that moment. A
 // job that the queue does not have yet is still in the outbox.
 func (s *teaShop) flagLostOrders(ctx context.Context) error {
-	open, inOutbox, err := s.openOrderJobs(ctx)
+	open, inOutbox, err := s.jobsOfOpenOrders(ctx)
 	if err != nil {
 		return err
 	}
-	const mostLookups = 256 // The default of Batches.LookupItems.
+
+	const mostLookups = 256 // By default, one Lookup takes no more IDs.
 	queue := s.queue.Durable()
-	for some := range slices.Chunk(open, mostLookups) {
-		statuses, err := queue.Lookup(ctx, some)
+	for chunk := range slices.Chunk(open, mostLookups) {
+		statuses, err := queue.Lookup(ctx, chunk)
 		if err != nil {
 			return err
 		}
@@ -301,7 +327,7 @@ func (s *teaShop) flagLostOrders(ctx context.Context) error {
 				continue
 			}
 			s.logger.ErrorContext(ctx, "order without a job", "job", status.ID, "is", status.Kind)
-			if _, err := s.database.ExecContext(ctx, flagOrder, status.ID.String()); err != nil {
+			if _, err := s.database.ExecContext(ctx, flagOrderSQL, status.ID.String()); err != nil {
 				return err
 			}
 		}
@@ -309,16 +335,19 @@ func (s *teaShop) flagLostOrders(ctx context.Context) error {
 	return nil
 }
 
-func (s *teaShop) openOrderJobs(
+// jobsOfOpenOrders returns the job of each open order, and whether the outbox still has it. The
+// query builds the same text as the String method of durable.ID.
+func (s *teaShop) jobsOfOpenOrders(
 	ctx context.Context,
 ) (open []durable.ID, inOutbox map[durable.ID]bool, err error) {
 	rows, err := s.database.QueryContext(ctx, `SELECT job,job IN (
  SELECT lower(hex(producer))||'/'||sequence FROM outbox WHERE settled_at IS NULL)
- FROM orders WHERE status='open'`)
+ FROM orders WHERE status=?`, statusOpen)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer func() { _ = rows.Close() }()
+
 	inOutbox = make(map[durable.ID]bool)
 	for rows.Next() {
 		var text string
@@ -330,7 +359,8 @@ func (s *teaShop) openOrderJobs(
 		if err != nil {
 			return nil, nil, err
 		}
-		open, inOutbox[id] = append(open, id), unsettled
+		open = append(open, id)
+		inOutbox[id] = unsettled
 	}
 	return open, inOutbox, rows.Err()
 }
@@ -342,8 +372,11 @@ func (s *teaShop) logOutboxProblem(ctx context.Context, problem outbox.Problem) 
 }
 
 type orderRow struct {
-	order
-	Job, Status string
+	Number      string
+	Customer    string
+	Cents       int64
+	Job         string
+	Status      string
 	Charges     int
 	ReceiptSent bool
 }
@@ -356,6 +389,7 @@ func (s *teaShop) latestOrders(ctx context.Context) ([]orderRow, error) {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+
 	var orders []orderRow
 	for rows.Next() {
 		var row orderRow

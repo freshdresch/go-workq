@@ -133,17 +133,33 @@ func TestReceiveLimitIsAnUpperBound(t *testing.T) {
 
 func TestDeliveryStoppedClosesForEveryReason(t *testing.T) {
 	t.Parallel()
-	for name, stop := range map[string]func(*testing.T, *Queue){
-		"StopDelivery": func(_ *testing.T, queue *Queue) { queue.StopDelivery() },
-		"Close":        func(t *testing.T, queue *Queue) { assert.NoError(t, queue.Close(t.Context())) },
-		"Abort":        func(_ *testing.T, queue *Queue) { queue.Abort(nil) },
-		"maintenance": func(t *testing.T, queue *Queue) {
+	for name, stop := range map[string]func(*testing.T, *Queue) error{
+		"StopDelivery": func(_ *testing.T, queue *Queue) error {
+			queue.StopDelivery()
+			return nil
+		},
+		"Close": func(t *testing.T, queue *Queue) error {
+			assert.NoError(t, queue.Close(t.Context()))
+			return ErrStopped
+		},
+		"Abort": func(_ *testing.T, queue *Queue) error {
+			queue.Abort(errWork)
+			return errWork
+		},
+		"fault": func(t *testing.T, queue *Queue) error {
+			assert.NoError(t, queue.opened.storage.conn.Close())
+			assert.Error(t, errorOf(queue.SubmitBatch(t.Context(), []Entry{{}})))
+			assert.Error(t, queue.Wait())
+			return ErrStorage
+		},
+		"maintenance": func(t *testing.T, queue *Queue) error {
 			entries := make([]Entry, 32)
 			for index := range entries {
 				entries[index] = Entry{ID: ID{Sequence: uint64(index)}, Payload: make([]byte, 16<<10)}
 			}
 			_, err := queue.SubmitBatch(t.Context(), entries)
 			assert.NoError(t, err)
+			return ErrMaintenanceRequired
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -157,16 +173,21 @@ func TestDeliveryStoppedClosesForEveryReason(t *testing.T) {
 				t.Fatal("closed before the stop")
 			default:
 			}
+			assert.NoError(t, queue.Err())
 
-			stop(t, queue)
+			cause := stop(t, queue)
 			<-queue.DeliveryStopped()
 			_, err = queue.Receive(t.Context(), 1)
 			assert.ErrorIs(t, err, ErrStopped)
 			select {
 			case <-queue.Stopping():
 				assert.NotEqual(t, "StopDelivery", name)
+				assert.ErrorIs(t, queue.Err(), ErrStopped)
+				assert.ErrorIs(t, queue.Err(), cause)
+				assert.EqualError(t, queue.Err(), err.Error())
 			default:
 				assert.Equal(t, "StopDelivery", name)
+				assert.NoError(t, queue.Err())
 			}
 			// A later reason must not close the channel again.
 			queue.StopDelivery()

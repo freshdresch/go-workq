@@ -450,7 +450,7 @@ A record larger than about 64 MiB can commit and then [stop the session](operati
 
 ### Cancel a record
 
-`Cancel` gives up on a pending record, also while a handler works on it, such as a job that hangs. With typed jobs, call it on the durable queue:
+`Cancel` gives up on a pending record, also while a handler works on it, such as one that hangs. With typed jobs, call it on the durable queue:
 
 ```go
 result, err := queue.Durable().Cancel(ctx, submission.ID)
@@ -506,7 +506,7 @@ Return `worker.Snooze(retryAfter)` when the work cannot run yet, such as when a 
 
 After a panic, the process continues, so data that handlers share can be damaged. To stop instead, cancel `ctx` from `OnFailure`, let `Run` return, and exit. The queue stores the text of an error or a panic value, which can hold sensitive data. If a method of the error or the retry policy panics, the record is dead at once, and `HandlerErr` in the `*worker.PanicError` holds the original error.
 
-`OnFailure` is also called when an attempt ended a canceled record. `Failure.Dropped` is then true, so check it before the other fields. `OnFailure` does not see attempts that the end of a session interrupted. `ListRecords` finds the records of those, except canceled ones, which `Open` has dropped. `Snapshot().Outcomes.Canceled` counts the records that this session dropped in this way, and `Snapshot().Recovered` what `Open` did with the attempts that the last session left unresolved.
+`OnFailure` is also called when an attempt ended a canceled record. `Failure.Canceled` is then true, so check it before the other fields. `OnFailure` does not see attempts that the end of a session interrupted. `ListRecords` finds the records of those, except canceled ones, which `Open` has dropped. `Snapshot().Outcomes.Canceled` counts the records that this session dropped in this way, and `Snapshot().Recovered` what `Open` did with the attempts that the last session left unresolved.
 
 `OnAttempt` in `worker.Config` and in `jobs.Config` is called for each attempt whose function was called and whose result the queue stored, also for a successful one. It gets the delivery, the start, the duration, the outcome, and the error. Use it to measure your jobs, or let a `metrics.Recorder` [do that](operations.md#export-metrics).
 
@@ -926,6 +926,8 @@ func dropDead(queue *durable.Queue) func(context.Context, worker.Failure) {
 
 A crash between the failure and the drop leaves the record dead, and without `FreeSerialKeyWhenDead` also its key stopped. So does an attempt that was interrupted and that `Open` counts as the last one, because `OnFailure` does not see it. List the dead records at each start, and drop them there too.
 
+Do not wait in `OnFailure` for the record that the drop unblocks. During a drain, it starts only after a handler that still runs has finished, together with its `OnFailure`.
+
 ## Set priorities
 
 Set `Priority` to have urgent records delivered before the others:
@@ -951,7 +953,7 @@ An urgent record does not wait for the backlog. When the queue has already loade
 A tenth of the loaded records, rounded up, and at least the last one of each priority stay loaded. If that leaves too little room in `Delivery.Items` or `Delivery.Retained`, such as for very large payloads, the urgent record waits until a handler ends or `Receive` takes more of the loaded records.
 
 - **A large record can hold back urgent ones.** If it is the turn of a less urgent record and that record does not fit in the free part of `Delivery.Retained`, nothing else loads until handlers have freed enough memory. [`Explain`](operations.md#find-out-why-a-job-does-not-run) then returns `ReasonMemory` for the records that wait. Raise [`Delivery.Retained`](#process-records), or give large jobs a queue of their own.
-- **The shares count records, not time.** Long handlers of low records can hold every worker, and an urgent record then waits for one of them. Give long jobs a queue of their own, in another directory.
+- **The shares count records, not time.** Long handlers of low records can hold every worker, and an urgent record then waits for one of them. Give long work a queue of its own, in another directory.
 - **Use one priority for each `SerialKey`.** An urgent record waits for a less urgent one that comes before it in its key.
 - A low record that was released or retried can wait about ten times longer than other low ones, because it shares one load in ten of its priority. Under a full load of all three priorities, that is one delivery in a thousand for all such low records together.
 - A repeated submission keeps the first priority. To change it, drop the record and submit it under a new ID. `Priority` in the result of `LookupRecord` and `ListRecords` shows it.
@@ -1131,7 +1133,7 @@ The first record starts at once. The others are skipped while one waits for its 
 
 ## Submit jobs with a database transaction
 
-If a change in your own database needs a job, a crash between the commit and `SubmitBatch` loses the job. To prevent that, write the job into an outbox table in the transaction of the change. The package `durable/outbox` then copies the rows to the queue. If a crash makes it submit a row again, the queue recognizes the ID and keeps one job while it has the [receipt](#receipts-and-capacity). A row that the queue [skipped](#skip-work-that-already-waits) has no receipt, so the queue can accept it then, and its work runs once more. The relay needs `Synchronized`.
+If a change in your own database needs a job, a crash between the commit and `SubmitBatch` loses the job. To prevent that, write its record into an outbox table in the transaction of the change. The package `durable/outbox` then copies the rows to the queue. If a crash makes it submit a row again, the queue recognizes the ID and keeps one record while it has the [receipt](#receipts-and-capacity). A row that the queue [skipped](#skip-work-that-already-waits) has no receipt, so the queue can accept it then, and its work runs once more. The relay needs `Synchronized`.
 
 This table is for SQLite, and `orders` stands for your own table. The [tested example](outbox/example_test.go) has the complete source, also with the settings of the database:
 
@@ -1148,9 +1150,9 @@ CREATE TABLE IF NOT EXISTS outbox(
 CREATE INDEX IF NOT EXISTS outbox_unsettled ON outbox(sequence) WHERE settled_at IS NULL;
 ```
 
-If you use `Priority`, `RunAt`, `MaxAttempts`, `LimitName`, `SkipIfWaiting`, or `FreeSerialKeyWhenDead`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the job gets the default, or with [typed jobs](#relay-typed-jobs) the option of its kind. Store the time of `RunAt` in the row, and do not compute it from the clock in `Unsettled`.
+If you use `Priority`, `RunAt`, `MaxAttempts`, `LimitName`, `SkipIfWaiting`, or `FreeSerialKeyWhenDead`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the record gets the default, or with [typed jobs](#relay-typed-jobs) the option of its kind. Store the time of `RunAt` in the row, and do not compute it from the clock in `Unsettled`.
 
-**Set `synchronous=FULL`, or a power loss can keep the job and lose the change.** The driver `mattn/go-sqlite3` selects `NORMAL` by default. In its data source name, use `?_journal_mode=WAL&_synchronous=FULL&_txlock=immediate`. With `_txlock=immediate`, a transaction waits for the write lock at its start. Without it, one that reads first and then writes fails if the relay or another writer commits in between. On macOS, also run `PRAGMA fullfsync=1` on each connection, as the example does.
+**Set `synchronous=FULL`, or a power loss can keep the record and lose the change.** The driver `mattn/go-sqlite3` selects `NORMAL` by default. In its data source name, use `?_journal_mode=WAL&_synchronous=FULL&_txlock=immediate`. With `_txlock=immediate`, a transaction waits for the write lock at its start. Without it, one that reads first and then writes fails if the relay or another writer commits in between. On macOS, also run `PRAGMA fullfsync=1` on each connection, as the example does.
 
 Write the change and the row in one transaction. After the commit, wake the relay without blocking. `wake` is a channel with room for one value:
 
@@ -1289,18 +1291,18 @@ If the work is not owed, mark the row by hand as settled, with the reason in `re
 
 ### Rules for the outbox table
 
-The relay cannot check these rules. Breaking one can lose, repeat, or reorder jobs:
+The relay cannot check these rules. Breaking one can lose, repeat, or reorder records:
 
-- **Never use an ID twice** for the life of the queue. The queue takes a second job with an old ID for a repeat and drops it. `AUTOINCREMENT` keeps SQLite from using the number of a deleted row again. **Give each table a producer of its own**, because two tables number their rows alike. If the ID is also the idempotency key at a service, this includes the tables of other installations that share the account there. After a restored backup, a recreated table, a reset sequence, or a failover to a replica that lagged, use a new producer for new rows.
-- **Never change a row after its commit**, except for its mark, and return the stored codec, payload, and serial key from `Unsettled`. If a new release encoded them differently, the queue would refuse a row whose job it already has.
-- **Relay each row to one queue only, with one relay at a time for each table.** Two queues would both run a job, because each has its own receipts, and two relays can reorder rows. Only one process can open a queue, so processes that share a table have different queues, and the table needs a column that names the queue. A lock in the database does not replace the column. A process that takes over the lock has another queue and would run the unsettled rows again.
+- **Never use an ID twice** for the life of the queue. The queue takes a second record with an old ID for a repeat and drops it. `AUTOINCREMENT` keeps SQLite from using the number of a deleted row again. **Give each table a producer of its own**, because two tables number their rows alike. If the ID is also the idempotency key at a service, this includes the tables of other installations that share the account there. After a restored backup, a recreated table, a reset sequence, or a failover to a replica that lagged, use a new producer for new rows.
+- **Never change a row after its commit**, except for its mark, and return the stored codec, payload, and serial key from `Unsettled`. If a new release encoded them differently, the queue would refuse a row whose record it already has.
+- **Relay each row to one queue only, with one relay at a time for each table.** Two queues would both run a record, because each has its own receipts, and two relays can reorder rows. Only one process can open a queue, so processes that share a table have different queues, and the table needs a column that names the queue. A lock in the database does not replace the column. A process that takes over the lock has another queue and would run the unsettled rows again.
 - **With a `RunAt`, return the same time for a row each time.** The queue keeps the first one that it gets, so a time from the clock can differ after a crash.
 - **With a `SerialKey`, return the rows of each key in the right order.** In SQLite, the numbers follow the commits, because there is only one writer. [Postgres needs a lock](#use-postgres).
 - **Select the rows by their mark**, never by a number above the last one, because a row with a lower number can commit later.
 - **Keep refused rows, and raise an alert.** What to do depends on the [reason](#refused-rows). A refused row does not stop the later rows of its serial key. To stop there instead, return an error from `Settle` for it, which stops the whole relay.
 - **Keep settled rows until they are older than the oldest backup of the queue that you would restore**, because [a restore needs them](#old-rows-and-restores).
 - **Do not call [`RetireThrough`](#retire-ids) with a number at or above that of a row that is unsettled or that an open transaction can still commit**, because the queue then refuses the row.
-- **Set [`ReceiptRetention`](#remove-receipts-automatically) longer than your database can be away after a crash.** If a row is settled only after the receipt of its job is gone, the job runs again.
+- **Set [`ReceiptRetention`](#remove-receipts-automatically) longer than your database can be away after a crash.** If a row is settled only after the receipt of its record is gone, the record runs again.
 - Put constraints into the schema. A row that `Unsettled` cannot decode stops the relay.
 - If urgent rows must not wait behind the backlog of the table, use a table and a `Run` for each priority. The tables can share a queue, but each needs its own producer, and the order of a `SerialKey` does not hold across tables.
 
@@ -1310,15 +1312,15 @@ A row whose `LimitName` is not in `Config.Limits` of the queue is not refused. L
 
 | `Refused` wraps | What to do |
 | --- | --- |
-| `ErrInvalidInput` | The queue does not have the job. Remove the cause, such as a low `MaxPayload`, and set `settled_at` and `refused` to NULL. |
-| `ErrConflict` | The queue has or had a job with this ID and other content. Find out why before you do anything else. With a new ID, the work can run twice. |
+| `ErrInvalidInput` | The queue does not have the record. Remove the cause, such as a low `MaxPayload`, and set `settled_at` and `refused` to NULL. |
+| `ErrConflict` | The queue has or had a record with this ID and other content. Find out why before you do anything else. With a new ID, the work can run twice. |
 | `ErrRetired` | The queue never accepts this ID again, and the work may have run. If it is still owed, add a row with a new ID whose payload [carries the original effect key](external-effects.md#keep-source-intent-in-an-outbox). |
 
 ### Old rows and restores
 
 If the table has a column for the queue, restrict both statements to one queue.
 
-**Take both times earlier than the backup by more than the clocks can differ.** `settled_at` comes from the clock of the database, and the time of the backup can come from another machine. If a clock lags or was set back, a time that is too late leaves out rows, and their jobs are lost. An hour too early changes nothing for a job whose receipt the queue still has. A row that was [skipped](#skip-work-that-already-waits) has no receipt, so its work can run once more.
+**Take both times earlier than the backup by more than the clocks can differ.** `settled_at` comes from the clock of the database, and the time of the backup can come from another machine. If a clock lags or was set back, a time that is too late leaves out rows, and their records are lost. An hour too early changes nothing for a record whose receipt the queue still has. A row that was [skipped](#skip-work-that-already-waits) has no receipt, so its work can run once more.
 
 This statement deletes old settled rows. `?` is a time in seconds before the oldest backup of the queue that you would restore. It keeps the refused rows. Delete each of those yourself once you have resolved it:
 
@@ -1326,17 +1328,17 @@ This statement deletes old settled rows. `?` is a time in seconds before the old
 DELETE FROM outbox WHERE settled_at < ? AND refused IS NULL;
 ```
 
-**After you restore a backup of the queue, make the rows unsettled again that were settled since the backup.** The restored queue does not have their jobs. Run this statement before you start the relay, where `?` is a time before the backup. A row too many changes nothing while the queue has its receipt, so run the relay in the session with `PauseRetention` until it has settled these rows:
+**After you restore a backup of the queue, make the rows unsettled again that were settled since the backup.** The restored queue does not have their records. Run this statement before you start the relay, where `?` is a time before the backup. A row too many changes nothing while the queue has its receipt, so run the relay in the session with `PauseRetention` until it has settled these rows:
 
 ```sql
 UPDATE outbox SET settled_at = NULL WHERE settled_at >= ? AND refused IS NULL;
 ```
 
-Also look again at the rows that were refused with `ErrConflict` since the backup, because the restored queue may not have their jobs anymore.
+Also look again at the rows that were refused with `ErrConflict` since the backup, because the restored queue may not have their records anymore.
 
-If the queue is lost and has no backup, nothing shows which settled jobs had finished. Make those rows unsettled again whose work your own database does not show as done. Their jobs can run a second time, so the destination must [recognize the ID](external-effects.md).
+If the queue is lost and has no backup, nothing shows which settled records had finished. Make those rows unsettled again whose work your own database does not show as done. Their records can run a second time, so the destination must [recognize the ID](external-effects.md).
 
-**After you restore a backup of your own database, jobs can repeat.** Rows that are unsettled in the backup are submitted again under their old IDs. Their jobs run again if the receipts are gone. The queue also keeps jobs whose change the restore removed. Use a new producer for new rows, because the database gives out the numbers since the backup again.
+**After you restore a backup of your own database, records can repeat.** Rows that are unsettled in the backup are submitted again under their old IDs. Their records run again if the receipts are gone. The queue also keeps records whose change the restore removed. Use a new producer for new rows, because the database gives out the numbers since the backup again.
 
 ### Use Postgres
 
@@ -1355,7 +1357,7 @@ CREATE TABLE IF NOT EXISTS outbox(
 CREATE INDEX IF NOT EXISTS outbox_unsettled ON outbox(sequence) WHERE settled_at IS NULL;
 ```
 
-In the queries, write `$1`, `$2`, and so on for each `?`, and `now()` for `unixepoch()`. Pass times as `time.Time`. Leave `synchronous_commit` on. If it is `off`, a crash of the database can lose the change and keep the job.
+In the queries, write `$1`, `$2`, and so on for each `?`, and `now()` for `unixepoch()`. Pass times as `time.Time`. Leave `synchronous_commit` on. If it is `off`, a crash of the database can lose the change and keep the record.
 
 **With a `SerialKey`, lock before you insert.** Postgres gives out numbers before the commit, so a higher number can commit first. Start the transaction with a lock on what the key stands for, and hold it until the commit. The statement must return a row, because it locks nothing if the row does not exist. `FOR NO KEY UPDATE` is enough, and unlike `FOR UPDATE`, it does not block inserts of rows that refer to this one. Leave the cache of the sequence at 1, its default, because sessions that cache numbers use them out of order:
 

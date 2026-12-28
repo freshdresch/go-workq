@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	_ "embed" // For the template and the style.
+	_ "embed"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -29,7 +29,7 @@ var pageTemplate = template.Must(template.New("").Funcs(template.FuncMap{
 	"total":   countText[uint64],
 	"display": display,
 	"latency": roundLatency,
-	"shown":   shownState,
+	"stamp":   stateStamp,
 	"names":   func() listNames { return names },
 	"when":    newWhen,
 }).Parse(pageSource))
@@ -39,26 +39,31 @@ func styleHash() string {
 	return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
 }
 
-// site is what all pages share.
-type site struct {
+// siteInfo is what all pages share.
+type siteInfo struct {
 	// base is the escaped prefix, and every link starts with it.
-	base    string
-	changes bool
-	// maintenance means that only the state of the queue rules out changes.
-	maintenance bool
-	outcome     outcome
+	base string
+	// mayChange lets the page retry, drop, and cancel records.
+	mayChange bool
+	// inMaintenance means that the application must open the queue again.
+	inMaintenance bool
+	// maintenanceStopsChanges means that the application allows changes, but the queue refuses them.
+	maintenanceStopsChanges bool
+	outcome                 outcome
 }
 
-// inState takes back the changes that the queue would refuse.
-func (s site) inState(state durable.OperationalState) site {
-	s.maintenance = s.changes && state == durable.StateMaintenanceRequired
-	s.changes = s.changes && state == durable.StateActive
+// forState turns changes off if the queue would refuse them in this state.
+func (s siteInfo) forState(state durable.OperationalState) siteInfo {
+	allowed := s.mayChange
+	s.mayChange = allowed && state == durable.StateActive
+	s.inMaintenance = state == durable.StateMaintenanceRequired
+	s.maintenanceStopsChanges = allowed && s.inMaintenance
 	return s
 }
 
-func (s site) listPath(name string) string     { return s.base + "/lists/" + name }
-func (s site) retryPath() string               { return s.listPath(names.Dead) + "/retry" }
-func (s site) recordPath(id durable.ID) string { return s.base + "/records/" + id.String() }
+func (s siteInfo) listPath(name string) string     { return s.base + "/lists/" + name }
+func (s siteInfo) retryPath() string               { return s.listPath(names.Dead) + "/retry" }
+func (s siteInfo) recordPath(id durable.ID) string { return s.base + "/records/" + id.String() }
 
 func withQuery(path string, query url.Values) string {
 	if len(query) == 0 {
@@ -67,13 +72,13 @@ func withQuery(path string, query url.Values) string {
 	return path + "?" + query.Encode()
 }
 
-func redirect(path string, query url.Values) http.Handler {
-	return http.RedirectHandler(withQuery(path, query), http.StatusSeeOther)
+func redirect(path string, query url.Values) answer {
+	return http.RedirectHandler(withQuery(path, query), http.StatusSeeOther).ServeHTTP
 }
 
 // view is the data of one page. Its methods are for the template.
 type view struct {
-	site  site
+	site  siteInfo
 	Title string
 	Now   time.Time
 	Body  any
@@ -82,27 +87,37 @@ type view struct {
 func (view) Style() template.CSS               { return template.CSS(style) }
 func (view) Lists() []list                     { return lists }
 func (v view) Base() string                    { return v.site.base }
-func (v view) Changes() bool                   { return v.site.changes }
-func (v view) Maintenance() bool               { return v.site.maintenance }
+func (v view) MayChange() bool                 { return v.site.mayChange }
 func (v view) ListPath(name string) string     { return v.site.listPath(name) }
 func (v view) RecordPath(id durable.ID) string { return v.site.recordPath(id) }
 
-// Outcome leaves out a drop or a cancellation if the page shows the record in another state.
-func (v view) Outcome() outcome {
-	result := v.site.outcome
-	status, _ := v.Body.(statusPage)
-	if !status.Dropped() && !v.Problem() {
-		result.Dropped = 0
+func (v view) InMaintenance() bool { return v.site.inMaintenance }
+
+func (v view) MaintenanceStopsChanges() bool { return v.site.maintenanceStopsChanges }
+
+// ShownOutcome leaves out a drop or a cancellation if the page shows the record in another state. A
+// canceled record is dropped once it has ended.
+func (v view) ShownOutcome() outcome {
+	shown := v.site.outcome
+	if v.IsProblem() {
+		return shown
 	}
+
+	ended, _ := v.Body.(notPendingPage)
 	pending, _ := v.Body.(recordPage)
-	if !pending.Record.Canceled && !status.Dropped() && !v.Problem() {
-		result.Canceled = 0
+	dropped := ended.Dropped()
+	canceled := pending.Record.Canceled || dropped
+	if !dropped {
+		shown.Dropped = 0
 	}
-	return result
+	if !canceled {
+		shown.Canceled = 0
+	}
+	return shown
 }
 
-// Problem reports whether the page stands in place of the one that was asked for.
-func (v view) Problem() bool {
+// IsProblem reports whether the page stands in place of the one that was asked for.
+func (v view) IsProblem() bool {
 	_, ok := v.Body.(problem)
 	return ok
 }
@@ -114,48 +129,53 @@ func (v view) Subject() string {
 		return body.Record.ID.String()
 	case durable.Record:
 		return body.ID.String()
-	case statusPage:
+	case notPendingPage:
 		return body.ID.String()
 	default:
 		return ""
 	}
 }
 
-func (v view) Refused() string {
+func (v view) RefusedID() string {
 	text, _ := v.Body.(refusedID)
 	return string(text)
 }
 
 type recordLink struct {
-	Path, Producer string
-	Sequence       uint64
+	Path     string
+	Producer string
+	Sequence uint64
 }
 
 func (v view) Link(id durable.ID) recordLink {
 	return recordLink{
-		Path: v.site.recordPath(id), Producer: fmt.Sprintf("%x", id.Producer), Sequence: id.Sequence,
+		Path:     v.site.recordPath(id),
+		Producer: fmt.Sprintf("%x", id.Producer),
+		Sequence: id.Sequence,
 	}
 }
 
-func (s site) page(status int, name, title string, body any) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		var page bytes.Buffer
+func (s siteInfo) page(status int, name, title string, body any) answer {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		var rendered bytes.Buffer
 		data := view{site: s, Title: title, Now: time.Now(), Body: body}
-		if err := pageTemplate.ExecuteTemplate(&page, name, data); err != nil {
+		if err := pageTemplate.ExecuteTemplate(&rendered, name, data); err != nil {
 			http.Error(w, "render page: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
 		// An error means that the client has gone.
-		_, _ = w.Write(page.Bytes())
-	})
+		_, _ = w.Write(rendered.Bytes())
+	}
 }
 
 // problem is a page in place of the one that was asked for.
 type problem struct {
-	status      int
-	Title, Text string
+	status int
+	Title  string
+	Text   string
 }
 
 func (p problem) withoutChange() problem {
@@ -164,12 +184,12 @@ func (p problem) withoutChange() problem {
 }
 
 var (
-	otherSite = problem{
+	changeFromOtherSite = problem{
 		http.StatusForbidden, "Request from another site",
 		"The browser sent this change from another site, so nothing was changed. Behind a proxy that " +
 			"changes the host name, the application must set Config.TrustedOrigins.",
 	}
-	embedded = problem{
+	embeddedInOtherSite = problem{
 		http.StatusForbidden, "Request from another site",
 		"A page of another site asked for this one. Open it with a link or its address.",
 	}
@@ -216,7 +236,7 @@ func problemOf(err error) problem {
 	}
 }
 
-func (s site) problem(found problem) http.Handler {
+func (s siteInfo) problem(found problem) answer {
 	return s.page(found.status, "problem", found.Title, found)
 }
 
@@ -228,7 +248,9 @@ func roundLatency(duration time.Duration) string {
 }
 
 type when struct {
-	Exact, Machine, Age string
+	Exact   string
+	Machine string
+	Age     string
 }
 
 // newWhen returns an empty Exact for a time that the queue does not know.

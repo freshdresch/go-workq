@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -17,7 +18,7 @@ const (
 	operationTimeout  = 5 * time.Second
 )
 
-func newServer(store *inventory.Store) http.Handler {
+func newHandler(store *inventory.Store) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST /adjustments", handleApply(store))
 	mux.Handle("GET /adjustments/{key}", handleLookup(store))
@@ -26,49 +27,64 @@ func newServer(store *inventory.Store) http.Handler {
 
 func handleApply(store *inventory.Store) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(r.Header.Values("Idempotency-Key")) != 1 {
-			writeState(w, http.StatusBadRequest, "malformed")
+		request, err := readApplyRequest(w, r)
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeState(w, http.StatusRequestEntityTooLarge, "malformed")
 			return
 		}
-		if len(r.Header.Values("X-Adjustment-Codec")) != 1 {
-			writeState(w, http.StatusBadRequest, "malformed")
-			return
-		}
-		key, err := inventory.ParseKey(r.Header.Get("Idempotency-Key"))
 		if err != nil {
 			writeState(w, http.StatusBadRequest, "malformed")
 			return
 		}
-		codec := r.Header.Get("X-Adjustment-Codec")
-		if len(codec) == 0 || len(codec) > inventory.MaxCodec {
-			writeState(w, http.StatusBadRequest, "malformed")
-			return
-		}
-		contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || contentType != "application/json" || len(r.Header.Values("Content-Type")) != 1 {
-			writeState(w, http.StatusBadRequest, "malformed")
-			return
-		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, inventory.MaxPayload))
-		if err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				writeState(w, http.StatusRequestEntityTooLarge, "malformed")
-				return
-			}
-			writeState(w, http.StatusBadRequest, "malformed")
-			return
-		}
-		request := inventory.Request{Key: key, Codec: codec, Payload: body}
+
 		ctx, cancel := context.WithTimeout(r.Context(), operationTimeout)
 		defer cancel()
+
+		// Apply makes the request idempotent. It stores the change and its receipt together, once for
+		// each key, and returns the saved result for a key that it already has.
 		result, err := store.Apply(ctx, request)
 		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
-		writeSuccess(w, inventory.Receipt{Key: key, Codec: codec, Payload: body, Result: result})
+		if result.Duplicate {
+			w.Header().Set(replayedHeader, "true")
+		}
+		writeSuccess(w, inventory.Receipt{
+			Key:     request.Key,
+			Codec:   request.Codec,
+			Payload: request.Payload,
+			Result:  result,
+		})
 	})
+}
+
+func readApplyRequest(w http.ResponseWriter, r *http.Request) (inventory.Request, error) {
+	for _, name := range []string{"Idempotency-Key", "X-Adjustment-Codec", "Content-Type"} {
+		if len(r.Header.Values(name)) != 1 {
+			return inventory.Request{}, fmt.Errorf("want one %s header", name)
+		}
+	}
+
+	key, err := inventory.ParseKey(r.Header.Get("Idempotency-Key"))
+	if err != nil {
+		return inventory.Request{}, err
+	}
+	codec := r.Header.Get("X-Adjustment-Codec")
+	if len(codec) == 0 || len(codec) > inventory.MaxCodec {
+		return inventory.Request{}, errors.New("codec is empty or too long")
+	}
+	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || contentType != "application/json" {
+		return inventory.Request{}, errors.New("content type is not application/json")
+	}
+
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, inventory.MaxPayload))
+	if err != nil {
+		return inventory.Request{}, err
+	}
+	return inventory.Request{Key: key, Codec: codec, Payload: body}, nil
 }
 
 func handleLookup(store *inventory.Store) http.Handler {
@@ -78,6 +94,7 @@ func handleLookup(store *inventory.Store) http.Handler {
 			writeState(w, http.StatusBadRequest, "malformed")
 			return
 		}
+
 		ctx, cancel := context.WithTimeout(r.Context(), operationTimeout)
 		defer cancel()
 		receipt, found, err := store.Lookup(ctx, key)
@@ -99,10 +116,14 @@ func writeSuccess(w http.ResponseWriter, receipt inventory.Receipt) {
 		writeState(w, http.StatusServiceUnavailable, "unresolved")
 		return
 	}
-	writeJSON(w, http.StatusOK, successEnvelope{
-		State: "succeeded", Key: key, Codec: receipt.Codec, Request: receipt.Payload,
-		Result: resultEnvelope{
-			AdjustmentID: receipt.Result.AdjustmentID, Quantity: receipt.Result.Quantity,
+	writeJSON(w, http.StatusOK, receiptResponse{
+		State:   "succeeded",
+		Key:     key,
+		Codec:   receipt.Codec,
+		Request: receipt.Payload,
+		Result: receiptResult{
+			AdjustmentID: receipt.Result.AdjustmentID,
+			Quantity:     receipt.Result.Quantity,
 		},
 	})
 }
@@ -122,9 +143,9 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	}
 }
 
-// requestAdmission owns handlers independently of client connection lifetime.
-// The owner closes admission before waiting and before closing the Store.
-type requestAdmission struct {
+// requestGate lets at most maxActiveRequests requests into handler, and none after close. It counts
+// the running handlers, because server.Shutdown can return while some still use the store.
+type requestGate struct {
 	handler  http.Handler
 	failed   <-chan struct{}
 	slots    chan struct{}
@@ -132,75 +153,86 @@ type requestAdmission struct {
 	closed   bool
 	handlers sync.WaitGroup
 
-	// Per-instance test observations are installed before serving starts.
-	beforeAdmission func(*http.Request)
-	afterRequest    func(*http.Request)
-	afterCutoff     func()
-	beforeWait      func()
+	// Only tests set these. You can skip them.
+	beforeAdmit  func(*http.Request)
+	afterRequest func(*http.Request)
+	afterClose   func()
+	beforeWait   func()
 }
 
-func newRequestAdmission(store *inventory.Store, handler http.Handler) *requestAdmission {
-	return &requestAdmission{
-		handler: handler, failed: store.Failed(), slots: make(chan struct{}, maxActiveRequests),
+func newRequestGate(store *inventory.Store, handler http.Handler) *requestGate {
+	return &requestGate{
+		handler: handler,
+		failed:  store.Failed(),
+		slots:   make(chan struct{}, maxActiveRequests),
 	}
 }
 
-func (a *requestAdmission) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if a.afterRequest != nil {
-		defer a.afterRequest(r)
+func (g *requestGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if g.afterRequest != nil {
+		defer g.afterRequest(r)
 	}
-	if a.beforeAdmission != nil {
-		a.beforeAdmission(r)
+	if g.beforeAdmit != nil {
+		g.beforeAdmit(r)
 	}
-	if !a.admit() {
+
+	if !g.admit() {
 		writeState(w, http.StatusServiceUnavailable, "unresolved")
 		return
 	}
-	defer a.handlers.Done()
-	defer func() { <-a.slots }()
-	a.handler.ServeHTTP(w, r)
+	defer g.handlers.Done()
+	defer func() { <-g.slots }()
+	g.handler.ServeHTTP(w, r)
 }
 
-func (a *requestAdmission) admit() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.closed {
+// admit takes a slot. It returns false if the service is full, closed, or failed.
+func (g *requestGate) admit() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
 		return false
 	}
+
 	select {
-	case <-a.failed:
+	case <-g.failed:
 		return false
 	default:
 	}
+
 	select {
-	case a.slots <- struct{}{}:
-		a.handlers.Add(1)
+	case g.slots <- struct{}{}:
+		// Under the mutex, so waitHandlers after close cannot miss a handler.
+		g.handlers.Add(1)
 		return true
 	default:
 		return false
 	}
 }
 
-func (a *requestAdmission) closeAdmission() {
-	a.mu.Lock()
-	a.closed = true
-	a.mu.Unlock()
-	if a.afterCutoff != nil {
-		a.afterCutoff()
+func (g *requestGate) close() {
+	g.mu.Lock()
+	g.closed = true
+	g.mu.Unlock()
+	if g.afterClose != nil {
+		g.afterClose()
 	}
 }
 
-func (a *requestAdmission) waitHandlers() {
-	if a.beforeWait != nil {
-		a.beforeWait()
+// waitHandlers returns when the last admitted handler has ended. Call close first.
+func (g *requestGate) waitHandlers() {
+	if g.beforeWait != nil {
+		g.beforeWait()
 	}
-	a.handlers.Wait()
+	g.handlers.Wait()
 }
 
 func newHTTPServer(handler http.Handler) *http.Server {
 	return &http.Server{
-		Handler: handler, ReadHeaderTimeout: 2 * time.Second,
-		ReadTimeout: operationTimeout, WriteTimeout: operationTimeout,
-		IdleTimeout: operationTimeout, MaxHeaderBytes: 4 << 10,
+		Handler:           handler,
+		ReadHeaderTimeout: 2 * time.Second,
+		ReadTimeout:       operationTimeout,
+		WriteTimeout:      operationTimeout,
+		IdleTimeout:       operationTimeout,
+		MaxHeaderBytes:    4 << 10,
 	}
 }

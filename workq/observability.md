@@ -35,7 +35,7 @@ Admission means the application accepts responsibility for work. Queue acceptanc
 | Handler call latency | Immediately around the application's handler work |
 | Completion rate | Change in completed items divided by elapsed collection time |
 
-The sampled example defines admission as the finite source's handoff of each item. An existing admission gate can timestamp its successful decision while holding its mutex. A stamp immediately before `Push` measures submission delay unless the application defines admission there. One admission timestamp per batch is valid only when the batch is admitted as a unit.
+The sampled example defines admission as the moment when its producer creates an item. An existing admission gate can timestamp its successful decision while holding its mutex. A stamp immediately before `Push` measures submission delay unless the application defines admission there. One admission timestamp per batch is valid only when the batch is admitted as a unit.
 
 Observe immediately after `Receive` or `TryReceive`, or at entry to a `Consume` handler wrapper. Acquisition already happened, and wake bookkeeping or preemption can delay that observation. A shared observation for one received batch does not measure each item's processing start.
 

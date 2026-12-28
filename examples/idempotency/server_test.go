@@ -27,12 +27,12 @@ import (
 )
 
 type testService struct {
-	store     *inventory.Store
-	admission *requestAdmission
-	client    *http.Client
-	path      string
-	address   string
-	stop      func()
+	store   *inventory.Store
+	gate    *requestGate
+	client  *http.Client
+	path    string
+	address string
+	stop    func()
 }
 
 func startService(t *testing.T, limit int, wrap func(http.Handler) http.Handler) *testService {
@@ -47,20 +47,20 @@ func startService(t *testing.T, limit int, wrap func(http.Handler) http.Handler)
 	store, err := inventory.Open(t.Context(), path, limit)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, store.Close()) })
-	handler := newServer(store)
+	handler := newHandler(store)
 	if wrap != nil {
 		handler = wrap(handler)
 	}
-	admission := newRequestAdmission(store, handler)
+	gate := newRequestGate(store, handler)
 	listener, err := listenLoopback(t.Context())
 	require.NoError(t, err)
-	server := newHTTPServer(admission)
+	server := newHTTPServer(gate)
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- server.Serve(listener) }()
 	transport := &http.Transport{MaxConnsPerHost: 8, DisableKeepAlives: true}
 	client := &http.Client{Transport: transport, Timeout: operationTimeout}
 	stop := sync.OnceFunc(func() {
-		admission.closeAdmission()
+		gate.close()
 		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 		defer cancel()
 		shutdownErr := server.Shutdown(ctx)
@@ -69,12 +69,12 @@ func startService(t *testing.T, limit int, wrap func(http.Handler) http.Handler)
 		}
 		assert.NoError(t, shutdownErr)
 		assert.ErrorIs(t, <-serveDone, http.ErrServerClosed)
-		admission.waitHandlers()
+		gate.waitHandlers()
 		transport.CloseIdleConnections()
 	})
 	t.Cleanup(stop)
 	return &testService{
-		store: store, admission: admission, client: client,
+		store: store, gate: gate, client: client,
 		path: path, address: "http://" + listener.Addr().String(), stop: stop,
 	}
 }
@@ -119,7 +119,7 @@ func readResponse(t *testing.T, response *http.Response) []byte {
 	return body
 }
 
-func applyHTTP(t *testing.T, service *testService, request inventory.Request) successEnvelope {
+func applyHTTP(t *testing.T, service *testService, request inventory.Request) receiptResponse {
 	t.Helper()
 	req, err := postRequest(t.Context(), service.address, request)
 	require.NoError(t, err)
@@ -127,7 +127,7 @@ func applyHTTP(t *testing.T, service *testService, request inventory.Request) su
 	require.NoError(t, err)
 	body := readResponse(t, response)
 	require.Equal(t, http.StatusOK, response.StatusCode, string(body))
-	var envelope successEnvelope
+	var envelope receiptResponse
 	require.NoError(t, json.Unmarshal(body, &envelope))
 	key, err := request.Key.Encode()
 	require.NoError(t, err)
@@ -213,7 +213,7 @@ func TestServerPersistedBindingAndCapacity(t *testing.T) {
 	response, err := service.client.Do(request)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, response.StatusCode)
-	var fetched successEnvelope
+	var fetched receiptResponse
 	require.NoError(t, json.Unmarshal(readResponse(t, response), &fetched))
 	assert.Equal(t, original, fetched)
 	for _, tc := range []struct {
@@ -259,7 +259,7 @@ func TestServerConcurrentBinding(t *testing.T) {
 			start := make(chan struct{})
 			var workers sync.WaitGroup
 			var statuses [2]int
-			var envelopes [2]successEnvelope
+			var envelopes [2]receiptResponse
 			var failures [2]error
 			for i := range 2 {
 				workers.Go(func() {
@@ -397,7 +397,7 @@ func TestServerAdmissionSaturationAndJoin(t *testing.T) {
 			}
 			defer func() { assert.NoError(t, response.Body.Close()) }()
 			assert.Equal(t, http.StatusOK, response.StatusCode)
-			var envelope successEnvelope
+			var envelope receiptResponse
 			if !assert.NoError(t, json.NewDecoder(response.Body).Decode(&envelope)) {
 				return
 			}
@@ -423,7 +423,7 @@ func TestServerAdmissionSaturationAndJoin(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 	readResponse(t, response)
-	service.admission.closeAdmission()
+	service.gate.close()
 	req, err = postRequest(t.Context(), service.address, adjustmentRequest(11, 1))
 	require.NoError(t, err)
 	response, err = service.client.Do(req)
@@ -433,7 +433,7 @@ func TestServerAdmissionSaturationAndJoin(t *testing.T) {
 	assertInventory(t, service.path, 10, 0)
 	releaseAll()
 	workers.Wait()
-	service.admission.waitHandlers()
+	service.gate.waitHandlers()
 	// The four independent adjustments may commit in any order, but each advances
 	// quantity once. HTTP results identify that order without consulting the SQL oracle.
 	quantities := make([]int64, 0, maxActiveRequests)

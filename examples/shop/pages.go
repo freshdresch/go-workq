@@ -26,6 +26,7 @@ func newHandler(shop *teaShop, password string) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	mux := http.NewServeMux()
 	mux.Handle("GET /{$}", handleShop(shop))
 	mux.Handle("POST /orders", handleOrder(shop))
@@ -89,8 +90,8 @@ func handleShop(shop *teaShop) http.Handler {
 			// The number belongs to the form, so that sending it twice places one order.
 			"Number": newOrderNumber(), "Prices": prices, "GoodCard": goodCard, "RefusedCard": refusedCard,
 			"Live": r.URL.Query().Has("live"), "StatusPage": statusPrefix,
-			"Payments": shop.payments.read(), "Allowed": allowedPerSecond, "Starts": startsPerSecond,
-			"AtOnce": startsAtOnce, "MaxRunning": maxRunning,
+			"Payments": shop.payments.snapshot(), "Allowed": allowedPerSecond, "Starts": startsPerSecond,
+			"Burst": startBurst, "MaxRunning": maxRunning,
 			"Report": shop.report.Load(), "Orders": orders,
 		})
 	})
@@ -108,6 +109,7 @@ func handleOrder(shop *teaShop) http.Handler {
 			http.Error(w, "The shop cannot read this form.", status)
 			return
 		}
+
 		placed := order{
 			Number: r.PostForm.Get("number"), Customer: r.PostForm.Get("customer"),
 			Card: r.PostForm.Get("card"), Cents: prices[r.PostForm.Get("item")],
@@ -119,6 +121,7 @@ func handleOrder(shop *teaShop) http.Handler {
 			)
 			return
 		}
+
 		err := shop.place(r.Context(), placed)
 		switch {
 		case err == nil:

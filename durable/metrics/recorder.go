@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	// maxOtherKinds bounds the series, because a kind can come from outside.
-	maxOtherKinds = 100
-	otherKind     = "_other"
+	// maxUnexpectedKinds bounds the series, because a kind can come from outside.
+	maxUnexpectedKinds = 100
+	// otherKind counts the attempts of all further kinds.
+	otherKind = "_other"
 )
 
 // upperBounds are in seconds.
@@ -25,36 +26,41 @@ var upperBounds = [...]float64{
 // Its zero value is ready to use. It must not be copied. It is safe for concurrent use, and it can
 // outlive the queue, such as if the program opens it again.
 //
-// Each expected kind has its own series, and so do 100 others. Further ones count as _other.
+// Each kind of AddKinds has its own series, and so do 100 others. Further ones count as _other.
 type Recorder struct {
 	mu    sync.Mutex
 	kinds map[string]*kindStats
-	// others counts the kinds in the map that are neither expected nor otherKind.
-	others int
+	// unexpected counts the kinds in the map that are neither from AddKinds nor otherKind.
+	unexpected int
 }
 
 type kindStats struct {
-	name           string
-	expected       bool
-	outcomes       [worker.OutcomeDropped + 1]uint64
-	duration, wait histogram
+	// name is the codec of the records.
+	name         string
+	fromAddKinds bool
+	outcomes     [worker.OutcomeCanceled + 1]uint64
+	duration     histogram
+	wait         histogram
 }
 
 // histogram counts each observation in one bucket. The last one is for those above all bounds.
 type histogram struct {
 	buckets [len(upperBounds) + 1]uint64
-	seconds float64
+	sum     float64
 }
 
 func (h *histogram) add(duration time.Duration) {
 	seconds := duration.Seconds()
 	index, _ := slices.BinarySearch(upperBounds[:], seconds)
 	h.buckets[index]++
-	h.seconds += seconds
+	h.sum += seconds
 }
 
 func (h *histogram) sample() Sample {
-	sample := Sample{Sum: h.seconds, Buckets: make([]Bucket, len(upperBounds))}
+	sample := Sample{
+		Sum:     h.sum,
+		Buckets: make([]Bucket, len(upperBounds)),
+	}
 	for index, bound := range upperBounds {
 		sample.Count += h.buckets[index]
 		sample.Buckets[index] = Bucket{UpperBound: bound, Count: sample.Count}
@@ -68,22 +74,22 @@ func (r *Recorder) Record(_ context.Context, attempt worker.Attempt) {
 	// A step of the wall clock can make the wait negative.
 	wait := max(attempt.Started.Sub(attempt.Delivery.ReadyAt), 0)
 	outcome := attempt.Outcome
-	if outcome > worker.OutcomeDropped {
+	if outcome > worker.OutcomeCanceled {
 		outcome = worker.OutcomeUnknown
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	kind := r.kindLocked(attempt.Delivery.Codec)
+	kind := r.findOrAddLocked(attempt.Delivery.Codec)
 	kind.outcomes[outcome]++
 	kind.duration.add(attempt.Duration)
 	kind.wait.add(wait)
 }
 
-// Expect exports the kinds with zeros before their first attempt, such as those of
+// AddKinds makes the page show the kinds with zeros before their first attempt, such as those of
 // jobs.Queue.Kinds. Without that, Prometheus cannot see the first failure of a kind, because
 // increase needs a value from before it.
-func (r *Recorder) Expect(kinds ...string) {
+func (r *Recorder) AddKinds(kinds ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, name := range kinds {
@@ -91,21 +97,24 @@ func (r *Recorder) Expect(kinds ...string) {
 		switch {
 		case found == nil:
 			found = r.addLocked(name)
-		case !found.expected && name != otherKind:
-			r.others--
+		case !found.fromAddKinds && name != otherKind:
+			// It no longer takes the place of an unexpected kind.
+			r.unexpected--
 		}
-		found.expected = true
+		found.fromAddKinds = true
 	}
 }
 
-func (r *Recorder) kindLocked(name string) *kindStats {
+// findOrAddLocked returns otherKind for a new kind once there are maxUnexpectedKinds.
+func (r *Recorder) findOrAddLocked(name string) *kindStats {
 	if found := r.kinds[name]; found != nil {
 		return found
 	}
-	if r.others < maxOtherKinds && name != otherKind {
-		r.others++
+	if r.unexpected < maxUnexpectedKinds && name != otherKind {
+		r.unexpected++
 		return r.addLocked(name)
 	}
+
 	if found := r.kinds[otherKind]; found != nil {
 		return found
 	}

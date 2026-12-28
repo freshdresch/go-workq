@@ -28,6 +28,32 @@ func newObservabilityQueue(t *testing.T, capacity, receiveLimit int) *workq.Queu
 	return queue
 }
 
+// recordSingle counts a call that pushes one item. A push that raced Close has pushed its item.
+func (counts *submissionCounts) recordSingle(err error) {
+	accepted := 0
+	if err == nil || errors.Is(err, workq.ErrClosedDuringPush) {
+		accepted = 1
+	}
+	counts.recordBatch(1, accepted, err)
+}
+
+// processObservedBatch is for a handler that cannot say which items failed. After an error, all
+// items of the batch are unresolved.
+func processObservedBatch(
+	ctx context.Context,
+	batch []int,
+	process func(context.Context, []int) error,
+) (processingCounts, error) {
+	counts := processingCounts{acquired: int64(len(batch))}
+	if err := process(ctx, batch); err != nil {
+		counts.unresolved = counts.acquired
+		counts.failedHandlerCalls = 1
+		return counts, err
+	}
+	counts.completed = counts.acquired
+	return counts, nil
+}
+
 func TestObservabilityPartialAcceptance(t *testing.T) {
 	for _, operation := range []string{"push batch", "try push batch"} {
 		t.Run(operation, func(t *testing.T) {
@@ -193,7 +219,7 @@ func TestObservabilityProcessingAndReconciliation(t *testing.T) {
 			})
 			report := reconcileProgress(submissions, processing, err)
 			require.True(t, report.deliveryValid)
-			require.True(t, report.accounted)
+			require.True(t, report.countsAgree)
 			if abort {
 				require.ErrorIs(t, err, failure)
 				require.Equal(t, processingCounts{
@@ -229,7 +255,7 @@ func TestObservabilityUnresolvedBatch(t *testing.T) {
 			return err
 		})
 		report := reconcileProgress(submissions, processing, err)
-		require.True(t, report.accounted)
+		require.True(t, report.countsAgree)
 		if handlerErr != nil {
 			require.ErrorIs(t, err, handlerErr)
 			require.Equal(t, processingCounts{
@@ -336,19 +362,19 @@ func TestObservabilityHistogramBoundaries(t *testing.T) {
 }
 
 func TestObservabilitySampledDurationArithmetic(t *testing.T) {
-	admitted := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	createdAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	batch := []observedItem{
-		{payload: 1, sampled: true, admitted: admitted},
+		{payload: 1, sampled: true, createdAt: createdAt},
 		{payload: 2},
-		{payload: 3, sampled: true, admitted: admitted.Add(time.Millisecond)},
+		{payload: 3, sampled: true, createdAt: createdAt.Add(time.Millisecond)},
 	}
 	var histogram durationHistogram
-	histogram.recordAcquisition(batch, admitted.Add(2*time.Millisecond))
+	histogram.recordSampledDelays(batch, createdAt.Add(2*time.Millisecond))
 	require.Equal(t, [4]int64{0, 1, 1, 0}, histogram.buckets)
 	require.Equal(t, 3*time.Millisecond, histogram.sum)
 	require.Equal(t, int64(2), histogram.samples())
 	var unsampled durationHistogram
-	unsampled.recordAcquisition(batch[1:2], admitted.Add(time.Hour))
+	unsampled.recordSampledDelays(batch[1:2], createdAt.Add(time.Hour))
 	require.Equal(t, durationHistogram{}, unsampled)
 }
 
@@ -358,7 +384,7 @@ func TestObservabilityCallTimingOutcomes(t *testing.T) {
 		nil, workq.ErrFull, context.Canceled, context.DeadlineExceeded,
 		workq.ErrClosed, workq.ErrClosedDuringPush, errors.New("other"),
 	}
-	var timing submissionTiming
+	var timing latencyByOutcome
 	for i, err := range outcomes {
 		elapsed := time.Duration(i+1) * time.Millisecond
 		timing.record(started, started.Add(elapsed), err)
@@ -383,14 +409,14 @@ func newObservedItemQueue(t *testing.T, capacity, receiveLimit int) *workq.Queue
 
 func TestObservabilityRetryPreservesAdmission(t *testing.T) {
 	queue := newObservedItemQueue(t, 2, 2)
-	admitted := time.Unix(100, 0)
+	createdAt := time.Unix(100, 0)
 	batch := []observedItem{
-		{payload: 1, sampled: true, admitted: admitted},
-		{payload: 2, sampled: true, admitted: admitted},
-		{payload: 3, sampled: true, admitted: admitted},
+		{payload: 1, sampled: true, createdAt: createdAt},
+		{payload: 2, sampled: true, createdAt: createdAt},
+		{payload: 3, sampled: true, createdAt: createdAt},
 	}
 	var submissions submissionCounts
-	var timing submissionTiming
+	var timing latencyByOutcome
 	started := time.Now()
 	accepted, err := queue.TryPushBatch(batch)
 	returned := time.Now()
@@ -404,7 +430,7 @@ func TestObservabilityRetryPreservesAdmission(t *testing.T) {
 	require.Equal(t, 2, received)
 	require.Equal(t, batch[:accepted], buffer[:received])
 	var delays durationHistogram
-	delays.recordAcquisition(buffer[:received], admitted.Add(time.Second))
+	delays.recordSampledDelays(buffer[:received], createdAt.Add(time.Second))
 
 	// The application retains responsibility for the suffix, so retry the same envelopes.
 	suffix := batch[accepted:]
@@ -419,7 +445,7 @@ func TestObservabilityRetryPreservesAdmission(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, received)
 	require.Equal(t, batch[2], buffer[0])
-	delays.recordAcquisition(buffer[:received], admitted.Add(2*time.Second))
+	delays.recordSampledDelays(buffer[:received], createdAt.Add(2*time.Second))
 	require.Equal(t, 4*time.Second, delays.sum)
 	require.Equal(t, int64(3), delays.samples())
 	require.Equal(t, int64(4), submissions.offered)
@@ -431,14 +457,14 @@ func TestObservabilityRetryPreservesAdmission(t *testing.T) {
 
 func TestObservabilityMissingSamplesAfterAbort(t *testing.T) {
 	queue := newObservedItemQueue(t, 2, 1)
-	admitted := time.Unix(100, 0)
+	createdAt := time.Unix(100, 0)
 	batch := []observedItem{
 		{payload: 1},
-		{payload: 2, sampled: true, admitted: admitted},
-		{payload: 3, sampled: true, admitted: admitted},
+		{payload: 2, sampled: true, createdAt: createdAt},
+		{payload: 3, sampled: true, createdAt: createdAt},
 	}
 	var submissions submissionCounts
-	var timing submissionTiming
+	var timing latencyByOutcome
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	started := time.Now()
@@ -461,7 +487,7 @@ func TestObservabilityMissingSamplesAfterAbort(t *testing.T) {
 	failure := errors.New("processing failed")
 	err = queue.Consume(context.Background(), func(_ context.Context, batch []observedItem) error {
 		observed := time.Now()
-		delays.recordAcquisition(batch, observed)
+		delays.recordSampledDelays(batch, observed)
 		processing.acquired += int64(len(batch))
 		processing.failed += int64(len(batch))
 		processing.failedHandlerCalls++
@@ -469,7 +495,7 @@ func TestObservabilityMissingSamplesAfterAbort(t *testing.T) {
 	})
 	require.ErrorIs(t, err, failure)
 	report := reconcileProgress(submissions, processing, err)
-	require.True(t, report.accounted)
+	require.True(t, report.countsAgree)
 	require.Equal(t, int64(1), report.unacquired)
 	require.Equal(t, int64(1), processing.acquired)
 	require.Equal(t, int64(1), processing.failed)
@@ -492,19 +518,19 @@ func TestObservabilityEnvelopeBufferReuse(t *testing.T) {
 		queue.Close()
 		consumers.Wait()
 	}()
-	admitted := time.Unix(100, 0)
+	createdAt := time.Unix(100, 0)
 	var delays durationHistogram
 	var processing processingCounts
 	var consumerErr error
 	consumers.Go(func() {
 		consumerErr = queue.Consume(ctx, func(_ context.Context, batch []observedItem) error {
 			// Synthetic observation times keep arithmetic independent of scheduling.
-			delays.recordAcquisition(batch, admitted.Add(time.Second))
+			delays.recordSampledDelays(batch, createdAt.Add(time.Second))
 			processing.acquired += int64(len(batch))
 			for _, item := range batch {
-				expected := admitted.Add(time.Duration(item.payload) * time.Millisecond)
-				if item.admitted != expected {
-					return fmt.Errorf("item %d admission changed", item.payload)
+				expected := createdAt.Add(time.Duration(item.payload) * time.Millisecond)
+				if item.createdAt != expected {
+					return fmt.Errorf("item %d creation time changed", item.payload)
 				}
 				if item.sampled != (item.payload%2 == 0) {
 					return fmt.Errorf("item %d sampling changed", item.payload)
@@ -523,9 +549,9 @@ func TestObservabilityEnvelopeBufferReuse(t *testing.T) {
 		for i := range batch {
 			payload := first + i
 			batch[i] = observedItem{
-				payload:  payload,
-				sampled:  payload%2 == 0,
-				admitted: admitted.Add(time.Duration(payload) * time.Millisecond),
+				payload:   payload,
+				sampled:   payload%2 == 0,
+				createdAt: createdAt.Add(time.Duration(payload) * time.Millisecond),
 			}
 		}
 		accepted, err := queue.PushBatch(ctx, batch[:])
