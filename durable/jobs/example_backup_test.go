@@ -31,19 +31,13 @@ type backupRequest struct {
 }
 
 // requestBackup asks runWithBackups for a backup, and returns nil once the copy is complete. ended
-// must close when runWithBackups returns, because nobody takes the request then.
+// must close when runWithBackups returns. If ctx ends later, a backup that was taken goes on.
 func requestBackup(
 	ctx context.Context,
 	requests chan<- backupRequest,
 	ended <-chan struct{},
 	target string,
 ) error {
-	for _, path := range []string{target, target + ".partial"} {
-		if _, err := os.Lstat(path); err == nil {
-			return fmt.Errorf("backup to %q: %w", path, fs.ErrExist)
-		}
-	}
-
 	request := backupRequest{target: target, result: make(chan error, 1)}
 	select {
 	case requests <- request:
@@ -69,7 +63,7 @@ func runWithBackups(
 	current *atomic.Pointer[session],
 	requests <-chan backupRequest,
 ) error {
-	for {
+	for ctx.Err() == nil {
 		opened, err := open(directory)
 		if err != nil {
 			return err
@@ -81,23 +75,39 @@ func runWithBackups(
 		current.Store(opened)
 
 		var request backupRequest
-		select {
-		case request = <-requests:
-		case err := <-stopped:
-			stop()
-			current.Store(nil)
-			return errors.Join(err, queue.Close())
+		for {
+			select {
+			case request = <-requests:
+			case err := <-stopped:
+				stop()
+				current.Store(nil)
+				return errors.Join(err, queue.Close())
+			}
+			if err = checkNew(request.target); err == nil {
+				break
+			}
+			request.result <- err
 		}
 
 		current.Store(nil)
 		stop()
 		// Run returns after the running jobs.
-		err = errors.Join(<-stopped, queue.Close())
-		if err == nil {
-			err = copyStore(directory, request.target)
+		if err := errors.Join(<-stopped, queue.Close()); err != nil {
+			request.result <- err
+			return err
 		}
-		request.result <- err
+		request.result <- copyStore(directory, request.target)
 	}
+	return nil
+}
+
+func checkNew(target string) error {
+	for _, path := range []string{target, target + ".partial"} {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("backup to %q: %w", path, fs.ErrExist)
+		}
+	}
+	return nil
 }
 
 // copyStore copies a closed store. The target exists only once the copy is complete.
@@ -112,16 +122,12 @@ func copyStore(directory, target string) (err error) {
 		}
 	}()
 
-	names := []string{"queue.sqlite3"}
-	_, err = os.Stat(filepath.Join(directory, "queue.sqlite3-wal"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err == nil {
-		names = append(names, "queue.sqlite3-wal")
-	}
-	for _, name := range names {
+	const wal = "queue.sqlite3-wal"
+	for _, name := range []string{"queue.sqlite3", wal} {
 		err := copyFile(filepath.Join(directory, name), filepath.Join(partial, name))
+		if name == wal && errors.Is(err, fs.ErrNotExist) {
+			continue // Close usually removes it.
+		}
 		if err != nil {
 			return err
 		}
@@ -200,11 +206,12 @@ func Example_backup() {
 		runErr = runWithBackups(ctx, filepath.Join(parent, "queue"), open, &current, requests)
 	}()
 	welcome := func(user int64) {
-		for current.Load() == nil { // An HTTP handler answers with the status 503 instead.
+		opened := current.Load()
+		for ; opened == nil; opened = current.Load() { // An HTTP handler answers with 503 instead.
 			time.Sleep(time.Millisecond)
 		}
 		options := jobs.Options{Key: fmt.Sprint(user)}
-		_, err := current.Load().queue.SubmitWith(ctx, WelcomeEmail{UserID: user}, options)
+		_, err := opened.queue.SubmitWith(ctx, WelcomeEmail{UserID: user}, options)
 		if err != nil {
 			panic(err)
 		}
@@ -219,31 +226,24 @@ func Example_backup() {
 	<-ended
 	fmt.Println("stopped:", runErr)
 	// The context of an HTTP request can still be live.
-	late := requestBackup(context.Background(), requests, ended, target+"-2")
-	fmt.Println("late backup:", late)
+	live := context.Background()
+	fmt.Println("late backup:", requestBackup(live, requests, ended, target+"-2"))
 
-	restored, err := durable.Open(
-		context.Background(), target, durable.Config{PauseRetention: true},
-	)
+	restored, err := durable.Open(live, target, durable.Config{PauseRetention: true})
 	if err != nil {
 		panic(err)
 	}
-	kind := WelcomeEmail{}.Kind()
-	statuses, err := restored.Lookup(
-		context.Background(), []durable.ID{jobs.KeyID(kind, "1"), jobs.KeyID(kind, "2")},
-	)
+	ids := []durable.ID{jobs.KeyID("welcome_email", "1"), jobs.KeyID("welcome_email", "2")}
+	statuses, err := restored.Lookup(live, ids)
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("in the backup:", statuses[0].Kind, statuses[1].Kind)
-	if err := restored.Close(context.Background()); err != nil {
-		panic(err)
-	}
+	fmt.Println("in the backup:", statuses[0].Kind, statuses[1].Kind, restored.Close(live))
 	// Output:
 	// welcome, user 1
 	// backup: <nil>
 	// welcome, user 2
 	// stopped: <nil>
 	// late backup: the queue has stopped
-	// in the backup: acknowledged absent
+	// in the backup: acknowledged absent <nil>
 }

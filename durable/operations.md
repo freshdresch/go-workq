@@ -366,18 +366,18 @@ To start over with an empty queue, close it and delete the whole directory. **Th
 
 ## Back up and restore
 
-To back up, close the queue, and then copy `queue.sqlite3` and, if it exists, `queue.sqlite3-wal`. **Keep the service stopped until the copy ends.** No call of this package holds the lock during a copy, so a program that opens the queue before the end can spoil the backup. Copying the files of an open queue is not supported. Give each backup a new directory.
+To back up, close the queue, and then copy `queue.sqlite3` and, if it exists, `queue.sqlite3-wal`. **Keep the service stopped until the copy ends.** No call of this package holds the lock during a copy, so a program that opens the queue before the end can spoil the backup. Copying the files of an open queue is not supported. Give each backup a new directory outside the queue directory, because `Open` refuses a queue directory with other entries.
 
-A service can do this while the rest of the program runs on. In the [tested example](jobs/example_backup_test.go), `runWithBackups` runs the jobs, and for each request it stops them, closes the queue, copies the store, and opens it again. You can copy that function and `copyStore`, which syncs the files and gives the directory its name only once the copy is complete:
+A service can do this while the rest of the program runs on. In the [tested example](jobs/example_backup_test.go), `runWithBackups` runs the jobs, and for each request it stops them, closes the queue, copies the store, and opens it again. You can copy the functions of this file above the example. `copyStore` syncs the files and gives the directory its name only once the copy is complete:
 
 - Each `Open` needs all kinds and schedules again, so register them in `open`. **A function that submits other jobs must use the queue that `open` has just created**, and not `current`, which holds nil while the backup waits for the function.
-- **If `runWithBackups` returns an error, stop the program**, as after an error of `Run`. For example, `open` can fail after a copy that succeeded, and `current` then stays nil. The result of `requestBackup` covers only the copy.
-- Request a backup through `requestBackup`, which does not hang if the context ends or `runWithBackups` has returned. Raise an alert for its error, because the service goes on without a backup.
+- **If `runWithBackups` returns an error, stop the program**, as after an error of `Run`. `current` then stays nil. `requestBackup` can still have returned nil, because it covers only the copy and not the `Open` after it.
+- Request a backup through `requestBackup`, which does not hang if the context ends or `runWithBackups` has returned. Raise an alert for its error, because there is no backup then.
 - While `current` holds nil, answer with an error that clients repeat, such as the HTTP status 503. Do the same after `ErrStopped`, which a request gets if it took the queue right before.
 - Build the [status page](#show-a-status-page) once in `open`, as the example does, because each handler has its own limit for requests to the queue. Build the handler of the [metrics](#export-metrics) for each request. Its `Queue` is a nil `*durable.Queue` while `current` holds nil, so call `Durable()` only if it does not.
 - The pause is the time that the running jobs need, at most `StopTimeout` if they obey their context, plus the copy and the `Open`, which takes [about 5 seconds for each million receipts](README.md#process-more-jobs). **A job that takes longer than `StopTimeout` is canceled at each backup**, so with frequent backups it never finishes.
 - A crash during a copy leaves a directory whose name ends with `.partial`. It is not a backup, so delete it. A new backup needs another name until then.
-- A job can request a backup, but it must not wait for the result, because the backup waits for the job.
+- A job must not call `requestBackup`, because the backup waits for the job.
 - In a server, cancel `ctx` only after the HTTP server has stopped, [as for `Run`](README.md#run-the-queue-in-a-server). If `open` also starts `RelayOutbox`, `Close` stops it, but `runWithBackups` does not notice a relay that ends early with an error, so watch for that yourself.
 
 A restore also brings back the past. Records submitted after the backup are missing, and work that finished after it runs again, so its effects must be safe to repeat.
