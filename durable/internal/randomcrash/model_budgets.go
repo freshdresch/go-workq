@@ -4,6 +4,7 @@ package main
 
 import (
 	"strings"
+	"time"
 
 	"github.com/freshdresch/go-workq/durable"
 )
@@ -91,6 +92,76 @@ func (m *model) checkBudgets(shown durable.Snapshot) {
 		delivery.Retained > delivery.RetainedLimit
 	if above {
 		m.fail("the deliveries are above their limits: %+v", delivery)
+	}
+}
+
+// checkSnapshot compares the parts of a snapshot with each other, and with the first one.
+func (m *model) checkSnapshot(shown, first durable.Snapshot) {
+	if shown.Recovered != first.Recovered || !shown.OpenedAt.Equal(first.OpenedAt) {
+		m.fail("Snapshot shows %+v and the start %v, but after Open it was %+v and %v",
+			shown.Recovered, shown.OpenedAt, first.Recovered, first.OpenedAt)
+	}
+
+	delivery, lines := shown.Delivery, shown.BacklogByPriority
+	if shown.HeldSince.IsZero() != (delivery.Held == 0) {
+		m.fail("HeldSince is %v with the deliveries %+v", shown.HeldSince, delivery)
+	}
+	oldest := int64(0)
+	for _, at := range []time.Time{lines.High, lines.Normal, lines.Low} {
+		if since := nanos(at); oldest == 0 || since != 0 && since < oldest {
+			oldest = since
+		}
+	}
+	// A session without limits loads only records without one.
+	waits := delivery.Loaded > 0 && len(m.session.Limits) == 0
+	switch {
+	case nanos(shown.BacklogSince) != oldest:
+		m.fail("BacklogSince is %v, but BacklogByPriority is %+v", shown.BacklogSince, lines)
+	case shown.DeliveryStopped && oldest != 0:
+		m.fail("BacklogByPriority is %+v after the end of delivery", lines)
+	case !shown.DeliveryStopped && oldest == 0 && waits:
+		m.fail("BacklogSince is zero with the deliveries %+v", delivery)
+	}
+
+	store := shown.Store
+	pending, limit := int64(store.Counts.PendingItems), int64(store.Policy.DatabaseLimit)
+	texts := min(1024*pending, limit/16)
+	usable := limit - texts - pageBytes*reserve(int(pending), int(store.Counts.Producers))
+	// The room for error texts is rounded to a page.
+	least, most := max(usable-pageBytes, 0), max(usable+pageBytes, 0)
+	if int64(store.RecordLimit) < least || int64(store.RecordLimit) > most {
+		m.fail("RecordLimit is %d, but %+v and the limit %d allow %d to %d",
+			store.RecordLimit, store.Counts, limit, least, most)
+	}
+}
+
+// checkHeldSince requires that no other goroutine uses the queue.
+func (m *model) checkHeldSince(event Event) {
+	least, most, certain := event.Time, event.Time, 0
+	for _, rec := range m.records {
+		received, isHeld := int64(0), len(rec.states) > 0
+		for state := range rec.states {
+			got := m.taken[state.token]
+			switch state.kind {
+			case held:
+				least, received = min(least, got.Began), max(received, got.At)
+			case taken:
+				least, isHeld = 0, false
+			default:
+				isHeld = false
+			}
+		}
+		if isHeld {
+			most, certain = min(most, received), certain+1
+		}
+	}
+	if certain > 1 {
+		m.round.saw("HeldSince compared with several held records")
+	}
+	since, slack := nanos(event.Snapshot.HeldSince), m.round.clock.slack()
+	if since == 0 && certain > 0 || since != 0 && (since < least-slack || since > most+slack) {
+		m.fail("HeldSince is %d, but %d records are certainly held, and the Receive of the oldest "+
+			"ran from %d to %d", since, certain, least, most)
 	}
 }
 

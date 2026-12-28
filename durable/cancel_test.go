@@ -144,8 +144,8 @@ func TestEachEndOfACanceledAttempt(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, test.want, statuses[0].Kind)
 			if test.atOpen {
-				outcomes := queue.Snapshot().Outcomes
-				assert.Equal(t, []uint64{1, 1}, []uint64{outcomes.Interrupted, outcomes.Canceled})
+				snapshot := queue.Snapshot()
+				assert.Equal(t, RecoveryStats{Canceled: 1}, snapshot.Recovered)
 				next := []uint64{receiveOne(t, queue).ID.Sequence, receiveOne(t, queue).ID.Sequence}
 				assert.ElementsMatch(t, []uint64{2, 3}, next)
 			}
@@ -175,7 +175,7 @@ func TestCanceledRecordStaysDroppedAfterCrashes(t *testing.T) {
 		queue, err = Open(t.Context(), directory, config)
 		require.NoError(t, err)
 		snapshot := queue.Snapshot()
-		assert.Equal(t, dropped, snapshot.Outcomes.Canceled)
+		assert.Equal(t, RecoveryStats{Canceled: dropped}, snapshot.Recovered)
 		assert.Equal(t, StoreCounts{PendingItems: 1, Receipts: 3, Producers: 1}, snapshot.Store.Counts)
 		queue.Abort(nil)
 		require.ErrorIs(t, queue.Wait(), ErrStopped)
@@ -443,5 +443,5 @@ func TestFullDatabaseCancelsItsRecords(t *testing.T) {
 		require.NoError(t, err)
 	}
 	queue = reopened(t, queue, directory, config)
-	assert.Equal(t, uint64(held/2), queue.Snapshot().Outcomes.Canceled)
+	assert.Equal(t, uint64(held/2), queue.Snapshot().Recovered.Canceled)
 }

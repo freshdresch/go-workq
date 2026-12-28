@@ -79,6 +79,8 @@ type recordState struct {
 	failed  int
 	maximum int // as stored, 0 for the one of the session
 	due     dueTime
+	// ready is Record.ReadyAt, for a blocked record a time before it, and otherwise zero.
+	ready   dueTime
 	endedAt int64 // when it died or finished at the earliest, in ms
 	token   int32 // of the attempt that holds or acknowledged it
 	failure int   // errorNumber of the last one
@@ -103,7 +105,7 @@ const (
 	appliedDead
 	appliedHeld    // a Cancel that left the record to its holder
 	appliedDropped // the end of an attempt whose record was canceled
-	repeated       // a submission of a record that the queue had
+	repeated       // a submission of a record that the queue had, or a Drop of one that had ended
 	absorbed       // skipped, because equal work waits
 	refusedByOther // because of another record of the command
 	refusedConflict
@@ -132,6 +134,7 @@ type observation struct {
 	failed  int
 	maximum int
 	due     dueTime
+	ready   dueTime
 	endedAt int64
 	failure int
 	limit   limitID
@@ -326,17 +329,18 @@ func (m *model) background(state recordState, now int64) []recordState {
 	switch state.kind {
 	case scheduled:
 		if state.due.at <= now {
-			next.kind, next.due = ready, dueTime{}
+			next.kind, next.due, next.ready.at = ready, dueTime{}, state.due.at
 			return []recordState{next}
 		}
 	case blocked: // checkSerial and checkKeys require that the head ended first.
 		var nexts []recordState
 		if state.due.at > 0 { // The promotion can come before the due time, although now is later.
-			next.kind, next.due.exact = scheduled, true
+			next.kind, next.due.exact, next.ready = scheduled, true, dueTime{}
 			nexts = append(nexts, next)
 		}
 		if state.due.at <= now {
 			next.kind, next.due = ready, dueTime{}
+			next.ready.at = max(state.ready.at, state.due.at)
 			nexts = append(nexts, next)
 		}
 		return nexts
@@ -455,11 +459,12 @@ func (rec *recordModel) describe() string {
 			text.WriteString("\n    ...")
 			break
 		}
-		fmt.Fprintf(&text, "\n    {%v variant=%d failed=%d maximum=%d dueAt=%d exact=%t endedAt=%d "+
-			"token=%d failure=%d spent=%t limit=%v leaves=%t cancel=%d done=%b outcome=%d}",
+		fmt.Fprintf(&text, "\n    {%v variant=%d failed=%d maximum=%d dueAt=%d exact=%t "+
+			"readyAt=%d exact=%t endedAt=%d token=%d failure=%d spent=%t limit=%v leaves=%t "+
+			"cancel=%d done=%b outcome=%d}",
 			state.kind, state.variant, state.failed, state.maximum, state.due.at, state.due.exact,
-			state.endedAt, state.token, state.failure, state.spent, state.limit, state.leaves,
-			state.cancel, state.done, state.outcome)
+			state.ready.at, state.ready.exact, state.endedAt, state.token, state.failure,
+			state.spent, state.limit, state.leaves, state.cancel, state.done, state.outcome)
 	}
 	return text.String()
 }

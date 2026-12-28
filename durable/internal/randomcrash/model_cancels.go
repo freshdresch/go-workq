@@ -31,7 +31,6 @@ type cancels struct {
 	// unsure has the attempts of which nobody knows whether they did.
 	unsure  map[int32]bool
 	unseen  int // canceled before a handler saw them
-	opened  int // dropped by Open
 	partial bool
 }
 
@@ -190,7 +189,7 @@ func (m *model) checkFailure(event Event) {
 
 // canceledTally bounds Outcomes.Canceled of a session by its results.
 func (m *model) canceledTally() tally {
-	least, most := m.cancels.opened, m.cancels.opened+m.cancels.unseen+len(m.cancels.ended)
+	least, most := 0, m.cancels.unseen+len(m.cancels.ended)
 	if !m.cancels.partial {
 		least += m.cancels.unseen
 	}

@@ -6,6 +6,7 @@ filegroup(
     srcs = [
         "//durable",
         "//durable/jobs",
+        "//durable/metrics",
         "//durable/outbox",
         "//durable/statuspage",
         "//durable/worker",

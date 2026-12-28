@@ -27,6 +27,10 @@ type StoreInfo struct {
 	// other record waits yet. Nothing of such a key runs, so alert if this is above zero. A dead
 	// record with Entry.LeaveKeyWhenDead does not count. Record.StopsKey is true for the ones that do.
 	StoppedKeys Count
+	// RecordLimit is the part of Policy.DatabaseLimit that new records can use now, without the
+	// reserve for finishing work and for error texts. It is zero if the reserve is larger. Compare it
+	// with the pages in use, PageCount minus FreePages. It gets smaller with more pending records.
+	RecordLimit Bytes
 	// ReceiptRetention and DeadRetention are the stored periods, or 7 days for one that no session has
 	// set. They are negative if receipts or dead records stay forever. A session with
 	// Config.PauseRetention shows them but does not apply them.
@@ -164,27 +168,41 @@ type LatencyStats struct {
 	Last  time.Duration
 }
 
-// OutcomeStats contains saturating session counters. If an earlier Open failed or was killed, it
-// can already have settled interrupted attempts, and then no session counts them.
-// UnknownResponses counts the calls that returned Unknown, including Release.
+// RecoveryStats counts the attempts that the last session left unresolved, by what Open did with
+// their records. No session counts those that an earlier Open settled before it failed or was
+// killed.
+type RecoveryStats struct {
+	// Retried counts the records that got a time for another attempt.
+	Retried uint64
+	// Dead counts those that had no attempts left.
+	Dead uint64
+	// Canceled counts those that were dropped because of a Cancel, even if their holder released them
+	// in a session that needed maintenance.
+	Canceled uint64
+}
+
+// OutcomeStats contains saturating counters of what happened after Open. Snapshot.Recovered has
+// what Open itself found. UnknownResponses counts the calls that returned Unknown, including
+// Release.
 type OutcomeStats struct {
-	Commits            uint64
-	Rollbacks          uint64
-	UnknownResponses   uint64
+	Commits          uint64
+	Rollbacks        uint64
+	UnknownResponses uint64
+	// Accepted counts the records that submissions stored, without repeated and skipped entries.
+	Accepted uint64
+	// Acks counts the acknowledged records, without repeated Acks.
 	Acks               uint64
 	CleanupTurns       uint64
 	Checkpoints        uint64
 	CheckpointFailures uint64
 	// Failures counts applied Fail calls, also those for canceled records.
 	Failures uint64
-	// Interrupted counts the unresolved attempts that Open found, also those of canceled records,
-	// even if their holder released them in a session that needed maintenance.
-	Interrupted uint64
-	// Dead counts the records that Fail or Open made dead.
+	// Dead counts the records that Fail made dead.
 	Dead uint64
-	// Canceled counts the records that were dropped because their attempt ended after a Cancel, also
-	// those that Open dropped. It does not count a Cancel of a record that nobody held.
+	// Canceled counts the records that were dropped because their attempt ended after a Cancel.
 	Canceled uint64
+	// Dropped counts the records that Drop or Cancel ended while nobody held them.
+	Dropped uint64
 	// Expired counts the dead records that expired after RetryConfig.DeadRetention.
 	Expired uint64
 	// ReceiptsRemoved counts the receipts that went after Config.ReceiptRetention.
@@ -271,6 +289,8 @@ type PriorityBacklog struct {
 // responses and reservations not yet consumed by callers. Close does not wait for
 // those callers. Their later reclamation does not change this final observation.
 type Snapshot struct {
+	// OpenedAt is when Open started the session.
+	OpenedAt         time.Time
 	Store            StoreInfo
 	State            OperationalState
 	Cause            CauseInfo
@@ -283,6 +303,7 @@ type Snapshot struct {
 	Delivery        DeliveryStats
 	CurrentGroup    GroupStats
 	LastGroup       GroupStats
+	Recovered       RecoveryStats
 	Outcomes        OutcomeStats
 	CommitLatency   LatencyStats
 	AckLatency      LatencyStats
@@ -292,15 +313,18 @@ type Snapshot struct {
 	Maintenance     MaintenanceDiagnostic
 	Cleanup         CleanupStats
 	Overflow        bool
-	// BacklogSince is when the next record that delivery has not loaded became ready, or zero
-	// without one. With several priorities, it is the oldest time in BacklogByPriority. Its age is how
-	// far delivery is behind. Held records do not count, and neither do those that delivery must go
-	// back to, because they were released, retried, or blocked, made room for a more urgent record, or
-	// came due after it had loaded later ones of their priority. With serial keys, the age can be too
-	// small, because the next record may have been unblocked a moment ago while records behind it have
-	// been ready for longer. Records with an Entry.LimitName do not count, because they wait by
-	// design. [Queue.Limits] shows their backlog. BacklogSince can be about two CheckpointIntervals
-	// old, and it no longer changes after StopDelivery.
+	// HeldSince is when a caller received the record that is held the longest. It is zero without one.
+	HeldSince time.Time
+	// BacklogSince is the oldest Record.ReadyAt of the records that are loaded and wait for a Receive,
+	// and of the next record to load, or zero without one. With several priorities, it is the oldest
+	// time in BacklogByPriority. Its age is how far delivery is behind. Held records do not count.
+	// Neither do those that are not loaded and that delivery must go back to, because they were
+	// released, retried, or blocked, made room for a more urgent record, or came due after it had
+	// loaded later ones of their priority. With serial keys, the age can be too small, because the
+	// next record may have been unblocked a moment ago while records behind it have been ready for
+	// longer. Records with an Entry.LimitName do not count, because they wait by design.
+	// [Queue.Limits] shows their backlog. The part about the next record to load can be about two
+	// CheckpointIntervals old. Once delivery has stopped, BacklogSince is zero.
 	BacklogSince time.Time
 	// BacklogByPriority has the time of BacklogSince for each priority. A backlog of low records is
 	// normal, so watch the priorities that matter.
@@ -308,11 +332,36 @@ type Snapshot struct {
 }
 
 // Snapshot returns bounded cached values without SQL, syscalls, or coordinator
-// commands. It takes only the short in-memory state mutex.
+// commands. It takes only the short in-memory state mutex. It goes through the held and the loaded
+// records, at most DeliveryConfig.Items.
 func (q *Queue) Snapshot() Snapshot {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.snapshot
+	snapshot := q.snapshot
+	backlog := q.unlimited.backlog
+	if q.hasClaimsLocked() {
+		for index := range q.claims {
+			slot := &q.claims[index]
+			switch {
+			case slot.acquired:
+				snapshot.HeldSince = earlier(snapshot.HeldSince, slot.heldSince)
+			case slot.limit == 0:
+				// A claim that is still loading has no time yet.
+				backlog[slot.lane] = earlier(backlog[slot.lane], slot.delivery.ReadyAt)
+			}
+		}
+	}
+	if !q.deliveryStopped {
+		snapshot.BacklogSince = backlog.oldest()
+		snapshot.BacklogByPriority = PriorityBacklog{
+			High: backlog[highLane], Normal: backlog[normalLane], Low: backlog[lowLane],
+		}
+	}
+	return snapshot
+}
+
+func (q *Queue) hasClaimsLocked() bool {
+	return q.snapshot.Delivery.Held > 0 || q.snapshot.Delivery.Loaded > 0
 }
 
 func (q *Queue) cacheStateLocked() {
@@ -366,6 +415,7 @@ func (q *Queue) cacheCountsLocked() {
 	q.snapshot.Store.Delayed = metadata.delayed
 	q.snapshot.Store.Blocked = metadata.blocked
 	q.snapshot.Store.StoppedKeys = metadata.stoppedKeys
+	q.snapshot.Store.RecordLimit = metadata.recordLimit()
 	for _, group := range q.limited {
 		counts := metadata.limited[group.number]
 		group.pending, group.ready = counts.pending, counts.ready

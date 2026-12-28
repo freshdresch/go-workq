@@ -37,21 +37,23 @@ func TestOverviewShowsEachValueInItsRow(t *testing.T) {
 		Store: durable.StoreInfo{
 			Policy: durable.Policy{
 				MaxPendingItems: 1000, MaxPendingPayload: 1 << 20, MaxReceipts: 2000, MaxProducers: 100,
-				DatabaseLimit: 400 * 4096,
+				DatabaseLimit: 500 * 4096,
 			},
 			Counts: durable.StoreCounts{
 				PendingItems: 850, PendingPayload: 512 << 10, Receipts: 1200, Producers: 30,
 			},
 			Retries: durable.RetryCounts{Scheduled: 21, Dead: 22},
 			Delayed: 23, Blocked: 24, StoppedKeys: 25, PageCount: 110, FreePages: 10, WALBytes: 7 << 20,
+			RecordLimit: 400 * 4096,
 		},
 		Delivery: durable.DeliveryStats{
 			Receivers: 31, Held: 32, Loaded: 33, ItemsLimit: 34, Retained: 35, RetainedLimit: 36,
 		},
 		Outcomes: durable.OutcomeStats{
-			Acks: 41, Failures: 42, Interrupted: 43, Dead: 44, Expired: 45, Skipped: 46,
-			ReceiptsRemoved: 47, UnknownResponses: 48, Commits: 4900,
+			Accepted: 40, Acks: 41, Failures: 42, Dead: 44, Expired: 45, Skipped: 46,
+			ReceiptsRemoved: 47, UnknownResponses: 48, Dropped: 49, Commits: 4900,
 		},
+		Recovered: durable.RecoveryStats{Retried: 20, Dead: 13, Canceled: 10},
 		CommitLatency: durable.LatencyStats{
 			Count: 2, Total: 6 * time.Millisecond, Max: 5 * time.Millisecond, Last: time.Millisecond,
 		},
@@ -67,13 +69,14 @@ func TestOverviewShowsEachValueInItsRow(t *testing.T) {
 		"Dead 22 retry or drop them. Stopped keys: 25",
 		"Calls that wait for a record 31", "Records held 32", "Records loaded for the next call 33",
 		"Limit for held and loaded 34", "Their memory 35 bytes of 36 bytes",
+		"Accepted 40", "Dropped while not held 49",
 		"Acknowledged 41", "Failed attempts 42", "Interrupted in an earlier session 43",
 		"Became dead 44", "Expired 45", "Skipped submissions 46", "Receipts removed 47",
 		"Unknown results 48", "Commits 4,900",
 		"Commit time, mean 3ms", "Commit time, longest 5ms", "Commit time, last 1ms",
 		"Pending records 850 of 1,000 85% nearly full", "Pending payloads 512 KiB of 1 MiB 50%",
 		"Receipts 1,200 of 2,000 60%", "Producers 30 of 100 30%",
-		"Database 400 KiB of 1.6 MiB 25%", "Write-ahead log 7 MiB of 70 MiB 10%",
+		"Database for new records 400 KiB of 1.6 MiB 25%", "Write-ahead log 7 MiB of 70 MiB 10%",
 	} {
 		assert.Contains(t, rows, want)
 	}
@@ -92,13 +95,16 @@ func TestOverviewShowsEachValueInItsRow(t *testing.T) {
 	rows = rowsOf(snapshot)
 	for _, want := range []string{
 		"Dead 22 retry or drop them",
-		"Database unknown", "Write-ahead log unknown", "high no backlog",
+		"Database for new records unknown", "Write-ahead log unknown", "high no backlog",
 		"Receipts 2,000 of 2,000 100% full", "Producers 100 of 100 100% full",
 	} {
 		assert.Contains(t, rows, want)
 	}
 	snapshot.Store.Policy.MaxProducers, snapshot.Store.Counts.Producers = 2, 2
-	assert.Contains(t, rowsOf(snapshot), "Producers 2 of 2 100%")
+	snapshot.Disk.Valid, snapshot.Store.RecordLimit = true, 0
+	rows = rowsOf(snapshot)
+	assert.Contains(t, rows, "Producers 2 of 2 100%")
+	assert.Contains(t, rows, "Database for new records 400 KiB of 0 bytes 100% full")
 }
 
 func TestOverviewShowsLimits(t *testing.T) {
@@ -136,7 +142,9 @@ func TestOverviewShowsLimits(t *testing.T) {
 	assert.Regexp(t, regexp.MustCompile(missing), strings.Join(rows, "\n"))
 	assert.Contains(t, rows, "old not configured 0 0 0 not in this session none held no backlog")
 	stopped := rowsOf(durable.Snapshot{DeliveryStopped: true}, limits...)
-	assert.Contains(t, stopped, "open unlimited 0 0 0 not in this session none held no backlog")
+	stoppedLimit := "open unlimited 0 0 0 not in this session none held not in this session"
+	assert.Contains(t, stopped, stoppedLimit)
+	assert.Contains(t, stopped, "high not in this session", "ready records can still wait")
 }
 
 func TestShortDuration(t *testing.T) {

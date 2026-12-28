@@ -141,18 +141,18 @@
   "credit_per_producer": 256,
   "warmup": {
     "accepted_by_producer": [
-      3,
-      3,
-      3,
-      3
+      1,
+      1,
+      1,
+      1
     ],
-    "accepted": 12,
-    "acknowledged": 12,
+    "accepted": 4,
+    "acknowledged": 4,
     "waves": 1,
     "submit_batch_latency": {
-      "count": 12,
-      "total_ns": 22796840,
-      "max_ns": 2078775,
+      "count": 4,
+      "total_ns": 22639875,
+      "max_ns": 5752167,
       "base2_nanosecond_buckets": [
         0,
         0,
@@ -174,9 +174,9 @@
         0,
         0,
         0,
-        12,
         0,
         0,
+        4,
         0,
         0,
         0,
@@ -221,9 +221,9 @@
       ]
     },
     "ack_batch_latency": {
-      "count": 12,
-      "total_ns": 21469296,
-      "max_ns": 1926901,
+      "count": 4,
+      "total_ns": 20898708,
+      "max_ns": 7929458,
       "base2_nanosecond_buckets": [
         0,
         0,
@@ -245,9 +245,9 @@
         0,
         0,
         0,
-        12,
         0,
-        0,
+        1,
+        3,
         0,
         0,
         0,
@@ -293,7 +293,7 @@
     },
     "receive_batch_sizes": [
       0,
-      12,
+      4,
       0,
       0,
       0,
@@ -552,7 +552,7 @@
     ],
     "ack_batch_sizes": [
       0,
-      12,
+      4,
       0,
       0,
       0,
@@ -812,18 +812,18 @@
   },
   "measured": {
     "accepted_by_producer": [
-      5,
-      5,
-      5,
-      5
+      2,
+      2,
+      2,
+      2
     ],
-    "accepted": 20,
-    "acknowledged": 20,
+    "accepted": 8,
+    "acknowledged": 8,
     "waves": 1,
     "submit_batch_latency": {
-      "count": 20,
-      "total_ns": 36607270,
-      "max_ns": 2000354,
+      "count": 8,
+      "total_ns": 36621918,
+      "max_ns": 5023083,
       "base2_nanosecond_buckets": [
         0,
         0,
@@ -845,9 +845,9 @@
         0,
         0,
         0,
-        20,
         0,
-        0,
+        4,
+        4,
         0,
         0,
         0,
@@ -892,9 +892,9 @@
       ]
     },
     "ack_batch_latency": {
-      "count": 20,
-      "total_ns": 36676656,
-      "max_ns": 2591316,
+      "count": 8,
+      "total_ns": 39369418,
+      "max_ns": 7731375,
       "base2_nanosecond_buckets": [
         0,
         0,
@@ -916,9 +916,9 @@
         0,
         0,
         0,
-        18,
-        2,
         0,
+        3,
+        5,
         0,
         0,
         0,
@@ -964,7 +964,7 @@
     },
     "receive_batch_sizes": [
       0,
-      20,
+      8,
       0,
       0,
       0,
@@ -1223,7 +1223,7 @@
     ],
     "ack_batch_sizes": [
       0,
-      20,
+      8,
       0,
       0,
       0,
@@ -1482,24 +1482,25 @@
     ]
   },
   "before": {
+    "OpenedAt": "2026-12-28T00:49:46.037489166Z",
     "Store": {
       "UUID": [
-        204,
-        207,
-        5,
-        136,
-        246,
-        141,
-        204,
-        201,
-        250,
-        119,
-        45,
-        110,
-        214,
+        167,
+        95,
+        159,
         121,
-        220,
-        235
+        154,
+        160,
+        94,
+        212,
+        233,
+        250,
+        82,
+        91,
+        95,
+        195,
+        44,
+        50
       ],
       "Epoch": 1,
       "Policy": {
@@ -1527,10 +1528,11 @@
       "Delayed": 0,
       "Blocked": 0,
       "StoppedKeys": 0,
+      "RecordLimit": 1073606656,
       "ReceiptRetention": 604800000000000,
       "DeadRetention": 604800000000000,
       "DatabaseBytes": 86016,
-      "WALBytes": 543872,
+      "WALBytes": 284312,
       "PageCount": 21,
       "FreePages": 0
     },
@@ -1574,40 +1576,46 @@
       "Commands": 1,
       "Operations": 1,
       "Encoded": 24,
-      "CollectionDelay": 1370888
+      "CollectionDelay": 1619417
+    },
+    "Recovered": {
+      "Retried": 0,
+      "Dead": 0,
+      "Canceled": 0
     },
     "Outcomes": {
-      "Commits": 33,
+      "Commits": 17,
       "Rollbacks": 0,
       "UnknownResponses": 0,
-      "Acks": 12,
+      "Accepted": 4,
+      "Acks": 4,
       "CleanupTurns": 4,
       "Checkpoints": 0,
       "CheckpointFailures": 0,
       "Failures": 0,
-      "Interrupted": 0,
       "Dead": 0,
       "Canceled": 0,
+      "Dropped": 0,
       "Expired": 0,
       "ReceiptsRemoved": 0,
       "Skipped": 0
     },
     "CommitLatency": {
-      "Count": 33,
-      "Total": 8049730,
-      "Max": 515539,
-      "Last": 326576
+      "Count": 17,
+      "Total": 38094751,
+      "Max": 6263875,
+      "Last": 2967542
     },
     "AckLatency": {
-      "Count": 12,
-      "Total": 21304745,
-      "Max": 1914695,
-      "Last": 1756397
+      "Count": 4,
+      "Total": 20803167,
+      "Max": 7898167,
+      "Last": 4571458
     },
     "Disk": {
       "Valid": true,
-      "Sequence": 67,
-      "At": "2026-12-27T22:41:40.497024449Z",
+      "Sequence": 35,
+      "At": "2026-12-28T00:49:46.092537958Z",
       "AllocatedValid": false,
       "AllocatedBytes": 0,
       "NativeValid": false,
@@ -1625,7 +1633,7 @@
     },
     "Validation": {
       "LogicalRecords": 15,
-      "Duration": 353730
+      "Duration": 353708
     },
     "Maintenance": {
       "DatabaseBytes": 0,
@@ -1642,10 +1650,11 @@
       }
     },
     "Cleanup": {
-      "Deleted": 3,
+      "Deleted": 1,
       "MarkerCleared": true
     },
     "Overflow": false,
+    "HeldSince": "0001-01-01T00:00:00Z",
     "BacklogSince": "0001-01-01T00:00:00Z",
     "BacklogByPriority": {
       "High": "0001-01-01T00:00:00Z",
@@ -1654,24 +1663,25 @@
     }
   },
   "final": {
+    "OpenedAt": "2026-12-28T00:49:46.037489166Z",
     "Store": {
       "UUID": [
-        204,
-        207,
-        5,
-        136,
-        246,
-        141,
-        204,
-        201,
-        250,
-        119,
-        45,
-        110,
-        214,
+        167,
+        95,
+        159,
         121,
-        220,
-        235
+        154,
+        160,
+        94,
+        212,
+        233,
+        250,
+        82,
+        91,
+        95,
+        195,
+        44,
+        50
       ],
       "Epoch": 1,
       "Policy": {
@@ -1699,12 +1709,13 @@
       "Delayed": 0,
       "Blocked": 0,
       "StoppedKeys": 0,
+      "RecordLimit": 1073606656,
       "ReceiptRetention": 604800000000000,
       "DeadRetention": 604800000000000,
-      "DatabaseBytes": 94208,
+      "DatabaseBytes": 86016,
       "WALBytes": 0,
-      "PageCount": 23,
-      "FreePages": 2
+      "PageCount": 21,
+      "FreePages": 0
     },
     "State": 5,
     "Cause": {
@@ -1746,40 +1757,46 @@
       "Commands": 1,
       "Operations": 1,
       "Encoded": 24,
-      "CollectionDelay": 1329729
+      "CollectionDelay": 1614708
+    },
+    "Recovered": {
+      "Retried": 0,
+      "Dead": 0,
+      "Canceled": 0
     },
     "Outcomes": {
-      "Commits": 82,
+      "Commits": 42,
       "Rollbacks": 0,
       "UnknownResponses": 0,
-      "Acks": 32,
+      "Accepted": 12,
+      "Acks": 12,
       "CleanupTurns": 8,
       "Checkpoints": 1,
       "CheckpointFailures": 0,
       "Failures": 0,
-      "Interrupted": 0,
       "Dead": 0,
       "Canceled": 0,
+      "Dropped": 0,
       "Expired": 0,
       "ReceiptsRemoved": 0,
       "Skipped": 0
     },
     "CommitLatency": {
-      "Count": 82,
-      "Total": 19758343,
-      "Max": 559311,
-      "Last": 320665
+      "Count": 42,
+      "Total": 88306210,
+      "Max": 6263875,
+      "Last": 487959
     },
     "AckLatency": {
-      "Count": 32,
-      "Total": 57761813,
-      "Max": 2581080,
-      "Last": 2581080
+      "Count": 12,
+      "Total": 60069293,
+      "Max": 7898167,
+      "Last": 2659917
     },
     "Disk": {
       "Valid": true,
-      "Sequence": 166,
-      "At": "2026-12-27T22:41:40.551827424Z",
+      "Sequence": 86,
+      "At": "2026-12-28T00:49:46.1704055Z",
       "AllocatedValid": false,
       "AllocatedBytes": 0,
       "NativeValid": false,
@@ -1793,11 +1810,11 @@
       "Busy": 0,
       "Frames": 0,
       "Completed": 0,
-      "Duration": 731914
+      "Duration": 2646667
     },
     "Validation": {
       "LogicalRecords": 15,
-      "Duration": 353730
+      "Duration": 353708
     },
     "Maintenance": {
       "DatabaseBytes": 0,
@@ -1814,10 +1831,11 @@
       }
     },
     "Cleanup": {
-      "Deleted": 5,
+      "Deleted": 2,
       "MarkerCleared": true
     },
     "Overflow": false,
+    "HeldSince": "0001-01-01T00:00:00Z",
     "BacklogSince": "0001-01-01T00:00:00Z",
     "BacklogByPriority": {
       "High": "0001-01-01T00:00:00Z",
@@ -1829,48 +1847,48 @@
     "count": 1,
     "main_max_bytes": 86016,
     "wal_max_bytes": 4152,
-    "rss_max_bytes": 7397376,
+    "rss_max_bytes": 7827456,
     "last_main_bytes": 86016,
     "last_wal_bytes": 4152,
-    "last_rss_bytes": 7397376
+    "last_rss_bytes": 7827456
   },
   "sampled_resources": {
-    "count": 4,
-    "main_max_bytes": 94208,
-    "wal_max_bytes": 1207192,
-    "rss_max_bytes": 10297344,
-    "last_main_bytes": 94208,
+    "count": 5,
+    "main_max_bytes": 86016,
+    "wal_max_bytes": 613912,
+    "rss_max_bytes": 10006528,
+    "last_main_bytes": 86016,
     "last_wal_bytes": 0,
-    "last_rss_bytes": 10272768
+    "last_rss_bytes": 9953280
   },
-  "elapsed_ns": 53975552,
-  "cpu_ns": 6330000,
-  "total_alloc_bytes": 582440,
-  "mallocs": 9034,
-  "records_per_second": 370.53812807694857,
-  "cpu_ns_per_record": 316500,
-  "allocated_bytes_per_record": 29122,
-  "allocations_per_record": 451.7,
-  "reopen_validation_ns": 5439823,
+  "elapsed_ns": 77948292,
+  "cpu_ns": 4585000,
+  "total_alloc_bytes": 306456,
+  "mallocs": 4479,
+  "records_per_second": 102.63213977799539,
+  "cpu_ns_per_record": 573125,
+  "allocated_bytes_per_record": 38307,
+  "allocations_per_record": 559.875,
+  "reopen_validation_ns": 13567625,
   "inspection": {
     "Store": {
       "UUID": [
-        204,
-        207,
-        5,
-        136,
-        246,
-        141,
-        204,
-        201,
-        250,
-        119,
-        45,
-        110,
-        214,
+        167,
+        95,
+        159,
         121,
-        220,
-        235
+        154,
+        160,
+        94,
+        212,
+        233,
+        250,
+        82,
+        91,
+        95,
+        195,
+        44,
+        50
       ],
       "Epoch": 2,
       "Policy": {
@@ -1898,12 +1916,13 @@
       "Delayed": 0,
       "Blocked": 0,
       "StoppedKeys": 0,
+      "RecordLimit": 1073606656,
       "ReceiptRetention": 604800000000000,
       "DeadRetention": 604800000000000,
-      "DatabaseBytes": 94208,
+      "DatabaseBytes": 86016,
       "WALBytes": 0,
-      "PageCount": 23,
-      "FreePages": 2
+      "PageCount": 21,
+      "FreePages": 0
     },
     "Statuses": [
       {
@@ -1926,11 +1945,11 @@
             0,
             0
           ],
-          "Sequence": 8
+          "Sequence": 3
         },
         "Kind": 4,
         "HasRetirement": true,
-        "RetiredThrough": 8,
+        "RetiredThrough": 3,
         "AcceptedAt": "0001-01-01T00:00:00Z",
         "FinishedAt": "0001-01-01T00:00:00Z"
       },
@@ -1954,11 +1973,11 @@
             0,
             0
           ],
-          "Sequence": 8
+          "Sequence": 3
         },
         "Kind": 4,
         "HasRetirement": true,
-        "RetiredThrough": 8,
+        "RetiredThrough": 3,
         "AcceptedAt": "0001-01-01T00:00:00Z",
         "FinishedAt": "0001-01-01T00:00:00Z"
       },
@@ -1982,11 +2001,11 @@
             0,
             0
           ],
-          "Sequence": 8
+          "Sequence": 3
         },
         "Kind": 4,
         "HasRetirement": true,
-        "RetiredThrough": 8,
+        "RetiredThrough": 3,
         "AcceptedAt": "0001-01-01T00:00:00Z",
         "FinishedAt": "0001-01-01T00:00:00Z"
       },
@@ -2010,18 +2029,18 @@
             0,
             0
           ],
-          "Sequence": 8
+          "Sequence": 3
         },
         "Kind": 4,
         "HasRetirement": true,
-        "RetiredThrough": 8,
+        "RetiredThrough": 3,
         "AcceptedAt": "0001-01-01T00:00:00Z",
         "FinishedAt": "0001-01-01T00:00:00Z"
       }
     ],
     "Validation": {
       "LogicalRecords": 19,
-      "Duration": 328802
+      "Duration": 289458
     }
   },
   "valid": true

@@ -754,6 +754,9 @@ type Delivery struct {
 	// MaxAttempts is the effective maximum in this session. Attempt can be larger after RetryNow or
 	// a lowered maximum, and the record is then dead if this attempt fails.
 	MaxAttempts Count
+	// ReadyAt is Record.ReadyAt, when the record became ready: when it was accepted, due,
+	// unblocked, or retried with RetryNow. A Release does not change it.
+	ReadyAt time.Time
 
 	// canceled is not exported, because encoding/json and slog cannot encode a channel.
 	canceled chan struct{}

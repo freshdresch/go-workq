@@ -49,9 +49,8 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 	}
 	queue.snapshot.Store = opened.metadata.info()
 	queue.snapshot.RetentionPaused = config.PauseRetention
-	queue.snapshot.Outcomes = OutcomeStats{
-		Interrupted: opened.interrupted, Dead: opened.dead, Canceled: opened.canceled,
-	}
+	queue.snapshot.Recovered = opened.recovered
+	queue.snapshot.OpenedAt = time.Now().Round(0)
 	queue.snapshot.Validation = opened.validation
 	queue.snapshot.Disk.Cache = config.Runtime.SQLite.Cache / 1024 * 1024
 	queue.snapshot.Disk.Mmap = config.Runtime.SQLite.Mmap

@@ -96,7 +96,7 @@ go run ./examples/jobs -directory /path/on/local/disk/welcome-queue 42 43
 bazelisk run //examples/jobs -- -directory /path/on/local/disk/welcome-queue 42 43
 ```
 
-The [shop](../examples/shop/main.go) shows how the features work together. It is a small web server that stores each order together with its job in an [outbox table](#submit-jobs-with-a-database-transaction), charges cards through a payment API with a [limit](#limit-how-often-records-start), sends receipts, and has the [status page](operations.md#show-a-status-page). A refused card is a normal result, so its job is done. If a charge fails for good, its job is dead, the order needs attention, and the later orders of the customer [still run](#let-later-records-run). With `-every`, it places orders by itself, so there is something to see at once. It prints its address and the password of the status page, which is random unless you set `SHOP_PASSWORD`:
+The [shop](../examples/shop/main.go) shows how the features work together. It is a small web server that stores each order together with its job in an [outbox table](#submit-jobs-with-a-database-transaction), charges cards through a payment API with a [limit](#limit-how-often-records-start), sends receipts, and has the [status page](operations.md#show-a-status-page) and [metrics](operations.md#export-metrics) at `/metrics`. A refused card is a normal result, so its job is done. If a charge fails for good, its job is dead, the order needs attention, and the later orders of the customer [still run](#let-later-records-run). With `-every`, it places orders by itself, so there is something to see at once. It prints its address and the password of the status page, which is random unless you set `SHOP_PASSWORD`:
 
 ```sh
 go run ./examples/shop -directory /path/on/local/disk/shop -every 400ms
@@ -238,6 +238,7 @@ To use your own bytes and IDs in place of types, read [use your own bytes and ID
 - [Submit jobs with a database transaction](#submit-jobs-with-a-database-transaction), so that a change in your database and its job both happen or neither does
 - [Find out why a job does not run](operations.md#find-out-why-a-job-does-not-run), and list what is in the queue
 - [Show a status page](operations.md#show-a-status-page) to the people who operate the queue
+- [Export metrics](operations.md#export-metrics) for Prometheus, with tested alerts
 - [Operate a store](operations.md): monitoring, backup and restore, upgrades, and offline changes
 - [Write your own loop](own-loop.md) in place of `worker.Run`
 
@@ -505,7 +506,9 @@ Return `worker.Snooze(retryAfter)` when the work cannot run yet, such as when a 
 
 After a panic, the process continues, so data that handlers share can be damaged. To stop instead, cancel `ctx` from `OnFailure`, let `Run` return, and exit. The queue stores the text of an error or a panic value, which can hold sensitive data. If a method of the error or the retry policy panics, the record is dead at once, and `HandlerErr` in the `*worker.PanicError` holds the original error.
 
-`OnFailure` is also called when an attempt ended a canceled record. `Failure.Dropped` is then true, so check it before the other fields. `OnFailure` does not see attempts that the end of a session interrupted. `ListRecords` finds the records of those, except canceled ones, which `Open` has dropped. `Snapshot().Outcomes.Canceled` counts the records that this session dropped in this way, also at its `Open`.
+`OnFailure` is also called when an attempt ended a canceled record. `Failure.Dropped` is then true, so check it before the other fields. `OnFailure` does not see attempts that the end of a session interrupted. `ListRecords` finds the records of those, except canceled ones, which `Open` has dropped. `Snapshot().Outcomes.Canceled` counts the records that this session dropped in this way, and `Snapshot().Recovered` what `Open` did with the attempts that the last session left unresolved.
+
+`OnAttempt` in `worker.Config` and in `jobs.Config` is called for each attempt whose function was called and whose result the queue stored, also for a successful one. It gets the delivery, the start, the duration, the outcome, and the error. Use it to measure your jobs, or let a `metrics.Recorder` [do that](operations.md#export-metrics).
 
 Several calls to `Run` can share a queue. Each gets any of its records, so every handler must accept every kind of record. If your handlers work on batches, [write your own loop](own-loop.md).
 
@@ -557,7 +560,7 @@ Due times, the retention of dead records, the removal of receipts, and all repor
 
 In every other program that opens the store, such as an operator's tool, set `Config.PauseRetention`. The session then expires no dead records, removes no receipts because of their age, and leaves the stored periods as they are. Also set the `MaxAttempts` of the service, because the store does not keep it and `Open` applies it to attempts that were interrupted.
 
-To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero. `Records` [lists](operations.md#list-the-records) the dead records, the longest dead first, and `ReadPayload` returns the payload of one. `LookupRecord` returns one pending record. Each result has the codec, the failed attempts, and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts.
+To act in time, alert when `Snapshot().Store.Retries.Dead` rises above zero, such as with the [metrics](operations.md#export-metrics). `Records` [lists](operations.md#list-the-records) the dead records, the longest dead first, and `ReadPayload` returns the payload of one. `LookupRecord` returns one pending record. Each result has the codec, the failed attempts, and up to 900 bytes of the text of the last error. If the database was almost full, it has the text `error text not stored: database full` instead. For a dead record, `DeadAt` is the time from which the period counts.
 
 List, retry, and drop records from the service itself, such as in an admin endpoint. While the service has the store open, no other program can open it.
 
@@ -630,7 +633,7 @@ The text of an `ErrCapacity` names the limit that you reached, and `Snapshot().S
 - `MaxProducers` counts every producer that has a receipt or a retirement floor. A producer with a floor is permanent, and so is every producer if receipts stay forever.
 - `DatabaseLimit` bounds the database file. The WAL and the overhead of the filesystem come on top.
 
-The queue keeps part of `DatabaseLimit` in reserve to finish the work that it has: 32 pages of 4,096 bytes, plus 448 bytes for each pending record, plus 64 bytes for each producer. New records must also leave room for error texts, 1,024 bytes for each pending record, but at most 1/16 of the limit. A submission that does not fit returns `ErrCapacity`, and so does `RetireThrough` for an unknown producer. Submissions succeed again once finished work has freed enough pages. A submission that is too large for an empty store fails every time, and a limit below about 200 KiB accepts no records.
+The queue keeps part of `DatabaseLimit` in reserve to finish the work that it has: 32 pages of 4,096 bytes, plus 448 bytes for each pending record, plus 64 bytes for each producer. New records must also leave room for error texts, 1,024 bytes for each pending record, but at most 1/16 of the limit. A submission that does not fit returns `ErrCapacity`, and so does `RetireThrough` for an unknown producer. `Snapshot().Store.RecordLimit` is the part of the limit that is left for new records, so compare the pages in use with it. Submissions succeed again once finished work has freed enough pages. A submission that is too large for an empty store fails every time, and a limit below about 200 KiB accepts no records.
 
 When little more than the reserve is left, the queue still records a failure, but not its error text.
 

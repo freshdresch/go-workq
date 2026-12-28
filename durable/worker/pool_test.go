@@ -52,6 +52,9 @@ func TestCancelBeforeTheHandler(t *testing.T) {
 				OnFailure: func(_ context.Context, failure Failure) {
 					failures = append(failures, failure)
 				},
+				OnAttempt: func(context.Context, Attempt) {
+					assert.Fail(t, "OnAttempt was called without a call of the handler")
+				},
 			}}
 			require.NoError(t, pass(t, canceled, deliveries))
 			require.Len(t, failures, 1)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/freshdresch/go-workq/durable"
 	"github.com/freshdresch/go-workq/durable/jobs"
+	"github.com/freshdresch/go-workq/durable/metrics"
 	"github.com/freshdresch/go-workq/durable/outbox"
 	"github.com/freshdresch/go-workq/durable/statuspage"
 	"github.com/freshdresch/go-workq/durable/worker"
@@ -80,6 +81,7 @@ type teaShop struct {
 	payments *paymentAPI
 	newJob   chan struct{}
 	report   atomic.Pointer[salesReport]
+	attempts metrics.Recorder
 }
 
 func (s *teaShop) handleJobs() {
@@ -92,6 +94,7 @@ func (s *teaShop) handleJobs() {
 	jobs.HandleWith(s.queue, s.rebuildReport, jobs.KindOptions{
 		Priority: durable.PriorityLow, MaxAttempts: 3, LeaveKeyWhenDead: true,
 	})
+	s.attempts.Expect(s.queue.Kinds()...)
 }
 
 // place stores an order and its job in one transaction, so there is never one without the other. It

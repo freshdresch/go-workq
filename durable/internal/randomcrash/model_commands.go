@@ -2,7 +2,11 @@
 
 package main
 
-import "math"
+import (
+	"math"
+
+	"github.com/freshdresch/go-workq/durable"
+)
 
 // apply returns what can happen to a record when the queue runs a command. This file has the rules
 // of the queue, so a change of a rule mostly starts here.
@@ -14,7 +18,7 @@ func (m *model) apply(run *command, state recordState, now int64) []recordState 
 	case "ack", "release", "snooze", "fail":
 		nexts = m.applyEnd(run, state)
 	case "retrynow":
-		nexts = applyRetryNow(state)
+		nexts = applyRetryNow(run, state)
 	case "drop", "cancel":
 		nexts = applyDrop(run, state)
 	case "retire":
@@ -30,8 +34,8 @@ func (m *model) apply(run *command, state recordState, now int64) []recordState 
 		}
 		state.seen = observation{
 			kind: state.kind, variant: state.variant, failed: state.failed, maximum: state.maximum,
-			due: state.due, endedAt: state.endedAt, failure: state.failure, limit: state.limit,
-			leaves: state.leaves, cancel: state.cancel,
+			due: state.due, ready: state.ready, endedAt: state.endedAt, failure: state.failure,
+			limit: state.limit, leaves: state.leaves, cancel: state.cancel,
 		}
 		return []recordState{state.returns(applied)}
 	}
@@ -77,7 +81,7 @@ func (m *model) applySubmit(run *command, state recordState, now int64) []record
 	runAt := run.RunAt[run.index]
 	due := exactly((runAt + 999_999) / 1e6)
 	if runAt <= now*1e6 {
-		stored.kind = ready
+		stored.kind, stored.ready.at = ready, run.from()
 		nexts = append(nexts, stored)
 		if work.key != "" {
 			stored.kind = blocked
@@ -85,10 +89,10 @@ func (m *model) applySubmit(run *command, state recordState, now int64) []record
 		}
 	}
 	if runAt > run.Time {
-		stored.kind, stored.due = scheduled, due
+		stored.kind, stored.due, stored.ready = scheduled, due, dueTime{}
 		nexts = append(nexts, stored)
 		if work.key != "" {
-			stored.kind = blocked
+			stored.kind, stored.ready.at = blocked, run.from()
 			nexts = append(nexts, stored)
 		}
 	}
@@ -123,9 +127,12 @@ func (m *model) applyEnd(run *command, state recordState) []recordState {
 	}
 
 	state.token = 0
-	switch run.Command {
-	case "release":
+	if run.Command == "release" {
 		state.kind = ready
+		return []recordState{state.returns(applied)}
+	}
+	state.ready = dueTime{}
+	switch run.Command {
 	case "snooze":
 		state.kind, state.due = scheduled, dueAfter(from, run.Delay, state.failed)
 	case "fail":
@@ -162,7 +169,7 @@ func dueAfter(from, delay int64, failed int) dueTime {
 	return dueTime{at: from + int64(0.9*usual) - 1, delay: int64(1.1*usual) + 1}
 }
 
-func applyRetryNow(state recordState) []recordState {
+func applyRetryNow(run *command, state recordState) []recordState {
 	if state.cancel != notCanceled {
 		return []recordState{state.returns(refusedConflict)}
 	}
@@ -172,6 +179,7 @@ func applyRetryNow(state recordState) []recordState {
 	case scheduled, dead:
 		left := state.left()
 		state.kind, state.due, state.endedAt = ready, dueTime{}, 0
+		state.ready.at = run.from()
 		nexts := []recordState{state.returns(applied)}
 		if left { // checkKeys and checkAlone require that the right one of the two happened.
 			state.kind = blocked
@@ -200,7 +208,7 @@ func applyDrop(run *command, state recordState) []recordState {
 	case ready, scheduled, blocked, dead:
 		return []recordState{state.ended(dropped, run.Time/1e6).returns(applied)}
 	case dropped, expired:
-		return []recordState{state.returns(applied)}
+		return []recordState{state.returns(repeated)}
 	case absent:
 		return []recordState{state.returns(refusedNotFound)}
 	case retired:
@@ -212,7 +220,7 @@ func applyDrop(run *command, state recordState) []recordState {
 // open applies what Open does to the attempts that the last session left. Without the event opened,
 // Open may not have finished.
 func (m *model) open(at int64, opened *Event) {
-	interrupted, died, canceled := 0, 0, 0
+	var found durable.RecoveryStats
 	for _, rec := range m.records {
 		states := map[recordState]struct{}{}
 		for state := range rec.states {
@@ -221,16 +229,15 @@ func (m *model) open(at int64, opened *Event) {
 			}
 			switch {
 			case state.cancel != notCanceled:
-				interrupted++
-				canceled++
+				found.Canceled++
 				state = state.ended(dropped, at/1e6)
 			case state.kind == held:
-				interrupted++
-				state.token, state.failure = 0, errInterrupted
+				state.token, state.failure, state.ready = 0, errInterrupted, dueTime{}
 				if m.countFailure(&state, false) {
+					found.Retried++
 					state.kind, state.due = scheduled, dueAfter(at/1e6, -1, state.failed)
 				} else {
-					died++
+					found.Dead++
 					state.kind, state.endedAt = dead, at/1e6
 				}
 			}
@@ -238,19 +245,20 @@ func (m *model) open(at int64, opened *Event) {
 		}
 		rec.states = states
 	}
-	m.outcomes.dead.sure += died
-	m.cancels.opened, m.openedAt, m.started = canceled, at, true
+	m.openedAt, m.started = at, true
 	if opened == nil {
 		return
 	}
 
-	counted := opened.Snapshot.Outcomes
-	shown := [3]int{int(counted.Interrupted), int(counted.Dead), int(counted.Canceled)}
-	if want := [3]int{interrupted, died, canceled}; shown != want {
-		m.fail("Open reports %v interrupted, dead, and canceled records, but the model expects %v",
-			shown, want)
+	if shown := opened.Snapshot.Recovered; shown != found {
+		m.fail("Snapshot.Recovered is %+v after Open, but the model expects %+v", shown, found)
 	}
-	if canceled > 0 {
-		m.round.saw("sessions whose Open dropped canceled records")
+	for what, count := range map[string]uint64{
+		"retried attempts": found.Retried, "made records dead": found.Dead,
+		"dropped canceled records": found.Canceled,
+	} {
+		if count > 0 {
+			m.round.saw("sessions whose Open " + what)
+		}
 	}
 }

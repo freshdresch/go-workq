@@ -4,11 +4,12 @@ This guide is for the people who run a program with a durable queue. The [guide 
 
 ## Monitor the queue
 
-These calls show the state of the queue. `Snapshot` returns cached counts for the whole queue, so use it to monitor the queue and not to reconcile an ID. `Lookup` returns the status of IDs that you know, with the times at which each record was accepted and finished. Both times come from the wall clock, so after a clock step their difference can be wrong or negative. `LookupRecord` returns the attempts, the times, and the last error of one pending record, and `Held` and `HeldSince` in its result show whether a caller holds the record and since when. [`Explain`](#find-out-why-a-job-does-not-run) says why a record does not run, and [`Records`](#list-the-records) lists them.
+These calls show the state of the queue. `Snapshot` returns cached counts for the whole queue, so use it to monitor the queue and not to reconcile an ID. `Lookup` returns the status of IDs that you know, with the times at which each record was accepted and finished. Both times come from the wall clock, so after a clock step their difference can be wrong or negative. `LookupRecord` returns the attempts, the times, and the last error of one pending record, and `Held` and `HeldSince` in its result show whether a caller holds the record and since when. [`Explain`](#find-out-why-a-job-does-not-run) says why a record does not run, and [`Records`](#list-the-records) lists them. To alert on these values, [export them as metrics](#export-metrics).
 
 | Value in `Snapshot()` | Meaning |
 | --- | --- |
 | `Store.Counts`, `Store.PageCount`, `Store.FreePages` | [What fills the store](README.md#what-fills-the-store) |
+| `Store.RecordLimit` | The part of `DatabaseLimit` that new records can use now, without the [reserve](README.md#what-fills-the-store). Compare it with `(PageCount - FreePages) * 4096`. It is zero if the reserve is larger. |
 | `Store.Retries.Dead` | Dead records. Alert when it rises above zero, because they expire. |
 | `Store.Retries.Scheduled` | Scheduled records with a failed attempt |
 | `Store.Delayed` | Scheduled records that never failed |
@@ -16,15 +17,20 @@ These calls show the state of the queue. `Snapshot` returns cached counts for th
 | `Store.StoppedKeys` | Keys that a dead record [stops](README.md#run-records-in-order). Alert when it rises above zero, because the later records of these keys do not run. `StopsKey` is true for the dead records that cause it. Records with [`LeaveKeyWhenDead`](README.md#let-later-records-run) do not count. |
 | `Store.ReceiptRetention`, `Store.DeadRetention` | [The stored periods](README.md#how-the-store-keeps-the-periods), negative for forever |
 | `RetentionPaused` | The session applies neither period. A service should not run this way for long. |
+| `OpenedAt` | When the session began |
+| `Recovered` | What `Open` did with the attempts that the last session left unresolved: `Retried`, `Dead`, and `Canceled`. `Outcomes` counts only what happened after that. |
+| `Outcomes.Accepted`, `Outcomes.Acks` | Records that submissions stored, and records that were acknowledged, in this session. Repeated calls do not count again. |
 | `Outcomes.Expired`, `Outcomes.ReceiptsRemoved` | Expired records and removed receipts in this session |
 | `Outcomes.Canceled` | Records that were [canceled](README.md#cancel-a-record) while a caller held them, and that then ended without an Ack |
+| `Outcomes.Dropped` | Records that `Drop` or `Cancel` ended while nobody held them |
 | `Outcomes.Skipped` | Entries in this session that were [skipped](README.md#skip-work-that-already-waits), because equal work already waited |
 | `Delivery.Receivers` | `Receive` calls that wait. This is not the number of free workers, because `worker.Run` makes one call for all of its free workers. If it stays zero while `BacklogSince` gets older, all workers are busy, or none runs. Once delivery has stopped, it is always zero. |
 | `Delivery.Held`, `Delivery.Loaded` | Records that callers hold, and records that the next `Receive` can take. `Delivery.ItemsLimit` limits both together, and `Delivery.RetainedLimit` limits their memory in `Delivery.Retained`. |
+| `HeldSince` | When a caller received the record that is held the longest, or zero without one. If it is long ago, a handler hangs. |
 | `BacklogSince` | How far delivery is behind |
 | `BacklogByPriority` | The same for each [priority](README.md#set-priorities). Alert on those that matter to you. |
 
-`BacklogSince` is the time at which the next record that was not loaded yet became ready, or zero without one. `BacklogByPriority` has this time for each priority, and `BacklogSince` is the oldest of them. Both ignore the records that handlers hold. They also ignore records that became ready behind the current position of their priority, through a release, a retry, a due time, or the end of an earlier record with the same `Entry.SerialKey`, and records that made room for a more urgent one. With serial keys, the age can be too small, because the next record may have been unblocked a moment ago while records behind it have been ready for longer. For one record, `LookupRecord` returns the same time as `ReadyAt`.
+`BacklogSince` is the oldest time at which a record became ready that is loaded and waits for a `Receive`, or that is the next one to load, or zero without one. `BacklogByPriority` has this time for each priority, and `BacklogSince` is the oldest of them. Both ignore the records that handlers hold. They also ignore records that are not loaded and became ready behind the current position of their priority, through a release, a retry, a due time, or the end of an earlier record with the same `Entry.SerialKey`, and records that made room for a more urgent one. With serial keys, the age can be too small, because the next record may have been unblocked a moment ago while records behind it have been ready for longer. Once delivery has stopped, both are zero. For one record, `LookupRecord` returns the same time as `ReadyAt`.
 
 Records with a `LimitName` do not count in either, because they wait by design. `Queue.Limits` returns what matters for each [limit](README.md#limit-how-often-records-start), also from cached values: how many records callers hold and since when, when the next start is possible, and `BacklogSince` for its records. If `HeldSince` is long ago and `Held` has reached `MaxRunning`, a handler that hangs stops the limit. `Ready` counts the ready records that no caller holds, and `Limit` has the numbers that apply, so a page can show "3 of 3". `Pending` counts all records of the limit that have not ended. Also alert if `Configured` is false and `Pending` is above zero, because those records do not start in this session. A limit without records can also stay in the list with `Configured` set to false, until the first `Open` after its rate allows a full burst again.
 
@@ -109,6 +115,189 @@ payload, err := queue.ReadPayload(ctx, record.ID, 64<<10)
 ```
 
 A payload can hold personal data, so do not log it or show it to everyone who can see the queue. After a record has finished, its payload is gone, and `ReadPayload` returns `ErrNotFound`.
+
+## Export metrics
+
+The package `durable/metrics` answers a scrape in the text format of Prometheus, which the OpenTelemetry Collector and Grafana Alloy read too. It needs no client library. With typed jobs:
+
+```go
+var recorder metrics.Recorder
+queue, err := jobs.Open(ctx, directory, jobs.Config{
+    OnFailure: jobs.LogFailures(logger),
+    OnAttempt: recorder.Record,
+})
+if err != nil {
+    return err
+}
+// Register the kinds with jobs.Handle here, and then:
+recorder.Expect(queue.Kinds()...)
+mux.Handle("GET /metrics", metrics.NewHandler(metrics.Source{
+    Name: "shop", Queue: queue.Durable(), Recorder: &recorder,
+}))
+```
+
+With `worker.Run`, set `OnAttempt` in `worker.Config`, and pass your codecs to `Expect`. The [tested example](metrics/example_test.go) is a complete program.
+
+- `Name` becomes the label `queue`. It can be empty if the program has one queue. Two sources need different names, and each queue needs a `Recorder` of its own, or `NewHandler` panics.
+- **Call `Expect`, or Prometheus misses the first failure of each kind**, because `increase` needs a value from before it. `Expect` exports the kinds with zeros. If the zeros of a kind that runs do not grow, `OnAttempt` is not connected.
+- Without a `Recorder`, the page has no metrics of attempts.
+- **The page has no sign-in.** It shows the names of the queue, the kinds, and the limits, but no payloads and no IDs. Do not let the public read it.
+- A scrape reads the cached values of `Snapshot` and `Limits`, so it never waits for the queue and also works after the queue has stopped.
+
+If your program closes its queue and opens it again while it runs, build the handler for each request. `current` is an `atomic.Pointer[durable.Queue]` that holds nil while no session is open. The state is then `closed`, and the recorder keeps its counts:
+
+```go
+mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+    metrics.NewHandler(metrics.Source{
+        Name: "shop", Queue: current.Load(), Recorder: &recorder,
+    }).ServeHTTP(w, r)
+})
+```
+
+### The metrics
+
+Each metric has the label `queue`. Times are in seconds, and sizes in bytes.
+
+| Name | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `workq_records` | gauge | `state`: ready, held, scheduled, retrying, blocked, dead | Pending records. The states do not overlap. `scheduled` leaves out those with a failed attempt, which are `retrying`. |
+| `workq_records_limit` | gauge | | `MaxPendingItems` |
+| `workq_ready_since_timestamp_seconds` | gauge | `priority` | [`BacklogByPriority`](#monitor-the-queue), without the records that have a limit |
+| `workq_held_since_timestamp_seconds` | gauge | | `HeldSince`, of the record that is held the longest |
+| `workq_waiting_receive_calls` | gauge | | Calls of `Receive` that wait. None while records are ready means that all workers are busy, or that none runs. |
+| `workq_stopped_keys` | gauge | | Serial keys that a dead record [stops](README.md#run-records-in-order) |
+| `workq_payload_bytes`, `workq_payload_limit_bytes` | gauge | | Payloads of the pending records, and `MaxPendingPayload` |
+| `workq_receipts`, `workq_receipts_limit` | gauge | | [Receipts](README.md#receipts-and-capacity), and `MaxReceipts` |
+| `workq_producers`, `workq_producers_limit` | gauge | | Producers, and `MaxProducers` |
+| `workq_database_bytes`, `workq_database_limit_bytes` | gauge | | Pages in use, and `Store.RecordLimit`, the part of the database that new records can use now |
+| `workq_wal_bytes`, `workq_wal_limit_bytes` | gauge | | The WAL, and `WALRefusal`, above which the session [stops](#when-a-session-stops) |
+| `workq_session_state` | gauge | `state`: active, maintenance-required, closing, faulted, aborting, closed | 1 for the present state, 0 for the others |
+| `workq_admission_stopped`, `workq_delivery_stopped`, `workq_retention_paused` | gauge | | 1 or 0 |
+| `workq_session_start_timestamp_seconds` | gauge | | When the session began. It shows restarts. |
+| `workq_recovered_attempts` | gauge | `result`: retried, dead, canceled | Unresolved attempts that this session found when it began |
+| `workq_records_accepted_total`, `workq_records_acknowledged_total`, `workq_records_dead_total`, `workq_records_expired_total`, `workq_records_dropped_total`, `workq_records_canceled_total` | counter | | Records in this session. Those in `canceled` had a holder, and those in `dropped` had none. |
+| `workq_failed_attempts_total`, `workq_entries_skipped_total` | counter | | Failures that the queue stored, also those that ended a record, and entries that [`SkipIfWaiting`](README.md#skip-work-that-already-waits) skipped |
+| `workq_checkpoint_failures_total`, `workq_unknown_responses_total` | counter | | Signs of trouble: failed checkpoints, and calls that returned [`Unknown`](#resolve-an-unknown) |
+| `workq_commit_duration_seconds` | summary without quantiles | | Count and total time of the commits |
+| `workq_limit_records` | gauge | `limit`, `state`: ready, held, other | Pending records of each [limit](README.md#limit-how-often-records-start) |
+| `workq_limit_running_max`, `workq_limit_configured` | gauge | `limit` | `MaxRunning`, and 1 if the session has the limit |
+| `workq_limit_held_since_timestamp_seconds`, `workq_limit_ready_since_timestamp_seconds` | gauge | `limit` | As for all records |
+| `workq_attempts_total` | counter | `kind`, `outcome`: acknowledged, retried, dead, snoozed, released, dropped | Attempts, over all sessions of the process |
+| `workq_attempt_duration_seconds` | histogram | `kind` | Time in the function, whatever the outcome |
+| `workq_attempt_wait_seconds` | histogram | `kind` | From the moment at which the record was ready to the call of the function |
+
+- **A time or a size that does not exist is absent, and never 0**, such as `workq_held_since_timestamp_seconds` while nobody holds a record. Counts and flags are always there. Of a closed queue, only the state, the flags, the counters, the time of the commits, the start of the session, and the metrics of attempts remain.
+- The times of the backlog leave out the records that `BacklogSince` [leaves out](#monitor-the-queue). The waits in `workq_attempt_wait_seconds` cover them, once they run.
+- **The histograms hold all outcomes, so many fast failures lower the percentiles.** Look at the share of failures beside them. Their longest bucket ends at 1 hour.
+- A record that was released keeps the time at which it became ready. Its next wait in `workq_attempt_wait_seconds` therefore includes the first attempt, and after a restart, `workq_ready_since_timestamp_seconds` can be old for a moment.
+- A run of a [schedule](README.md#run-a-periodic-job) that was skipped or is stale counts as acknowledged, with a duration near zero. If a new release changes the kind of a schedule, the runs that were stored before count under the old kind.
+- A kind can come from outside, so the number of its series is bounded. After 100 kinds that are not expected, further ones count as `_other`. Each kind has about 45 series.
+- A name of a kind or a limit that is not valid UTF-8, or that begins with a quotation mark, is quoted as in Go, such as `"\xff"`.
+
+### Alerts
+
+Choose the numbers for your work. With `for: 5m` in the rule, a short peak does not raise an alert.
+
+| Alert | PromQL |
+| --- | --- |
+| A record is [dead](README.md#handle-dead-records). It expires after 7 days by default. | `workq_records{state="dead"} > 0` |
+| A dead record stops its key | `workq_stopped_keys > 0` |
+| A record has been ready for more than 10 minutes. A backlog of low records can be normal. | `time() - workq_ready_since_timestamp_seconds{priority!="low"} > 600` |
+| A record has been held for more than 1 hour, so its handler hangs. Use a time above your longest `Timeout`. | `time() - workq_held_since_timestamp_seconds > 3600` |
+| Records wait whose limit the session does not have | `sum without (state) (workq_limit_records) > 0 and workq_limit_configured == 0` |
+| The pending records come near their limit | `sum without (state) (workq_records) >= 0.8 * workq_records_limit` |
+| The payloads come near their limit | `workq_payload_bytes >= 0.8 * workq_payload_limit_bytes` |
+| The receipts come near their limit | `workq_receipts >= 0.8 * workq_receipts_limit` |
+| The producers come near a limit of at least 10. A store for a few known producers can use all of a smaller one. | `workq_producers >= 0.8 * workq_producers_limit and workq_producers_limit >= 10` |
+| The database comes near its limit, or the reserve leaves nothing for new records | `workq_database_bytes >= 0.8 * workq_database_limit_bytes` |
+| The WAL comes near the size that stops the session | `workq_wal_bytes >= 0.8 * workq_wal_limit_bytes` |
+| The session is not active | `workq_session_state{state="active"} == 0` |
+| The queue accepts or delivers nothing | `workq_admission_stopped == 1 or workq_delivery_stopped == 1` |
+| The program or its page is gone | `absent(workq_session_state{queue="shop"})` |
+| Sessions start again and again | `changes(workq_session_start_timestamp_seconds[1h]) > 3` |
+| A new session found interrupted attempts, such as after a crash | `sum without (result) (workq_recovered_attempts) > 0 and time() - workq_session_start_timestamp_seconds < 3600` |
+
+`absent` sees only that no program exports the queue at all. If several do, also alert on `up == 0`.
+
+### Queries
+
+Records that arrive faster than they end, for each second. If this stays above zero, the queue grows:
+
+```promql
+rate(workq_records_accepted_total[5m])
+  - rate(workq_records_acknowledged_total[5m])
+  - rate(workq_records_expired_total[5m])
+  - rate(workq_records_dropped_total[5m])
+  - rate(workq_records_canceled_total[5m])
+```
+
+The counters begin at zero with each session and do not have what `Open` did. `workq_recovered_attempts` has that: the records with the result `canceled` ended, and those with `dead` became dead, without a change of a counter.
+
+All places of a limit are taken, and one record has been held for more than 10 minutes. A handler that hangs takes a place, and with a `MaxRunning` of 1, it stops the limit:
+
+```promql
+time() - workq_limit_held_since_timestamp_seconds > 600
+  and sum without (state) (workq_limit_records{state="held"}) >= workq_limit_running_max
+```
+
+The share of the attempts of each kind that failed. For a kind without attempts, it is NaN, which no comparison matches:
+
+```promql
+sum without (outcome) (rate(workq_attempts_total{outcome=~"retried|dead"}[15m]))
+  / sum without (outcome) (rate(workq_attempts_total{outcome=~"acknowledged|retried|dead"}[15m]))
+```
+
+The time that 95% of the attempts of each kind stay below:
+
+```promql
+histogram_quantile(0.95, sum by (kind, le) (rate(workq_attempt_duration_seconds_bucket[5m])))
+```
+
+### Use another library
+
+If your application already exports metrics with `prometheus/client_golang`, register this adapter in place of the handler. Its `Describe` is empty, because which metrics exist depends on the state of the queue:
+
+```go
+type queueCollector []metrics.Source
+
+func (queueCollector) Describe(chan<- *prometheus.Desc) {}
+
+func (c queueCollector) Collect(collected chan<- prometheus.Metric) {
+    for _, family := range metrics.Collect(c...) {
+        for _, sample := range family.Samples {
+            collected <- convert(family, sample)
+        }
+    }
+}
+
+func convert(family metrics.Family, sample metrics.Sample) prometheus.Metric {
+    var names, values []string
+    for _, label := range sample.Labels {
+        names, values = append(names, label.Name), append(values, label.Value)
+    }
+    desc := prometheus.NewDesc(family.Name, family.Help, names, nil)
+    switch family.Type {
+    case metrics.TypeCounter:
+        return prometheus.MustNewConstMetric(
+            desc, prometheus.CounterValue, sample.Value, values...,
+        )
+    case metrics.TypeSummary:
+        return prometheus.MustNewConstSummary(desc, sample.Count, sample.Sum, nil, values...)
+    case metrics.TypeHistogram:
+        buckets := make(map[float64]uint64, len(sample.Buckets))
+        for _, bucket := range sample.Buckets {
+            buckets[bucket.UpperBound] = bucket.Count
+        }
+        return prometheus.MustNewConstHistogram(
+            desc, sample.Count, sample.Sum, buckets, values...,
+        )
+    default:
+        return prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, sample.Value, values...)
+    }
+}
+```
+
+Register it with `registry.MustRegister(queueCollector{source})`. For OpenTelemetry, let the Collector scrape the page with its Prometheus receiver. An application that uses the SDK can record durations in its own `OnAttempt`.
 
 ## Show a status page
 

@@ -1,0 +1,35 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "metrics",
+    srcs = [
+        "doc.go",
+        "handler.go",
+        "metrics.go",
+        "recorder.go",
+    ],
+    importpath = "github.com/freshdresch/go-workq/durable/metrics",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//durable",
+        "//durable/worker",
+    ],
+)
+
+go_test(
+    name = "metrics_test",
+    srcs = [
+        "example_test.go",
+        "metrics_test.go",
+        "recorder_test.go",
+    ],
+    embed = [":metrics"],
+    deps = [
+        "//durable",
+        "//durable/jobs",
+        "//durable/worker",
+        "@com_github_mattn_go_sqlite3//:go-sqlite3",
+        "@com_github_stretchr_testify//assert:assert",
+        "@com_github_stretchr_testify//require:require",
+    ],
+)

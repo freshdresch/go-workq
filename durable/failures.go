@@ -492,6 +492,7 @@ func (q *Queue) applyDrop(
 			return metadata, q.requestCancel(ctx, slot, record)
 		}
 	}
+	slot.records = 1
 	return storage.endRecord(ctx, record, receiptDropped, metadata, &slot.promoted)
 }
 

@@ -288,7 +288,7 @@ func deliveryScratchCharge(payload, codec Bytes) (Bytes, error) {
 }
 
 // deliveryBase covers a Delivery and its channel, with allocator rounding.
-const deliveryBase Bytes = 512
+const deliveryBase Bytes = 576
 
 func deliveryCharge(payload, codec Bytes) (Bytes, error) {
 	payloadCharge, err := allocationCharge(payload)
@@ -488,8 +488,8 @@ func (q *Queue) loadDelivery(
 	return true, nil
 }
 
-const readDeliveryQuery = `SELECT p.payload,p.codec,r.digest,r.failed_attempts,r.max_attempts
- FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`
+const readDeliveryQuery = `SELECT p.payload,p.codec,r.digest,r.failed_attempts,
+ r.max_attempts,r.state_at FROM payloads p JOIN receipts r ON r.id=p.id WHERE p.id=?`
 
 func (q *Queue) readDelivery(
 	ctx context.Context,
@@ -502,12 +502,12 @@ func (q *Queue) readDelivery(
 	if err != nil {
 		return Delivery{}, errors.Join(ErrStorage, err)
 	}
-	var payload, codec, digest, failed, maximum sql.RawBytes
+	var payload, codec, digest, failed, maximum, readyAt sql.RawBytes
 	var delivery Delivery
 	if !rows.Next() {
 		err = ErrStorage
 	} else {
-		err = rows.Scan(&payload, &codec, &digest, &failed, &maximum)
+		err = rows.Scan(&payload, &codec, &digest, &failed, &maximum, &readyAt)
 		if err == nil {
 			if int64(len(payload)) != payloadLength || int64(len(codec)) != codecLength {
 				err = ErrStorage
@@ -520,7 +520,7 @@ func (q *Queue) readDelivery(
 					copied := make([]byte, len(payload))
 					copy(copied, payload)
 					delivery = Delivery{ID: id, Token: token, Codec: codecCopy, Payload: copied}
-					err = q.setAttempt(&delivery, failed, maximum)
+					err = q.setAttempt(&delivery, failed, maximum, readyAt)
 				}
 			}
 		}
