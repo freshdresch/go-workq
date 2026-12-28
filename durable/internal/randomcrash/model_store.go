@@ -50,9 +50,10 @@ func (m *model) compare(store *storeCopy, at int64) {
 
 	clear(m.running)
 	clear(m.taken)
+	clear(m.reports)
+	m.outcomes = outcomeCounts{acked: map[int32]bool{}}
 	clear(m.watches)
 	m.batches, m.cancels = nil, newCancels()
-	m.skips, m.maybeSkips = 0, 0
 	m.inflight, m.receiveStop, m.started, m.staged = 0, false, false, false
 }
 

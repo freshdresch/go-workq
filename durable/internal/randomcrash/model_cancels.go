@@ -165,6 +165,7 @@ func (m *model) checkFailure(event Event) {
 	if len(event.Tokens) == 0 {
 		m.round.saw("records canceled before the handler was called")
 		m.cancels.unseen++
+		m.outcomes.failures.maybe++
 		m.cancels.partial = m.cancels.partial || m.mayRefuse()
 		gone := func(state recordState) bool { return !state.kind.pending() }
 		if !event.Dropped || event.Cause != "canceled" || !some(rec.states, gone) {

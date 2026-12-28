@@ -53,7 +53,8 @@ func (m *model) applySubmit(run *command, state recordState, now int64) []record
 	case state.kind == retired:
 		return []recordState{state.returns(refusedRetired)}
 	case state.kind != absent && state.variant == variant:
-		return []recordState{state.returns(applied)}
+		state.seen.kind = state.kind
+		return []recordState{state.returns(repeated)}
 	case state.kind != absent:
 		return []recordState{state.returns(refusedConflict)}
 	}
@@ -98,11 +99,11 @@ func (m *model) applySubmit(run *command, state recordState, now int64) []record
 func (m *model) applyEnd(run *command, state recordState) []recordState {
 	from, token := run.Time/1e6, run.Tokens[run.index]
 	if state.kind != held || state.token != token {
-		repeated := run.Command == "ack" && state.token == token
+		again := run.Command == "ack" && state.token == token
 		switch {
-		case repeated && state.kind == acked:
+		case again && state.kind == acked:
 			return []recordState{state.returns(applied)}
-		case repeated && state.kind == retired: // The receipt stays until the cleanup.
+		case again && state.kind == retired: // The receipt stays until the cleanup.
 			return []recordState{state.returns(applied), state.returns(refusedStale)}
 		}
 		return []recordState{state.returns(refusedStale)}
@@ -237,6 +238,7 @@ func (m *model) open(at int64, opened *Event) {
 		}
 		rec.states = states
 	}
+	m.outcomes.dead.sure += died
 	m.cancels.opened, m.openedAt, m.started = canceled, at, true
 	if opened == nil {
 		return

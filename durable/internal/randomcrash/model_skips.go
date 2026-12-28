@@ -160,7 +160,7 @@ func (m *model) checkSubmit(event Event) {
 	if event.Decision == durable.Unknown {
 		for i, ref := range watched.Records {
 			if m.session.job(ref, watched.Variants[i]).flagged {
-				m.maybeSkips++
+				m.outcomes.skipped.maybe++
 			}
 		}
 	}
@@ -174,7 +174,7 @@ func (m *model) checkSubmit(event Event) {
 		}
 		return
 	}
-	m.skips += len(event.Skips)
+	m.outcomes.skipped.sure += len(event.Skips)
 
 	left := event.Skips
 	stored := batch{
@@ -406,13 +406,4 @@ func (m *model) reasons(
 		m.session.job(entry.ref, entry.variant), priorityOf(m.session.Priorities, entry.ref),
 		strings.Join(all[:min(len(all), 8)], " "),
 	)
-}
-
-// checkSkipCount compares Outcomes.Skipped of a session with its results.
-func (m *model) checkSkipCount(counted int) {
-	if counted < m.skips || counted > m.skips+m.maybeSkips {
-		m.fail("Outcomes.Skipped is %d, but the results list %d skipped entries and %d are unknown",
-			counted, m.skips, m.maybeSkips)
-	}
-	m.round.saw("sessions with a checked count of skipped entries")
 }

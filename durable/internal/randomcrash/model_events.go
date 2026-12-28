@@ -154,6 +154,7 @@ func (m *model) called(event Event) {
 	case "submit":
 		m.startWatch(event, fresh)
 	case "handled":
+		m.reports[event.Serial] = event
 		m.noteHandled(event)
 	case "retire":
 		m.running[event.Serial] = &command{Event: event}
@@ -178,6 +179,12 @@ func (m *model) failureReported(event Event) {
 	m.closure(ref, rec, event.Time)
 	rec.note(event)
 	m.checkFailure(event)
+	call, reported := m.reports[event.Serial]
+	if !reported {
+		return
+	}
+	delete(m.reports, event.Serial)
+	failed := m.checkReport(call, event)
 	index := slices.IndexFunc(rec.commands, func(run *command) bool {
 		return run.Serial == event.Serial
 	})
@@ -185,7 +192,9 @@ func (m *model) failureReported(event Event) {
 		return // A later delivery already proved it.
 	}
 	m.keep(ref, rec, "OnFailure reports a stored failure", func(state *recordState) bool {
-		return state.done&(1<<index) != 0
+		counts := !state.kind.pending() || state.failed == failed
+		return state.done&(1<<index) != 0 && counts &&
+			(event.At == 0 || m.waits(call, event, state))
 	})
 	rec.remove(func(i int, _ *command) bool { return i == index })
 }
@@ -194,26 +203,24 @@ func (m *model) failureReported(event Event) {
 func (m *model) poolReturned(event Event) {
 	if event.Code != "" {
 		m.cancels.partial = true
-		return
 	}
-	if m.inflight != 1 {
-		return // Another Run can own the open reports.
-	}
-	for ref, rec := range m.records {
-		reports := uint32(0)
-		for i, run := range rec.commands {
-			if run.unordered {
-				reports |= 1 << i
-			}
+	for serial, call := range m.reports {
+		if call.Pool != event.Serial {
+			continue
 		}
-		if reports == 0 {
+		delete(m.reports, serial)
+		m.countUnreported(call, event.Code == "")
+		ref := call.Records[0]
+		rec := m.rec(ref)
+		index := slices.IndexFunc(rec.commands, func(run *command) bool { return run.Serial == serial })
+		if event.Code != "" || index < 0 {
 			continue
 		}
 		m.closure(ref, rec, event.Time)
 		m.keep(ref, rec, "worker.Run returned nil", func(state *recordState) bool {
-			return state.done&reports == reports
+			return state.done&(1<<index) != 0
 		})
-		rec.remove(func(_ int, run *command) bool { return run.unordered })
+		rec.remove(func(i int, _ *command) bool { return i == index })
 	}
 }
 
@@ -227,6 +234,7 @@ func (m *model) returned(event Event) {
 		m.checkCancel(started, event)
 	}
 	m.refusedEnd(call, event)
+	m.count(call, event)
 	m.finishMove(event)
 	delete(m.running, event.Serial)
 
@@ -311,7 +319,7 @@ func (m *model) settle(ref recordRef, call, result Event, why string) (explains 
 			if skipped {
 				return state.outcome == absorbed
 			}
-			return state.outcome.succeeded() && m.confirms(call, result, state)
+			return state.outcome.succeeded() && m.confirms(rec.commands[index], result, state)
 		})
 		rec.remove(upTo)
 		if call.Command == "record" {
@@ -343,8 +351,16 @@ func (rec *recordModel) forgetOutcomes() {
 }
 
 // confirms compares the details of a result. It sets what the result reveals about the state.
-func (m *model) confirms(call, result Event, state *recordState) bool {
+func (m *model) confirms(run *command, result Event, state *recordState) bool {
+	call := run.Event
 	switch call.Command {
+	case "submit":
+		index := slices.Index(result.Records, call.Records[run.index])
+		if index < 0 {
+			return state.outcome != repeated
+		}
+		return state.outcome == repeated &&
+			state.seen.kind.status() == durable.StatusKind(result.Statuses[index])
 	case "fail", "snooze", "release":
 		if result.Dropped != (state.outcome == appliedDropped) ||
 			result.Dead != (state.outcome == appliedDead) {
@@ -353,7 +369,9 @@ func (m *model) confirms(call, result Event, state *recordState) bool {
 		if call.Command == "release" || state.outcome != applied {
 			return result.At == 0 && m.attemptFits(call, result)
 		}
-		return m.attemptFits(call, result) && m.waits(call, result, state)
+		// Nothing else changes the record during the call.
+		waits := state.kind == scheduled || result.At <= result.Time/1e6+1
+		return waits && m.attemptFits(call, result) && m.waits(call, result, state)
 	case "cancel":
 		if result.Held != (state.outcome == appliedHeld) {
 			return false
@@ -386,7 +404,7 @@ func (m *model) waits(call, result Event, state *recordState) bool {
 		return false
 	}
 	if state.kind != scheduled {
-		return result.At <= now
+		return true
 	}
 	fits := state.due.fits(result.At, now)
 	state.due = exactly(result.At)

@@ -103,6 +103,7 @@ const (
 	appliedDead
 	appliedHeld    // a Cancel that left the record to its holder
 	appliedDropped // the end of an attempt whose record was canceled
+	repeated       // a submission of a record that the queue had
 	absorbed       // skipped, because equal work waits
 	refusedByOther // because of another record of the command
 	refusedConflict
@@ -122,7 +123,7 @@ var refusals = map[string]outcome{
 	"unknownlimit": refusedLimit,
 }
 
-func (o outcome) succeeded() bool { return o >= applied && o <= appliedDropped }
+func (o outcome) succeeded() bool { return o >= applied && o <= repeated }
 
 // observation is the state that a lookup saw.
 type observation struct {
@@ -172,12 +173,13 @@ type model struct {
 	receiveStop bool
 	running     map[int32]*command
 	taken       map[int32]Event // of kind "got", by token
-	batches     []Event         // that must be applied to all of their records or to none
+	reports     map[int32]Event // the results of handlers that worker.Run has not confirmed yet
+	outcomes    outcomeCounts
+	batches     []Event // that must be applied to all of their records or to none
 
-	watches           map[int32]*watch
-	live              map[string]map[recordRef]struct{} // records that can be pending, by group
-	submitted         map[recordRef]int                 // by this session, or stored before it
-	skips, maybeSkips int
+	watches   map[int32]*watch
+	live      map[string]map[recordRef]struct{} // records that can be pending, by group
+	submitted map[recordRef]int                 // by this session, or stored before it
 
 	starts    map[int32]*limitedStart // of this session, by token
 	receiving map[int32]int64         // when each call that has not returned began
@@ -193,9 +195,11 @@ func newModel(r *round) *model {
 	return &model{
 		round: r, records: map[recordRef]*recordModel{}, ofKey: map[string][]recordRef{},
 		floors: map[int]int64{}, running: map[int32]*command{}, taken: map[int32]Event{},
+		reports: map[int32]Event{},
 		watches: map[int32]*watch{},
 		live:    map[string]map[recordRef]struct{}{}, starts: map[int32]*limitedStart{},
 		receiving: map[int32]int64{}, moving: map[int32]certainMove{}, cancels: newCancels(),
+		outcomes: outcomeCounts{acked: map[int32]bool{}},
 	}
 }
 

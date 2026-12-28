@@ -77,6 +77,7 @@ type Event struct {
 	At       int64            `json:",omitempty"` // in ms for the due time of a result
 	Statuses []int            `json:",omitempty"`
 	Skips    []Skip           `json:",omitempty"`
+	Pool     int32            `json:",omitempty"` // Serial of the worker.Run of a handler
 	Limits   []int            `json:",omitempty"` // limitID of each entry or record
 	Began    int64            `json:",omitempty"` // when the call began
 	Since    []int64          `json:",omitempty"` // when each was held or died, or 3 times of one

@@ -39,12 +39,9 @@ func (c *child) stage(rng *rand.Rand) {
 	}
 	c.look(rng)
 	half := len(kept) / 2
-	for index, current := range kept {
-		if index == half {
-			c.look(rng)
-		}
-		c.settled(rng, current)
-	}
+	c.settleAll(rng, kept[:half])
+	c.look(rng)
+	c.settleAll(rng, kept[half:])
 	c.look(rng)
 }
 

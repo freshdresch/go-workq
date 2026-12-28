@@ -20,6 +20,7 @@ go_library(
         "model_keys.go",
         "model_limits.go",
         "model_lists.go",
+        "model_outcomes.go",
         "model_skips.go",
         "model_store.go",
         "round.go",

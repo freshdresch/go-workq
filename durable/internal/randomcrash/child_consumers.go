@@ -109,14 +109,18 @@ func (c *child) consume(ctx context.Context, rng *rand.Rand) {
 		if keeps && c.session.Leak && !c.tidy.Load() {
 			continue
 		}
-		for len(attempts) > 0 {
-			count := 1
-			if rng.IntN(2) == 0 {
-				count = min(len(attempts), int(c.session.Runtime.Batches.AckItems))
-			}
-			c.settled(rng, attempts[:count]...)
-			attempts = attempts[count:]
+		c.settleAll(rng, attempts)
+	}
+}
+
+func (c *child) settleAll(rng *rand.Rand, attempts []attempt) {
+	for len(attempts) > 0 {
+		count := 1
+		if rng.IntN(2) == 0 {
+			count = min(len(attempts), int(c.session.Runtime.Batches.AckItems))
 		}
+		c.settled(rng, attempts[:count]...)
+		attempts = attempts[count:]
 	}
 }
 
@@ -144,6 +148,7 @@ func (c *child) useTime(rng *rand.Rand) {
 type pool struct {
 	*child
 	timeout, stopTimeout time.Duration
+	run                  int32 // the Serial of the current worker.Run
 	began                time.Time
 	// reports has the poolReport of each attempt by the channel of its delivery, because a Failure
 	// has no token.
@@ -168,12 +173,12 @@ func (c *child) runWorker(ctx context.Context, rng *rand.Rand) {
 		Handler: p.handle, OnFailure: p.onFailure,
 	}
 	for {
-		serial := c.serial.Add(1)
+		p.run = c.serial.Add(1)
 		p.began = time.Now()
-		c.log(Event{Kind: "recv", Serial: serial, Began: p.began.UnixNano()})
+		c.log(Event{Kind: "recv", Serial: p.run, Began: p.began.UnixNano()})
 		err := worker.Run(ctx, c.queue, config)
-		c.log(Event{Kind: "ran", Serial: serial, Code: code(err), Text: text(err)})
-		c.log(Event{Kind: "recvd", Serial: serial, Code: code(err)})
+		c.log(Event{Kind: "ran", Serial: p.run, Code: code(err), Text: text(err)})
+		c.log(Event{Kind: "recvd", Serial: p.run, Code: code(err)})
 		if ctx.Err() != nil || err == nil || !strings.Contains(err.Error(), "goroutine ended") {
 			return
 		}
@@ -201,7 +206,7 @@ func (p *pool) handle(ctx context.Context, delivery durable.Delivery) error {
 	p.useTime(rng)
 	p.watchCancel(ctx, rng, current)
 	event := current.event("handled")
-	event.Kind, event.Serial = "op", p.serial.Add(1)
+	event.Kind, event.Serial, event.Pool = "op", p.serial.Add(1), p.run
 	report := func(how string) {
 		event.Text = how + "|" + event.Text
 		canceled := errors.Is(context.Cause(ctx), worker.ErrCanceled)

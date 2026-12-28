@@ -251,6 +251,10 @@ func (c *child) send(
 			})
 		}
 		result.Skips = skipped
+		for _, entry := range submitted.Existing {
+			result.Records = append(result.Records, refOf(entry.ID))
+			result.Statuses = append(result.Statuses, int(entry.Status))
+		}
 		return submitted.Decision, err
 	})
 	return skipped, err
