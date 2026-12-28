@@ -61,7 +61,7 @@ func (r *round) launch(
 	case errors.Is(err, errHangs):
 		r.model.fail("the session did not end:\n%s", text)
 	case err != nil || broken:
-		r.model.fail("the child failed: %v\n%s", err, text[:min(len(text), 6000)])
+		r.model.fail("the child failed, with the error %v:\n%s", err, text[:min(len(text), 6000)])
 	}
 	r.removeOldLogs()
 	events, err = readLog(session.Log)

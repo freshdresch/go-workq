@@ -24,24 +24,28 @@ func newOrder() order {
 	return order{lines: map[durable.Priority][]recordRef{}, loaded: map[recordRef]bool{}}
 }
 
-// share counts the deliveries for which records of one priority and of lower ones were loaded. Nine
-// of ten go to the priority.
+// share counts the deliveries of one priority, and those of lower ones that came although a record
+// of the priority was loaded. Nine of ten go to the priority.
 type share struct {
 	all, lower int
-	row        int // how many the priority got one after the other
+	row        int // how many the priority got one after the other while lower ones were loaded
 	wasLower   bool
 }
 
-// add counts a delivery if a record of the other side waited too, and reports whether it fits.
+// add counts a delivery and reports whether it fits. otherWaits means that a record of the other
+// side was certainly loaded too.
 func (s *share) add(isLower, otherWaits bool) (fits bool) {
-	if !otherWaits {
-		s.wasLower = false
+	if isLower && !otherWaits {
+		s.row, s.wasLower = 0, false
 		return true
 	}
 	inRow := s.wasLower && isLower
 	s.all, s.row, s.wasLower = s.all+1, s.row+1, isLower
 	if isLower {
-		s.lower, s.row = s.lower+1, 0
+		s.lower++
+	}
+	if isLower || !otherWaits {
+		s.row = 0
 	}
 	// The documentation does not say with which of ten deliveries the count begins.
 	return !inRow && s.lower <= (s.all+9)/10+1 && s.row <= 18
