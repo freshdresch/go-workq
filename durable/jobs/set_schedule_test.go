@@ -293,6 +293,39 @@ func TestSettingTheSameScheduleAgainAndAgainChangesNothing(t *testing.T) {
 	}
 }
 
+func TestAStartDuringACallbackThatChangesTheTimes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const callbackEnds = 4200 * time.Millisecond
+		p := newProgram(t)
+		p.config.Workers = 1
+		everySecond := jobs.Every(time.Second)
+		withoutTheFourth := &rule{func(after time.Time) time.Time {
+			next := everySecond.Next(after)
+			if next.Equal(p.began.Add(4 * time.Second)) {
+				next = everySecond.Next(next)
+			}
+			return next
+		}}
+
+		var changed *jobs.Queue
+		p.config.OnScheduleProblem = func(ctx context.Context, _ jobs.ScheduleProblem) {
+			next := jobs.Periodic{Name: "report", Times: everySecond, Args: note{"new"}}
+			assert.NoError(t, changed.SetSchedule(ctx, next))
+			time.Sleep(time.Until(p.began.Add(callbackEnds)))
+		}
+		queue, stop := p.start(p.notes)
+		changed = queue
+		_, err := queue.Submit(t.Context(), note{"3.5s"})
+		require.NoError(t, err)
+		p.set(queue, withoutTheFourth, note{"old"})
+		time.Sleep(5*time.Second + time.Millisecond)
+		stop()
+
+		fifth := p.minute(p.began.Add(5 * time.Second))
+		assert.Contains(t, p.seen(), fmt.Sprintf("%v: run %v new", fifth, fifth))
+	})
+}
+
 func TestAChangeWhileDispatchAsksTheRule(t *testing.T) {
 	remove := func(_ *program, queue *jobs.Queue) { queue.RemoveSchedule("report") }
 	change := func(p *program, queue *jobs.Queue) {

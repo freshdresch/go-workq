@@ -203,20 +203,21 @@ func (s *runStorer) mustStop(ctx context.Context) bool {
 // applyStartsAndRestarts lets run look at once at each schedule that has one.
 func (s *runStorer) applyStartsAndRestarts() {
 	startedRuns, restarted := s.takeStartsAndRestarts()
-	for _, id := range startedRuns {
-		hash, at, _ := splitPeriodicID(id)
-		if each := s.plans[hash]; each != nil {
-			each.plan.removeWaiting(at)
-			each.lookAt = time.Time{}
-		}
-	}
-
 	for state := range restarted {
 		hash := hashName(state.name)
 		if s.plans[hash] == nil {
 			s.plans[hash] = &namePlan{state: state}
 		}
 		s.plans[hash].lookFrom(time.Time{})
+	}
+
+	// The starts come second, because they also end the pause after a problem.
+	for _, id := range startedRuns {
+		hash, at, _ := splitPeriodicID(id)
+		if each := s.plans[hash]; each != nil {
+			each.plan.removeWaiting(at)
+			each.lookAt = time.Time{}
+		}
 	}
 }
 
