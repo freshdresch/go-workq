@@ -82,22 +82,24 @@ var (
 type schedule struct {
 	name       string
 	hash       uint64
-	times      Times
 	latestOnly bool
 	// entry is a run without its ID and its time.
 	entry durable.Entry
 	run   func(ctx context.Context, delivery durable.Delivery) error
 
-	start *start
-	// since is when times took its place, which is after start if a set did not change the times.
-	since time.Time
+	rule Times
+	// ruleSince is when rule took its place, which is after the start of the epoch if a set did not
+	// change the times.
+	ruleSince time.Time
+	epoch     *epoch
 }
 
-// start is the last start of Run or the last change of the times, whichever came later. A set that
-// does not change the times keeps the same one.
-type start struct {
-	at    time.Time
-	times Times
+// epoch lasts from one restart of a schedule to the next. A restart is a start of Run or a change
+// of the times. The pointer is its identity, so a restart always makes a new one.
+type epoch struct {
+	beganAt time.Time
+	// rule is the one at the start. A later one of the same epoch can lack some of its past times.
+	rule Times
 }
 
 // nameState is what the queue keeps for a name until it is closed, also without a schedule. The
@@ -140,12 +142,12 @@ func (q *Queue) Schedule(periodic Periodic) {
 	if err != nil {
 		panic("jobs: " + err.Error())
 	}
-	added.setStart(wallClock())
+	added.beginEpoch(wallClock())
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.sealed != "" {
-		panic(fmt.Sprintf("jobs: Schedule %q after %s, so use SetSchedule", added.name, q.sealed))
+	if q.sealedBy != "" {
+		panic(fmt.Sprintf("jobs: Schedule %q after %s, so use SetSchedule", added.name, q.sealedBy))
 	}
 	present, err := q.findPresent(added)
 	if err != nil {
@@ -164,10 +166,10 @@ func (q *Queue) newSchedule(periodic Periodic) (*schedule, error) {
 	if name == "" {
 		return nil, errors.New("Schedule with an empty name")
 	}
-	if q.onProblem == nil {
+	if q.onScheduleProblem == nil {
 		return nil, fmt.Errorf("schedule %q needs a Config.OnScheduleProblem", name)
 	}
-	entry, err := q.entry(Request{Args: periodic.Args})
+	entry, err := q.newEntry(Request{Args: periodic.Args})
 	if err != nil {
 		return nil, fmt.Errorf("Args of schedule %q: %w", name, err)
 	}
@@ -198,28 +200,29 @@ func (q *Queue) newSchedule(periodic Periodic) (*schedule, error) {
 	return &schedule{
 		name:       name,
 		hash:       hashName(name),
-		times:      periodic.Times,
 		latestOnly: periodic.LatestOnly,
 		entry:      entry,
 		run:        found.run,
+		rule:       periodic.Times,
 	}, nil
 }
 
-// setStart is for a schedule that no other goroutine has yet.
-func (s *schedule) setStart(now time.Time) {
-	s.start = &start{at: now, times: s.times}
-	s.since = now
+// beginEpoch is for a schedule that no other goroutine has yet.
+func (s *schedule) beginEpoch(now time.Time) {
+	s.epoch = &epoch{beganAt: now, rule: s.rule}
+	s.ruleSince = now
 }
 
-// restartedSince also reports a removal, for which s is nil.
-func (s *schedule) restartedSince(earlier *schedule) bool {
-	return s == nil || earlier == nil || s.start != earlier.start
+// inSameEpoch reports whether the schedule of a name was neither restarted nor removed between two
+// moments. Nil stands for no schedule, which is in no epoch.
+func inSameEpoch(earlier, later *schedule) bool {
+	return earlier != nil && later != nil && earlier.epoch == later.epoch
 }
 
 // findPresent returns the schedule that added would replace, or nil, and refuses a name with the
 // hash of another one. It needs the mutex of the queue.
 func (q *Queue) findPresent(added *schedule) (*schedule, error) {
-	state := q.names[added.hash]
+	state := q.nameStates[added.hash]
 	if state == nil {
 		return nil, nil
 	}
@@ -233,10 +236,10 @@ func (q *Queue) findPresent(added *schedule) (*schedule, error) {
 
 // setPresent needs the mutex of the queue, and a name that findPresent has accepted.
 func (q *Queue) setPresent(added *schedule) *nameState {
-	state := q.names[added.hash]
+	state := q.nameStates[added.hash]
 	if state == nil {
 		state = &nameState{name: added.name}
-		q.names[added.hash] = state
+		q.nameStates[added.hash] = state
 	}
 	state.present = added
 	return state
@@ -251,7 +254,7 @@ func (q *Queue) presentSchedule(state *nameState) *schedule {
 func (q *Queue) hasSchedules() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for _, state := range q.names {
+	for _, state := range q.nameStates {
 		if state.present != nil {
 			return true
 		}
@@ -292,7 +295,7 @@ func (q *Queue) PeriodicRun(id durable.ID) (name string, at time.Time, ok bool) 
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	found := q.names[hash]
+	found := q.nameStates[hash]
 	if found == nil {
 		return "", time.Time{}, false
 	}
@@ -307,12 +310,13 @@ func (q *Queue) warnWithoutRun(ctx context.Context) {
 		return
 	}
 	if q.hasSchedules() && q.warned.CompareAndSwap(false, true) {
-		q.onProblem(ctx, ScheduleProblem{Err: errNotRunning})
+		q.onScheduleProblem(ctx, ScheduleProblem{Err: errNotRunning})
 	}
 }
 
 var (
-	// errRestarted says that the schedule changed while Dispatch asked its rule.
+	// errRestarted says that the schedule changed while Dispatch asked its rule, so the answer does
+	// not count.
 	errRestarted = errors.New("the schedule has restarted or was removed")
 	// errSuperseded says that a later run has started, which needs no report.
 	errSuperseded = errors.New("a later run has started")
@@ -327,48 +331,71 @@ func (q *Queue) dispatchRun(
 	at time.Time,
 ) error {
 	q.mu.Lock()
-	state, storing := q.names[hash], q.storing
+	state := q.nameStates[hash]
+	storer := q.storer
 	q.mu.Unlock()
-	if storing != nil {
-		storing.noteStart(delivery.ID)
+	if storer != nil {
+		storer.noteStart(delivery.ID)
 	}
 	if state == nil {
 		state = &nameState{}
 	}
 
-	present, err := q.startRun(state, at, delivery.Attempt)
-	for errors.Is(err, errRestarted) {
-		if ctx.Err() != nil {
-			return contextError(ctx)
-		}
-		present, err = q.startRun(state, at, delivery.Attempt)
-	}
+	present, err := q.admitRun(ctx, state, at, delivery.Attempt)
 	if errors.Is(err, errSuperseded) {
 		return nil
 	}
 	if errors.Is(err, ErrStaleRun) || errors.Is(err, ErrSkippedRun) {
-		problem := ScheduleProblem{
-			ID: delivery.ID, Name: state.name, ScheduledAt: at, Kind: delivery.Codec, Err: err,
-		}
+		kind := delivery.Codec
 		if present != nil {
-			problem.Kind = present.entry.Codec
+			kind = present.entry.Codec
 		}
-		if q.onProblem != nil {
-			q.onProblem(ctx, problem)
-		}
+		q.reportRefusedRun(ctx, ScheduleProblem{
+			ID: delivery.ID, Name: state.name, ScheduledAt: at, Kind: kind, Err: err,
+		})
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-
 	defer q.endRun(state)
-	delivery.Codec, delivery.Payload = present.entry.Codec, bytes.Clone(present.entry.Payload)
+
+	delivery.Codec = present.entry.Codec
+	delivery.Payload = bytes.Clone(present.entry.Payload)
 	return present.run(ctx, delivery)
 }
 
-// startRun counts the function of the present schedule as running, or returns why not to call it.
-func (q *Queue) startRun(
+// reportRefusedRun does nothing without a callback, which a queue without schedules can lack.
+func (q *Queue) reportRefusedRun(ctx context.Context, problem ScheduleProblem) {
+	if q.onScheduleProblem != nil {
+		q.onScheduleProblem(ctx, problem)
+	}
+}
+
+// admitRun judges a run again for as long as the schedule restarts meanwhile. Without an error, the
+// run counts as running, and endRun must follow. The schedule comes also with an error if there is
+// one.
+func (q *Queue) admitRun(
+	ctx context.Context,
+	state *nameState,
+	at time.Time,
+	attempt durable.Count,
+) (*schedule, error) {
+	for {
+		present, err := q.tryToAdmitRun(state, at, attempt)
+		if !errors.Is(err, errRestarted) {
+			return present, err
+		}
+		if ctx.Err() != nil {
+			return nil, contextError(ctx)
+		}
+	}
+}
+
+// tryToAdmitRun asks the rule without the lock, because a rule can be slow. So it compares the
+// schedule again under the lock with which it counts the run. After RemoveSchedule has returned, no
+// run can therefore get past it.
+func (q *Queue) tryToAdmitRun(
 	state *nameState,
 	at time.Time,
 	attempt durable.Count,
@@ -385,7 +412,7 @@ func (q *Queue) startRun(
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	present := state.present
-	if present.restartedSince(asked) {
+	if !inSameEpoch(asked, present) {
 		return nil, errRestarted
 	}
 	if verdict != nil {
@@ -411,13 +438,14 @@ func (q *Queue) startRun(
 
 // checkTimeBelongs returns ErrStaleRun, or an error of the rule, or nil if the run is to start.
 func (s *schedule) checkTimeBelongs(at time.Time) error {
-	if !at.After(s.start.at) {
+	if !at.After(s.epoch.beganAt) {
 		return nil
 	}
-	found, err := hasTime(s.times, at)
-	if err == nil && !found && !at.After(s.since) {
+
+	found, err := hasTime(s.rule, at)
+	if err == nil && !found && !at.After(s.ruleSince) {
 		// The time had passed when the present rule took its place, so the old one also counts.
-		found, err = hasTime(s.start.times, at)
+		found, err = hasTime(s.epoch.rule, at)
 	}
 	if err == nil && !found {
 		return ErrStaleRun

@@ -51,8 +51,8 @@ func KeyID(kind, key string) durable.ID {
 	return durable.ID{Producer: keyProducer, Sequence: binary.BigEndian.Uint64(hash[:8])}
 }
 
-// Options are the choices for one job. The zero value has none. MaxAttempts, Priority, LimitName,
-// and LeaveKeyWhenDead win over those of the kind, whose choice applies if they are zero. See
+// Options apply to one job. The zero value sets none. MaxAttempts, Priority, LimitName, and
+// LeaveKeyWhenDead win over those of the kind, which apply if they are zero. See
 // [KindOptions] for what a submission can therefore not do.
 type Options struct {
 	// Key makes a submission safe to repeat, because the ID is that of [KeyID]. While the queue has
@@ -82,15 +82,15 @@ type Options struct {
 	// MaxAttempts replaces the maximum of the kind or of the session, as in [durable.Entry]. Zero
 	// means that of the kind.
 	MaxAttempts durable.Count
-	// Priority chooses among the ready jobs, as in [durable.Entry]. PriorityNormal is zero, so it
-	// means the priority of the kind.
+	// Priority chooses among the ready jobs, as in [durable.Entry]. A larger value goes first, but a
+	// smaller one still gets a share. PriorityNormal is zero, so it means the priority of the kind.
 	Priority durable.Priority
 	// SerialKey makes the jobs with the same key run one at a time and in order, as in
 	// [durable.Entry].
 	SerialKey string
 	// LeaveKeyWhenDead lets the later jobs of the SerialKey run once this one is dead, as in
 	// [durable.Entry]. Do not set it if they build on the result of this one. False means the
-	// choice of the kind.
+	// option of the kind.
 	LeaveKeyWhenDead bool
 	// LimitName names the entry of Config.Store.Limits that says how often and how many jobs with it
 	// start, as in [durable.Entry]. Empty means the limit of the kind.
@@ -154,7 +154,7 @@ func (q *Queue) SubmitBatch(ctx context.Context, requests []Request) ([]Submissi
 	submissions := make([]Submission, len(requests))
 	entries := make([]durable.Entry, len(requests))
 	for index, request := range requests {
-		entry, err := q.entry(request)
+		entry, err := q.newEntry(request)
 		if err != nil {
 			setDecision(submissions, durable.NotApplied)
 			if len(requests) > 1 {
@@ -165,7 +165,7 @@ func (q *Queue) SubmitBatch(ctx context.Context, requests []Request) ([]Submissi
 		entries[index] = entry
 	}
 
-	result, err := q.submit(ctx, entries)
+	result, err := q.submitEntries(ctx, entries)
 	setDecision(submissions, result.Decision)
 	existing, skipped := result.Existing, result.Skipped
 	for index, entry := range entries {
@@ -211,7 +211,8 @@ func setDecision(submissions []Submission, decision durable.Decision) {
 	}
 }
 
-func (q *Queue) entry(request Request) (durable.Entry, error) {
+// newEntry takes a new generated ID for a request without a key.
+func (q *Queue) newEntry(request Request) (durable.Entry, error) {
 	args, options := request.Args, request.Options
 	kind, payload, err := Encode(args)
 	if err != nil {
@@ -233,7 +234,7 @@ func (q *Queue) entry(request Request) (durable.Entry, error) {
 	if options.Key == "" {
 		id = q.ids.next()
 	}
-	return found.choices.fill(durable.Entry{
+	return found.options.entryWithDefaults(durable.Entry{
 		ID:               id,
 		Codec:            kind,
 		Payload:          payload,
@@ -255,9 +256,13 @@ func structType(args Args) reflect.Type {
 	return given
 }
 
-// submit waits for the answer of the queue although ctx ends, because a canceled submission can
-// still be stored. It never repeats one, because a job and its receipt can be gone by then.
-func (q *Queue) submit(ctx context.Context, entries []durable.Entry) (durable.SubmitResult, error) {
+// submitEntries waits for the answer of the queue although ctx ends, because a canceled submission
+// can still be stored. It does not submit again after a missing answer. The job can have finished
+// by then, and once its receipt is gone too, it would run twice.
+func (q *Queue) submitEntries(
+	ctx context.Context,
+	entries []durable.Entry,
+) (durable.SubmitResult, error) {
 	refused := durable.SubmitResult{Decision: durable.NotApplied}
 	if ctx == nil {
 		return refused, fmt.Errorf("nil context: %w", durable.ErrInvalidInput)
@@ -266,21 +271,30 @@ func (q *Queue) submit(ctx context.Context, entries []durable.Entry) (durable.Su
 		return refused, contextError(ctx)
 	}
 
-	waiting, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
-	defer cancel(nil)
-	stop := context.AfterFunc(ctx, func() {
-		select {
-		case <-waiting.Done():
-		case <-time.After(answerTimeout):
-			cancel(context.DeadlineExceeded)
-		}
-	})
+	waiting, stop := extendByAnswerTimeout(ctx)
 	defer stop()
 	result, err := q.durable.SubmitBatch(waiting, entries)
 	if err != nil && ctx.Err() != nil {
 		err = errors.Join(contextError(ctx), err)
 	}
 	return result, err
+}
+
+// extendByAnswerTimeout returns a context that ends answerTimeout after ctx. The caller must call
+// stop.
+func extendByAnswerTimeout(ctx context.Context) (extended context.Context, stop func()) {
+	extended, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	stopWaiting := context.AfterFunc(ctx, func() {
+		select {
+		case <-extended.Done():
+		case <-time.After(answerTimeout):
+			cancel(context.DeadlineExceeded)
+		}
+	})
+	return extended, func() {
+		stopWaiting()
+		cancel(nil)
+	}
 }
 
 // contextError returns why ctx ended, with its cause if that says more.
@@ -293,7 +307,7 @@ func contextError(ctx context.Context) error {
 }
 
 // Encode returns the kind and the JSON of args, for the codec and the payload of a row in an
-// outbox table. The database gives the ID, and [Queue.RelayOutbox] stores the jobs with the choices
+// outbox table. The database gives the ID, and [Queue.RelayOutbox] stores the jobs with the options
 // of their kinds. Encode cannot check that the kind has a function. A row of a kind that is
 // not registered stops its table until a program registers it.
 func Encode(args Args) (kind string, payload []byte, err error) {

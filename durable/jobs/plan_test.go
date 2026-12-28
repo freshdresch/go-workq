@@ -105,21 +105,21 @@ func (w *world) work() {
 
 func (w *world) start(at time.Time) {
 	w.started[at.Unix()] = true
-	w.plan.remove(at)
+	w.plan.removeWaiting(at)
 }
 
 // look does what the storing goroutine does, with a crash after some of the steps.
 func (w *world) look(crash func() bool) (wait time.Duration, problems []decision) {
 	oldest := w.plan.oldestOverdue(w.now)
 	for oldest != nil && w.started[oldest.at.Unix()] { // It was dropped.
-		w.plan.remove(oldest.at)
+		w.plan.removeWaiting(oldest.at)
 		oldest = w.plan.oldestOverdue(w.now)
 	}
 	if w.ruleStart.After(w.now) {
 		w.ruleStart = w.now
 	}
 	for range mostSteps {
-		next := w.plan.look(w.now)
+		next := w.plan.nextDecision(w.now)
 		if errors.Is(next.problem, ErrSkippedRun) {
 			require.True(w.t, next.at.After(w.ruleStart), "a time before the change")
 			second := next.at.Unix()
@@ -129,25 +129,25 @@ func (w *world) look(crash func() bool) (wait time.Duration, problems []decision
 		if next.problem != nil {
 			return firstPause, append(problems, next)
 		}
-		if next.store.IsZero() {
+		if next.storeAt.IsZero() {
 			return next.wait, problems
 		}
 		require.Empty(w.t, w.overdue(), "no run is stored while one is overdue")
-		second := next.store.Unix()
+		second := next.storeAt.Unix()
 		if w.full && !w.stored[second] {
-			w.plan.addFailure(next.store, w.now)
+			w.plan.addFailure(next.storeAt, w.now)
 			return firstPause, problems
 		}
-		anew := !w.stored[second]
+		isNew := !w.stored[second]
 		w.stored[second] = true
-		if anew {
+		if isNew {
 			w.mine[second] = true
 		}
 		if crash() {
 			w.restart()
 			return 0, problems
 		}
-		w.plan.addStored(next.store, anew, w.now)
+		w.plan.addStored(next.storeAt, isNew, w.now)
 	}
 	w.t.Fatal("the plan does not come to rest")
 	return 0, nil
@@ -240,7 +240,7 @@ func TestPlanInARandomWorld(t *testing.T) {
 func checkCalmWorld(t *testing.T, world *world, seed uint64) {
 	t.Helper()
 	world.full, world.busy = false, false
-	settled := world.now.Add(2 * longestWait)
+	settled := world.now.Add(2 * longestPause)
 	for world.now.Before(settled) {
 		world.work()
 		wait, _ := world.look(never)
@@ -288,8 +288,8 @@ func TestPlanTriesAFailedTimeAgain(t *testing.T) {
 	first := began.Add(time.Hour)
 	var tries []time.Duration
 	for world.now.Before(first.Add(3 * time.Hour)) {
-		if next := world.plan.look(world.now); !next.store.IsZero() {
-			assert.Equal(t, first, next.store, "no other time comes in between")
+		if next := world.plan.nextDecision(world.now); !next.storeAt.IsZero() {
+			assert.Equal(t, first, next.storeAt, "no other time comes in between")
 			tries = append(tries, world.now.Sub(began))
 		}
 		wait, _ := world.look(never)
@@ -298,7 +298,7 @@ func TestPlanTriesAFailedTimeAgain(t *testing.T) {
 	assert.Equal(t, []time.Duration{0, 1e9, 3e9, 7e9, 15e9, 31e9, 63e9, 123e9, 183e9}, tries[:9])
 
 	world.full = false
-	world.now = world.now.Add(longestWait)
+	world.now = world.now.Add(longestPause)
 	world.look(never)
 	assert.Equal(t, map[int64]bool{first.Unix(): true}, world.stored, "the late run blocks others")
 

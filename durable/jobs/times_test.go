@@ -119,7 +119,7 @@ func TestAStartAheadOfTheClockDoesNotLast(t *testing.T) {
 		"behind": {now.Add(-time.Minute), now.Add(-time.Minute)},
 		"ahead":  {now.Add(time.Hour), now},
 	} {
-		old := &schedule{times: hourly, start: &start{at: tc.began, times: hourly}}
-		assert.Equal(t, tc.want, startAfterSet(old, hourly, now).at, name)
+		old := &schedule{rule: hourly, epoch: &epoch{beganAt: tc.began, rule: hourly}}
+		assert.Equal(t, tc.want, epochAfterSet(old, hourly, now).beganAt, name)
 	}
 }

@@ -66,26 +66,27 @@ type Config struct {
 type Queue struct {
 	durable *durable.Queue
 	worker  worker.Config
-	maxKind durable.Bytes
-	ids     generatedIDs
-	running atomic.Bool
-	// onProblem is nil without a Config.OnScheduleProblem.
-	onProblem func(ctx context.Context, problem ScheduleProblem)
+	// maxKindBytes is the MaxCodec of the store.
+	maxKindBytes durable.Bytes
+	ids          generatedIDs
+	running      atomic.Bool
+	// onScheduleProblem is nil without a Config.OnScheduleProblem.
+	onScheduleProblem func(ctx context.Context, problem ScheduleProblem)
 	// warned is set once a Dispatch without Run was reported.
 	warned atomic.Bool
-	// storeChecked is set once checkPeriodicStore has succeeded.
-	storeChecked atomic.Bool
+	// periodicStoreChecked is set once checkPeriodicStore has succeeded.
+	periodicStoreChecked atomic.Bool
 
 	mu    sync.Mutex
 	kinds map[string]registration
-	// names has the hash of the name as its key.
-	names map[uint64]*nameState
-	// storing is nil unless Run is active and there is an onProblem.
-	storing *storing
-	// sealed is why Handle and Schedule are too late, or empty.
-	sealed string
-	closed bool
-	active map[*activeCall]struct{}
+	// nameStates has the hash of the name as its key.
+	nameStates map[uint64]*nameState
+	// storer is nil unless Run is active and there is an onScheduleProblem.
+	storer *runStorer
+	// sealedBy is the call after which Handle and Schedule are too late, or empty.
+	sealedBy string
+	closed   bool
+	active   map[*activeCall]struct{}
 }
 
 // activeCall is a Run or a RelayOutbox that has not returned.
@@ -117,19 +118,19 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 	}
 
 	queue := &Queue{
-		durable:   store,
-		maxKind:   store.Snapshot().Store.Policy.MaxCodec,
-		onProblem: config.OnScheduleProblem,
-		kinds:     make(map[string]registration),
-		names:     make(map[uint64]*nameState),
-		active:    make(map[*activeCall]struct{}),
+		durable:           store,
+		maxKindBytes:      store.Snapshot().Store.Policy.MaxCodec,
+		onScheduleProblem: config.OnScheduleProblem,
+		kinds:             make(map[string]registration),
+		nameStates:        make(map[uint64]*nameState),
+		active:            make(map[*activeCall]struct{}),
 	}
 	queue.ids.start()
 	queue.worker = worker.Config{
 		Workers:     config.Workers,
 		Handler:     queue.Dispatch,
-		Timeout:     orDefault(config.Timeout, defaultTimeout),
-		StopTimeout: orDefault(config.StopTimeout, defaultStopTimeout),
+		Timeout:     defaultOrNoLimit(config.Timeout, defaultTimeout),
+		StopTimeout: defaultOrNoLimit(config.StopTimeout, defaultStopTimeout),
 		OnFailure:   config.OnFailure,
 		OnAttempt:   config.OnAttempt,
 	}
@@ -151,7 +152,7 @@ func validate(config Config) error {
 		}
 	}
 	if config.Store.ReceiptRetention < 0 {
-		return errKeepsReceipts
+		return errReceiptsStayForever
 	}
 	return nil
 }
@@ -166,7 +167,7 @@ func checkProducers(policy durable.Policy) error {
 	return nil
 }
 
-var errKeepsReceipts = fmt.Errorf(
+var errReceiptsStayForever = fmt.Errorf(
 	"receipts that stay forever, set Store.ReceiptRetention: %w", durable.ErrInvalidInput,
 )
 
@@ -174,7 +175,7 @@ var errKeepsReceipts = fmt.Errorf(
 func checkStore(ctx context.Context, store *durable.Queue) error {
 	info := store.Snapshot().Store
 	if info.ReceiptRetention < 0 {
-		return errKeepsReceipts
+		return errReceiptsStayForever
 	}
 	if err := checkProducers(info.Policy); err != nil {
 		return err
@@ -185,7 +186,7 @@ func checkStore(ctx context.Context, store *durable.Queue) error {
 func checkRetirement(ctx context.Context, store *durable.Queue, producers ...[16]byte) error {
 	ids := make([]durable.ID, len(producers))
 	for index, producer := range producers {
-		ids[index].Producer = producer
+		ids[index].Producer = producer // The floor is that of the producer, so any sequence shows it.
 	}
 	statuses, err := store.Lookup(ctx, ids)
 	if err != nil {
@@ -203,8 +204,9 @@ func checkRetirement(ctx context.Context, store *durable.Queue, producers ...[16
 	return nil
 }
 
-// orDefault returns fallback for zero, and zero, which means no limit, for a negative limit.
-func orDefault(limit, fallback time.Duration) time.Duration {
+// defaultOrNoLimit returns fallback for zero, and zero, which means no limit to a worker, for a
+// negative limit.
+func defaultOrNoLimit(limit, fallback time.Duration) time.Duration {
 	if limit == 0 {
 		return fallback
 	}
@@ -253,7 +255,7 @@ func (q *Queue) begin(ctx context.Context, name string) (context.Context, func()
 	if q.closed {
 		return nil, nil, fmt.Errorf("the queue is closed: %w", durable.ErrStopped)
 	}
-	q.sealed = cmp.Or(q.sealed, name)
+	q.sealedBy = cmp.Or(q.sealedBy, name)
 	ctx, stop := context.WithCancel(ctx)
 	call := &activeCall{stop: stop, finished: make(chan struct{})}
 	q.active[call] = struct{}{}
@@ -270,16 +272,19 @@ func (q *Queue) end(call *activeCall) {
 
 // Close stops each [Queue.Run] and [Queue.RelayOutbox] that is active, waits for them, and closes
 // the store. Running functions get Config.StopTimeout to finish, and a relay needs up to about 20
-// seconds if its source and its OnProblem are slow. Do not call Close from a function of a job,
-// from either OnFailure, OnProblem, or OnScheduleProblem, or from the source of a relay, because it
-// would wait for itself. A function that ignores its canceled context blocks Close for as long as
-// it runs, and so does a source or a callback that does. Storing a run of a schedule can take up
-// to 10 seconds. Later calls return the same result.
+// seconds if its source and its OnProblem are slow. A function that ignores its canceled context
+// blocks Close for as long as it runs, and so does a source or a callback that does. Storing a run
+// of a schedule can take up to 10 seconds. Later calls return the same result.
+//
+// Do not call Close from a function of a job, from either OnFailure, OnProblem, or
+// OnScheduleProblem, or from the source of a relay, because it would wait for itself.
 func (q *Queue) Close() error {
 	q.mu.Lock()
-	q.closed, q.sealed = true, cmp.Or(q.sealed, "Close")
+	q.closed = true
+	q.sealedBy = cmp.Or(q.sealedBy, "Close")
 	active := slices.Collect(maps.Keys(q.active))
 	q.mu.Unlock()
+
 	for _, call := range active {
 		call.stop()
 	}

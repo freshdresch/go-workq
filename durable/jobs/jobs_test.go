@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 	stacks = stacks[:runtime.Stack(stacks, true)]
 	if bytes.Contains(stacks, []byte("go-workq/durable.(")) ||
 		bytes.Contains(stacks, []byte("worker.(*pool)")) ||
-		bytes.Contains(stacks, []byte("jobs.(*storing)")) {
+		bytes.Contains(stacks, []byte("jobs.(*runStorer)")) {
 		fmt.Fprintf(os.Stderr, "a goroutine outlived its queue:\n%s\n", stacks)
 		code = 1
 	}

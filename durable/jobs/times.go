@@ -88,21 +88,25 @@ func (d daily) on(year int, month time.Month, day int) (first time.Time, exists 
 	midnight := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 
 	// No zone is a whole day away from UTC, so the search starts before the time.
-	period := wanted.Add(-24 * time.Hour).In(d.location)
-	before := offsetOf(period)
+	inPeriod := wanted.Add(-24 * time.Hour).In(d.location)
+	previousOffset := offsetOf(inPeriod)
 	for {
-		start, end := period.ZoneBounds()
-		offset := offsetOf(period)
+		start, end := inPeriod.ZoneBounds()
+		offset := offsetOf(inPeriod)
 		moment := wanted.Add(-offset)
 		if !end.IsZero() && !moment.Before(end) {
-			period, before = end, offset
+			inPeriod = end
+			previousOffset = offset
 			continue
 		}
 		if start.IsZero() || !moment.Before(start) {
 			return moment.In(d.location), true
 		}
 
-		gapStart, gapEnd := start.Add(before).UTC(), start.Add(offset).UTC()
+		// A gap from one midnight to the next skips the whole date, such as when a country moves across
+		// the date line.
+		gapStart := start.Add(previousOffset).UTC()
+		gapEnd := start.Add(offset).UTC()
 		skipped := !gapStart.After(midnight) && !gapEnd.Before(midnight.Add(24*time.Hour))
 		return start, !skipped
 	}
@@ -115,38 +119,38 @@ func offsetOf(moment time.Time) time.Duration {
 
 // nextTime asks a rule and refuses an answer that breaks the contract. A panic of the rule becomes
 // an error.
-func nextTime(times Times, after time.Time) (next time.Time, err error) {
+func nextTime(rule Times, after time.Time) (next time.Time, err error) {
 	defer func() {
 		if value := recover(); value != nil {
 			panicked := &worker.PanicError{Value: value, Stack: debug.Stack()}
 			next, err = time.Time{}, fmt.Errorf("Times.Next after %v: %w", after, panicked)
 		}
 	}()
-	next = times.Next(after.Local())
+	next = rule.Next(after.Local())
 	if next.IsZero() {
 		return time.Time{}, nil
 	}
-	if reason := unusable(next, after); reason != nil {
-		return time.Time{}, fmt.Errorf("Times.Next after %v returned %v: %w", after, next, reason)
+	if err := checkUsable(next, after); err != nil {
+		return time.Time{}, fmt.Errorf("Times.Next after %v returned %v: %w", after, next, err)
 	}
 	return time.Unix(next.Unix(), 0), nil
 }
 
-func hasTime(times Times, at time.Time) (bool, error) {
-	next, err := nextTime(times, at.Add(-time.Second))
+func hasTime(rule Times, at time.Time) (bool, error) {
+	next, err := nextTime(rule, at.Add(-time.Second))
 	return next.Equal(at), err
 }
 
 // haveSameNextTimes compares the first two times after a moment, because normally the queue has
 // stored no others. Two rules that both give an error count as equal.
-func haveSameNextTimes(old, added Times, after time.Time) bool {
+func haveSameNextTimes(oldRule, newRule Times, after time.Time) bool {
 	for range 2 {
-		oldNext, oldErr := nextTime(old, after)
-		addedNext, addedErr := nextTime(added, after)
-		if oldErr != nil || addedErr != nil {
-			return oldErr != nil && addedErr != nil
+		oldNext, oldErr := nextTime(oldRule, after)
+		newNext, newErr := nextTime(newRule, after)
+		if oldErr != nil || newErr != nil {
+			return oldErr != nil && newErr != nil
 		}
-		if !oldNext.Equal(addedNext) {
+		if !oldNext.Equal(newNext) {
 			return false
 		}
 
@@ -158,7 +162,7 @@ func haveSameNextTimes(old, added Times, after time.Time) bool {
 	return true
 }
 
-func unusable(next, after time.Time) error {
+func checkUsable(next, after time.Time) error {
 	if !next.After(after) {
 		return errors.New("the time is not later")
 	}
@@ -172,8 +176,8 @@ func unusable(next, after time.Time) error {
 }
 
 // checkRule asks for the time after a moment, and again from two moments just before that time.
-func checkRule(times Times, after time.Time) error {
-	next, err := nextTime(times, after)
+func checkRule(rule Times, after time.Time) error {
+	next, err := nextTime(rule, after)
 	if err != nil || next.IsZero() {
 		return err
 	}
@@ -182,7 +186,7 @@ func checkRule(times Times, after time.Time) error {
 		if later.Before(after) {
 			continue
 		}
-		again, err := nextTime(times, later)
+		again, err := nextTime(rule, later)
 		if err != nil {
 			return err
 		}

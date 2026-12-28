@@ -257,7 +257,7 @@ func TestOnAttemptGetsEachRegisteredKind(t *testing.T) {
 	}, attempts)
 }
 
-func TestChoicesOfKinds(t *testing.T) {
+func TestOptionsOfKinds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ kind, own jobs.KindOptions }{
 		{jobs.KindOptions{MaxAttempts: 3}, jobs.KindOptions{MaxAttempts: 4}},

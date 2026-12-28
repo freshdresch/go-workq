@@ -42,7 +42,7 @@ func (q *Queue) SetSchedule(ctx context.Context, periodic Periodic) error {
 	if q.durable.Snapshot().AdmissionStopped {
 		return fmt.Errorf("schedule %q: %w", added.name, durable.ErrStopped)
 	}
-	if !q.storeChecked.Load() {
+	if !q.periodicStoreChecked.Load() {
 		if err := q.checkPeriodicStore(ctx); err != nil {
 			return err
 		}
@@ -57,7 +57,9 @@ func (q *Queue) SetSchedule(ctx context.Context, periodic Periodic) error {
 		}
 
 		next := *added
-		next.start = startAfterSet(old, added.times, wallClock())
+		// The central step: if the times do not change, the schedule stays in its epoch, so its runs,
+		// its plan, and what was reported stay as they are.
+		next.epoch = epochAfterSet(old, added.rule, wallClock())
 		swapped, err := q.swapSchedule(old, &next)
 		if err != nil {
 			return asInvalidInput(err)
@@ -69,13 +71,13 @@ func (q *Queue) SetSchedule(ctx context.Context, periodic Periodic) error {
 	return contextError(ctx)
 }
 
-// startAfterSet returns the start of old if its times do not change, or else a new one. A start
-// after now comes from a clock that was ahead, so it must not last.
-func startAfterSet(old *schedule, times Times, now time.Time) *start {
-	if old != nil && !old.start.at.After(now) && haveSameNextTimes(old.times, times, now) {
-		return old.start
+// epochAfterSet returns the epoch of old if its times do not change, or else a new one. An epoch
+// that began after now comes from a clock that was ahead, so it must not last.
+func epochAfterSet(old *schedule, rule Times, now time.Time) *epoch {
+	if old != nil && !old.epoch.beganAt.After(now) && haveSameNextTimes(old.rule, rule, now) {
+		return old.epoch
 	}
-	return &start{at: now, times: times}
+	return &epoch{beganAt: now, rule: rule}
 }
 
 func asInvalidInput(err error) error {
@@ -94,10 +96,10 @@ func (q *Queue) swapSchedule(old, next *schedule) (swapped bool, err error) {
 		return false, err
 	}
 
-	next.since = wallClock()
+	next.ruleSince = wallClock()
 	state := q.setPresent(next)
-	if q.storing != nil && next.restartedSince(old) {
-		q.storing.noteChange(state)
+	if q.storer != nil && !inSameEpoch(old, next) {
+		q.storer.noteRestart(state)
 	}
 	return true, nil
 }
@@ -110,7 +112,7 @@ func (q *Queue) swapSchedule(old, next *schedule) (swapped bool, err error) {
 func (q *Queue) RemoveSchedule(name string) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	state := q.names[hashName(name)]
+	state := q.nameStates[hashName(name)]
 	if state == nil || state.name != name || state.present == nil {
 		return false
 	}
@@ -123,7 +125,7 @@ func (q *Queue) Schedules() []string {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	var names []string
-	for _, state := range q.names {
+	for _, state := range q.nameStates {
 		if state.present != nil {
 			names = append(names, state.name)
 		}

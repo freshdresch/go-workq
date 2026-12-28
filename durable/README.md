@@ -998,12 +998,12 @@ jobs.HandleWith(queue, sendWelcome, jobs.KindOptions{LimitName: "mail-api"})
 
 `HandleWith` panics if the configuration does not have the limit. `KindOptions` can also set `MaxAttempts`, `Priority`, and [`LeaveKeyWhenDead`](#let-later-records-run). They apply to every job of the kind from `Submit`, `SubmitWith`, `SubmitBatch`, and [`RelayOutbox`](#relay-typed-jobs).
 
-- **A choice in `jobs.Options` wins, and its zero value means the choice of the kind.** A single submission can therefore name another limit, but it cannot go back to no limit, to the normal priority, to the maximum of attempts of the session, or to stopping its key. To let some jobs past a limit, configure another one with `Unlimited`, and name it in their options.
-- **The choices apply when a job is stored.** Jobs that are already in the queue keep their own. If you change or remove the limit of a kind, leave the old one in the configuration until its jobs are gone, or they do not run. If you give a kind its first limit, the jobs that are already stored run without it.
+- **An option in `jobs.Options` wins, and its zero value means that of the kind.** A single submission can therefore name another limit, but it cannot go back to no limit, to the normal priority, to the maximum of attempts of the session, or to stopping its key. To let some jobs past a limit, configure another one with `Unlimited`, and name it in their options.
+- **The options apply when a job is stored.** Jobs that are already in the queue keep their own. If you change or remove the limit of a kind, leave the old one in the configuration until its jobs are gone, or they do not run. If you give a kind its first limit, the jobs that are already stored run without it.
 - **After a change, [`SkipIfWaiting`](#skip-work-that-already-waits) does not match older jobs** with another limit, `MaxAttempts`, or `LeaveKeyWhenDead`, or with a lower priority. For a while, one equal job of each form can wait.
 - **Kinds that share a `SerialKey` need the same `LeaveKeyWhenDead`,** because each job decides for itself whether it stops the key once it is dead. After a change, an older job still does what it was stored with.
-- **If several programs open the store, one after the other, register the kinds in one function that they share.** Otherwise, a program that lacks a choice stores jobs without it, and one that lacks a kind fails its jobs.
-- **A submission through `queue.Durable()` knows no kinds,** so its entries need their own `LimitName`. The `Entry` of a `Submission` already has the choices of its kind.
+- **If several programs open the store, one after the other, register the kinds in one function that they share.** Otherwise, a program that lacks an option stores jobs without it, and one that lacks a kind fails its jobs.
+- **A submission through `queue.Durable()` knows no kinds,** so its entries need their own `LimitName`. The `Entry` of a `Submission` already has the options of its kind.
 
 ## Skip work that already waits
 
@@ -1124,7 +1124,7 @@ CREATE TABLE IF NOT EXISTS outbox(
 CREATE INDEX IF NOT EXISTS outbox_unsettled ON outbox(sequence) WHERE settled_at IS NULL;
 ```
 
-If you use `Priority`, `RunAt`, `MaxAttempts`, `LimitName`, `SkipIfWaiting`, or `LeaveKeyWhenDead`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the job gets the default, or with [typed jobs](#relay-typed-jobs) the choice of its kind.
+If you use `Priority`, `RunAt`, `MaxAttempts`, `LimitName`, `SkipIfWaiting`, or `LeaveKeyWhenDead`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the job gets the default, or with [typed jobs](#relay-typed-jobs) the option of its kind.
 
 **Set `synchronous=FULL`, or a power loss can keep the job and lose the change.** The driver `mattn/go-sqlite3` selects `NORMAL` by default. In its data source name, use `?_journal_mode=WAL&_synchronous=FULL&_txlock=immediate`. With `_txlock=immediate`, a transaction waits for the write lock at its start. Without it, one that reads first and then writes fails if the relay or another writer commits in between. On macOS, also run `PRAGMA fullfsync=1` on each connection, as the example does.
 
@@ -1241,7 +1241,7 @@ After each of these problems, the relay waits for `PollInterval` before the next
 
 ### Relay typed jobs
 
-With typed jobs, write the kind and the JSON from `jobs.Encode` into the codec and the payload, and call `RelayOutbox` in place of `outbox.Run`. It gives each row [the choices of its kind](#set-the-limit-of-a-kind) for the fields that the row leaves at zero, so the table needs a column only for choices that differ between jobs of a kind:
+With typed jobs, write the kind and the JSON from `jobs.Encode` into the codec and the payload, and call `RelayOutbox` in place of `outbox.Run`. It gives each row [the options of its kind](#set-the-limit-of-a-kind) for the fields that the row leaves at zero, so the table needs a column only for options that differ between jobs of a kind:
 
 ```go
 err := queue.RelayOutbox(ctx, outbox.Config{
