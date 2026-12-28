@@ -127,8 +127,7 @@ func (w *world) look(crash func() bool) (wait time.Duration, problems []decision
 			require.False(w.t, waits, "%v is not skipped", next.at)
 		}
 		if next.problem != nil {
-			problems = append(problems, next)
-			continue
+			return firstPause, append(problems, next)
 		}
 		if next.store.IsZero() {
 			return next.wait, problems
@@ -137,7 +136,7 @@ func (w *world) look(crash func() bool) (wait time.Duration, problems []decision
 		second := next.store.Unix()
 		if w.full && !w.stored[second] {
 			w.plan.addFailure(next.store, w.now)
-			continue
+			return firstPause, problems
 		}
 		anew := !w.stored[second]
 		w.stored[second] = true

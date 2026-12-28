@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,10 +28,10 @@ type rule struct {
 
 func (r *rule) Next(after time.Time) time.Time { return r.next(after) }
 
-func (p *program) dates(minutes ...int) jobs.Times {
+func (p *program) dates(minutes ...float64) jobs.Times {
 	return &rule{func(after time.Time) time.Time {
 		for _, minute := range minutes {
-			if at := p.began.Add(time.Duration(minute) * time.Minute); at.After(after) {
+			if at := p.began.Add(p.duration(minute)); at.After(after) {
 				return at
 			}
 		}
@@ -176,6 +177,15 @@ func TestSetScheduleWhileTheQueueRuns(t *testing.T) {
 			periodic.LatestOnly = true
 			require.NoError(p.t, queue.SetSchedule(p.t.Context(), periodic))
 		}, []string{"1: run 1 90s", `2: "report" of "note" at 2: skipped run`}},
+		"LatestOnly after the latest run has ended": {0, 4, func(p *program, queue *jobs.Queue) {
+			periodic := jobs.Periodic{
+				Name: "report", Times: jobs.Every(90 * time.Second), Args: note{"fail"}, LatestOnly: true,
+			}
+			require.NoError(p.t, queue.SetSchedule(p.t.Context(), periodic))
+			p.sleepUntil(3.2)
+			periodic.Times = hourly
+			require.NoError(p.t, queue.SetSchedule(p.t.Context(), periodic))
+		}, []string{"1.5: run 1.5 fail", "2.5: run 1.5 fail", "3: run 3 fail"}},
 		"a denser rule while a run is overdue": {0, 101.5, func(p *program, queue *jobs.Queue) {
 			p.set(queue, hourly, note{"x"})
 			p.sleepUntil(59)
@@ -196,6 +206,14 @@ func TestSetScheduleWhileTheQueueRuns(t *testing.T) {
 			p.sleepUntil(0.9)
 			p.set(queue, p.dates(1, 60), note{"x"})
 		}, []string{"2: run 1 x"}},
+		"other times while a callback about the old ones blocks": {0, 4, func(
+			p *program,
+			queue *jobs.Queue,
+		) {
+			p.set(queue, p.dates(), note{"x"})
+			p.sleepUntil(0.9)
+			p.set(queue, p.dates(1.5, 60), note{"x"})
+		}, []string{fmt.Sprintf("%v: run 1.5 x", 2+time.Second.Minutes())}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -204,7 +222,7 @@ func TestSetScheduleWhileTheQueueRuns(t *testing.T) {
 				report := p.config.OnScheduleProblem
 				p.config.OnScheduleProblem = func(ctx context.Context, problem jobs.ScheduleProblem) {
 					report(ctx, problem)
-					if problem.Name == "broken" {
+					if problem.ScheduledAt.IsZero() {
 						time.Sleep(2 * time.Minute)
 					}
 				}
@@ -315,6 +333,95 @@ func TestAChangeWhileDispatchAsksTheRule(t *testing.T) {
 	}
 }
 
+// TestASetThatLosesTheRace changes the schedule while another set asks its old rule.
+func TestASetThatLosesTheRace(t *testing.T) {
+	const freeAt = 30
+	everyMinute := jobs.Every(time.Minute)
+	for name, tc := range map[string]struct {
+		times jobs.Times
+		act   func(p *program, queue *jobs.Queue)
+		want  []string
+	}{
+		"to another set": {jobs.Every(time.Hour), func(p *program, queue *jobs.Queue) {
+			p.set(queue, p.dates(21), note{"other"})
+		}, []string{"30: run 21 x"}},
+		"to a removal": {everyMinute, func(_ *program, queue *jobs.Queue) {
+			queue.RemoveSchedule("report")
+		}, []string{`26: "report" of "note" at 26: skipped run`, "30: run 20 x"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newProgram(t)
+				p.config.Workers = 1
+				queue, stop := p.start(p.notes)
+				_, err := queue.Submit(t.Context(), note{fmt.Sprintf("%dm", freeAt)})
+				require.NoError(t, err)
+
+				var slow atomic.Bool
+				p.sleepUntil(19)
+				p.set(queue, &rule{func(after time.Time) time.Time {
+					if slow.CompareAndSwap(true, false) {
+						p.sleepUntil(25.5)
+					}
+					return tc.times.Next(after)
+				}}, note{"x"})
+				p.sleepUntil(20.1)
+				slow.Store(true)
+				var losing sync.WaitGroup
+				losing.Go(func() { p.set(queue, tc.times, note{"x"}) })
+				synctest.Wait()
+				tc.act(p, queue)
+				losing.Wait()
+				p.sleepUntil(freeAt + 0.5)
+				stop()
+				assert.Equal(t, tc.want, p.seenRuns()[:len(tc.want)])
+			})
+		})
+	}
+}
+
+func TestASetWhileARunIsBeingStored(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newProgram(t)
+		var err error
+		p.config.Store.Runtime, err = durable.DefaultRuntime(durable.Policy{})
+		require.NoError(t, err)
+		// Each submission waits this long for others.
+		p.config.Store.Runtime.Group.MaxDelay = 2 * time.Second
+		queue, stop := p.start(p.notes)
+		p.set(queue, p.dates(3, 13), note{"x"}) // Time 13 is near at once.
+		time.Sleep(time.Second)
+		p.set(queue, p.dates(5), note{"x"})
+		p.sleepUntil(14)
+		stop()
+		lines := p.seenRuns()
+		require.Len(t, lines, 2, "only the run that was being stored has an old time")
+		assert.Contains(t, lines[0], "at 3: stale run")
+		assert.Contains(t, lines[1], "run 5 x")
+	})
+}
+
+func TestACallbackThatSetsABrokenScheduleAgainCannotSpin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newProgram(t)
+		var queue *jobs.Queue
+		report := p.config.OnScheduleProblem
+		p.config.OnScheduleProblem = func(ctx context.Context, problem jobs.ScheduleProblem) {
+			report(ctx, problem)
+			queue.RemoveSchedule("report")
+			p.set(queue, p.dates(), note{})
+		}
+		_, stop := p.start(func(opened *jobs.Queue) {
+			queue = opened
+			p.notes(queue)
+			p.set(queue, p.dates(), note{})
+		})
+		time.Sleep(10500 * time.Millisecond)
+		assert.Len(t, p.seen(), 11, "one at the start, and one for each second")
+		stop()
+	})
+}
+
 func TestRemoveScheduleWhileARuleHangs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newProgram(t)
@@ -356,7 +463,7 @@ func TestManyChangesWhileRunsWait(t *testing.T) {
 		_, err := queue.Submit(t.Context(), note{fmt.Sprintf("%dm", freeAt)})
 		require.NoError(t, err)
 		for change := range changes {
-			p.set(queue, p.dates(firstMinute+change), note{"old"})
+			p.set(queue, p.dates(float64(firstMinute+change)), note{"old"})
 			synctest.Wait()
 		}
 		p.sleepUntil(allDue)
