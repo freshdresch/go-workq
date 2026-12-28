@@ -280,7 +280,7 @@ func (c collector) addRecords(snapshot durable.Snapshot) {
 			each.since, Label{"priority", each.priority.String()})
 	}
 	c.timestamp("workq_held_since_timestamp_seconds",
-		"Since when the record is held that is held the longest.", snapshot.HeldSince)
+		"When the record that has been held the longest was received.", snapshot.HeldSince)
 	c.gauge("workq_waiting_receive_calls", "Calls of Receive that wait for a record.",
 		float64(snapshot.Delivery.Receivers))
 	c.gauge("workq_stopped_keys", "Serial keys that a dead record stops.",
@@ -346,7 +346,7 @@ func (c collector) addLimit(limit durable.LimitStats) {
 		"1 if the session has the limit, and 0 if its records do not start.",
 		limit.Configured, name)
 	c.timestamp("workq_limit_held_since_timestamp_seconds",
-		"Since when the record of the limit is held that is held the longest.",
+		"When the record of the limit that has been held the longest was received.",
 		limit.HeldSince, name)
 	c.timestamp("workq_limit_ready_since_timestamp_seconds",
 		"Since when a record of the limit has been ready and waits.", limit.BacklogSince, name)

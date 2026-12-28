@@ -189,8 +189,8 @@ Each metric has the label `queue`. Times are in seconds, and sizes in bytes.
 - **A time or a size that does not exist is absent, and never 0**, such as `workq_held_since_timestamp_seconds` while nobody holds a record. Counts and flags are always there. Of a closed queue, only the state, the flags, the counters, the time of the commits, the start of the session, and the metrics of attempts remain.
 - The times of the backlog leave out the records that `BacklogSince` [leaves out](#monitor-the-queue). The waits in `workq_attempt_wait_seconds` cover them, once they run.
 - **The histograms hold all outcomes, so many fast failures lower the percentiles.** Look at the share of failures beside them. Their longest bucket ends at 1 hour.
-- A record that was released keeps the time at which it became ready, so its next wait includes the first attempt.
-- A run of a [schedule](README.md#run-a-periodic-job) that was skipped or is stale counts as acknowledged, with a duration near zero.
+- A record that was released keeps the time at which it became ready. Its next wait in `workq_attempt_wait_seconds` therefore includes the first attempt, and after a restart, `workq_ready_since_timestamp_seconds` can be old for a moment.
+- A run of a [schedule](README.md#run-a-periodic-job) that was skipped or is stale counts as acknowledged, with a duration near zero. If a new release changes the kind of a schedule, the runs that were stored before count under the old kind.
 - A kind can come from outside, so the number of its series is bounded. After 100 kinds that are not expected, further ones count as `_other`. Each kind has about 45 series.
 - A name of a kind or a limit that is not valid UTF-8, or that begins with a quotation mark, is quoted as in Go, such as `"\xff"`.
 
@@ -233,7 +233,7 @@ rate(workq_records_accepted_total[5m])
 
 The counters begin at zero with each session and do not have what `Open` did. `workq_recovered_attempts` has that: the records with the result `canceled` ended, and those with `dead` became dead, without a change of a counter.
 
-All places of a limit have been taken for more than 10 minutes, so a handler that hangs can stop the limit:
+All places of a limit are taken, and one record has been held for more than 10 minutes. A handler that hangs takes a place, and with a `MaxRunning` of 1, it stops the limit:
 
 ```promql
 time() - workq_limit_held_since_timestamp_seconds > 600
