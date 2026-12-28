@@ -41,11 +41,11 @@ Outcomes.Skipped checked, exact true
 Queue.Limits compared
 Record.Blocking compared, false
 Record.Blocking compared, true
-RetryNow after leaving, with a head that is dead
-RetryNow after leaving, with a head that is held
-RetryNow after leaving, with a head that is scheduled
-RetryNow after leaving, with an empty line
-RetryNow after leaving, with no certain head
+RetryNow after freeing the key, with a head that is dead
+RetryNow after freeing the key, with a head that is held
+RetryNow after freeing the key, with a head that is scheduled
+RetryNow after freeing the key, with an empty line
+RetryNow after freeing the key, with no certain head
 StoreInfo compared with a stopped key
 StoreInfo compared with the keys
 batches without a result
@@ -133,7 +133,7 @@ starts with an unclear limit
 stored beside a record that was dead
 stored beside a record that was held
 stored beside a record that was less urgent
-stored beside a record that was with another choice to leave the key
+stored beside a record that was with another choice to free the key
 stored beside a record that was with another limit
 stored beside a record that was with another maximum
 stored beside a record that was without the flag after a failure

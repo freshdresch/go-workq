@@ -49,7 +49,7 @@
 //
 // Records with the same Entry.SerialKey run one at a time, in the order in which the queue accepted
 // them. A dead record stops its key until it is retried and acknowledged, is dropped, or expires.
-// With Entry.LeaveKeyWhenDead, it leaves the key instead, and the next record runs.
+// With Entry.FreeSerialKeyWhenDead, it frees the key instead, and the next record runs.
 // StoreInfo.StoppedKeys counts the stopped keys.
 //
 // With [Synchronized], a record starts only after the end of the one before it is safe from a power

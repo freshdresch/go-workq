@@ -639,7 +639,7 @@ func readCrashLogicalSnapshot(t *testing.T, directory string) crashLogicalSnapsh
 	 quote(ack_token)||','||quote(failed_attempts)||','||quote(max_attempts)||','||
 	 quote(failed_at)||','||quote(state_at)||','||quote(started)||','||quote(accepted_at)||','||
 	 quote(serial_key)||','||quote(priority)||','||quote(absorbs_equal)||','||
-	 quote(limit_number)||','||quote(leaves_key) FROM receipts ORDER BY id LIMIT 6`)
+	 quote(limit_number)||','||quote(frees_serial_key) FROM receipts ORDER BY id LIMIT 6`)
 	snapshot.payloads = readCrashLogicalRows(t, db, `SELECT
 	 quote(id)||','||quote(codec)||','||quote(payload)||','||quote(payload_length)
 	 FROM payloads ORDER BY id LIMIT 6`)

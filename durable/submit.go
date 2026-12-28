@@ -180,7 +180,7 @@ func (q *Queue) validateSubmit(
 }
 
 // copyEntries leaves out the serial keys and the names of the limits, because the queue keeps only
-// hashes and numbers of them. LeaveKeyWhenDead means nothing without a key.
+// hashes and numbers of them. FreeSerialKeyWhenDead means nothing without a key.
 func copyEntries(entries []Entry, payloadBytes int) []Entry {
 	if len(entries) == 0 {
 		return nil
@@ -192,14 +192,14 @@ func copyEntries(entries []Entry, payloadBytes int) []Entry {
 		end := offset + len(entry.Payload)
 		copy(arena[offset:end], entry.Payload)
 		copied[index] = Entry{
-			ID:               entry.ID,
-			Codec:            strings.Clone(entry.Codec),
-			Payload:          arena[offset:end:end],
-			MaxAttempts:      entry.MaxAttempts,
-			Priority:         entry.Priority,
-			SkipIfWaiting:    entry.SkipIfWaiting,
-			LeaveKeyWhenDead: entry.LeaveKeyWhenDead && entry.SerialKey != "",
-			RunAt:            entry.RunAt,
+			ID:                    entry.ID,
+			Codec:                 strings.Clone(entry.Codec),
+			Payload:               arena[offset:end:end],
+			MaxAttempts:           entry.MaxAttempts,
+			Priority:              entry.Priority,
+			SkipIfWaiting:         entry.SkipIfWaiting,
+			FreeSerialKeyWhenDead: entry.FreeSerialKeyWhenDead && entry.SerialKey != "",
+			RunAt:                 entry.RunAt,
 		}
 		offset = end
 	}
@@ -558,7 +558,7 @@ func (s *store) insertRecord(ctx context.Context, record newRecord) error {
 		entry.Priority,
 		entry.SkipIfWaiting,
 		record.limit,
-		entry.LeaveKeyWhenDead,
+		entry.FreeSerialKeyWhenDead,
 	)
 	if err != nil {
 		return err

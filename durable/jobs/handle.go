@@ -60,7 +60,7 @@ type registration struct {
 // The options apply when a job is stored, and older jobs keep their own. Leave an old limit in
 // Config.Store.Limits until its jobs are gone. Jobs from before the first limit of a kind run
 // without it. Options.SkipIfWaiting does not match older jobs with another MaxAttempts, LimitName,
-// or LeaveKeyWhenDead, or with a lower priority. A submission through [Queue.Durable] knows no
+// or FreeSerialKeyWhenDead, or with a lower priority. A submission through [Queue.Durable] knows no
 // kinds.
 type KindOptions struct {
 	// MaxAttempts replaces the maximum of the session, as in [durable.Entry].
@@ -70,10 +70,10 @@ type KindOptions struct {
 	Priority durable.Priority
 	// LimitName names an entry of Config.Store.Limits, as in [durable.Entry].
 	LimitName string
-	// LeaveKeyWhenDead lets the later jobs of a SerialKey run once one is dead, as in
+	// FreeSerialKeyWhenDead lets the later jobs of a SerialKey run once one is dead, as in
 	// [durable.Entry]. It means nothing for a job without a SerialKey. Kinds that share a SerialKey
 	// need the same value. A stored job keeps its own, so an older dead one can still stop its key.
-	LeaveKeyWhenDead bool
+	FreeSerialKeyWhenDead bool
 }
 
 // entryWithDefaults is the only place that combines the options of a kind with those of one job.
@@ -81,7 +81,7 @@ func (o KindOptions) entryWithDefaults(entry durable.Entry) durable.Entry {
 	entry.MaxAttempts = cmp.Or(entry.MaxAttempts, o.MaxAttempts)
 	entry.Priority = cmp.Or(entry.Priority, o.Priority)
 	entry.LimitName = cmp.Or(entry.LimitName, o.LimitName)
-	entry.LeaveKeyWhenDead = entry.LeaveKeyWhenDead || o.LeaveKeyWhenDead
+	entry.FreeSerialKeyWhenDead = entry.FreeSerialKeyWhenDead || o.FreeSerialKeyWhenDead
 	return entry
 }
 

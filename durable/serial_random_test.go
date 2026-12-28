@@ -46,7 +46,7 @@ type keyModel struct {
 
 const modelKeys = 5
 
-func leavesKey(sequence uint64) bool { return sequence/modelKeys%2 == 0 }
+func freesKey(sequence uint64) bool { return sequence/modelKeys%2 == 0 }
 
 func (m *keyModel) change(sequence uint64, change func(*modelRecord)) {
 	m.mu.Lock()
@@ -96,7 +96,7 @@ func (m *keyModel) submit() bool {
 	for index := range entries {
 		sequence := first + uint64(index)
 		entries[index] = keyed(sequence, fmt.Sprint(sequence%modelKeys))
-		entries[index].LeaveKeyWhenDead = leavesKey(sequence)
+		entries[index].FreeSerialKeyWhenDead = freesKey(sequence)
 		entries[index].Priority = lane(rand.IntN(int(laneCount))).priority()
 		if rand.IntN(6) == 0 {
 			entries[index].RunAt = time.Now().Add(rand.N(4 * time.Millisecond))
@@ -138,7 +138,7 @@ func (m *keyModel) drop(sequence uint64) bool {
 	return true
 }
 
-// retry puts a dead record that has left its key back into the line.
+// retry puts a dead record that has freed its key back into the line.
 func (m *keyModel) retry(sequence uint64) {
 	m.change(sequence, func(record *modelRecord) { record.dead, record.moved = false, true })
 	err := errorOf(m.queue.RetryNow(context.Background(), ID{Sequence: sequence}))
@@ -192,7 +192,7 @@ func (m *keyModel) resolve(delivery Delivery, attempt int) {
 		})
 		switch {
 		case !result.Dead || rand.IntN(3) == 0:
-		case leavesKey(sequence) && rand.IntN(2) == 0:
+		case freesKey(sequence) && rand.IntN(2) == 0:
 			m.retry(sequence)
 		default:
 			m.drop(sequence)

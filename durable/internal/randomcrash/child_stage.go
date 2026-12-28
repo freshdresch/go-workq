@@ -150,7 +150,7 @@ func (c *child) list(rng *rand.Rand, list durable.RecordList) (Event, error) {
 		}
 		event.Records = append(event.Records, refOf(found.ID))
 		event.Limits = append(event.Limits, int(limitNamed(found.LimitName)))
-		event.Leave = append(event.Leave, found.LeaveKeyWhenDead)
+		event.FreesKey = append(event.FreesKey, found.FreeSerialKeyWhenDead)
 		event.Stops = append(event.Stops, found.StopsKey)
 		event.Canceled = append(event.Canceled, found.Canceled)
 		since := found.HeldSince

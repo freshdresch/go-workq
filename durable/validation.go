@@ -417,7 +417,7 @@ func (s *store) validateRecordsObserved(
 		if err := rows.Scan(&key, &digest, &state, &order, &token, &attempts.failed,
 			&attempts.maximum, &attempts.failedAt, &attempts.stateAt, &attempts.started,
 			&attempts.acceptedAt, &attempts.key, &attempts.priority, &attempts.absorbsEqual,
-			&attempts.limit, &attempts.leaves, &attempts.errorLength); err != nil {
+			&attempts.limit, &attempts.freesKey, &attempts.errorLength); err != nil {
 			return counts, records, err
 		}
 		validState := state >= 0 && state <= receiptBlocked
@@ -493,7 +493,7 @@ func (s *store) validateRecordsObserved(
 				counts.blocked++
 			case state == receiptDead:
 				counts.retries.Dead++
-				if attempts.key != nil && attempts.leaves == 0 {
+				if attempts.key != nil && attempts.freesKey == 0 {
 					counts.stoppedKeys++
 				}
 			case state == receiptScheduled && attempts.anyFailed():
@@ -590,7 +590,7 @@ func (m storeMetadata) validateStoredToken(stored []byte) error {
 type attemptColumns struct {
 	failed, maximum, failedAt, stateAt, acceptedAt, key []byte
 	started, errorLength                                sql.NullInt64
-	priority, absorbsEqual, limit, leaves               int64
+	priority, absorbsEqual, limit, freesKey             int64
 }
 
 func (a attemptColumns) scanDestinations() int {
@@ -621,7 +621,7 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	if !pending {
 		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil &&
 			!a.started.Valid && !a.errorLength.Valid && a.key == nil && a.priority == 0 &&
-			a.absorbsEqual == 0 && a.limit == 0 && a.leaves == 0
+			a.absorbsEqual == 0 && a.limit == 0 && a.freesKey == 0
 		if !empty {
 			return corrupt("attempts of a finished record")
 		}
@@ -660,12 +660,12 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	if !validFlag {
 		return corrupt("flag for equal work")
 	}
-	if a.leaves != 0 && (a.leaves != 1 || a.key == nil) {
-		return corrupt("choice to leave a serial key")
+	if a.freesKey != 0 && (a.freesKey != 1 || a.key == nil) {
+		return corrupt("choice to free a serial key")
 	}
 	if state == receiptBlocked {
 		// A due time would make it scheduled without counting its failed attempts.
-		retried := a.leaves == 1 && a.absorbsEqual == 0 && stateAt == acceptedAt
+		retried := a.freesKey == 1 && a.absorbsEqual == 0 && stateAt == acceptedAt
 		if a.key == nil || stateAt < acceptedAt || (failed != 0 && !retried) {
 			return corrupt("blocked record")
 		}
@@ -849,6 +849,6 @@ const validationReceiptsQuery = `SELECT
  CASE WHEN typeof(priority)='integer' THEN priority ELSE 8 END,
  CASE WHEN typeof(absorbs_equal)='integer' THEN absorbs_equal ELSE -1 END,
  CASE WHEN typeof(limit_number)='integer' THEN limit_number ELSE -1 END,
- CASE WHEN typeof(leaves_key)='integer' THEN leaves_key ELSE -1 END,
+ CASE WHEN typeof(frees_serial_key)='integer' THEN frees_serial_key ELSE -1 END,
  (SELECT CASE WHEN typeof(error)='blob' THEN length(error) ELSE -1 END
  FROM failures WHERE failures.id=receipts.id) FROM receipts ORDER BY id`

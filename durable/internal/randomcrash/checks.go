@@ -27,7 +27,7 @@ func (r *round) checkAccepted(before, after *storeCopy, events []Event) {
 	for ref, stored := range after.records {
 		acceptedAt, known := r.accepted[stored.order]
 		was, existed := before.records[ref]
-		if existed && was.leaves && stored.order > was.order && was.acceptedAt == stored.acceptedAt {
+		if existed && was.freesKey && stored.order > was.order && was.acceptedAt == stored.acceptedAt {
 			acceptedAt, known = was.acceptedAt, true // RetryNow gave it a new place.
 		}
 		during := slices.ContainsFunc(calls[ref], func(call [2]int64) bool {

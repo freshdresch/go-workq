@@ -554,12 +554,12 @@ func (m *model) confirmsRecord(ref recordRef, result Event, seen observation) bo
 	if !slices.Contains(shown, seen.kind) {
 		return false
 	}
-	state := recordState{kind: seen.kind, maximum: seen.maximum, leaves: seen.leaves}
+	state := recordState{kind: seen.kind, maximum: seen.maximum, freesKey: seen.freesKey}
 	key := m.session.job(ref, 0).key
 	fits := seen.failed == result.Statuses[1] && m.maximum(state) == result.Statuses[2] &&
 		sameFailure(seen.failure, result.Statuses[3]) &&
 		result.Priority == int(priorityOf(m.session.Priorities, ref)) &&
-		result.Leave[0] == seen.leaves && result.Stops[0] == state.stops(key) &&
+		result.FreesKey[0] == seen.freesKey && result.Stops[0] == state.stops(key) &&
 		result.Canceled[0] == (seen.cancel != notCanceled) &&
 		(!result.Blocking || key != "" && leads(state)) &&
 		result.Limits[0] == int(seen.limit) && m.confirmsRecordTimes(ref, result, seen)

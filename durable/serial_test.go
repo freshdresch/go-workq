@@ -514,18 +514,18 @@ func TestValidationRefusesBrokenKeyOrder(t *testing.T) {
 	ackOne(t, queue, receiveSequence(t, queue, 0))
 	require.NoError(t, queue.Close(t.Context()))
 	files := readFiles(t, directory)
-	const retried = "failed_attempts=x'00000001',failed_at=x'0000000000000001',leaves_key=1"
+	const retried = "failed_attempts=x'00000001',failed_at=x'0000000000000001',frees_serial_key=1"
 	const dead = "UPDATE receipts SET state=3,failed_attempts=x'00000001'," +
 		"failed_at=x'0000000000000001'"
 	for _, statement := range []string{
 		"UPDATE receipts SET " + retried + ",absorbs_equal=1 WHERE state=6",
 		"UPDATE receipts SET " + retried + ",state_at=x'7fffffffffffffff' WHERE state=6",
-		"UPDATE receipts SET leaves_key=2 WHERE state=6",
+		"UPDATE receipts SET frees_serial_key=2 WHERE state=6",
 		"UPDATE receipts SET accepted_at=zeroblob(8) WHERE accept_order=x'0000000000000002'",
-		"UPDATE receipts SET leaves_key=x'01' WHERE state=6",
-		"UPDATE receipts SET leaves_key=1 WHERE state=1",
-		"UPDATE receipts SET serial_key=NULL,leaves_key=1 WHERE accept_order=x'0000000000000004'",
-		dead + ",leaves_key=1 WHERE accept_order=x'0000000000000002'",
+		"UPDATE receipts SET frees_serial_key=x'01' WHERE state=6",
+		"UPDATE receipts SET frees_serial_key=1 WHERE state=1",
+		"UPDATE receipts SET serial_key=NULL,frees_serial_key=1 WHERE accept_order=x'0000000000000004'",
+		dead + ",frees_serial_key=1 WHERE accept_order=x'0000000000000002'",
 		dead + " WHERE state=6",
 		"UPDATE receipts SET serial_key=NULL WHERE state=6",
 		"UPDATE receipts SET failed_attempts=x'00000001',failed_at=x'0000000000000001' WHERE state=6",

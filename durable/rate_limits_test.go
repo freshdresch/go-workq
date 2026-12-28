@@ -498,7 +498,7 @@ func TestLimitsHoldAcrossSessions(t *testing.T) {
 						entry := limitedEntry(sequence, limits[sequence%2].Name)
 						entry.Priority = Priority(random.IntN(3) - 1)
 						if random.IntN(3) == 0 {
-							entry.SerialKey, entry.LeaveKeyWhenDead = "k", true
+							entry.SerialKey, entry.FreeSerialKeyWhenDead = "k", true
 						}
 						_, err := queue.SubmitBatch(t.Context(), []Entry{entry})
 						require.True(t, err == nil || errors.Is(err, ErrUnknownLimit), "%v", err)

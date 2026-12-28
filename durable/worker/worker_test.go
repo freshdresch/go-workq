@@ -314,19 +314,21 @@ func TestRecordReceivedDuringStopIsReleased(t *testing.T) {
 }
 
 func TestDrainContinuesAfterOnFailureDropsDeadHead(t *testing.T) {
-	for _, leaves := range []bool{false, true} {
-		t.Run(fmt.Sprintf("leaves=%t", leaves), func(t *testing.T) { testDropInOnFailure(t, leaves) })
+	for _, freesKey := range []bool{false, true} {
+		t.Run(fmt.Sprintf("freesKey=%t", freesKey), func(t *testing.T) {
+			testDropInOnFailure(t, freesKey)
+		})
 	}
 }
 
-func testDropInOnFailure(t *testing.T, leaves bool) {
+func testDropInOnFailure(t *testing.T, freesKey bool) {
 	t.Parallel()
 	const records = 5
 	queue := openRetryQueue(t, 0)
 	entries := make([]durable.Entry, records)
 	for index := range entries {
 		entries[index] = durable.Entry{
-			ID: recordID(index + 1), SerialKey: "account", LeaveKeyWhenDead: leaves,
+			ID: recordID(index + 1), SerialKey: "account", FreeSerialKeyWhenDead: freesKey,
 		}
 	}
 	_, err := queue.SubmitBatch(t.Context(), entries)

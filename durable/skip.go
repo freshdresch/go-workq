@@ -22,7 +22,7 @@ const (
  SELECT * FROM receipts WHERE serial_key=?5 AND ` + inLineOfKey + `
  ORDER BY accept_order DESC LIMIT 1)
  WHERE digest=?1 AND absorbs_equal=1 AND started=0 AND priority>=?2
- AND limit_number=?3 AND max_attempts=?4 AND leaves_key=?6`
+ AND limit_number=?3 AND max_attempts=?4 AND frees_serial_key=?6`
 )
 
 func countFlagged(entries []Entry) int {
@@ -38,7 +38,7 @@ func countFlagged(entries []Entry) int {
 // absorbs reports whether a later entry of the same batch and key is redundant once e is stored.
 func (e Entry) absorbs(later Entry) bool {
 	return e.SkipIfWaiting && e.Priority >= later.Priority && e.MaxAttempts == later.MaxAttempts &&
-		e.LeaveKeyWhenDead == later.LeaveKeyWhenDead &&
+		e.FreeSerialKeyWhenDead == later.FreeSerialKeyWhenDead &&
 		e.Codec == later.Codec && bytes.Equal(e.Payload, later.Payload)
 }
 
@@ -118,7 +118,7 @@ func (s *store) findWaiting(
 	query := equalWorkQuery
 	arguments := []any{work.digest[:], entry.Priority, work.limit, maximum}
 	if key != (serialKey{}) {
-		query, arguments = equalLastOfKeyQuery, append(arguments, key[:], entry.LeaveKeyWhenDead)
+		query, arguments = equalLastOfKeyQuery, append(arguments, key[:], entry.FreeSerialKeyWhenDead)
 	}
 	var id, dueAt []byte
 	err = s.conn.QueryRowContext(ctx, query, arguments...).Scan(&id, &dueAt)

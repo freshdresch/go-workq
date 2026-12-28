@@ -54,7 +54,7 @@ type storedRecord struct {
 	canceled   bool
 	absorbs    bool // It can take the place of equal work.
 	limit      limitID
-	leaves     bool
+	freesKey   bool
 	failure    int
 	order      uint64
 	size       int64 // of the payload
@@ -68,8 +68,8 @@ func (s storedRecord) pending() bool {
 	return false
 }
 
-// left reports whether a record has given up its key.
-func (s storedRecord) left() bool { return s.state == storedDead && s.leaves }
+// freedKey reports whether a record has freed its key.
+func (s storedRecord) freedKey() bool { return s.state == storedDead && s.freesKey }
 
 // storeCopy is what the files of a store held after a session.
 type storeCopy struct {
@@ -236,7 +236,7 @@ func (s *storeCopy) readProducers(db *sql.DB) error {
 func (r *round) readRecords(store *storeCopy, db *sql.DB) error {
 	const query = `SELECT r.id,r.digest,r.state,r.accept_order,p.payload_length,
  r.failed_attempts,r.max_attempts,r.state_at,coalesce(r.started,0),f.error,
- r.accepted_at,r.serial_key,r.priority,r.absorbs_equal,r.limit_number,r.leaves_key
+ r.accepted_at,r.serial_key,r.priority,r.absorbs_equal,r.limit_number,r.frees_serial_key
  FROM receipts r LEFT JOIN payloads p ON p.id=r.id LEFT JOIN failures f ON f.id=r.id`
 	orders := map[uint64]bool{}
 	return eachRow(db, query, func(rows *sql.Rows) error {
@@ -248,7 +248,7 @@ func (r *round) readRecords(store *storeCopy, db *sql.DB) error {
 		err := rows.Scan(
 			&id, &digest, &stored.state, &order, &size,
 			&failed, &maximum, &stateAt, &started, &lastError,
-			&acceptedAt, &stored.key, &stored.priority, &stored.absorbs, &limit, &stored.leaves,
+			&acceptedAt, &stored.key, &stored.priority, &stored.absorbs, &limit, &stored.freesKey,
 		)
 		if err != nil {
 			return err
@@ -291,7 +291,7 @@ func (r *round) readRecords(store *storeCopy, db *sql.DB) error {
 
 // problem returns what is wrong with the columns of one record, or "".
 func (s storedRecord) problem(hasPayload, hasError bool) string {
-	retried := s.leaves && !s.absorbs && s.stateAt == s.acceptedAt
+	retried := s.freesKey && !s.absorbs && s.stateAt == s.acceptedAt
 	switch {
 	case s.started && s.state != storedReady:
 		return "it is started"
@@ -301,10 +301,10 @@ func (s storedRecord) problem(hasPayload, hasError bool) string {
 		return "it is finished and has an error text"
 	case hasError && s.failed == 0:
 		return "it has an error text without a failure"
-	case !s.pending() && (s.leaves || s.limit != noLimit):
-		return "it is finished and still has a limit or leaves_key"
-	case s.leaves && s.key == nil:
-		return "it leaves a key that it does not have"
+	case !s.pending() && (s.freesKey || s.limit != noLimit):
+		return "it is finished and still has a limit or frees_serial_key"
+	case s.freesKey && s.key == nil:
+		return "it frees a key that it does not have"
 	case s.state == storedBlocked && s.failed > 0 && !retried:
 		return "it is blocked with failed attempts"
 	}
@@ -330,7 +330,7 @@ func (s *storeCopy) count(stored storedRecord) {
 		s.delayed++
 	case stored.state == storedDead:
 		s.dead++
-		if stored.key != nil && !stored.leaves { // Only the first record of a key can be dead.
+		if stored.key != nil && !stored.freesKey { // Only the first record of a key can be dead.
 			s.stoppedKeys++
 		}
 	case stored.state == storedBlocked:

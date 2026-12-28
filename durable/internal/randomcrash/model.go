@@ -80,13 +80,13 @@ type recordState struct {
 	maximum int // as stored, 0 for the one of the session
 	due     dueTime
 	// ready is Record.ReadyAt, for a blocked record a time before it, and otherwise zero.
-	ready   dueTime
-	endedAt int64 // when it died or finished at the earliest, in ms
-	token   int32 // of the attempt that holds or acknowledged it
-	failure int   // errorNumber of the last one
-	spent   bool  // It lost the flag SkipIfWaiting through a failure.
-	limit   limitID
-	leaves  bool // LeaveKeyWhenDead, and false without a key
+	ready    dueTime
+	endedAt  int64 // when it died or finished at the earliest, in ms
+	token    int32 // of the attempt that holds or acknowledged it
+	failure  int   // errorNumber of the last one
+	spent    bool  // It lost the flag SkipIfWaiting through a failure.
+	limit    limitID
+	freesKey bool // FreeSerialKeyWhenDead, and false without a key
 	// cancel can be set in the state ready, which means that nobody holds the record anymore. It then
 	// does not start, and the next Open drops it.
 	cancel cancelMark
@@ -129,17 +129,17 @@ func (o outcome) succeeded() bool { return o >= applied && o <= repeated }
 
 // observation is the state that a lookup saw.
 type observation struct {
-	kind    kind
-	variant uint8
-	failed  int
-	maximum int
-	due     dueTime
-	ready   dueTime
-	endedAt int64
-	failure int
-	limit   limitID
-	leaves  bool
-	cancel  cancelMark
+	kind     kind
+	variant  uint8
+	failed   int
+	maximum  int
+	due      dueTime
+	ready    dueTime
+	endedAt  int64
+	failure  int
+	limit    limitID
+	freesKey bool
+	cancel   cancelMark
 }
 
 // command is one that may not have taken effect yet, for one of its records.
@@ -460,11 +460,11 @@ func (rec *recordModel) describe() string {
 			break
 		}
 		fmt.Fprintf(&text, "\n    {%v variant=%d failed=%d maximum=%d dueAt=%d exact=%t "+
-			"readyAt=%d exact=%t endedAt=%d token=%d failure=%d spent=%t limit=%v leaves=%t "+
+			"readyAt=%d exact=%t endedAt=%d token=%d failure=%d spent=%t limit=%v freesKey=%t "+
 			"cancel=%d done=%b outcome=%d}",
 			state.kind, state.variant, state.failed, state.maximum, state.due.at, state.due.exact,
 			state.ready.at, state.ready.exact, state.endedAt, state.token, state.failure,
-			state.spent, state.limit, state.leaves, state.cancel, state.done, state.outcome)
+			state.spent, state.limit, state.freesKey, state.cancel, state.done, state.outcome)
 	}
 	return text.String()
 }

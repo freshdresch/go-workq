@@ -8,9 +8,9 @@
 // queue, so its effect must be safe to repeat. Give the destination the text of Job.ID as an
 // idempotency key.
 //
-// [HandleWith] sets the limit, the priority, the attempts, and LeaveKeyWhenDead for all jobs of a
-// kind, so that no submission can forget them. [Queue.RelayOutbox] does the same for jobs from an
-// outbox table.
+// [HandleWith] sets the limit, the priority, the attempts, and FreeSerialKeyWhenDead for all jobs
+// of a kind, so that no submission can forget them. [Queue.RelayOutbox] does the same for jobs from
+// an outbox table.
 //
 // [Queue.Schedule] runs a job at each time of a rule, such as every night, also across restarts.
 // [Queue.SetSchedule] and [Queue.RemoveSchedule] change the schedules while the program runs.

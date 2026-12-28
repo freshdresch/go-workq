@@ -201,7 +201,7 @@ type currentAttempt struct {
 	canceled bool
 }
 
-const claimedQuery = `SELECT state,ack_token,coalesce(started,0),serial_key,leaves_key
+const claimedQuery = `SELECT state,ack_token,coalesce(started,0),serial_key,frees_serial_key
  FROM receipts WHERE id=?`
 
 // findAttempt finds the claim of a live token. SQL includes earlier commands in this
@@ -215,10 +215,10 @@ func (q *Queue) findAttempt(
 		return currentAttempt{}, false, err
 	}
 	var state, started int
-	var leaves bool
+	var freesKey bool
 	var stored, encodedKey []byte
 	err = q.opened.storage.conn.QueryRowContext(ctx, claimedQuery, token.bytes[24:48]).
-		Scan(&state, &stored, &started, &encodedKey, &leaves)
+		Scan(&state, &stored, &started, &encodedKey, &freesKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return currentAttempt{}, false, ErrStaleToken
 	}
@@ -241,7 +241,7 @@ func (q *Queue) findAttempt(
 	}
 	slot := &q.claims[index]
 	attempt = currentAttempt{
-		Delivery: slot.delivery, keyChoice: keyChoice{key: key, leaves: leaves}, limit: slot.limit,
+		Delivery: slot.delivery, keyChoice: keyChoice{key: key, freesKey: freesKey}, limit: slot.limit,
 		canceled: started == startCanceled,
 	}
 	return attempt, false, nil
