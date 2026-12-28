@@ -53,11 +53,13 @@ type Result struct {
 
 // Config configures [Run].
 type Config struct {
+	// Source is required.
 	Source Source
 
-	// OnProblem is told about everything that delays or refuses rows. Log it and raise an alert,
-	// because Run otherwise goes on without a sign. The relay waits for the call. Its context
-	// carries the values of Run's context but does not end with it, and is limited to 10 seconds.
+	// OnProblem is told about everything that delays or refuses rows. It is required, because Run
+	// otherwise goes on without a sign. Log each problem, and raise an alert. The relay waits for the
+	// call. Its context carries the values of Run's context but does not end with it, and is limited
+	// to 10 seconds.
 	OnProblem func(ctx context.Context, problem Problem)
 
 	// BatchItems is the most rows of one read and one submission. Zero means 64. If the queue refuses

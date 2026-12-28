@@ -132,7 +132,8 @@ type Submission struct {
 // Submit stores a job for the function of its kind. The errors are those of durable.SubmitBatch
 // for a full queue, for data that is too large, and for an unknown limit, [ErrUnknownKind] for a
 // kind without a function, and [durable.ErrInvalidInput] for a type that differs from the
-// registered one. args can be a pointer to that type, but not nil.
+// registered one. After [Queue.Close], it is [durable.ErrStopped], and Submit stores nothing. args
+// can be a pointer to that type, but not nil.
 //
 // If ctx has ended before the call, Submit stores nothing. If it ends later, Submit still waits
 // for the answer of the queue, and returns nil if the job is stored. This normally takes some

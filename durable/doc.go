@@ -120,6 +120,11 @@
 // The package needs cgo and a C compiler. It supports Linux on local ext4 and macOS on local APFS,
 // on amd64 or arm64, with a private directory and storage that honors sync. On other operating
 // systems and architectures, Open returns [ErrUnsupported], but it does not check the filesystem.
+//
+// Without cgo, the package does not compile, whatever the platform. The errors name identifiers of
+// sqlite3, such as "undefined: sqlite3.Error". Cross-compiling turns cgo off, so set CGO_ENABLED=1
+// and CC to a C compiler for the target.
+//
 // Tests qualified only Linux amd64, and no platform has been tested with a physical power loss.
 // See durable/PROFILE.md for the measurements.
 package durable
