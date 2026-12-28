@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -14,7 +15,14 @@ import (
 
 	"github.com/freshdresch/go-workq/durable"
 	"github.com/freshdresch/go-workq/durable/jobs"
+	"github.com/freshdresch/go-workq/durable/statuspage"
 )
+
+// session is what lives from one Open to the next Close.
+type session struct {
+	queue      *jobs.Queue
+	statusPage http.Handler
+}
 
 type backupRequest struct {
 	target string
@@ -22,24 +30,55 @@ type backupRequest struct {
 	result chan error
 }
 
+// requestBackup asks runWithBackups for a backup, and returns nil once the copy is complete. ended
+// must close when runWithBackups returns, because nobody takes the request then.
+func requestBackup(
+	ctx context.Context,
+	requests chan<- backupRequest,
+	ended <-chan struct{},
+	target string,
+) error {
+	for _, path := range []string{target, target + ".partial"} {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("backup to %q: %w", path, fs.ErrExist)
+		}
+	}
+
+	request := backupRequest{target: target, result: make(chan error, 1)}
+	select {
+	case requests <- request:
+	case <-ended:
+		return errors.New("the queue has stopped")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-request.result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // runWithBackups runs the jobs until ctx ends. For each request, it closes the queue, copies the
-// store, and opens it again. Meanwhile, current holds nil.
+// store, and opens it again. Meanwhile, current holds nil. After an error, stop the program.
 func runWithBackups(
 	ctx context.Context,
 	directory string,
-	open func(directory string) (*jobs.Queue, error),
-	current *atomic.Pointer[jobs.Queue],
+	open func(directory string) (*session, error),
+	current *atomic.Pointer[session],
 	requests <-chan backupRequest,
 ) error {
 	for {
-		queue, err := open(directory)
+		opened, err := open(directory)
 		if err != nil {
 			return err
 		}
+		queue := opened.queue
 		running, stop := context.WithCancel(ctx)
 		stopped := make(chan error, 1)
 		go func() { stopped <- queue.Run(running) }()
-		current.Store(queue)
+		current.Store(opened)
 
 		var request backupRequest
 		select {
@@ -130,8 +169,9 @@ func Example_backup() {
 	}
 	defer func() { _ = os.RemoveAll(parent) }()
 	welcomed := make(chan int64)
-	// Each Open needs all kinds and schedules again, so register them here.
-	open := func(directory string) (*jobs.Queue, error) {
+	// Each Open needs all kinds and schedules again, so register them here. Functions that submit jobs
+	// use this queue and not current, which holds nil while a backup waits for them.
+	open := func(directory string) (*session, error) {
 		queue, err := jobs.Open(context.Background(), directory, jobs.Config{
 			OnFailure: jobs.LogFailures(slog.Default()),
 		})
@@ -142,23 +182,29 @@ func Example_backup() {
 			welcomed <- job.Args.UserID
 			return nil
 		})
-		return queue, nil
+		page, err := statuspage.NewHandler(queue.Durable(), statuspage.Config{Prefix: "/queue"})
+		if err != nil {
+			return nil, errors.Join(err, queue.Close())
+		}
+		return &session{queue: queue, statusPage: page}, nil
 	}
 
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	var current atomic.Pointer[jobs.Queue]
+	var current atomic.Pointer[session]
 	requests := make(chan backupRequest)
-	ended := make(chan error, 1)
+	ended := make(chan struct{})
+	var runErr error
 	go func() {
-		ended <- runWithBackups(ctx, filepath.Join(parent, "queue"), open, &current, requests)
+		defer close(ended)
+		runErr = runWithBackups(ctx, filepath.Join(parent, "queue"), open, &current, requests)
 	}()
 	welcome := func(user int64) {
 		for current.Load() == nil { // An HTTP handler answers with the status 503 instead.
 			time.Sleep(time.Millisecond)
 		}
 		options := jobs.Options{Key: fmt.Sprint(user)}
-		_, err := current.Load().SubmitWith(ctx, WelcomeEmail{UserID: user}, options)
+		_, err := current.Load().queue.SubmitWith(ctx, WelcomeEmail{UserID: user}, options)
 		if err != nil {
 			panic(err)
 		}
@@ -166,17 +212,18 @@ func Example_backup() {
 	}
 
 	welcome(1)
-	request := backupRequest{
-		target: filepath.Join(parent, "backup"), result: make(chan error, 1),
-	}
-	requests <- request
-	fmt.Println("backup:", <-request.result)
+	target := filepath.Join(parent, "backup")
+	fmt.Println("backup:", requestBackup(ctx, requests, ended, target))
 	welcome(2)
 	stop()
-	fmt.Println("stopped:", <-ended)
+	<-ended
+	fmt.Println("stopped:", runErr)
+	// The context of an HTTP request can still be live.
+	late := requestBackup(context.Background(), requests, ended, target+"-2")
+	fmt.Println("late backup:", late)
 
 	restored, err := durable.Open(
-		context.Background(), request.target, durable.Config{PauseRetention: true},
+		context.Background(), target, durable.Config{PauseRetention: true},
 	)
 	if err != nil {
 		panic(err)
@@ -197,5 +244,6 @@ func Example_backup() {
 	// backup: <nil>
 	// welcome, user 2
 	// stopped: <nil>
+	// late backup: the queue has stopped
 	// in the backup: acknowledged absent
 }

@@ -45,6 +45,7 @@ go_test(
     deps = [
         "//durable",
         "//durable/outbox",
+        "//durable/statuspage",
         "//durable/worker",
         "@com_github_mattn_go_sqlite3//:go-sqlite3",
         "@com_github_stretchr_testify//assert:assert",
