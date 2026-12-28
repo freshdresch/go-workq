@@ -96,7 +96,8 @@ case "${1:-}" in
     bazel)
         run 300 "${bazel_command[@]}" build "${bazel_options[@]}" \
             //:libraries //:examples //workq:workq_test \
-            //workq/internal/diagnostics:diagnostics_test //runner:runner_test \
+            //workq/diagnostics:diagnostics_test //workq/internal/diagnostics:diagnostics_test \
+            //runner:runner_test \
             //durable:durable_test //durable:durable_fault_test \
             //durable/internal/sqlitefault:sqlitefault_test \
             //durable/internal/randomcrash:randomcrash //durable/worker:worker_test \

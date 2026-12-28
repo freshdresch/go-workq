@@ -6,6 +6,7 @@ go_library(
         "adapters.go",
         "config.go",
         "doc.go",
+        "enum_names.go",
         "lifecycle.go",
         "result.go",
         "retry.go",

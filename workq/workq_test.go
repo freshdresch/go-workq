@@ -257,6 +257,10 @@ func TestNewValidatesFinalValues(t *testing.T) {
 			options: []Option{WithMaxPushBatch(0), WithMaxPushBatch(8)},
 		},
 		{
+			name:    "nil option",
+			options: []Option{nil, WithMaxPushBatch(8)},
+		},
+		{
 			name: "consumer wait strategy",
 			options: []Option{
 				WithConsumerWait(WaitStrategy{Spins: -1}),

@@ -62,7 +62,7 @@ func defaultProducerWait() WaitStrategy {
 type WaitStrategy = wait.Strategy
 
 // Option configures a queue at construction. Options apply in argument order, and New validates
-// only the final values.
+// only the final values. New ignores a nil Option.
 type Option func(*config)
 
 // WithSingleProducer declares that the queue has one producer. A single producer must serialize

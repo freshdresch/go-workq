@@ -24,14 +24,17 @@ type Runner[T any] struct {
 
 // New validates config and starts a single-use runner. The caller must eventually join it
 // through Shutdown, StopAdmission followed by Wait, or Abort followed by Wait.
+//
+// Every error wraps ErrInvalidConfig. An invalid capacity, batch limit, wait strategy or
+// diagnostics setting also wraps the error of workq for it.
 func New[T any](config Config[T]) (*Runner[T], error) {
 	resolved, err := resolveConfig(config)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	queue, err := workq.New[T](resolved.Capacity, queueOptions(resolved)...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	runner := newRunnerState(queue, resolved.ErrorLimit, resolved.Workers, nil)
 	runner.config = resolved

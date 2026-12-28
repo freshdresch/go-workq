@@ -61,8 +61,8 @@ func TestConfigValidation(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := resolveConfig(test.change(validConfig()))
-			require.Error(t, err)
+			_, err := New(test.change(validConfig()))
+			require.ErrorIs(t, err, ErrInvalidConfig)
 		})
 	}
 }
@@ -183,9 +183,8 @@ func TestDelegatedQueueValidation(t *testing.T) {
 			config := validConfig()
 			config.Capacity = test.capacity
 			config.Queue = test.queue
-			resolved, err := resolveConfig(config)
-			require.NoError(t, err)
-			_, err = workq.New[int](resolved.Capacity, queueOptions(resolved)...)
+			_, err := New(config)
+			require.ErrorIs(t, err, ErrInvalidConfig)
 			require.ErrorIs(t, err, test.want)
 		})
 	}

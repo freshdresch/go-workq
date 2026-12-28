@@ -63,7 +63,9 @@ func resolveConfig(capacity int, options []Option) (config, error) {
 		producerWait:    defaultProducerWait(),
 	}
 	for _, option := range options {
-		option(&cfg)
+		if option != nil {
+			option(&cfg)
+		}
 	}
 	if err := checkWaitStrategy("consumer", cfg.consumerWait); err != nil {
 		return config{}, err

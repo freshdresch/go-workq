@@ -16,6 +16,9 @@ var (
 	ErrStopped = errors.New("runner: admission is stopped")
 	// ErrAborted is the cause used when an explicit abort supplies no error.
 	ErrAborted = errors.New("runner: aborted")
+	// ErrInvalidConfig is wrapped by every error of New. A setting of the queue also gives the
+	// error of workq, such as workq.ErrInvalidCapacity.
+	ErrInvalidConfig = errors.New("runner: invalid config")
 )
 
 // FailureMode selects whether terminal handler failures cancel unrelated work.
@@ -85,16 +88,16 @@ type FailedAttempt struct {
 
 func resolveConfig[T any](config Config[T]) (Config[T], error) {
 	if config.Workers <= 0 {
-		return Config[T]{}, fmt.Errorf("runner: workers must be positive: %d", config.Workers)
+		return Config[T]{}, fmt.Errorf("workers must be positive: %d", config.Workers)
 	}
 	if config.Handler == nil {
-		return Config[T]{}, errors.New("runner: handler is nil")
+		return Config[T]{}, errors.New("handler is nil")
 	}
 	if config.FailureMode != FailureModeAbort && config.FailureMode != FailureModeContinue {
-		return Config[T]{}, fmt.Errorf("runner: invalid failure mode: %d", config.FailureMode)
+		return Config[T]{}, fmt.Errorf("invalid failure mode: %d", config.FailureMode)
 	}
 	if config.ErrorLimit < 0 {
-		return Config[T]{}, fmt.Errorf("runner: negative error limit: %d", config.ErrorLimit)
+		return Config[T]{}, fmt.Errorf("negative error limit: %d", config.ErrorLimit)
 	}
 	if config.ErrorLimit == 0 {
 		config.ErrorLimit = 16
@@ -102,10 +105,10 @@ func resolveConfig[T any](config Config[T]) (Config[T], error) {
 	if config.Retry != nil {
 		policy := *config.Retry
 		if policy.MaxAttempts <= 0 {
-			return Config[T]{}, errors.New("runner: retry max attempts must be positive")
+			return Config[T]{}, errors.New("retry max attempts must be positive")
 		}
 		if policy.Delay == nil {
-			return Config[T]{}, errors.New("runner: retry delay is nil")
+			return Config[T]{}, errors.New("retry delay is nil")
 		}
 		config.Retry = &policy
 	}
