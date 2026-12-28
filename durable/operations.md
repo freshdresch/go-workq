@@ -130,16 +130,16 @@ if err != nil {
     return err
 }
 // Register the kinds with jobs.Handle here, and then:
-recorder.Expect(queue.Kinds()...)
+recorder.AddKinds(queue.Kinds()...)
 mux.Handle("GET /metrics", metrics.NewHandler(metrics.Source{
     Name: "shop", Queue: queue.Durable(), Recorder: &recorder,
 }))
 ```
 
-With `worker.Run`, set `OnAttempt` in `worker.Config`, and pass your codecs to `Expect`. The [tested example](metrics/example_test.go) is a complete program.
+With `worker.Run`, set `OnAttempt` in `worker.Config`, and pass your codecs to `AddKinds`. The [tested example](metrics/example_test.go) is a complete program.
 
 - `Name` becomes the label `queue`. It can be empty if the program has one queue. Two sources need different names, and each queue needs a `Recorder` of its own, or `NewHandler` panics.
-- **Call `Expect`, or Prometheus misses the first failure of each kind**, because `increase` needs a value from before it. `Expect` exports the kinds with zeros. If the zeros of a kind that runs do not grow, `OnAttempt` is not connected.
+- **Call `AddKinds`, or Prometheus misses the first failure of each kind**, because `increase` needs a value from before it. `AddKinds` exports the kinds with zeros. If the zeros of a kind that runs do not grow, `OnAttempt` is not connected.
 - Without a `Recorder`, the page has no metrics of attempts.
 - **The page has no sign-in.** It shows the names of the queue, the kinds, and the limits, but no payloads and no IDs. Do not let the public read it.
 - A scrape reads the cached values of `Snapshot` and `Limits`, so it never waits for the queue and also works after the queue has stopped.
