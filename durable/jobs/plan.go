@@ -83,18 +83,23 @@ func (p *plan) restartWith(times Times, start time.Time) {
 	*p = plan{times: times, start: start, waiting: p.waiting}
 }
 
-// replaceRule goes on with a rule that has the same next times. It forgets the stored times ahead
-// that the rule does not have, or they would look like a fault of the rule.
+// replaceRule goes on with a rule that has the same next times. It forgets the times ahead that
+// the rule does not have, or they would look like a fault of the rule.
 func (p *plan) replaceRule(times Times, now time.Time) {
-	p.times = times
-	p.stored = slices.DeleteFunc(p.stored, func(at time.Time) bool {
+	isGone := func(at time.Time) bool {
 		if !at.After(now) {
 			return false
 		}
-		// After an error, the time counts as unknown, and storing it again changes nothing.
+		// After an error, the time counts as gone, and storing it again changes nothing.
 		found, _ := hasTime(times, at)
 		return !found
-	})
+	}
+
+	p.times = times
+	p.stored = slices.DeleteFunc(p.stored, isGone)
+	if isGone(p.failing) {
+		p.failing = time.Time{}
+	}
 }
 
 // addStored notes that the queue has the run. It counts as waiting only if this call stored it.

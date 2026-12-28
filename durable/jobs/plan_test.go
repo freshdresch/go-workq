@@ -55,15 +55,16 @@ func (w *world) change(times Times) {
 	w.plan.restartWith(times, w.now)
 }
 
-// setSame gives the plan a rule with the same next two times. The clock can pass the first one, and
-// the plan can store the third one, before it gets the rule, which lacks the third one.
+// setSame gives the plan a rule with the same next two times. The clock can come close
+// to the second one, and the plan can store the third one, before it gets the rule, which lacks the
+// third one.
 func (w *world) setSame(late bool) {
 	old := w.times
-	first := old.Next(w.now)
-	third := old.Next(old.Next(first))
+	second := old.Next(old.Next(w.now))
+	third := old.Next(second)
 
 	if late {
-		w.now = first
+		w.now = second.Add(-time.Second)
 		w.work()
 		w.look(never)
 		w.changes++ // The third time stays behind, like a run of a change.
@@ -121,7 +122,9 @@ func (w *world) look(crash func() bool) (wait time.Duration, problems []decision
 		next := w.plan.look(w.now)
 		if errors.Is(next.problem, ErrSkippedRun) {
 			require.True(w.t, next.at.After(w.ruleStart), "a time before the change")
-			require.False(w.t, w.mine[next.at.Unix()], "%v is not skipped", next.at)
+			second := next.at.Unix()
+			waits := w.mine[second] && !w.started[second]
+			require.False(w.t, waits, "%v is not skipped", next.at)
 		}
 		if next.problem != nil {
 			problems = append(problems, next)
