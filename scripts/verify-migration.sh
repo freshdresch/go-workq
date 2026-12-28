@@ -98,7 +98,8 @@ case "${1:-}" in
             //:libraries //:examples //workq:workq_test \
             //workq/internal/diagnostics:diagnostics_test //runner:runner_test \
             //durable:durable_test //durable:durable_fault_test \
-            //durable/internal/sqlitefault:sqlitefault_test //durable/worker:worker_test \
+            //durable/internal/sqlitefault:sqlitefault_test \
+            //durable/internal/randomcrash:randomcrash //durable/worker:worker_test \
             //durable/outbox:outbox_test //durable/jobs:jobs_test \
             //durable/statuspage:statuspage_test //durable/metrics:metrics_test \
             //examples/batches:batches_test \
