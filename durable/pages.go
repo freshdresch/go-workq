@@ -57,6 +57,13 @@ func newRecordFloor(pending, producers uint64, limit Bytes) uint64 {
 	return reservePages(pending, producers) + min(textRoom, uint64(limit/pageSize)/textRoomShare)
 }
 
+// recordLimit is the most that the pages in use can reach through new records.
+func (m storeMetadata) recordLimit() Bytes {
+	limit := m.policy.DatabaseLimit
+	floor := newRecordFloor(uint64(m.counts.PendingItems), uint64(m.counts.Producers), limit)
+	return limit - min(Bytes(floor)*pageSize, limit)
+}
+
 // filledPages counts only the full pages of each entry that is stored anew, because the rest can go
 // into free space in existing pages.
 func filledPages(entries []Entry, roles []entryRole) uint64 {

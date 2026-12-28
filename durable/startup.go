@@ -31,8 +31,8 @@ type validatedStore struct {
 	config Config
 	// limits are the rows of the limits table.
 	limits []storedLimit
-	// interrupted, dead, and canceled count what recoverAttempts settled.
-	interrupted, dead, canceled uint64
+	// recovered counts what recoverAttempts settled.
+	recovered RecoveryStats
 }
 
 // ValidationStats records completed startup validation work.

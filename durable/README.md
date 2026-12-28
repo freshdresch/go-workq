@@ -505,7 +505,7 @@ Return `worker.Snooze(retryAfter)` when the work cannot run yet, such as when a 
 
 After a panic, the process continues, so data that handlers share can be damaged. To stop instead, cancel `ctx` from `OnFailure`, let `Run` return, and exit. The queue stores the text of an error or a panic value, which can hold sensitive data. If a method of the error or the retry policy panics, the record is dead at once, and `HandlerErr` in the `*worker.PanicError` holds the original error.
 
-`OnFailure` is also called when an attempt ended a canceled record. `Failure.Dropped` is then true, so check it before the other fields. `OnFailure` does not see attempts that the end of a session interrupted. `ListRecords` finds the records of those, except canceled ones, which `Open` has dropped. `Snapshot().Outcomes.Canceled` counts the records that this session dropped in this way, also at its `Open`.
+`OnFailure` is also called when an attempt ended a canceled record. `Failure.Dropped` is then true, so check it before the other fields. `OnFailure` does not see attempts that the end of a session interrupted. `ListRecords` finds the records of those, except canceled ones, which `Open` has dropped. `Snapshot().Outcomes.Canceled` counts the records that this session dropped in this way, and `Snapshot().Recovered` what `Open` did with the attempts that the last session left unresolved.
 
 Several calls to `Run` can share a queue. Each gets any of its records, so every handler must accept every kind of record. If your handlers work on batches, [write your own loop](own-loop.md).
 
@@ -630,7 +630,7 @@ The text of an `ErrCapacity` names the limit that you reached, and `Snapshot().S
 - `MaxProducers` counts every producer that has a receipt or a retirement floor. A producer with a floor is permanent, and so is every producer if receipts stay forever.
 - `DatabaseLimit` bounds the database file. The WAL and the overhead of the filesystem come on top.
 
-The queue keeps part of `DatabaseLimit` in reserve to finish the work that it has: 32 pages of 4,096 bytes, plus 448 bytes for each pending record, plus 64 bytes for each producer. New records must also leave room for error texts, 1,024 bytes for each pending record, but at most 1/16 of the limit. A submission that does not fit returns `ErrCapacity`, and so does `RetireThrough` for an unknown producer. Submissions succeed again once finished work has freed enough pages. A submission that is too large for an empty store fails every time, and a limit below about 200 KiB accepts no records.
+The queue keeps part of `DatabaseLimit` in reserve to finish the work that it has: 32 pages of 4,096 bytes, plus 448 bytes for each pending record, plus 64 bytes for each producer. New records must also leave room for error texts, 1,024 bytes for each pending record, but at most 1/16 of the limit. A submission that does not fit returns `ErrCapacity`, and so does `RetireThrough` for an unknown producer. `Snapshot().Store.RecordLimit` is the part of the limit that is left for new records, so compare the pages in use with it. Submissions succeed again once finished work has freed enough pages. A submission that is too large for an empty store fails every time, and a limit below about 200 KiB accepts no records.
 
 When little more than the reserve is left, the queue still records a failure, but not its error text.
 

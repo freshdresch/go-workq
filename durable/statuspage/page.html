@@ -98,9 +98,9 @@
 <div class="columns">
 <section>
 <h2>Backlog</h2>
-<p class="quiet">Records that are already loaded do not count{{if .Limits}}, and neither do those with a limit{{end}}.</p>
-<table>
-<thead><tr><th scope="col">Priority</th><th scope="col">The next record waits since</th></tr></thead>
+{{if .Limits}}<p class="quiet">Records with a limit do not count.</p>
+{{end}}<table>
+<thead><tr><th scope="col">Priority</th><th scope="col">A record waits since</th></tr></thead>
 <tbody>
 {{- range .Backlog}}
 <tr><th scope="row">{{.Priority}}</th><td>{{if .Since.IsZero}}<span class="quiet">no backlog</span>{{else}}{{template "when" (when $.Now .Since)}}{{end}}</td></tr>
@@ -124,11 +124,13 @@
 <h2>This session</h2>
 <table>
 <tbody>
+<tr><th scope="row">Accepted</th><td class="number">{{total .Outcomes.Accepted}}</td></tr>
 <tr><th scope="row">Acknowledged</th><td class="number">{{total .Outcomes.Acks}}</td></tr>
 <tr><th scope="row">Failed attempts</th><td class="number">{{total .Outcomes.Failures}}</td></tr>
-<tr><th scope="row">Interrupted in an earlier session</th><td class="number">{{total .Outcomes.Interrupted}}</td></tr>
+<tr><th scope="row">Interrupted in an earlier session</th><td class="number">{{total .Interrupted}}</td></tr>
 <tr><th scope="row">Became dead</th><td class="number">{{total .Outcomes.Dead}}</td></tr>
 <tr><th scope="row">Canceled while held</th><td class="number">{{total .Outcomes.Canceled}}</td></tr>
+<tr><th scope="row">Dropped while not held</th><td class="number">{{total .Outcomes.Dropped}}</td></tr>
 <tr><th scope="row">Expired</th><td class="number">{{total .Outcomes.Expired}}</td></tr>
 <tr><th scope="row">Skipped submissions</th><td class="number">{{total .Outcomes.Skipped}}</td></tr>
 <tr><th scope="row">Receipts removed</th><td class="number">{{total .Outcomes.ReceiptsRemoved}}</td></tr>

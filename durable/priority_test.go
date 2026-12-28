@@ -473,7 +473,7 @@ func TestPriorityOfARecord(t *testing.T) {
 	// Recovery needs two batches and must pass from one lane to the next.
 	queue, err = Open(t.Context(), directory, config)
 	require.NoError(t, err)
-	assert.Equal(t, uint64(298), queue.Snapshot().Outcomes.Interrupted)
+	assert.Equal(t, RecoveryStats{Retried: 298}, queue.Snapshot().Recovered)
 	for _, sequence := range []uint64{0, 1, 1001, 2099} {
 		record, err := queue.LookupRecord(t.Context(), ID{Sequence: sequence})
 		require.NoError(t, err)
@@ -502,6 +502,9 @@ func TestBacklogOfEachPriority(t *testing.T) {
 		ackOne(t, queue, held)
 		time.Sleep(2 * time.Second)
 		dropSequence(t, queue, 1)
+		loaded := PriorityBacklog{High: want.High}
+		assert.Equal(t, loaded, queue.Snapshot().BacklogByPriority, "it waits for a Receive")
+		receiveSequence(t, queue, 2)
 		assert.Zero(t, queue.Snapshot().BacklogByPriority)
 		assert.Zero(t, queue.Snapshot().BacklogSince)
 		require.NoError(t, queue.Close(t.Context()))

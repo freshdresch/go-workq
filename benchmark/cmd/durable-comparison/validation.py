@@ -132,6 +132,8 @@ def check_store(store, config, uuid, epoch):
     for key in ("DatabaseBytes", "WALBytes", "PageCount", "FreePages"):
         integer(store[key], "store." + key)
     require(store["FreePages"] <= store["PageCount"], "store free pages")
+    record_limit = integer(store["RecordLimit"], "store.RecordLimit", 1)
+    require(record_limit < store["Policy"]["DatabaseLimit"], "store record limit")
 
 
 def validate_report(report, options):
@@ -227,17 +229,19 @@ def validate_report(report, options):
     for snapshot in (before, final):
         exact(snapshot["Overflow"], False, "counter overflow")
         outcomes = snapshot["Outcomes"]
-        for key in ("Commits", "Rollbacks", "UnknownResponses", "Acks", "CleanupTurns",
-                    "Checkpoints", "CheckpointFailures", "Canceled"):
+        for key in ("Commits", "Rollbacks", "UnknownResponses", "Accepted", "Acks", "CleanupTurns",
+                    "Checkpoints", "CheckpointFailures", "Canceled", "Dropped"):
             integer(outcomes[key], "outcomes." + key)
-        for key in ("Rollbacks", "UnknownResponses", "CheckpointFailures", "Canceled"):
+        for key in ("Rollbacks", "UnknownResponses", "CheckpointFailures", "Canceled", "Dropped"):
             exact(outcomes[key], 0, "outcomes." + key)
     for key, value in before["Outcomes"].items():
         require(final["Outcomes"][key] >= value, "queue counter decreased: " + key)
     require(final["Outcomes"]["Commits"] > before["Outcomes"]["Commits"],
             "no measured commits")
-    exact(before["Outcomes"]["Acks"], sum(warmup), "warmup queue Acks")
-    exact(final["Outcomes"]["Acks"], sum(warmup) + count, "final queue Acks")
+    for key in ("Accepted", "Acks"):
+        exact(before["Outcomes"][key], sum(warmup), "warmup queue " + key)
+        exact(final["Outcomes"][key], sum(warmup) + count, "final queue " + key)
+    exact(final["OpenedAt"], before["OpenedAt"], "session start")
     inspection = report["inspection"]
     check_store(inspection["Store"], config, uuid, 2)
     for key in ("LogicalRecords", "Duration"):
@@ -294,9 +298,10 @@ def check_snapshot(snapshot):
         require(type(snapshot["Disk"][key]) is bool, "disk validity: " + key)
     require(type(snapshot["Disk"]["At"]) is str, "disk timestamp")
     exact(snapshot["RetentionPaused"], False, "paused retention")
-    for since in (snapshot["BacklogSince"],
+    exact(snapshot["Recovered"], {"Retried": 0, "Dead": 0, "Canceled": 0}, "recovered attempts")
+    for since in (snapshot["OpenedAt"], snapshot["HeldSince"], snapshot["BacklogSince"],
                   *(snapshot["BacklogByPriority"][key] for key in ("High", "Normal", "Low"))):
-        require(type(since) is str, "backlog timestamp")
+        require(type(since) is str, "session or backlog timestamp")
     cause = snapshot["Cause"]
     exact(cause, {"Operation": 0, "Detail": "", "Truncated": False, "Storage": False,
                   "Maintenance": False, "Exhausted": False}, "terminal cause")

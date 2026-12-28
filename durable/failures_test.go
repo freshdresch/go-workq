@@ -30,7 +30,6 @@ func checkRecord(t *testing.T, queue *Queue, want Record) {
 func checkOutcomes(t *testing.T, want, got OutcomeStats) {
 	t.Helper()
 	assert.Equal(t, want.Failures, got.Failures)
-	assert.Equal(t, want.Interrupted, got.Interrupted)
 	assert.Equal(t, want.Dead, got.Dead)
 	assert.Equal(t, want.Expired, got.Expired)
 }
@@ -218,7 +217,8 @@ func TestUsedUpRecordGetsOneMoreAttempt(t *testing.T) {
 	_, err = queue.RetryNow(t.Context(), ID{})
 	require.NoError(t, err)
 	assert.True(t, failOne(t, queue, FailRequest{}).Dead)
-	checkOutcomes(t, OutcomeStats{Failures: 1, Interrupted: 1, Dead: 2}, queue.Snapshot().Outcomes)
+	checkOutcomes(t, OutcomeStats{Failures: 1, Dead: 1}, queue.Snapshot().Outcomes)
+	assert.Equal(t, RecoveryStats{Dead: 1}, queue.Snapshot().Recovered)
 	require.NoError(t, queue.Close(t.Context()))
 
 	editStore(t, directory, "UPDATE receipts SET failed_attempts=x'ffffffff'")

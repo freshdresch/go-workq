@@ -170,9 +170,10 @@ func (s *validatedStore) settleBatch(ctx context.Context, records []interruptedR
 	if _, err := s.storage.conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return errors.Join(ErrStorage, err)
 	}
-	s.canceled += canceled
-	s.dead += uint64(metadata.retries.Dead - s.metadata.retries.Dead)
-	s.interrupted += uint64(len(records))
+	dead := uint64(metadata.retries.Dead - s.metadata.retries.Dead)
+	s.recovered.Retried += uint64(len(records)) - dead - canceled
+	s.recovered.Dead += dead
+	s.recovered.Canceled += canceled
 	s.metadata = metadata
 	return nil
 }

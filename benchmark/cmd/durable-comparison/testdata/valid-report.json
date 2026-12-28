@@ -1482,6 +1482,7 @@
     ]
   },
   "before": {
+    "OpenedAt": "2026-12-27T22:41:40.471902364Z",
     "Store": {
       "UUID": [
         204,
@@ -1527,6 +1528,7 @@
       "Delayed": 0,
       "Blocked": 0,
       "StoppedKeys": 0,
+      "RecordLimit": 1073606656,
       "ReceiptRetention": 604800000000000,
       "DeadRetention": 604800000000000,
       "DatabaseBytes": 86016,
@@ -1576,18 +1578,24 @@
       "Encoded": 24,
       "CollectionDelay": 1370888
     },
+    "Recovered": {
+      "Retried": 0,
+      "Dead": 0,
+      "Canceled": 0
+    },
     "Outcomes": {
       "Commits": 33,
       "Rollbacks": 0,
       "UnknownResponses": 0,
+      "Accepted": 12,
       "Acks": 12,
       "CleanupTurns": 4,
       "Checkpoints": 0,
       "CheckpointFailures": 0,
       "Failures": 0,
-      "Interrupted": 0,
       "Dead": 0,
       "Canceled": 0,
+      "Dropped": 0,
       "Expired": 0,
       "ReceiptsRemoved": 0,
       "Skipped": 0
@@ -1646,6 +1654,7 @@
       "MarkerCleared": true
     },
     "Overflow": false,
+    "HeldSince": "0001-01-01T00:00:00Z",
     "BacklogSince": "0001-01-01T00:00:00Z",
     "BacklogByPriority": {
       "High": "0001-01-01T00:00:00Z",
@@ -1654,6 +1663,7 @@
     }
   },
   "final": {
+    "OpenedAt": "2026-12-27T22:41:40.471902364Z",
     "Store": {
       "UUID": [
         204,
@@ -1699,6 +1709,7 @@
       "Delayed": 0,
       "Blocked": 0,
       "StoppedKeys": 0,
+      "RecordLimit": 1073606656,
       "ReceiptRetention": 604800000000000,
       "DeadRetention": 604800000000000,
       "DatabaseBytes": 94208,
@@ -1748,18 +1759,24 @@
       "Encoded": 24,
       "CollectionDelay": 1329729
     },
+    "Recovered": {
+      "Retried": 0,
+      "Dead": 0,
+      "Canceled": 0
+    },
     "Outcomes": {
       "Commits": 82,
       "Rollbacks": 0,
       "UnknownResponses": 0,
+      "Accepted": 32,
       "Acks": 32,
       "CleanupTurns": 8,
       "Checkpoints": 1,
       "CheckpointFailures": 0,
       "Failures": 0,
-      "Interrupted": 0,
       "Dead": 0,
       "Canceled": 0,
+      "Dropped": 0,
       "Expired": 0,
       "ReceiptsRemoved": 0,
       "Skipped": 0
@@ -1818,6 +1835,7 @@
       "MarkerCleared": true
     },
     "Overflow": false,
+    "HeldSince": "0001-01-01T00:00:00Z",
     "BacklogSince": "0001-01-01T00:00:00Z",
     "BacklogByPriority": {
       "High": "0001-01-01T00:00:00Z",
@@ -1898,6 +1916,7 @@
       "Delayed": 0,
       "Blocked": 0,
       "StoppedKeys": 0,
+      "RecordLimit": 1073606656,
       "ReceiptRetention": 604800000000000,
       "DeadRetention": 604800000000000,
       "DatabaseBytes": 94208,

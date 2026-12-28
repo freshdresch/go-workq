@@ -347,6 +347,7 @@ func (q *Queue) applyAck(
 		if err != nil {
 			return storeMetadata{}, err
 		}
+		slot.records++
 		failedBefore := work[index].kind == ackRetry
 		err = q.opened.storage.deleteWork(ctx, token.bytes[24:48], failedBefore)
 		if err != nil {

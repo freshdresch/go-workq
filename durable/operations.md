@@ -9,6 +9,7 @@ These calls show the state of the queue. `Snapshot` returns cached counts for th
 | Value in `Snapshot()` | Meaning |
 | --- | --- |
 | `Store.Counts`, `Store.PageCount`, `Store.FreePages` | [What fills the store](README.md#what-fills-the-store) |
+| `Store.RecordLimit` | The part of `DatabaseLimit` that new records can use now, without the [reserve](README.md#what-fills-the-store). Compare it with `(PageCount - FreePages) * 4096`. It is zero if the reserve is larger. |
 | `Store.Retries.Dead` | Dead records. Alert when it rises above zero, because they expire. |
 | `Store.Retries.Scheduled` | Scheduled records with a failed attempt |
 | `Store.Delayed` | Scheduled records that never failed |
@@ -16,15 +17,20 @@ These calls show the state of the queue. `Snapshot` returns cached counts for th
 | `Store.StoppedKeys` | Keys that a dead record [stops](README.md#run-records-in-order). Alert when it rises above zero, because the later records of these keys do not run. `StopsKey` is true for the dead records that cause it. Records with [`LeaveKeyWhenDead`](README.md#let-later-records-run) do not count. |
 | `Store.ReceiptRetention`, `Store.DeadRetention` | [The stored periods](README.md#how-the-store-keeps-the-periods), negative for forever |
 | `RetentionPaused` | The session applies neither period. A service should not run this way for long. |
+| `OpenedAt` | When the session began |
+| `Recovered` | What `Open` did with the attempts that the last session left unresolved: `Retried`, `Dead`, and `Canceled`. `Outcomes` counts only what happened after that. |
+| `Outcomes.Accepted`, `Outcomes.Acks` | Records that submissions stored, and records that were acknowledged, in this session. Repeated calls do not count again. |
 | `Outcomes.Expired`, `Outcomes.ReceiptsRemoved` | Expired records and removed receipts in this session |
 | `Outcomes.Canceled` | Records that were [canceled](README.md#cancel-a-record) while a caller held them, and that then ended without an Ack |
+| `Outcomes.Dropped` | Records that `Drop` or `Cancel` ended while nobody held them |
 | `Outcomes.Skipped` | Entries in this session that were [skipped](README.md#skip-work-that-already-waits), because equal work already waited |
 | `Delivery.Receivers` | `Receive` calls that wait. This is not the number of free workers, because `worker.Run` makes one call for all of its free workers. If it stays zero while `BacklogSince` gets older, all workers are busy, or none runs. Once delivery has stopped, it is always zero. |
 | `Delivery.Held`, `Delivery.Loaded` | Records that callers hold, and records that the next `Receive` can take. `Delivery.ItemsLimit` limits both together, and `Delivery.RetainedLimit` limits their memory in `Delivery.Retained`. |
+| `HeldSince` | When a caller received the record that is held the longest, or zero without one. If it is long ago, a handler hangs. |
 | `BacklogSince` | How far delivery is behind |
 | `BacklogByPriority` | The same for each [priority](README.md#set-priorities). Alert on those that matter to you. |
 
-`BacklogSince` is the time at which the next record that was not loaded yet became ready, or zero without one. `BacklogByPriority` has this time for each priority, and `BacklogSince` is the oldest of them. Both ignore the records that handlers hold. They also ignore records that became ready behind the current position of their priority, through a release, a retry, a due time, or the end of an earlier record with the same `Entry.SerialKey`, and records that made room for a more urgent one. With serial keys, the age can be too small, because the next record may have been unblocked a moment ago while records behind it have been ready for longer. For one record, `LookupRecord` returns the same time as `ReadyAt`.
+`BacklogSince` is the oldest time at which a record became ready that is loaded and waits for a `Receive`, or that is the next one to load, or zero without one. `BacklogByPriority` has this time for each priority, and `BacklogSince` is the oldest of them. Both ignore the records that handlers hold. They also ignore records that are not loaded and became ready behind the current position of their priority, through a release, a retry, a due time, or the end of an earlier record with the same `Entry.SerialKey`, and records that made room for a more urgent one. With serial keys, the age can be too small, because the next record may have been unblocked a moment ago while records behind it have been ready for longer. Once delivery has stopped, both are zero. For one record, `LookupRecord` returns the same time as `ReadyAt`.
 
 Records with a `LimitName` do not count in either, because they wait by design. `Queue.Limits` returns what matters for each [limit](README.md#limit-how-often-records-start), also from cached values: how many records callers hold and since when, when the next start is possible, and `BacklogSince` for its records. If `HeldSince` is long ago and `Held` has reached `MaxRunning`, a handler that hangs stops the limit. `Ready` counts the ready records that no caller holds, and `Limit` has the numbers that apply, so a page can show "3 of 3". `Pending` counts all records of the limit that have not ended. Also alert if `Configured` is false and `Pending` is above zero, because those records do not start in this session. A limit without records can also stay in the list with `Configured` set to false, until the first `Open` after its rate allows a full burst again.
 

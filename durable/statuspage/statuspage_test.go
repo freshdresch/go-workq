@@ -1087,7 +1087,7 @@ func TestRecordsWithALimit(t *testing.T) {
 	assert.Contains(t, body, "<dt>Limit</dt><dd><bdi>api&lt;</bdi></dd>")
 	assert.NotContains(t, page.get(recordPath(1), http.StatusOK), "held the longest")
 	overview := page.get("/", http.StatusOK)
-	assert.Contains(t, overview, "and neither do those with a limit")
+	assert.Contains(t, overview, "Records with a limit do not count")
 	assert.NotContains(t, overview, "not configured")
 	numbers := `<td role="cell" data-label="Ready" class="number">%s</td>` +
 		`<td role="cell" data-label="Held" class="number">%s</td>`

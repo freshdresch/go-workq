@@ -37,9 +37,7 @@ func TestDropTakesReadyRecordFromDelivery(t *testing.T) {
 	// Records 0 and 1 are released, 2 is held, 3 to 5 are loaded, and 6 and 7 wait for a claim.
 	dropSequence(t, queue, 7)
 	dropSequence(t, queue, 0)
-	assert.NotZero(t, queue.Snapshot().BacklogSince, "6 waits")
 	dropSequence(t, queue, 4)
-	assert.Zero(t, queue.Snapshot().BacklogSince, "6 is loaded, and 1 does not count")
 	for _, next := range []uint64{3, 5, 6, 1} {
 		_, err = queue.AckBatch(t.Context(), []Token{held.Token})
 		require.NoError(t, err)

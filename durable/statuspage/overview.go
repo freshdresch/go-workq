@@ -112,7 +112,7 @@ func newOverview(snapshot durable.Snapshot, limits []durable.LimitStats) overvie
 	others := scheduled + store.Retries.Dead + store.Blocked + snapshot.Delivery.Held
 
 	usedPages := durable.Bytes(store.PageCount-store.FreePages) * pageSize
-	database := usageOf("Database", usedPages, policy.DatabaseLimit, bytesText)
+	database := usageOf("Database for new records", usedPages, store.RecordLimit, bytesText)
 	log := usageOf("Write-ahead log", store.WALBytes, snapshot.Disk.WALRefusal, bytesText)
 	producers := usageOf("Producers", counts.Producers, policy.MaxProducers, countText)
 	if policy.MaxProducers < leastProducers {
@@ -151,7 +151,8 @@ func usageOf[T durable.Count | durable.Bytes](
 	used, limit T,
 	text func(T) string,
 ) usage {
-	percent := uint64(0)
+	// The reserve of the database can leave nothing for new records.
+	percent := uint64(100)
 	if limit > 0 {
 		percent = uint64(min(100*float64(used)/float64(limit), 100))
 	}
@@ -174,6 +175,11 @@ func (o overview) NeedsMaintenance() bool {
 
 func (o overview) Alert() bool {
 	return o.Snapshot.State != durable.StateActive || o.DeliveryStopped
+}
+
+// Interrupted counts the attempts that Open found unresolved.
+func (o overview) Interrupted() uint64 {
+	return o.Recovered.Retried + o.Recovered.Dead + o.Recovered.Canceled
 }
 
 func (o overview) MeanCommit() time.Duration {

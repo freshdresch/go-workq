@@ -88,6 +88,8 @@ type command struct {
 	// found is where the coordinator leaves what a submission did not store. The caller reads it only
 	// after a success.
 	found *foundWork
+	// records counts those that a submission stored anew, an Ack finished, or a Drop or Cancel ended.
+	records uint64
 	// promoted is what the coordinator publishes after the commit that ended a record.
 	promoted promotions
 	// dueAt is the earliest due time of the records that a submission or Snooze scheduled, or zero.

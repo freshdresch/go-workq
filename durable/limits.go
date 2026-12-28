@@ -128,8 +128,9 @@ type deliveryGroup struct {
 	// records.
 	pending, ready Count
 	// inLine splits loaded by the line in which the records wait.
-	inLine       [laneCount]int
-	backlogSince time.Time
+	inLine [laneCount]int
+	// backlog has the oldest ready records that are not loaded.
+	backlog groupBacklog
 
 	// Only the coordinator uses the rest.
 	lanes     [laneCount]deliveryScan
@@ -408,13 +409,21 @@ func (q *Queue) Limits() []LimitStats {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	now := time.Now()
-	var heldSince [maxStoredLimits + 1]time.Time
-	if q.snapshot.Delivery.Held > 0 {
+	var heldSince, backlogSince [maxStoredLimits + 1]time.Time
+	if !q.deliveryStopped {
+		for _, group := range q.limited {
+			backlogSince[group.number] = group.backlog.oldest()
+		}
+	}
+	if len(q.limited) > 0 && q.hasClaimsLocked() {
 		for index := range q.claims {
 			slot := &q.claims[index]
-			since := &heldSince[slot.limit]
-			if slot.acquired && (since.IsZero() || slot.heldSince.Before(*since)) {
-				*since = slot.heldSince
+			switch {
+			case slot.acquired:
+				heldSince[slot.limit] = earlier(heldSince[slot.limit], slot.heldSince)
+			case !q.deliveryStopped:
+				ready := slot.delivery.ReadyAt
+				backlogSince[slot.limit] = earlier(backlogSince[slot.limit], ready)
 			}
 		}
 	}
@@ -423,7 +432,7 @@ func (q *Queue) Limits() []LimitStats {
 		limit := LimitStats{
 			Limit: group.Limit, Configured: !group.withheld,
 			Pending: group.pending, Ready: group.ready - Count(group.held), Held: Count(group.held),
-			HeldSince: heldSince[group.number], BacklogSince: group.backlogSince,
+			HeldSince: heldSince[group.number], BacklogSince: backlogSince[group.number],
 		}
 		if group.interval > 0 {
 			limit.NextStart = futureOnly(group.startAfter(0, now), now)

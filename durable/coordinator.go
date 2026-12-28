@@ -362,9 +362,6 @@ func (q *Queue) finishLocked(
 	}
 	if slot.kind == ackCommand && !slot.submit {
 		q.addLatencyLocked(&q.snapshot.AckLatency, time.Since(slot.handedAt))
-		if err == nil {
-			q.addCounterLocked(&q.snapshot.Outcomes.Acks, uint64(len(slot.tokens)))
-		}
 	}
 	slot.tokens, slot.entries, slot.ids, slot.observer = nil, nil, nil, nil
 	slot.deliveries, slot.failure, slot.read, slot.order = nil, nil, nil, nil

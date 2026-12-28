@@ -161,6 +161,7 @@ class ValidationTest(unittest.TestCase):
                 for key in ("receive_batch_sizes", "ack_batch_sizes"):
                     measured[key] = [0, 1] + [0] * 255
                 report["final"]["Outcomes"]["Acks"] = report["warmup"]["accepted"] + 1
+                report["final"]["Outcomes"]["Accepted"] = report["warmup"]["accepted"] + 1
                 before, final = report["before"], report["final"]
                 for latency in ("CommitLatency", "AckLatency"):
                     before[latency].update(Total=200, Max=100, Last=99)
@@ -238,7 +239,9 @@ class ValidationTest(unittest.TestCase):
             for key in ("receive_batch_sizes", "ack_batch_sizes"):
                 stats[key][256], stats[key][1] = stats[key][1], 0
         report["before"]["Outcomes"]["Acks"] *= 256
+        report["before"]["Outcomes"]["Accepted"] *= 256
         report["final"]["Outcomes"]["Acks"] *= 256
+        report["final"]["Outcomes"]["Accepted"] *= 256
         for status in report["inspection"]["Statuses"]:
             status["ID"]["Sequence"] *= 256
             status["RetiredThrough"] *= 256

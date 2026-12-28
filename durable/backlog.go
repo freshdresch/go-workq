@@ -17,11 +17,17 @@ type groupBacklog [laneCount]time.Time
 func (b groupBacklog) oldest() time.Time {
 	var oldest time.Time
 	for _, at := range b {
-		if oldest.IsZero() || (!at.IsZero() && at.Before(oldest)) {
-			oldest = at
-		}
+		oldest = earlier(oldest, at)
 	}
 	return oldest
+}
+
+// earlier ignores a zero time.
+func earlier(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
 }
 
 // updateBacklogLocked sets the backlog times after a dispatch. If no record waits in a group, it
@@ -34,7 +40,7 @@ func (q *Queue) updateBacklogLocked(ctx context.Context) {
 	waits := false
 	for group := range q.groups() {
 		if !q.unlistedLocked(group) {
-			q.publishBacklogLocked(group, groupBacklog{})
+			group.backlog = groupBacklog{}
 			continue
 		}
 		waits = true
@@ -62,18 +68,7 @@ func (q *Queue) updateBacklogLocked(ctx context.Context) {
 			q.faultLocked(err, detail)
 			return
 		}
-		q.publishBacklogLocked(group, since)
-	}
-}
-
-func (q *Queue) publishBacklogLocked(group *deliveryGroup, since groupBacklog) {
-	if group.number != 0 {
-		group.backlogSince = since.oldest()
-		return
-	}
-	q.snapshot.BacklogSince = since.oldest()
-	q.snapshot.BacklogByPriority = PriorityBacklog{
-		High: since[highLane], Normal: since[normalLane], Low: since[lowLane],
+		group.backlog = since
 	}
 }
 

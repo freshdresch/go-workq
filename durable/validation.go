@@ -71,7 +71,7 @@ func (m storeMetadata) info() StoreInfo {
 	return StoreInfo{
 		UUID: m.uuid, Epoch: m.epoch, Policy: m.policy, Durability: m.durability,
 		Counts: m.counts, Retries: m.retries, Delayed: m.delayed,
-		Blocked: m.blocked, StoppedKeys: m.stoppedKeys,
+		Blocked: m.blocked, StoppedKeys: m.stoppedKeys, RecordLimit: m.recordLimit(),
 		ReceiptRetention: retention.receipts, DeadRetention: retention.dead,
 	}
 }

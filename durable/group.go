@@ -200,8 +200,8 @@ func (q *Queue) applyCommand(
 			}
 			return storage.insertFresh(ctx, slot, plan.roles, now, plan.metadata)
 		}
-		storesNew := plan.metadata.counts.Receipts > metadata.counts.Receipts
-		if nearLimit && storesNew {
+		slot.records = uint64(plan.metadata.counts.Receipts - metadata.counts.Receipts)
+		if nearLimit && slot.records > 0 {
 			filled := filledPages(slot.entries, plan.roles)
 			err = storage.insertNew(ctx, plan.metadata, filled, insert)
 		} else {
@@ -359,6 +359,9 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			skipped := uint64(len(command.slot.found.skipped))
 			q.addCounterLocked(&q.snapshot.Outcomes.Skipped, skipped)
 		}
+		if command.slot.submit {
+			q.addCounterLocked(&q.snapshot.Outcomes.Accepted, command.slot.records)
+		}
 		q.expectDueLocked(command.slot.dueAt)
 		for each, ready := range command.slot.readyLanes {
 			if ready {
@@ -370,6 +373,7 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 		}
 		switch command.slot.kind {
 		case ackCommand:
+			q.addCounterLocked(&q.snapshot.Outcomes.Acks, command.slot.records)
 			for _, token := range command.slot.tokens {
 				q.clearAttemptLocked(token)
 			}
@@ -400,6 +404,7 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 				group := q.groupOf(command.slot.limit)
 				group.lanes[laneOf(command.slot.priority)].removeReady(command.slot.order)
 			}
+			q.addCounterLocked(&q.snapshot.Outcomes.Dropped, command.slot.records)
 			q.markCanceledLocked(command.slot)
 		}
 		q.publishPromotionsLocked(command.slot.promoted)
