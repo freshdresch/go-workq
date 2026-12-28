@@ -363,6 +363,7 @@ func TestStartupOwnershipAndCanonicalAlias(t *testing.T) {
 	duplicate, err := startStore(t.Context(), alias, testConfig(t))
 	assert.Nil(t, duplicate)
 	assert.ErrorIs(t, err, ErrInUse)
+	assert.ErrorContains(t, err, directory)
 	require.NoError(t, opened.close())
 	reopened, err := startStore(t.Context(), alias, testConfig(t))
 	require.NoError(t, err)
