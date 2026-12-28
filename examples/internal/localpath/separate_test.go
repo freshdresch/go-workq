@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSeparate(t *testing.T) {
+func TestResolveSeparate(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	queuePath := filepath.Join(root, "queue")
@@ -23,9 +23,9 @@ func TestSeparate(t *testing.T) {
 		filepath.Join(alias, "db"),
 		filepath.Join(root, "QUEUE", "db"),
 	} {
-		_, _, err := Separate(queuePath, destination)
+		_, _, err := ResolveSeparate(queuePath, destination)
 		assert.Error(t, err, destination)
 	}
-	_, _, err := Separate(queuePath, filepath.Join(root, "queue-other"))
+	_, _, err := ResolveSeparate(queuePath, filepath.Join(root, "queue-other"))
 	assert.NoError(t, err)
 }

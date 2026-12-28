@@ -11,19 +11,18 @@ import (
 )
 
 const (
-	// Codec identifies the immutable adjustment payload format.
+	// Codec names the format of the payload.
 	Codec = "inventory-adjustment-v1"
-	// MaxPayload bounds the original request bytes retained in each receipt.
+	// MaxPayload is the most bytes that a payload can have.
 	MaxPayload = 1024
-	// MaxCodec bounds the codec bytes retained in each receipt.
+	// MaxCodec is the most bytes that a codec name can have.
 	MaxCodec = 64
 )
 
 // ErrRejected identifies an invalid key, request, or business adjustment.
 var ErrRejected = errors.New("inventory request rejected")
 
-// Request binds an effect key to its original codec and exact payload bytes.
-// Callers must preserve these bytes across retries and not mutate them during a call.
+// Request is one adjustment. Every repeat must have the same key, codec, and payload bytes.
 type Request struct {
 	Key     Key
 	Codec   string
@@ -40,8 +39,8 @@ type adjustment struct {
 	delta int64
 }
 
-// validateEnvelope is separate from business decoding so Apply can resolve an
-// existing key and detect changed bytes before validating a new business request.
+// validateEnvelope does not decode the payload, so that Apply first compares it with the receipt
+// of an earlier request.
 func (r Request) validateEnvelope() error {
 	if err := r.Key.validate(); err != nil {
 		return err
@@ -55,7 +54,8 @@ func (r Request) validateEnvelope() error {
 	return nil
 }
 
-func (r Request) adjustment() (adjustment, error) {
+// decodeAdjustment also refuses unknown, repeated, and missing fields.
+func (r Request) decodeAdjustment() (adjustment, error) {
 	if err := r.validateEnvelope(); err != nil {
 		return adjustment{}, err
 	}
@@ -65,6 +65,7 @@ func (r Request) adjustment() (adjustment, error) {
 	if !utf8.Valid(r.Payload) {
 		return adjustment{}, fmt.Errorf("invalid UTF-8: %w", ErrRejected)
 	}
+
 	decoder := json.NewDecoder(bytes.NewReader(r.Payload))
 	token, err := decoder.Token()
 	if err != nil {
@@ -73,6 +74,7 @@ func (r Request) adjustment() (adjustment, error) {
 	if token != json.Delim('{') {
 		return adjustment{}, fmt.Errorf("adjustment must be an object: %w", ErrRejected)
 	}
+
 	var payload adjustmentJSON
 	seen := make(map[string]struct{}, 2)
 	for decoder.More() {
@@ -100,6 +102,7 @@ func (r Request) adjustment() (adjustment, error) {
 			return adjustment{}, fmt.Errorf("decode %s: %w: %w", field, ErrRejected, err)
 		}
 	}
+
 	if _, err := decoder.Token(); err != nil {
 		return adjustment{}, fmt.Errorf("end adjustment: %w: %w", ErrRejected, err)
 	}
@@ -107,6 +110,7 @@ func (r Request) adjustment() (adjustment, error) {
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return adjustment{}, fmt.Errorf("trailing adjustment data: %w", ErrRejected)
 	}
+
 	if payload.Item == nil || *payload.Item != "widget" {
 		return adjustment{}, fmt.Errorf("item must be widget: %w", ErrRejected)
 	}

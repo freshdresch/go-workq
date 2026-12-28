@@ -50,7 +50,7 @@ func run(
 	if *directory == "" || *destination == "" || flags.NArg() != 0 {
 		return errors.New("use -directory and -destination with no positional arguments")
 	}
-	queuePath, destinationPath, err := localpath.Separate(*directory, *destination)
+	queuePath, destinationPath, err := localpath.ResolveSeparate(*directory, *destination)
 	if err != nil {
 		return err
 	}

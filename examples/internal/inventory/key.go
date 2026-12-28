@@ -1,4 +1,6 @@
-// Package inventory defines the destination contract shared by the external-effect examples.
+// Package inventory is a small SQLite inventory, the destination of the transactional and the
+// idempotency example. Start with [Store.Apply]. The checks of the schema, the keys, and the JSON
+// are stricter than most programs need, and you can skip them.
 package inventory
 
 import (
@@ -14,14 +16,14 @@ const (
 	maxKeyBytes     = 1 + 2 + maxKeyComponent + 16 + 8 + 2 + maxKeyComponent
 )
 
-// Key identifies one logical effect across retries and queue recreation.
-// Namespace and Effect must be nonempty UTF-8 strings of at most 64 bytes.
-// Every Producer and Sequence value is valid, including zero.
+// Key identifies one effect. It stays the same for every attempt, and also in a new queue.
 type Key struct {
+	// Namespace has 1 to 64 bytes of UTF-8.
 	Namespace string
 	Producer  [16]byte
 	Sequence  uint64
-	Effect    string
+	// Effect names the kind of effect, such as "inventory.adjust", in 1 to 64 bytes of UTF-8.
+	Effect string
 }
 
 func (k Key) validate() error {
@@ -33,8 +35,10 @@ func (k Key) validate() error {
 	return nil
 }
 
-// Encode returns the canonical version-1 unpadded base64url key.
-// Invalid components return an error wrapping ErrRejected.
+// Encode returns the key as text for a URL or a header. An invalid key returns [ErrRejected].
+//
+// The text is base64url without padding of the version (1 byte), the length of Namespace (2),
+// Namespace, Producer (16), Sequence (8), the length of Effect (2), and Effect.
 func (k Key) Encode() (string, error) {
 	if err := k.validate(); err != nil {
 		return "", err
@@ -49,8 +53,7 @@ func (k Key) Encode() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(encoded), nil
 }
 
-// ParseKey accepts only canonical version-1 keys and rejects trailing bytes.
-// Invalid encodings return an error wrapping ErrRejected.
+// ParseKey accepts only what [Key.Encode] returns, and otherwise returns [ErrRejected].
 func ParseKey(encoded string) (Key, error) {
 	if len(encoded) > base64.RawURLEncoding.EncodedLen(maxKeyBytes) {
 		return Key{}, fmt.Errorf("encoded key too long: %w", ErrRejected)
@@ -62,6 +65,7 @@ func ParseKey(encoded string) (Key, error) {
 	if len(raw) < 3 || raw[0] != keyVersion {
 		return Key{}, fmt.Errorf("missing or unsupported key version: %w", ErrRejected)
 	}
+
 	namespaceLength := int(binary.BigEndian.Uint16(raw[1:3]))
 	offset := 3 + namespaceLength
 	if len(raw) < offset+26 {
@@ -76,6 +80,7 @@ func ParseKey(encoded string) (Key, error) {
 		return Key{}, fmt.Errorf("invalid key length: %w", ErrRejected)
 	}
 	key.Effect = string(raw[offset:])
+
 	canonical, err := key.Encode()
 	if err != nil {
 		return Key{}, err

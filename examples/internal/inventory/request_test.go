@@ -19,7 +19,7 @@ func TestRequestPreservesExactBytes(t *testing.T) {
 	} {
 		request := Request{Key: testKey(), Codec: Codec, Payload: []byte(payload)}
 		original := bytes.Clone(request.Payload)
-		value, err := request.adjustment()
+		value, err := request.decodeAdjustment()
 		require.NoError(t, err)
 		assert.Equal(t, adjustment{item: "widget", delta: 3}, value)
 		assert.Equal(t, original, request.Payload)
@@ -46,7 +46,7 @@ func TestRequestRejectsInvalidPayload(t *testing.T) {
 	for _, payload := range payloads {
 		t.Run(payload, func(t *testing.T) {
 			request := Request{Key: testKey(), Codec: Codec, Payload: []byte(payload)}
-			value, err := request.adjustment()
+			value, err := request.decodeAdjustment()
 			assert.ErrorIs(t, err, ErrRejected)
 			assert.Zero(t, value)
 		})
@@ -60,15 +60,15 @@ func TestRequestBounds(t *testing.T) {
 		Key: testKey(), Codec: Codec,
 		Payload: []byte(payload + strings.Repeat(" ", MaxPayload-len(payload))),
 	}
-	_, err := request.adjustment()
+	_, err := request.decodeAdjustment()
 	require.NoError(t, err)
 	request.Payload = append(request.Payload, ' ')
-	_, err = request.adjustment()
+	_, err = request.decodeAdjustment()
 	assert.ErrorIs(t, err, ErrRejected)
 	request.Payload = []byte(payload)
 	for _, codec := range []string{"", "other", strings.Repeat("x", MaxCodec+1)} {
 		request.Codec = codec
-		_, err = request.adjustment()
+		_, err = request.decodeAdjustment()
 		assert.ErrorIs(t, err, ErrRejected)
 	}
 	request.Codec = strings.Repeat("x", MaxCodec)
@@ -111,7 +111,7 @@ func TestAdjustmentQuantityBoundaries(t *testing.T) {
 		`{"item":"widget","delta":-9223372036854775808}`,
 	} {
 		request := Request{Key: testKey(), Codec: Codec, Payload: []byte(payload)}
-		_, err := request.adjustment()
+		_, err := request.decodeAdjustment()
 		require.NoError(t, err)
 	}
 }
@@ -122,7 +122,7 @@ func FuzzAdjustmentPayload(f *testing.F) {
 	f.Fuzz(func(t *testing.T, payload []byte) {
 		original := bytes.Clone(payload)
 		request := Request{Key: testKey(), Codec: Codec, Payload: payload}
-		value, err := request.adjustment()
+		value, err := request.decodeAdjustment()
 		assert.Equal(t, original, payload)
 		if err != nil {
 			return

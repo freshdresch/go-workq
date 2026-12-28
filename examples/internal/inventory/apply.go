@@ -49,29 +49,35 @@ func readReceipt(ctx context.Context, tx *sql.Tx, key Key) (Receipt, bool, error
 	if !quantity.Valid || quantity.Int64 < 0 {
 		return Receipt{}, false, errors.New("incomplete or invalid committed inventory receipt")
 	}
+
 	encoded, err := key.Encode()
 	if err != nil {
 		return Receipt{}, false, err
 	}
 	return Receipt{
-		Key: key, Codec: codec, Payload: bytes.Clone(payload),
-		Result: Result{AdjustmentID: encoded, Quantity: quantity.Int64},
+		Key:     key,
+		Codec:   codec,
+		Payload: bytes.Clone(payload),
+		Result:  Result{AdjustmentID: encoded, Quantity: quantity.Int64},
 	}, true, nil
 }
 
-// Apply atomically records request and adjusts widget once.
-// Matching retries return the saved result.
-// Conflict, rejection, and capacity errors establish no mutation by this invocation only after
-// successful cleanup. ErrUnresolved requires the owner to stop and reconcile after close/reopen.
+// Apply adjusts the quantity and stores a receipt in one transaction, once for each key. A repeated
+// request changes nothing and returns the saved result.
+//
+// After [ErrUnresolved], the change may or may not be stored, so call Apply again with the same
+// request. If [Store.Failed] has closed, close the Store and open it again first. After any other
+// error, this call changed nothing.
 func (s *Store) Apply(ctx context.Context, request Request) (Result, error) {
 	s.lockOperation()
 	defer s.opMu.Unlock()
-	if err := s.check(ctx); err != nil {
+	if err := s.checkUsable(ctx); err != nil {
 		return Result{}, err
 	}
 	if err := request.validateEnvelope(); err != nil {
 		return Result{}, err
 	}
+
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return Result{}, fmt.Errorf("begin apply: %w", err)
@@ -87,6 +93,8 @@ func (s *Store) Apply(ctx context.Context, request Request) (Result, error) {
 	return result, nil
 }
 
+// apply first inserts the receipt without a result, and adds the result after the adjustment. The
+// caller commits or rolls back both.
 func (s *Store) apply(ctx context.Context, tx *sql.Tx, request Request) (Result, error) {
 	receipt, found, err := readReceipt(ctx, tx, request.Key)
 	if err != nil {
@@ -100,10 +108,12 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, request Request) (Result,
 		result.Duplicate = true
 		return result, nil
 	}
-	adjustment, err := request.adjustment()
+
+	adjustment, err := request.decodeAdjustment()
 	if err != nil {
 		return Result{}, err
 	}
+
 	var count int
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM receipts").Scan(&count); err != nil {
 		return Result{}, fmt.Errorf("receipt count: %w: %w", ErrUnresolved, err)
@@ -111,6 +121,7 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, request Request) (Result,
 	if count >= s.receiptLimit {
 		return Result{}, ErrCapacity
 	}
+
 	args := keyArguments(request.Key)
 	args = append(args, request.Codec, request.Payload)
 	_, err = tx.ExecContext(ctx, `INSERT INTO receipts
@@ -120,6 +131,7 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, request Request) (Result,
 		return Result{}, fmt.Errorf("insert receipt: %w: %w", ErrUnresolved, err)
 	}
 	s.observeStage(provisionalReceiptInserted)
+
 	var current Inventory
 	err = tx.QueryRowContext(ctx,
 		"SELECT quantity, adjustments FROM inventory WHERE item = ?", adjustment.item,
@@ -137,20 +149,29 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, request Request) (Result,
 	if current.Adjustments < 0 || current.Adjustments == math.MaxInt64 {
 		return Result{}, fmt.Errorf("adjustment count out of range: %w", ErrRejected)
 	}
+
 	updated, err := tx.ExecContext(ctx,
 		"UPDATE inventory SET quantity = ?, adjustments = ? WHERE item = ?",
 		quantity, current.Adjustments+1, adjustment.item,
 	)
-	if err := exactlyOne(updated, err); err != nil {
+	if err != nil {
+		return Result{}, fmt.Errorf("update inventory: %w: %w", ErrUnresolved, err)
+	}
+	if err := requireOneRow(updated); err != nil {
 		return Result{}, err
 	}
 	s.observeStage(inventoryUpdated)
+
 	args = append([]any{quantity}, keyArguments(request.Key)...)
 	updated, err = tx.ExecContext(ctx,
 		"UPDATE receipts SET result_quantity = ? WHERE "+receiptWhere, args...)
-	if err := exactlyOne(updated, err); err != nil {
+	if err != nil {
+		return Result{}, fmt.Errorf("update receipt: %w: %w", ErrUnresolved, err)
+	}
+	if err := requireOneRow(updated); err != nil {
 		return Result{}, err
 	}
+
 	encoded, err := request.Key.Encode()
 	if err != nil {
 		return Result{}, err
@@ -158,10 +179,7 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, request Request) (Result,
 	return Result{AdjustmentID: encoded, Quantity: quantity}, nil
 }
 
-func exactlyOne(result sql.Result, err error) error {
-	if err != nil {
-		return fmt.Errorf("update inventory transaction: %w: %w", ErrUnresolved, err)
-	}
+func requireOneRow(result sql.Result) error {
 	affected, err := result.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("affected rows: %w: %w", ErrUnresolved, err)
@@ -172,18 +190,18 @@ func exactlyOne(result sql.Result, err error) error {
 	return nil
 }
 
-// Lookup reads a complete receipt in an immediate transaction.
-// Absence is usable only with nil error.
-// It returns detached payload bytes and never changes a receipt's original result.
+// Lookup returns the receipt of key. False with a nil error means that no Apply with key had
+// committed, but one that still runs can commit later.
 func (s *Store) Lookup(ctx context.Context, key Key) (Receipt, bool, error) {
 	s.lockOperation()
 	defer s.opMu.Unlock()
-	if err := s.check(ctx); err != nil {
+	if err := s.checkUsable(ctx); err != nil {
 		return Receipt{}, false, err
 	}
 	if err := key.validate(); err != nil {
 		return Receipt{}, false, err
 	}
+
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return Receipt{}, false, fmt.Errorf("begin lookup: %w", err)
@@ -198,13 +216,14 @@ func (s *Store) Lookup(ctx context.Context, key Key) (Receipt, bool, error) {
 	return receipt, found, nil
 }
 
-// Snapshot reads the persistent widget quantity and committed adjustment count.
+// Snapshot returns the current inventory.
 func (s *Store) Snapshot(ctx context.Context) (Inventory, error) {
 	s.lockOperation()
 	defer s.opMu.Unlock()
-	if err := s.check(ctx); err != nil {
+	if err := s.checkUsable(ctx); err != nil {
 		return Inventory{}, err
 	}
+
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return Inventory{}, fmt.Errorf("begin snapshot: %w", err)
