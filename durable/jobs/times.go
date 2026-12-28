@@ -16,10 +16,17 @@ import (
 // A rule describes a fixed set of times in whole seconds. If Next(a) is t, then Next(b) is t for
 // each b from a up to, but not including, t. The times must not depend on the moment of the call,
 // as those of @every in a cron expression do. Use Every instead.
+//
+// A rule must keep its past times while their runs can still wait, or a run that is late or snoozed
+// can finish without a call. So a list of dates must not lose its past dates at once. The same can
+// happen after two changes that leave the next two times as they are, such as on a Monday from
+// weekdays to daily and a week later back, for the run of Sunday.
 type Times interface {
 	// Next returns the first time after the given one, or zero if there is none. It must support
-	// concurrent calls and return soon, because Queue.Run and Queue.Close wait for it. The queue
-	// always passes a time in time.Local.
+	// concurrent calls and return soon, because Queue.Run and Queue.Close wait for it. One that hangs
+	// stops the storing for all schedules, without a report, until it returns or the program restarts,
+	// also after a removal of its schedule. Next must not call the queue, and it can still be called
+	// for a moment after a change. The queue always passes a time in time.Local.
 	Next(after time.Time) time.Time
 }
 
@@ -81,21 +88,25 @@ func (d daily) on(year int, month time.Month, day int) (first time.Time, exists 
 	midnight := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 
 	// No zone is a whole day away from UTC, so the search starts before the time.
-	period := wanted.Add(-24 * time.Hour).In(d.location)
-	before := offsetOf(period)
+	inPeriod := wanted.Add(-24 * time.Hour).In(d.location)
+	previousOffset := offsetOf(inPeriod)
 	for {
-		start, end := period.ZoneBounds()
-		offset := offsetOf(period)
+		start, end := inPeriod.ZoneBounds()
+		offset := offsetOf(inPeriod)
 		moment := wanted.Add(-offset)
 		if !end.IsZero() && !moment.Before(end) {
-			period, before = end, offset
+			inPeriod = end
+			previousOffset = offset
 			continue
 		}
 		if start.IsZero() || !moment.Before(start) {
 			return moment.In(d.location), true
 		}
 
-		gapStart, gapEnd := start.Add(before).UTC(), start.Add(offset).UTC()
+		// A gap from one midnight to the next skips the whole date, such as when a country moves across
+		// the date line.
+		gapStart := start.Add(previousOffset).UTC()
+		gapEnd := start.Add(offset).UTC()
 		skipped := !gapStart.After(midnight) && !gapEnd.Before(midnight.Add(24*time.Hour))
 		return start, !skipped
 	}
@@ -108,24 +119,50 @@ func offsetOf(moment time.Time) time.Duration {
 
 // nextTime asks a rule and refuses an answer that breaks the contract. A panic of the rule becomes
 // an error.
-func nextTime(times Times, after time.Time) (next time.Time, err error) {
+func nextTime(rule Times, after time.Time) (next time.Time, err error) {
 	defer func() {
 		if value := recover(); value != nil {
 			panicked := &worker.PanicError{Value: value, Stack: debug.Stack()}
 			next, err = time.Time{}, fmt.Errorf("Times.Next after %v: %w", after, panicked)
 		}
 	}()
-	next = times.Next(after.Local())
+	next = rule.Next(after.Local())
 	if next.IsZero() {
 		return time.Time{}, nil
 	}
-	if reason := unusable(next, after); reason != nil {
-		return time.Time{}, fmt.Errorf("Times.Next after %v returned %v: %w", after, next, reason)
+	if err := checkUsable(next, after); err != nil {
+		return time.Time{}, fmt.Errorf("Times.Next after %v returned %v: %w", after, next, err)
 	}
 	return time.Unix(next.Unix(), 0), nil
 }
 
-func unusable(next, after time.Time) error {
+func hasTime(rule Times, at time.Time) (bool, error) {
+	next, err := nextTime(rule, at.Add(-time.Second))
+	return next.Equal(at), err
+}
+
+// haveSameNextTimes compares the first two times after a moment, because normally the queue has
+// stored no others. Two rules that both give an error count as equal.
+func haveSameNextTimes(oldRule, newRule Times, after time.Time) bool {
+	for range 2 {
+		oldNext, oldErr := nextTime(oldRule, after)
+		newNext, newErr := nextTime(newRule, after)
+		if oldErr != nil || newErr != nil {
+			return oldErr != nil && newErr != nil
+		}
+		if !oldNext.Equal(newNext) {
+			return false
+		}
+
+		if oldNext.IsZero() {
+			return true
+		}
+		after = oldNext
+	}
+	return true
+}
+
+func checkUsable(next, after time.Time) error {
 	if !next.After(after) {
 		return errors.New("the time is not later")
 	}
@@ -139,8 +176,8 @@ func unusable(next, after time.Time) error {
 }
 
 // checkRule asks for the time after a moment, and again from two moments just before that time.
-func checkRule(times Times, after time.Time) error {
-	next, err := nextTime(times, after)
+func checkRule(rule Times, after time.Time) error {
+	next, err := nextTime(rule, after)
 	if err != nil || next.IsZero() {
 		return err
 	}
@@ -149,7 +186,7 @@ func checkRule(times Times, after time.Time) error {
 		if later.Before(after) {
 			continue
 		}
-		again, err := nextTime(times, later)
+		again, err := nextTime(rule, later)
 		if err != nil {
 			return err
 		}

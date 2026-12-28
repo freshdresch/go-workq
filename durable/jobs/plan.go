@@ -7,11 +7,17 @@ import (
 	"time"
 )
 
+// lookInterval is the longest time between two looks at a schedule, so that a jump of the wall
+// clock has its effect soon.
+const lookInterval = 5 * time.Second
+
+// longestLead is how long before the first time ahead the second one is stored, at most.
+const longestLead = time.Hour
+
+// The pause after an error doubles with each further one, from the first to the longest.
 const (
-	longestLook = 5 * time.Second
-	longestNear = time.Hour
-	firstPause  = time.Second
-	longestWait = time.Minute
+	firstPause   = time.Second
+	longestPause = time.Minute
 )
 
 var errNoTimes = errors.New(
@@ -21,26 +27,32 @@ var errNoTimes = errors.New(
 // plan decides what to store for one schedule during one call of Run. It gets the wall clock and
 // what happened, and has no lock, no store, and no goroutine. The storing goroutine owns it.
 type plan struct {
-	times Times
-	// waiting has the runs that this call stored anew and that have neither started nor ended.
+	rule Times
+	// beganAt is that of the epoch, or an earlier moment to which the clock moved back since.
+	beganAt time.Time
+
+	// waiting has the runs that this call stored anew and that have neither started nor ended. Some
+	// can be from before beganAt.
 	waiting []waitingRun
 	// stored has the times that need no submission. It forgets those that no decision needs.
 	stored []time.Time
-	// failing is the time whose submission failed last, or zero.
-	failing    time.Time
+
+	// failedTime is the time whose submission failed last, or zero.
+	failedTime time.Time
 	storePause pause
 	rulePause  pause
-	// skipped is the last time that was reported as skipped.
-	skipped time.Time
+
+	// lastSkipped is the last time that was reported as skipped.
+	lastSkipped time.Time
 	// asked is set once the rule gave its first answer.
 	asked bool
 }
 
 type waitingRun struct {
 	at time.Time
-	// blocks is from when the run holds up its schedule. It is later than at for a run that was stored
-	// after its time.
-	blocks time.Time
+	// blocksFrom is when the run begins to hold up its schedule. It is later than at for a run that
+	// was stored after its time.
+	blocksFrom time.Time
 	// reported is set once the run made the schedule skip a time and the callback knows of it.
 	reported bool
 }
@@ -51,7 +63,7 @@ type decision struct {
 	// problem is about the time at, or about the whole schedule if at is zero.
 	problem error
 	at      time.Time
-	store   time.Time
+	storeAt time.Time
 	wait    time.Duration
 }
 
@@ -62,7 +74,7 @@ type pause struct {
 }
 
 func (p *pause) extend(now time.Time) {
-	p.length = min(max(2*p.length, firstPause), longestWait)
+	p.length = min(max(2*p.length, firstPause), longestPause)
 	p.since = now
 }
 
@@ -74,43 +86,65 @@ func (p *pause) left(now time.Time) time.Duration {
 	return max(p.length-elapsed, 0)
 }
 
-// addStored notes that the queue has the run. It counts as waiting only if this call stored it.
-func (p *plan) addStored(at time.Time, anew bool, now time.Time) {
-	p.stored = append(p.stored, at)
-	if anew {
-		blocks := at
-		if now.After(at) {
-			blocks = now
+// restartWith begins anew with a rule. The waiting runs stay, because they can still hold up the
+// schedule.
+func (p *plan) restartWith(rule Times, beganAt time.Time) {
+	*p = plan{rule: rule, beganAt: beganAt, waiting: p.waiting}
+}
+
+// replaceRule goes on with a rule that has the same next times. It forgets the times ahead that
+// the rule does not have, or they would look like a fault of the rule.
+func (p *plan) replaceRule(rule Times, now time.Time) {
+	isGone := func(at time.Time) bool {
+		if !at.After(now) {
+			return false
 		}
-		p.waiting = append(p.waiting, waitingRun{at: at, blocks: blocks})
+		// After an error, the time counts as gone, and storing it again changes nothing.
+		found, _ := hasTime(rule, at)
+		return !found
 	}
-	p.failing, p.storePause = time.Time{}, pause{}
+
+	p.rule = rule
+	p.stored = slices.DeleteFunc(p.stored, isGone)
+	if isGone(p.failedTime) {
+		p.failedTime = time.Time{}
+	}
+}
+
+// addStored notes that the queue has the run. It counts as waiting only if this call stored it.
+func (p *plan) addStored(at time.Time, isNew bool, now time.Time) {
+	p.stored = append(p.stored, at)
+	if isNew {
+		blocksFrom := at
+		if now.After(at) {
+			blocksFrom = now
+		}
+		p.waiting = append(p.waiting, waitingRun{at: at, blocksFrom: blocksFrom})
+	}
+
+	p.failedTime = time.Time{}
+	p.storePause = pause{}
 }
 
 func (p *plan) addFailure(at, now time.Time) {
-	if !p.failing.Equal(at) {
-		p.failing, p.storePause = at, pause{}
+	if !p.failedTime.Equal(at) {
+		p.failedTime = at
+		p.storePause = pause{}
 	}
 	p.storePause.extend(now)
 }
 
-// remove notes that a run has started or ended.
-func (p *plan) remove(at time.Time) {
+// removeWaiting notes that a run has started or ended. Its time still counts as stored.
+func (p *plan) removeWaiting(at time.Time) {
 	p.waiting = slices.DeleteFunc(p.waiting, func(run waitingRun) bool { return run.at.Equal(at) })
-}
-
-func (p *plan) overdue(now time.Time) []time.Time {
-	var overdue []time.Time
-	for _, run := range p.waiting {
-		if !run.at.After(now) {
-			overdue = append(overdue, run.at)
-		}
-	}
-	return overdue
 }
 
 func (p *plan) isStored(at time.Time) bool {
 	return slices.ContainsFunc(p.stored, at.Equal)
+}
+
+func (p *plan) isWaiting(at time.Time) bool {
+	return slices.ContainsFunc(p.waiting, func(run waitingRun) bool { return run.at.Equal(at) })
 }
 
 func (p *plan) storedBetween(after, before time.Time) time.Time {
@@ -122,23 +156,36 @@ func (p *plan) storedBetween(after, before time.Time) time.Time {
 	return time.Time{}
 }
 
-func (p *plan) look(now time.Time) decision {
+// nextDecision pauses after an error of the rule, and otherwise returns what decideFromRule wants.
+func (p *plan) nextDecision(now time.Time) decision {
 	if left := p.rulePause.left(now); left > 0 {
-		return decision{wait: min(left, longestLook)}
+		return decision{wait: min(left, lookInterval)}
 	}
-	next, err := p.decide(now)
+
+	next, err := p.decideFromRule(now)
 	if err != nil {
 		p.rulePause.extend(now)
 		return decision{problem: err}
 	}
-	if next.problem == nil && next.store.IsZero() {
+	if next.problem == nil && next.storeAt.IsZero() {
 		p.rulePause = pause{}
 	}
 	return next
 }
 
-func (p *plan) decide(now time.Time) (decision, error) {
-	first, err := nextTime(p.times, now)
+// decideFromRule stores the first time ahead always, and the second one from half of the time
+// between the two before the first, at most an hour. It stores nothing while a run is overdue.
+func (p *plan) decideFromRule(now time.Time) (decision, error) {
+	if p.beganAt.After(now) {
+		p.beganAt = now
+	}
+
+	from := now
+	if !p.asked {
+		// A time that passed since the start is stored late.
+		from = p.beganAt
+	}
+	first, err := nextTime(p.rule, from)
 	if err != nil {
 		return decision{}, err
 	}
@@ -148,46 +195,59 @@ func (p *plan) decide(now time.Time) (decision, error) {
 			return decision{problem: errNoTimes}, nil
 		}
 	}
-	p.forget(now)
+
+	p.forgetPassed(now)
 	if between := p.storedBetween(now, first); !between.IsZero() {
 		return decision{}, fmt.Errorf(
 			"Times.Next returned %v after %v, but earlier it had %v, so its times are not fixed",
 			first, now, between,
 		)
 	}
-	if oldest := p.oldestOverdue(now); oldest != nil {
-		return p.skipTimes(oldest, first, now)
+
+	if overdue := p.oldestOverdue(now); overdue != nil {
+		return p.decideWhileOverdue(overdue, first, now)
 	}
 
-	if !p.failing.IsZero() {
-		movedBack := !first.IsZero() && first.Before(p.failing) && !p.isStored(first)
-		if !movedBack {
-			if left := p.storePause.left(now); left > 0 {
-				return decision{wait: min(left, longestLook)}, nil
-			}
-			return decision{store: p.failing}, nil
-		}
-		p.failing = time.Time{}
+	clockMovedBack := !first.IsZero() && first.Before(p.failedTime) && !p.isStored(first)
+	if clockMovedBack {
+		p.failedTime = time.Time{}
 	}
+	if !p.failedTime.IsZero() {
+		return p.retryFailedTime(now), nil
+	}
+
 	if first.IsZero() {
-		return decision{wait: longestLook}, nil
+		return decision{wait: lookInterval}, nil
 	}
 	if !p.isStored(first) {
-		return decision{store: first}, nil
+		return decision{storeAt: first}, nil
 	}
+	return p.decideSecondTime(first, now)
+}
 
-	second, err := nextTime(p.times, first)
+// retryFailedTime comes before any other time, also after the time has passed.
+func (p *plan) retryFailedTime(now time.Time) decision {
+	if left := p.storePause.left(now); left > 0 {
+		return decision{wait: min(left, lookInterval)}
+	}
+	return decision{storeAt: p.failedTime}
+}
+
+// decideSecondTime needs a first time that is stored.
+func (p *plan) decideSecondTime(first, now time.Time) (decision, error) {
+	second, err := nextTime(p.rule, first)
 	if err != nil {
 		return decision{}, err
 	}
 	if second.IsZero() || p.isStored(second) {
-		return decision{wait: min(first.Sub(now), longestLook)}, nil
+		return decision{wait: min(first.Sub(now), lookInterval)}, nil
 	}
-	near := min(second.Sub(first)/2, longestNear)
-	if untilNear := first.Sub(now) - near; untilNear > 0 {
-		return decision{wait: min(untilNear, longestLook)}, nil
+
+	lead := min(second.Sub(first)/2, longestLead)
+	if untilLead := first.Sub(now) - lead; untilLead > 0 {
+		return decision{wait: min(untilLead, lookInterval)}, nil
 	}
-	return decision{store: second}, nil
+	return decision{storeAt: second}, nil
 }
 
 func (p *plan) oldestOverdue(now time.Time) *waitingRun {
@@ -201,41 +261,60 @@ func (p *plan) oldestOverdue(now time.Time) *waitingRun {
 	return oldest
 }
 
-// skipTimes stores nothing, because an overdue run waits. It reports the first time that passes
-// meanwhile.
-func (p *plan) skipTimes(overdue *waitingRun, first, now time.Time) (decision, error) {
-	if !p.failing.After(now) {
-		p.failing = time.Time{}
+// decideWhileOverdue stores nothing. It reports the first time that passes while the run waits, and
+// gives up a failed time that has passed.
+func (p *plan) decideWhileOverdue(
+	overdue *waitingRun,
+	first, now time.Time,
+) (decision, error) {
+	if !p.failedTime.After(now) {
+		p.failedTime = time.Time{}
 	}
+
 	if !overdue.reported {
-		missed := overdue.blocks
-		if p.skipped.After(missed) && !p.skipped.After(now) {
-			missed = p.skipped
-		}
-		for {
-			var err error
-			if missed, err = nextTime(p.times, missed); err != nil {
-				return decision{}, err
-			}
-			if !p.isStored(missed) {
-				break
-			}
+		missed, err := p.firstMissedTime(overdue, now)
+		if err != nil {
+			return decision{}, err
 		}
 		if !missed.IsZero() && !missed.After(now) {
-			overdue.reported, p.skipped = true, missed
+			overdue.reported = true
+			p.lastSkipped = missed
 			problem := fmt.Errorf("the run of %v has not started: %w", overdue.at, ErrSkippedRun)
 			return decision{problem: problem, at: missed}, nil
 		}
 	}
+
 	if first.IsZero() {
-		return decision{wait: longestLook}, nil
+		return decision{wait: lookInterval}, nil
 	}
-	return decision{wait: min(first.Sub(now), longestLook)}, nil
+	return decision{wait: min(first.Sub(now), lookInterval)}, nil
 }
 
-// forget drops the times that have passed, except those after an overdue run, which count as not
-// skipped.
-func (p *plan) forget(now time.Time) {
+// firstMissedTime returns the first time without a run since the overdue one holds up the schedule.
+// It is zero if there is none, and it can still be ahead.
+func (p *plan) firstMissedTime(overdue *waitingRun, now time.Time) (time.Time, error) {
+	after := overdue.blocksFrom
+	if p.beganAt.After(after) {
+		after = p.beganAt
+	}
+	if p.lastSkipped.After(after) && !p.lastSkipped.After(now) {
+		after = p.lastSkipped
+	}
+
+	for {
+		next, err := nextTime(p.rule, after)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if !p.isStored(next) && !p.isWaiting(next) {
+			return next, nil
+		}
+		after = next
+	}
+}
+
+// forgetPassed keeps the times after an overdue run, which count as not skipped.
+func (p *plan) forgetPassed(now time.Time) {
 	oldest := now
 	if overdue := p.oldestOverdue(now); overdue != nil {
 		oldest = overdue.at

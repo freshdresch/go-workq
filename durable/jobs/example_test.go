@@ -3,6 +3,7 @@ package jobs_test
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -243,4 +245,157 @@ func ExampleQueue_Schedule() {
 		panic(err)
 	}
 	// Output: cleanup on time: true
+}
+
+type CustomerReport struct {
+	Customer string `json:"customer"`
+}
+
+func (CustomerReport) Kind() string { return "customer_report" }
+
+type AllReports struct{}
+
+func (AllReports) Kind() string { return "all_reports" }
+
+// submitReports is the function of one schedule that serves all customers.
+func submitReports(
+	ctx context.Context,
+	queue *jobs.Queue,
+	run jobs.Job[AllReports],
+	customers []string,
+) error {
+	for _, customer := range customers {
+		options := jobs.Options{Key: run.ID.String() + "/" + customer}
+		if _, err := queue.SubmitWith(ctx, CustomerReport{Customer: customer}, options); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cron stands for the package github.com/robfig/cron/v3, which this module does not depend on.
+var cron cronParser
+
+type cronParser struct{}
+
+func (cronParser) ParseStandard(expression string) (jobs.Times, error) {
+	if expression != "0 3 * * *" {
+		return nil, fmt.Errorf("unknown expression %q", expression)
+	}
+	return jobs.Daily(3, 0, time.Local), nil
+}
+
+type scheduleRow struct {
+	name       string
+	expression string
+}
+
+func readSchedules(ctx context.Context, db *sql.DB) (table []scheduleRow, err error) {
+	rows, err := db.QueryContext(ctx, "SELECT name, expression FROM schedules")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		var row scheduleRow
+		if err := rows.Scan(&row.name, &row.expression); err != nil {
+			return nil, err
+		}
+		table = append(table, row)
+	}
+	return table, rows.Err()
+}
+
+const operatorPrefix = "operator/"
+
+func setFromRow(ctx context.Context, queue *jobs.Queue, row scheduleRow) error {
+	times, err := cron.ParseStandard(row.expression)
+	if err != nil {
+		return err
+	}
+	return queue.SetSchedule(ctx, jobs.Periodic{
+		Name: operatorPrefix + row.name, Times: times, Args: AllReports{},
+	})
+}
+
+// applyTable gives the queue the schedules of the table. Call it before Run and after each change.
+func applyTable(
+	ctx context.Context,
+	queue *jobs.Queue,
+	db *sql.DB,
+	logger *slog.Logger,
+) error {
+	table, err := readSchedules(ctx, db)
+	if err != nil {
+		return err // Part of a table must not remove the other schedules.
+	}
+
+	inTable := make(map[string]bool)
+	for _, row := range table {
+		inTable[operatorPrefix+row.name] = true
+		err := setFromRow(ctx, queue, row)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, durable.ErrStopped) {
+			return err // The other rows would fail, too.
+		}
+		if err != nil {
+			logger.WarnContext(ctx, "schedule refused", "name", row.name, "err", err)
+		}
+	}
+
+	for _, name := range queue.Schedules() {
+		if strings.HasPrefix(name, operatorPrefix) && !inTable[name] {
+			queue.RemoveSchedule(name)
+		}
+	}
+	return nil
+}
+
+func ExampleQueue_SetSchedule() {
+	directory, err := os.MkdirTemp("", "jobs-example-")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.RemoveAll(directory) }()
+	db, err := sql.Open("sqlite3", filepath.Join(directory, "app.db"))
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	ctx := context.Background()
+	logger := slog.New(slog.DiscardHandler)
+	queue, err := jobs.Open(ctx, filepath.Join(directory, "queue"), jobs.Config{
+		OnFailure:         jobs.LogFailures(logger),
+		OnScheduleProblem: func(context.Context, jobs.ScheduleProblem) {},
+	})
+	if err != nil {
+		panic(err)
+	}
+	jobs.Handle(queue, func(ctx context.Context, run jobs.Job[AllReports]) error {
+		return submitReports(ctx, queue, run, []string{"first", "second"})
+	})
+	jobs.Handle(queue, func(context.Context, jobs.Job[CustomerReport]) error { return nil })
+
+	for _, change := range []string{
+		`CREATE TABLE schedules (name TEXT PRIMARY KEY, expression TEXT NOT NULL);
+		INSERT INTO schedules VALUES ('nightly', '0 3 * * *'), ('misspelled', '0 3 * *')`,
+		`DELETE FROM schedules WHERE name = 'nightly'`,
+	} {
+		if _, err := db.ExecContext(ctx, change); err != nil {
+			panic(err)
+		}
+		if err := applyTable(ctx, queue, db, logger); err != nil {
+			panic(err)
+		}
+		fmt.Println(queue.Schedules())
+	}
+	if err := queue.Close(); err != nil {
+		panic(err)
+	}
+	// Output:
+	// [operator/nightly]
+	// []
 }

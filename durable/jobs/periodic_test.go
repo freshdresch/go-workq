@@ -93,6 +93,9 @@ func (p *program) notes(queue *jobs.Queue) {
 		if strings.HasPrefix(job.Args.Text, "fail") {
 			return errRefused
 		}
+		if job.Args.Text == "snooze" {
+			return jobs.Snooze(time.Minute)
+		}
 		return nil
 	})
 }
@@ -250,6 +253,24 @@ func TestSkippedTimes(t *testing.T) {
 			return line == `5.5: "report" of "note" at 4: skipped run`
 		})
 		assert.Equal(t, []string{"5.5: run 1 x", "5.5: run 2 x", "6: run 6 x"}, runs)
+	})
+}
+
+func TestATimeRightAfterASkippedOneRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newProgram(t)
+		p.config.Workers = 1
+		queue, stop := p.start(p.each(time.Second, note{"x"}, false))
+		_, err := queue.Submit(t.Context(), note{"3.5s"})
+		require.NoError(t, err)
+		time.Sleep(4*time.Second + time.Millisecond)
+		stop()
+
+		lines := strings.Join(p.seen(), "\n") + "\n"
+		third := p.minute(p.began.Add(3 * time.Second))
+		fourth := p.minute(p.began.Add(4 * time.Second))
+		assert.Contains(t, lines, fmt.Sprintf(" at %v: skipped run\n", third))
+		assert.Contains(t, lines, fmt.Sprintf(": run %v x\n", fourth))
 	})
 }
 
@@ -423,7 +444,7 @@ func TestPeriodicIDs(t *testing.T) {
 	at := time.Unix(1_800_000_000, 0)
 	id := jobs.PeriodicID("report", at.Add(time.Millisecond).UTC())
 	// Stored IDs depend on this value, so a change would repeat runs.
-	assert.Equal(t, "71d070a145a38200105096c9e65f3760/9538220491803316736", id.String())
+	assert.Equal(t, "71d070a145a38200105096c9e65f3760/9538221041559130624", id.String())
 	name, found, ok := queue.PeriodicRun(id)
 	assert.True(t, ok)
 	assert.Equal(t, "report", name)
@@ -433,6 +454,12 @@ func TestPeriodicIDs(t *testing.T) {
 		assert.False(t, ok)
 	}
 }
+
+// These two names have the same first 29 bits in SHA-256.
+const (
+	firstOfSameHash  = "report-25421"
+	secondOfSameHash = "report-26912"
+)
 
 type changing struct{}
 
@@ -448,9 +475,8 @@ func TestSchedulePanicsForMistakes(t *testing.T) {
 	valid := jobs.Periodic{Name: "a", Times: jobs.Every(time.Hour), Args: note{}}
 	queue.Schedule(valid)
 	drain(t, ran)
-	// These two names have the same first 24 bits in SHA-256.
 	first, second := valid, valid
-	first.Name, second.Name = "report-3617", "report-8041"
+	first.Name, second.Name = firstOfSameHash, secondOfSameHash
 	queue.Schedule(first)
 
 	large := strings.Repeat("x", 1<<16)
@@ -504,6 +530,8 @@ func TestRunRefusesAStoreThatDoesNotFitSchedules(t *testing.T) {
 			_, err := queue.Durable().RetireThrough(t.Context(), producer, 0)
 			require.NoError(t, err)
 		}
+		added := jobs.Periodic{Name: "b", Times: jobs.Every(time.Hour), Args: note{}}
+		assert.ErrorIs(t, queue.SetSchedule(t.Context(), added), tc.want)
 		assert.ErrorIs(t, queue.Run(t.Context()), tc.want)
 	}
 }

@@ -78,3 +78,48 @@ func TestDailyAtChangesOfTheClocks(t *testing.T) {
 		})
 	}
 }
+
+func TestHaveSameNextTimes(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_800_000_000, 0)
+	hours := func(offsets ...int) Times {
+		return rule(func(after time.Time) time.Time {
+			for _, offset := range offsets {
+				if at := now.Add(time.Duration(offset) * time.Hour); at.After(after) {
+					return at
+				}
+			}
+			return time.Time{}
+		})
+	}
+	broken := rule(func(time.Time) time.Time { panic("broken") })
+	for name, tc := range map[string]struct {
+		old, added Times
+		want       bool
+	}{
+		"equal second time":     {hours(1, 2, 3), hours(-1, 1, 2, 4), true},
+		"different second time": {hours(1, 2), hours(1, 3), false},
+		"different first time":  {hours(1, 3), hours(2, 3), false},
+		"one second time":       {hours(1), hours(1, 2), false},
+		"no times":              {hours(), hours(-1), true},
+		"two errors":            {broken, broken, true},
+		"an error of the old":   {broken, hours(1), false},
+		"an error of the new":   {hours(1), broken, false},
+	} {
+		assert.Equal(t, tc.want, haveSameNextTimes(tc.old, tc.added, now), name)
+	}
+}
+
+// TestAStartAheadOfTheClockDoesNotLast has the clock step back between two sets.
+func TestAStartAheadOfTheClockDoesNotLast(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_800_000_000, 0)
+	hourly := Every(time.Hour)
+	for name, tc := range map[string]struct{ began, want time.Time }{
+		"behind": {now.Add(-time.Minute), now.Add(-time.Minute)},
+		"ahead":  {now.Add(time.Hour), now},
+	} {
+		old := &schedule{rule: hourly, epoch: &epoch{beganAt: tc.began, rule: hourly}}
+		assert.Equal(t, tc.want, epochAfterSet(old, hourly, now).beganAt, name)
+	}
+}

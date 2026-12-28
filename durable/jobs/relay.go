@@ -10,8 +10,8 @@ import (
 	"github.com/freshdresch/go-workq/durable/outbox"
 )
 
-// RelayOutbox is outbox.Run for this queue, with the choices of the kinds. The codec of a row is
-// its kind, and the choices fill in what the row leaves at zero, as [KindOptions] says. Register
+// RelayOutbox is outbox.Run for this queue, with the options of the kinds. The codec of a row is
+// its kind, and the options fill in what the row leaves at zero, as [KindOptions] says. Register
 // the kinds first, because Handle panics afterward.
 //
 // A row of an unknown kind, such as after a rollback to an older program, waits together with the
@@ -40,43 +40,45 @@ func (q *Queue) RelayOutbox(ctx context.Context, config outbox.Config) error {
 	return outbox.Run(ctx, q.durable, config)
 }
 
-// kindSource adds the choices of the kinds to the rows of a source. The relay calls all of its
+// kindSource adds the options of the kinds to the rows of a source. The relay calls all of its
 // methods from one goroutine. It hides optional methods of the source, so if outbox gets one, add
 // it here.
 type kindSource struct {
 	outbox.Source
 	queue     *Queue
 	onProblem func(ctx context.Context, problem outbox.Problem)
-	entries   []durable.Entry
+	// lastRows has the rows of the last call of Unsettled, as the relay got them.
+	lastRows []durable.Entry
 }
 
-// heldBack is too long for the name of a limit, so the queue never has it, and the relay holds back
-// the row that names it and those behind.
-var heldBack = strings.Repeat("unknown kind ", 8)
+// unknownKindMarker is the name of the limit in a row of an unknown kind. It is too long for a
+// limit, so the queue never has it, and the relay holds back the row and those behind.
+var unknownKindMarker = strings.Repeat("unknown kind ", 8)
 
 func (s *kindSource) Unsettled(ctx context.Context, limit int) ([]durable.Entry, error) {
 	rows, err := s.Source.Unsettled(ctx, limit)
 	if err != nil {
 		return nil, err
 	}
-	s.entries = slices.Clone(rows)
+	s.lastRows = slices.Clone(rows)
 	for index, row := range rows {
 		found, err := s.queue.registered(row.Codec)
 		if err != nil {
-			s.entries[index].LimitName = heldBack
+			s.lastRows[index].LimitName = unknownKindMarker
 			continue
 		}
-		s.entries[index] = found.choices.fill(row)
+		s.lastRows[index] = found.options.entryWithDefaults(row)
 	}
-	return s.entries, nil
+	return s.lastRows, nil
 }
 
+// report replaces the ErrUnknownLimit that the marker causes by ErrUnknownKind.
 func (s *kindSource) report(ctx context.Context, problem outbox.Problem) {
-	index := slices.IndexFunc(s.entries, func(entry durable.Entry) bool {
-		return entry.ID == problem.ID && entry.LimitName == heldBack
+	index := slices.IndexFunc(s.lastRows, func(row durable.Entry) bool {
+		return row.ID == problem.ID && row.LimitName == unknownKindMarker
 	})
 	if index >= 0 && errors.Is(problem.Err, durable.ErrUnknownLimit) {
-		_, problem.Err = s.queue.registered(s.entries[index].Codec)
+		problem.Err = unknownKindError(s.lastRows[index].Codec)
 	}
 	s.onProblem(ctx, problem)
 }

@@ -48,15 +48,15 @@ func TestOutboxJobWithWrappedDispatch(t *testing.T) {
 	assert.Equal(t, want, job)
 }
 
-// openForRows opens a queue with the durability that a relay needs, and one kind with choices.
-func openForRows(t *testing.T, choices jobs.KindOptions) *jobs.Queue {
+// openForRows opens a queue with the durability that a relay needs, and one kind with options.
+func openForRows(t *testing.T, options jobs.KindOptions) *jobs.Queue {
 	t.Helper()
 	config := jobs.Config{OnFailure: jobs.LogFailures(slog.New(slog.DiscardHandler))}
 	config.Store.Limits = []durable.Limit{{Name: "api", Starts: 1}, {Name: "free", Unlimited: true}}
 	queue, err := jobs.Open(t.Context(), filepath.Join(t.TempDir(), "queue"), config)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, queue.Close()) })
-	jobs.HandleWith(queue, func(context.Context, jobs.Job[note]) error { return nil }, choices)
+	jobs.HandleWith(queue, func(context.Context, jobs.Job[note]) error { return nil }, options)
 	handleNothing[list](queue)()
 	return queue
 }

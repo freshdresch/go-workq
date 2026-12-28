@@ -13,6 +13,7 @@
 // outbox table.
 //
 // [Queue.Schedule] runs a job at each time of a rule, such as every night, also across restarts.
+// [Queue.SetSchedule] and [Queue.RemoveSchedule] change the schedules while the program runs.
 //
 // # Changing a type
 //

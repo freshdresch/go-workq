@@ -38,7 +38,7 @@ type Job[T Args] struct {
 	// Attempt starts at 1.
 	Attempt     durable.Count
 	MaxAttempts durable.Count
-	// ScheduledAt is the time of a run of a [Queue.Schedule], in time.Local. It is zero for any other
+	// ScheduledAt is the time of a run of a schedule, in time.Local. It is zero for any other
 	// job, also for one with Options.RunAt. A run can come much later than that, such as after a
 	// downtime.
 	ScheduledAt time.Time
@@ -47,17 +47,17 @@ type Job[T Args] struct {
 
 type registration struct {
 	argsType reflect.Type
-	choices  KindOptions
+	options  KindOptions
 	run      func(ctx context.Context, delivery durable.Delivery) error
 }
 
-// KindOptions are the choices for all jobs of a kind, for [HandleWith]. The zero value has none.
+// KindOptions apply to all jobs of a kind, for [HandleWith]. The zero value sets none.
 //
-// A field of [Options] or of an outbox row that is not zero wins. A zero one means the choice of
-// the kind, so a single job cannot go back to the maximum of the session, to PriorityNormal, to no
+// A field of [Options] or of an outbox row that is not zero wins. A zero one means that of the
+// kind, so a single job cannot go back to the maximum of the session, to PriorityNormal, to no
 // limit, or to stopping its key. To let some jobs past a limit, name one that is Unlimited.
 //
-// The choices apply when a job is stored, and older jobs keep their own. Leave an old limit in
+// The options apply when a job is stored, and older jobs keep their own. Leave an old limit in
 // Config.Store.Limits until its jobs are gone. Jobs from before the first limit of a kind run
 // without it. Options.SkipIfWaiting does not match older jobs with another MaxAttempts, LimitName,
 // or LeaveKeyWhenDead, or with a lower priority. A submission through [Queue.Durable] knows no
@@ -65,7 +65,8 @@ type registration struct {
 type KindOptions struct {
 	// MaxAttempts replaces the maximum of the session, as in [durable.Entry].
 	MaxAttempts durable.Count
-	// Priority chooses among the ready jobs, as in [durable.Entry].
+	// Priority chooses among the ready jobs, as in [durable.Entry]. A larger value goes first, but a
+	// smaller one still gets a share.
 	Priority durable.Priority
 	// LimitName names an entry of Config.Store.Limits, as in [durable.Entry].
 	LimitName string
@@ -75,8 +76,8 @@ type KindOptions struct {
 	LeaveKeyWhenDead bool
 }
 
-// fill is the only place that combines the choices of a kind with those of one job.
-func (o KindOptions) fill(entry durable.Entry) durable.Entry {
+// entryWithDefaults is the only place that combines the options of a kind with those of one job.
+func (o KindOptions) entryWithDefaults(entry durable.Entry) durable.Entry {
 	entry.MaxAttempts = cmp.Or(entry.MaxAttempts, o.MaxAttempts)
 	entry.Priority = cmp.Or(entry.Priority, o.Priority)
 	entry.LimitName = cmp.Or(entry.LimitName, o.LimitName)
@@ -98,7 +99,7 @@ func Handle[T Args](queue *Queue, function func(context.Context, Job[T]) error) 
 	HandleWith(queue, function, KindOptions{})
 }
 
-// HandleWith is [Handle] with choices for all jobs of the kind. It also panics for a limit that is
+// HandleWith is [Handle] with options for all jobs of the kind. It also panics for a limit that is
 // not in Config.Store.Limits and for a priority that does not exist.
 func HandleWith[T Args](
 	queue *Queue,
@@ -106,29 +107,8 @@ func HandleWith[T Args](
 	options KindOptions,
 ) {
 	argsType := reflect.TypeFor[T]()
-	if argsType.Kind() == reflect.Pointer {
-		panic(fmt.Sprintf(
-			"jobs: Handle with the pointer %v, use %v, and declare Kind without a pointer receiver",
-			argsType, argsType.Elem(),
-		))
-	}
-	if argsType.Kind() == reflect.Interface {
-		panic(fmt.Sprintf("jobs: Handle with the interface %v, use a struct type", argsType))
-	}
-	if argsType.Kind() == reflect.Struct && !encodesItself(new(T)) {
-		if embedsHiddenPointer(argsType) {
-			panic(fmt.Sprintf(
-				"jobs: %v embeds a pointer to an unexported struct, whose fields JSON cannot decode, "+
-					"so embed the struct itself",
-				argsType,
-			))
-		}
-		if hasFields(argsType) && encodesToNothing(new(T)) {
-			panic(fmt.Sprintf(
-				"jobs: JSON leaves out all fields of %v, because they are unexported or tagged with \"-\"",
-				argsType,
-			))
-		}
+	if err := checkArgsType(new(T)); err != nil {
+		panic("jobs: " + err.Error())
 	}
 	if function == nil {
 		panic(fmt.Sprintf("jobs: Handle with a nil function for %v", argsType))
@@ -136,7 +116,7 @@ func HandleWith[T Args](
 	kind := kindOf[T]()
 	queue.register(kind, registration{
 		argsType: argsType,
-		choices:  options,
+		options:  options,
 		run: func(ctx context.Context, delivery durable.Delivery) error {
 			job := Job[T]{
 				ID: delivery.ID, Attempt: delivery.Attempt, MaxAttempts: delivery.MaxAttempts,
@@ -150,6 +130,38 @@ func HandleWith[T Args](
 			return function(ctx, job)
 		},
 	})
+}
+
+// checkArgsType takes a pointer to the zero value of the type.
+func checkArgsType(zero any) error {
+	argsType := reflect.TypeOf(zero).Elem()
+	if argsType.Kind() == reflect.Pointer {
+		return fmt.Errorf(
+			"Handle with the pointer %v, use %v, and declare Kind without a pointer receiver",
+			argsType, argsType.Elem(),
+		)
+	}
+	if argsType.Kind() == reflect.Interface {
+		return fmt.Errorf("Handle with the interface %v, use a struct type", argsType)
+	}
+	if argsType.Kind() != reflect.Struct || encodesItself(zero) {
+		return nil
+	}
+
+	if embedsHiddenPointer(argsType) {
+		return fmt.Errorf(
+			"%v embeds a pointer to an unexported struct, whose fields JSON cannot decode, "+
+				"so embed the struct itself",
+			argsType,
+		)
+	}
+	if jsonAlwaysLosesAllFields(zero) {
+		return fmt.Errorf(
+			"JSON leaves out all fields of %v, because they are unexported or tagged with \"-\"",
+			argsType,
+		)
+	}
+	return nil
 }
 
 func encodesItself(args any) bool {
@@ -168,33 +180,36 @@ func embedsHiddenPointer(argsType reflect.Type) bool {
 	})
 }
 
-// hasFields reports whether a struct has fields and none that JSON leaves out only while it is
-// empty.
-func hasFields(argsType reflect.Type) bool {
-	found := false
-	for _, field := range reflect.VisibleFields(argsType) {
-		tag, kind := field.Tag.Get("json"), field.Type.Kind()
-		stored := (field.IsExported() || field.Anonymous) && tag != "-"
-		optional := strings.Contains(tag, ",omit") || field.Anonymous && kind == reflect.Pointer
-		if stored && optional {
+// jsonAlwaysLosesAllFields reports whether a struct has fields and JSON leaves them out in each of
+// its values. The zero value alone does not show that, because it can also lack a field with
+// omitempty or omitzero and the fields behind an embedded pointer, which other values have.
+func jsonAlwaysLosesAllFields(zero any) (losesAll bool) {
+	hasFields := false
+	for _, field := range reflect.VisibleFields(reflect.TypeOf(zero).Elem()) {
+		tag := field.Tag.Get("json")
+		kind := field.Type.Kind()
+		isStored := (field.IsExported() || field.Anonymous) && tag != "-"
+		canBeAbsent := strings.Contains(tag, ",omit") || field.Anonymous && kind == reflect.Pointer
+		if isStored && canBeAbsent {
 			return false
 		}
-		embedded := field.Anonymous && kind == reflect.Struct
-		if field.Name != "_" && !embedded {
-			found = true
+
+		isEmbeddedStruct := field.Anonymous && kind == reflect.Struct
+		if field.Name != "_" && !isEmbeddedStruct {
+			hasFields = true
 		}
 	}
-	return found
-}
+	if !hasFields {
+		return false
+	}
 
-// encodesToNothing is false if a field cannot encode this value, because it may encode others.
-func encodesToNothing(args any) (nothing bool) {
+	// A field that cannot encode its zero value may encode others.
 	defer func() {
 		if recover() != nil {
-			nothing = false
+			losesAll = false
 		}
 	}()
-	encoded, err := json.Marshal(args)
+	encoded, err := json.Marshal(zero)
 	return err == nil && string(encoded) == "{}"
 }
 
@@ -215,22 +230,24 @@ func (q *Queue) register(kind string, added registration) {
 	if kind == "" {
 		panic(fmt.Sprintf("jobs: the kind of %v is empty", added.argsType))
 	}
-	if durable.Bytes(len(kind)) > q.maxKind {
-		panic(fmt.Sprintf("jobs: kind %q is longer than MaxCodec of %d bytes", kind, q.maxKind))
+	if durable.Bytes(len(kind)) > q.maxKindBytes {
+		panic(fmt.Sprintf(
+			"jobs: kind %q is longer than MaxCodec of %d bytes", kind, q.maxKindBytes,
+		))
 	}
-	if limit := added.choices.LimitName; limit != "" && !q.hasLimit(limit) {
+	if limit := added.options.LimitName; limit != "" && !q.hasLimit(limit) {
 		panic(fmt.Sprintf(
 			"jobs: kind %q with limit %q, which Config.Store.Limits does not have", kind, limit,
 		))
 	}
-	priority := added.choices.Priority
+	priority := added.options.Priority
 	if priority < durable.PriorityLow || priority > durable.PriorityHigh {
 		panic(fmt.Sprintf("jobs: kind %q with unknown %v", kind, priority))
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.sealed != "" {
-		panic(fmt.Sprintf("jobs: Handle for kind %q after %s", kind, q.sealed))
+	if q.sealedBy != "" {
+		panic(fmt.Sprintf("jobs: Handle for kind %q after %s", kind, q.sealedBy))
 	}
 	if existing, found := q.kinds[kind]; found {
 		panic(fmt.Sprintf(
@@ -259,9 +276,13 @@ func (q *Queue) registered(kind string) (registration, error) {
 	defer q.mu.Unlock()
 	found, ok := q.kinds[kind]
 	if !ok {
-		return registration{}, fmt.Errorf("kind %q: %w", kind, ErrUnknownKind)
+		return registration{}, unknownKindError(kind)
 	}
 	return found, nil
+}
+
+func unknownKindError(kind string) error {
+	return fmt.Errorf("kind %q: %w", kind, ErrUnknownKind)
 }
 
 // Dispatch calls the function for a delivery. It is a worker.Handler, so you can wrap it and use
@@ -269,7 +290,7 @@ func (q *Queue) registered(kind string) (registration, error) {
 // Close, which does not know of it. A job of an unknown kind fails its attempt with
 // [ErrUnknownKind], because a program that knows it can start before the last attempt.
 //
-// Only Queue.Run stores the runs of a [Queue.Schedule]. If Dispatch is called without it, it tells
+// Only Queue.Run stores the runs of schedules. If Dispatch is called without it, it tells
 // Config.OnScheduleProblem once.
 func (q *Queue) Dispatch(ctx context.Context, delivery durable.Delivery) error {
 	q.warnWithoutRun(ctx)
