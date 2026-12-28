@@ -253,6 +253,7 @@
 {{- if .LimitName}}<div><dt>Limit</dt><dd><bdi>{{display .LimitName}}</bdi></dd></div>{{end}}
 <div><dt>Failed attempts</dt><dd>{{.FailedAttempts}} of {{.MaxAttempts}}</dd></div>
 <div><dt>Accepted</dt><dd>{{template "when" (when $.Now .AcceptedAt)}}</dd></div>
+{{- if not .RunAt.IsZero}}<div><dt>Planned for</dt><dd>{{template "when" (when $.Now .RunAt)}}</dd></div>{{end}}
 {{- if not .ReadyAt.IsZero}}<div><dt>Ready since</dt><dd>{{template "when" (when $.Now .ReadyAt)}}</dd></div>{{end}}
 {{- if .Held}}<div><dt>Held since</dt><dd>{{template "when" (when $.Now .HeldSince)}}</dd></div>{{end}}
 {{- if not .DueAt.IsZero}}<div><dt>Due</dt><dd>{{template "when" (when $.Now .DueAt)}}</dd></div>{{end}}

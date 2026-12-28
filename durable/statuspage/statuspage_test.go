@@ -262,6 +262,7 @@ func TestViews(t *testing.T) {
 				"9 bytes", `{ "a": [ 1 ] }`,
 			},
 			recordPath(11):                 {"Blocked by " + durable.ID{Sequence: 10}.String()},
+			recordPath(12):                 {"Planned for 2000-01-03 03:00:00 UTC in 1 d 1 h"},
 			recordPath(14):                 {"Held by a caller since 01:00 UTC."},
 			recordPath(15):                 {"Ready since 01:00 UTC and loaded, and waits for a Receive"},
 			recordPath(1):                  {"Expired.", "2000-01-02 00:00:00 UTC"},
@@ -275,6 +276,7 @@ func TestViews(t *testing.T) {
 			assert.NotContains(t, body, "<script", target)
 		}
 		assert.Contains(t, linksOf(page.get(recordPath(11), http.StatusOK)), recordPath(10))
+		assert.NotContains(t, page.get(recordPath(15), http.StatusOK), "Planned for")
 		assert.NotContains(t, page.get("/lists/dead", http.StatusOK), "<pre", "a list has no error texts")
 		for target, status := range map[string]int{
 			"/records/x/1": http.StatusNotFound, "/lists/other": http.StatusNotFound,
