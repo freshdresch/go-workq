@@ -228,6 +228,35 @@ func TestBadDeliveriesFailAndStay(t *testing.T) {
 	assert.Zero(t, size(ran))
 }
 
+type memo struct {
+	Text string `json:"text"`
+}
+
+func (memo) Kind() string { return "memo" }
+
+func TestOnAttemptGetsEachRegisteredKind(t *testing.T) {
+	t.Parallel()
+	attempts := map[string]worker.Outcome{}
+	queue := open(t, jobs.Config{
+		Workers: 1,
+		OnAttempt: func(_ context.Context, attempt worker.Attempt) {
+			attempts[attempt.Delivery.Codec] = attempt.Outcome
+		},
+	})
+	assert.Empty(t, queue.Kinds())
+	jobs.Handle(queue, func(context.Context, jobs.Job[note]) error { return nil })
+	jobs.Handle(queue, func(context.Context, jobs.Job[memo]) error { return jobs.Final(errRefused) })
+	assert.Equal(t, []string{"memo", "note"}, queue.Kinds())
+	for _, args := range []jobs.Args{note{}, memo{}} {
+		_, err := queue.Submit(t.Context(), args)
+		require.NoError(t, err)
+	}
+	drain(t, queue)
+	assert.Equal(t, map[string]worker.Outcome{
+		"note": worker.OutcomeAcknowledged, "memo": worker.OutcomeDead,
+	}, attempts)
+}
+
 func TestChoicesOfKinds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ kind, own jobs.KindOptions }{

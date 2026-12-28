@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -238,6 +239,13 @@ func (q *Queue) register(kind string, added registration) {
 		))
 	}
 	q.kinds[kind] = added
+}
+
+// Kinds returns the registered kinds, sorted.
+func (q *Queue) Kinds() []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.Sorted(maps.Keys(q.kinds))
 }
 
 func (q *Queue) hasLimit(name string) bool {

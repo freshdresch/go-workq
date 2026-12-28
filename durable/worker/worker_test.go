@@ -371,6 +371,13 @@ func TestConcurrentRunsShareQueue(t *testing.T) {
 	assert.Equal(t, uint64(records), queue.Snapshot().Outcomes.Acks)
 }
 
+// noAttempt is an OnAttempt for results that the queue does not store.
+func noAttempt(t *testing.T) func(context.Context, worker.Attempt) {
+	return func(_ context.Context, attempt worker.Attempt) {
+		assert.Fail(t, "OnAttempt was called", "%v", attempt.Outcome)
+	}
+}
+
 func TestAbortCancelsHandler(t *testing.T) {
 	t.Parallel()
 	queue := openRetryQueue(t, 2)
@@ -378,7 +385,7 @@ func TestAbortCancelsHandler(t *testing.T) {
 	var running sync.WaitGroup
 	running.Add(2)
 	config := worker.Config{
-		Workers: 2, Timeout: time.Hour,
+		Workers: 2, Timeout: time.Hour, OnAttempt: noAttempt(t),
 		Handler: func(ctx context.Context, _ durable.Delivery) error {
 			running.Done()
 			running.Wait()
@@ -419,7 +426,7 @@ func testMaintenanceRelease(t *testing.T, canceled bool) {
 	queue := openQueue(t, config, 1)
 	var failures []worker.Failure
 	err := worker.Run(t.Context(), queue, worker.Config{
-		Workers: 1,
+		Workers: 1, OnAttempt: noAttempt(t),
 		OnFailure: func(_ context.Context, failure worker.Failure) {
 			failures = append(failures, failure)
 		},

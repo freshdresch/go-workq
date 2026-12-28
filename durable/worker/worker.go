@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -54,6 +55,68 @@ type Config struct {
 	// for the record that the Drop unblocks. During a drain, it starts only after a handler that still
 	// runs has finished, together with its OnFailure.
 	OnFailure func(ctx context.Context, failure Failure)
+	// OnAttempt, if set, is called once for each attempt whose handler was called and whose result the
+	// queue stored, also for a successful one, such as to measure it. It has the context of OnFailure.
+	// Calls can overlap, and a panic in it is not caught. It runs in the goroutine of the worker,
+	// which takes no new record until it returns. If both are called, OnFailure comes first. It misses
+	// the attempts of each [*ResultError].
+	OnAttempt func(ctx context.Context, attempt Attempt)
+}
+
+// Outcome is how an attempt ended.
+type Outcome uint8
+
+const (
+	// OutcomeUnknown is the zero value, which no attempt has.
+	OutcomeUnknown Outcome = iota
+	// OutcomeAcknowledged means that the handler returned nil.
+	OutcomeAcknowledged
+	// OutcomeRetried means that the attempt failed and that the record runs again.
+	OutcomeRetried
+	// OutcomeDead means that the attempt failed and that the record is dead.
+	OutcomeDead
+	// OutcomeSnoozed means that the handler returned a [Snooze].
+	OutcomeSnoozed
+	// OutcomeReleased means that a stop interrupted the attempt, so it does not count.
+	OutcomeReleased
+	// OutcomeDropped means that the attempt ended a canceled record without success, also by a snooze
+	// or after a stop.
+	OutcomeDropped
+)
+
+// String returns the outcome name, or Outcome(n) for an undeclared value n.
+func (o Outcome) String() string {
+	switch o {
+	case OutcomeUnknown:
+		return "unknown"
+	case OutcomeAcknowledged:
+		return "acknowledged"
+	case OutcomeRetried:
+		return "retried"
+	case OutcomeDead:
+		return "dead"
+	case OutcomeSnoozed:
+		return "snoozed"
+	case OutcomeReleased:
+		return "released"
+	case OutcomeDropped:
+		return "dropped"
+	default:
+		return "Outcome(" + strconv.Itoa(int(o)) + ")"
+	}
+}
+
+// Attempt describes a call of a handler whose result the queue stored.
+type Attempt struct {
+	Delivery durable.Delivery
+	// Started is when Run called the handler, and Duration is how long the call took, without the time
+	// to store its result.
+	Started  time.Time
+	Duration time.Duration
+	Outcome  Outcome
+	// Err is nil for OutcomeAcknowledged. For OutcomeSnoozed, it is the handler's error, and otherwise
+	// that of the [Failure].
+	Err error
 }
 
 // Failure describes an attempt that did not succeed. A snoozed attempt is not a failure, unless it

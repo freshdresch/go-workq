@@ -30,6 +30,10 @@ type Config struct {
 	// one that logs. Calls can overlap, and Queue.Run waits for them. See worker.Config.OnFailure for
 	// the failures that it misses.
 	OnFailure func(ctx context.Context, failure worker.Failure)
+	// OnAttempt, if set, is called once for each attempt whose function was called and whose result
+	// the queue stored, also for a successful one, such as to measure it. See worker.Config.OnAttempt.
+	// A run of a schedule that OnScheduleProblem reports as skipped or stale counts as acknowledged.
+	OnAttempt func(ctx context.Context, attempt worker.Attempt)
 	// OnScheduleProblem is called when a schedule does not do what it should, such as after a time was
 	// skipped. It is required for [Queue.Schedule]. Calls can overlap, and Queue.Run waits for them.
 	// The context ends with the attempt that found the problem, or with Run. The call must return
@@ -127,6 +131,7 @@ func Open(ctx context.Context, directory string, config Config) (*Queue, error) 
 		Timeout:     orDefault(config.Timeout, defaultTimeout),
 		StopTimeout: orDefault(config.StopTimeout, defaultStopTimeout),
 		OnFailure:   config.OnFailure,
+		OnAttempt:   config.OnAttempt,
 	}
 	return queue, nil
 }

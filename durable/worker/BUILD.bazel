@@ -15,6 +15,7 @@ go_library(
 go_test(
     name = "worker_test",
     srcs = [
+        "attempt_test.go",
         "cancel_test.go",
         "example_test.go",
         "pool_test.go",

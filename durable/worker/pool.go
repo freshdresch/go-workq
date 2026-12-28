@@ -148,26 +148,38 @@ func (p *pool) work(ctx context.Context) {
 	finished = true
 }
 
-// outcome is how a handler ended. If stopped is set, a stop had canceled its context by then, and
+// ending is how a handler ended. If stopped is set, a stop had canceled its context by then, and
 // not a Cancel of its record.
-type outcome struct {
+type ending struct {
 	err     error
 	stopped bool
 }
 
+// handlerCall is when a handler was called and for how long it ran. It is zero without a call.
+type handlerCall struct {
+	started  time.Time
+	duration time.Duration
+}
+
 func (p *pool) process(ctx context.Context, delivery durable.Delivery) {
 	// handle does not return if the handler calls runtime.Goexit, but the deferred call runs.
-	handled := outcome{err: errGoexit}
-	defer func() { p.settle(context.WithoutCancel(ctx), delivery, handled) }()
+	handled := ending{err: errGoexit}
+	var call handlerCall
+	defer func() { p.settle(context.WithoutCancel(ctx), delivery, handled, call) }()
 	// A handler that settled its own record could let a second one run beside it.
 	seen := delivery
 	seen.Token = durable.Token{}
-	handled = p.handle(ctx, seen)
+	handled = p.handle(ctx, seen, &call)
 }
 
-func (p *pool) handle(ctx context.Context, delivery durable.Delivery) outcome {
+// handle sets call if it calls the handler, also if the handler never returns.
+func (p *pool) handle(
+	ctx context.Context,
+	delivery durable.Delivery,
+	call *handlerCall,
+) ending {
 	if isClosed(delivery.Canceled()) {
-		return outcome{err: ErrCanceled}
+		return ending{err: ErrCanceled}
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	watched := ctx
@@ -188,12 +200,17 @@ func (p *pool) handle(ctx context.Context, delivery durable.Delivery) outcome {
 	}
 
 	var err error
-	if panicked := catchPanic(func() { err = p.config.Handler(ctx, delivery) }); panicked != nil {
-		return outcome{err: panicked}
+	panicked := catchPanic(func() {
+		call.started = time.Now()
+		defer func() { call.duration = time.Since(call.started) }()
+		err = p.config.Handler(ctx, delivery)
+	})
+	if panicked != nil {
+		return ending{err: panicked}
 	}
 	// The handler's own time limit gives DeadlineExceeded instead.
 	stopped := errors.Is(ctx.Err(), context.Canceled) && !errors.Is(context.Cause(ctx), ErrCanceled)
-	return outcome{err: err, stopped: stopped}
+	return ending{err: err, stopped: stopped}
 }
 
 // catchPanic returns the panic that ended call, or nil if call returned.
@@ -223,8 +240,31 @@ type answer struct {
 	err     error
 }
 
+// outcome requires an answer without an err.
+func (a answer) outcome() Outcome {
+	switch {
+	case a.dropped:
+		return OutcomeDropped
+	case a.released:
+		return OutcomeReleased
+	case a.failed.Dead:
+		return OutcomeDead
+	case a.failed.Decision == durable.Applied:
+		return OutcomeRetried
+	case a.reported != nil:
+		return OutcomeSnoozed
+	default:
+		return OutcomeAcknowledged
+	}
+}
+
 // settle reports how a handler ended. Its ctx never ends, so a stop cannot leave a result Unknown.
-func (p *pool) settle(ctx context.Context, delivery durable.Delivery, handled outcome) {
+func (p *pool) settle(
+	ctx context.Context,
+	delivery durable.Delivery,
+	handled ending,
+	call handlerCall,
+) {
 	result := p.report(ctx, delivery.Token, handled)
 	if result.err != nil {
 		if result.decision == durable.NotApplied {
@@ -249,6 +289,13 @@ func (p *pool) settle(ctx context.Context, delivery durable.Delivery, handled ou
 	if failed || result.dropped {
 		p.notify(ctx, delivery, result)
 	}
+	called := !call.started.IsZero()
+	if called && p.config.OnAttempt != nil {
+		p.config.OnAttempt(ctx, Attempt{
+			Delivery: delivery, Started: call.started, Duration: call.duration,
+			Outcome: result.outcome(), Err: result.reported,
+		})
+	}
 }
 
 func (p *pool) notify(ctx context.Context, delivery durable.Delivery, result answer) {
@@ -270,7 +317,7 @@ func (p *pool) notify(ctx context.Context, delivery durable.Delivery, result ans
 
 // report catches panics, because the methods of the handler's error and the retry policy are
 // application code.
-func (p *pool) report(ctx context.Context, token durable.Token, handled outcome) (result answer) {
+func (p *pool) report(ctx context.Context, token durable.Token, handled ending) (result answer) {
 	panicked := catchPanic(func() { result = p.send(ctx, token, handled) })
 	if panicked == nil {
 		return result
@@ -279,7 +326,7 @@ func (p *pool) report(ctx context.Context, token durable.Token, handled outcome)
 	return p.fail(ctx, token, panicked, true)
 }
 
-func (p *pool) send(ctx context.Context, token durable.Token, handled outcome) answer {
+func (p *pool) send(ctx context.Context, token durable.Token, handled ending) answer {
 	if handled.err == nil {
 		acked, err := p.queue.AckBatch(ctx, []durable.Token{token})
 		return answer{decision: acked.Decision, err: err}

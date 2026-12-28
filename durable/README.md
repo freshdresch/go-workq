@@ -507,6 +507,8 @@ After a panic, the process continues, so data that handlers share can be damaged
 
 `OnFailure` is also called when an attempt ended a canceled record. `Failure.Dropped` is then true, so check it before the other fields. `OnFailure` does not see attempts that the end of a session interrupted. `ListRecords` finds the records of those, except canceled ones, which `Open` has dropped. `Snapshot().Outcomes.Canceled` counts the records that this session dropped in this way, and `Snapshot().Recovered` what `Open` did with the attempts that the last session left unresolved.
 
+`OnAttempt` in `worker.Config` and in `jobs.Config` is called for each attempt whose function was called and whose result the queue stored, also for a successful one. It gets the delivery, the start, the duration, the outcome, and the error. Use it to measure your jobs, or let a `metrics.Recorder` [do that](operations.md#export-metrics).
+
 Several calls to `Run` can share a queue. Each gets any of its records, so every handler must accept every kind of record. If your handlers work on batches, [write your own loop](own-loop.md).
 
 **Set `Deliveries` in `durable.Config` to the number of workers of all calls to `Run` together, or some can stay idle.** `Open` then makes room for that many records of the largest size that the store allows. It returns `ErrInvalidInput` if several need more than 512 MiB in all, at about twice the size of each payload. Without `Deliveries`, the queue loads at most 256 records and 4 MiB at once, or one record if that is larger. With payloads of 64 KiB, 31 of 200 workers were then busy. `jobs.Open` sets `Deliveries` from its `Workers`.
