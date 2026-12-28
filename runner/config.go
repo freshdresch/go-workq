@@ -15,8 +15,8 @@ var (
 	ErrStopped = errors.New("runner: admission is stopped")
 	// ErrAborted is the cause used when an explicit abort supplies no error.
 	ErrAborted = errors.New("runner: aborted")
-	// ErrInvalidConfig is wrapped by every error of New. A setting of the queue also gives the
-	// error of workq, such as workq.ErrInvalidCapacity.
+	// ErrInvalidConfig is wrapped by every error of New. An invalid setting of the queue also wraps
+	// the error of workq, such as workq.ErrInvalidCapacity.
 	ErrInvalidConfig = errors.New("runner: invalid config")
 )
 
@@ -72,8 +72,7 @@ type RetryConfig struct {
 	// MaxAttempts must be positive and includes the original handler invocation.
 	MaxAttempts int
 	// Delay is called once for each failed item that has attempts left. Returning false declines
-	// the retry.
-	// It must return promptly, support concurrency and return a nonnegative duration even
+	// the retry. It must return promptly, support concurrency, and return a nonnegative duration even
 	// when declining retry. It must not wait for terminal callbacks or runner completion.
 	Delay func(FailedAttempt) (time.Duration, bool)
 }

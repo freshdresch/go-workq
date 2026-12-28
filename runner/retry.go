@@ -178,8 +178,20 @@ func failedByAnotherAbort(result Result) Result {
 // responseFailures remembers what one response of a worker has on record.
 type responseFailures struct {
 	worker        int
-	lastBatch     *batchError
+	batches       map[*batchError]struct{}
 	negativeDelay bool
+}
+
+// addBatch reports whether the failed WholeBatch call was not on record yet.
+func (f *responseFailures) addBatch(failed *batchError) bool {
+	if _, onRecord := f.batches[failed]; onRecord {
+		return false
+	}
+	if f.batches == nil {
+		f.batches = make(map[*batchError]struct{})
+	}
+	f.batches[failed] = struct{}{}
+	return true
 }
 
 // scheduleRetryOrRecordFailure either makes the failed item pending, or records its failure and
@@ -205,13 +217,10 @@ func (r *Runner[T]) scheduleRetryOrRecordFailure(
 		}
 	}
 
-	if failedBatch == nil || failedBatch != recorded.lastBatch {
+	if failedBatch == nil || recorded.addBatch(failedBatch) {
 		r.accounting.recordFailure(FailureRecord{
 			Boundary: BoundaryHandler, Worker: recorded.worker, Err: item.lastErr,
 		})
-	}
-	if failedBatch != nil {
-		recorded.lastBatch = failedBatch
 	}
 
 	if delay < 0 {

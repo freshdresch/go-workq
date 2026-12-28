@@ -114,50 +114,35 @@ func TestAdaptersTellAnAbortFromAFailure(t *testing.T) {
 	const grace = time.Second
 	failure := errors.New("disk failure")
 	cases := map[string]struct {
-		timeoutAround time.Duration
-		handlerErr    func(context.Context) error
-		want          error
-		outcomeErr    error
-		abandoned     uint64
-		failed        uint64
+		handlerErr func(context.Context) error
+		want       error
+		outcomeErr error
+		abandoned  uint64
+		failed     uint64
 	}{
 		"context error joined with another": {
-			timeoutAround: time.Hour,
-			handlerErr:    func(ctx context.Context) error { return errors.Join(ctx.Err(), failure) },
-			want:          context.DeadlineExceeded,
-			outcomeErr:    failure,
-			abandoned:     1,
+			handlerErr: func(ctx context.Context) error { return errors.Join(ctx.Err(), failure) },
+			want:       context.DeadlineExceeded,
+			outcomeErr: failure,
+			abandoned:  1,
 		},
 		"cause": {
-			timeoutAround: time.Hour,
-			handlerErr:    context.Cause, // As net/http does.
-			want:          context.DeadlineExceeded,
-			outcomeErr:    context.DeadlineExceeded,
-			abandoned:     1,
+			handlerErr: context.Cause, // As net/http does.
+			want:       context.DeadlineExceeded,
+			outcomeErr: context.DeadlineExceeded,
+			abandoned:  1,
 		},
 		"failure during the abort": {
-			timeoutAround: time.Hour,
-			handlerErr:    func(context.Context) error { return failure },
-			want:          failure,
-			outcomeErr:    failure,
-			failed:        1,
+			handlerErr: func(context.Context) error { return failure },
+			want:       failure,
+			outcomeErr: failure,
+			failed:     1,
 		},
 		"own timeout during the abort": {
-			timeoutAround: time.Hour,
 			handlerErr: func(ctx context.Context) error {
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 				defer cancel()
 				<-ctx.Done()
-				return ctx.Err()
-			},
-			want:       context.DeadlineExceeded,
-			outcomeErr: context.DeadlineExceeded,
-			failed:     1,
-		},
-		"timeout around the adapter before the abort": {
-			timeoutAround: grace / 2,
-			handlerErr: func(ctx context.Context) error {
-				time.Sleep(2 * grace)
 				return ctx.Err()
 			},
 			want:       context.DeadlineExceeded,
@@ -177,7 +162,7 @@ func TestAdaptersTellAnAbortFromAFailure(t *testing.T) {
 						Capacity: 1,
 						Workers:  1,
 						Handler: func(ctx context.Context, items []int) []Result {
-							ctx, cancel := context.WithTimeout(ctx, test.timeoutAround)
+							ctx, cancel := context.WithTimeout(ctx, time.Hour)
 							defer cancel()
 							return handler(ctx, items)
 						},
@@ -275,6 +260,8 @@ func TestEndOfAnotherContext(t *testing.T) {
 		handler     func(operation) intBatchHandler
 		interrupted int
 		succeeded   int
+		// timeoutCalls counts the operations after a timeout, which stops no adapter.
+		timeoutCalls int
 	}{
 		"Items": {
 			handler: func(run operation) intBatchHandler {
@@ -285,13 +272,15 @@ func TestEndOfAnotherContext(t *testing.T) {
 					return run(ctx)
 				})
 			},
-			interrupted: 2,
+			interrupted:  2,
+			timeoutCalls: 2,
 		},
 		"WholeBatch": {
 			handler: func(run operation) intBatchHandler {
 				return WholeBatch(func(ctx context.Context, _ []int) error { return run(ctx) })
 			},
-			interrupted: 3,
+			interrupted:  3,
+			timeoutCalls: 1,
 		},
 		"WholeBatch changed to successes": {
 			handler: func(run operation) intBatchHandler {
@@ -305,7 +294,8 @@ func TestEndOfAnotherContext(t *testing.T) {
 					return results
 				}
 			},
-			succeeded: 3,
+			succeeded:    3,
+			timeoutCalls: 1,
 		},
 		"PeerCanceled": {
 			handler: func(run operation) intBatchHandler {
@@ -314,7 +304,8 @@ func TestEndOfAnotherContext(t *testing.T) {
 					return []Result{PeerCanceled(ctx), PeerCanceled(ctx), PeerCanceled(ctx)}
 				}
 			},
-			interrupted: 3,
+			interrupted:  3,
+			timeoutCalls: 1,
 		},
 	}
 	ends := map[string]struct {
@@ -323,6 +314,7 @@ func TestEndOfAnotherContext(t *testing.T) {
 		abortOwn   bool
 	}{
 		"timeout":                 {timeout: time.Second},
+		"timeout before an abort": {timeout: time.Second, abortOwn: true},
 		"abort of another runner": {timeout: time.Hour, abortOther: true},
 		"abort of both":           {timeout: time.Hour, abortOther: true, abortOwn: true},
 	}
@@ -334,7 +326,9 @@ func TestEndOfAnotherContext(t *testing.T) {
 					require.NoError(t, err)
 					defer func() { _ = other.Shutdown(t.Context()) }()
 					var run *Runner[int]
+					calls := 0
 					handler := test.handler(func(ctx context.Context) error {
+						calls++
 						if end.abortOther {
 							other.Abort(errors.New("stop the other runner"))
 						}
@@ -366,11 +360,15 @@ func TestEndOfAnotherContext(t *testing.T) {
 					err = run.Shutdown(t.Context())
 					summary := run.Summary()
 					abandoned := 0
-					if end.abortOwn {
+					if end.abortOther && end.abortOwn {
 						abandoned = test.interrupted
-					} else {
-						assert.NoError(t, summary.AbortCause)
 					}
+					wantCalls := 1
+					if !end.abortOther {
+						wantCalls = test.timeoutCalls
+					}
+					assert.Equal(t, wantCalls, calls)
+					assert.Equal(t, end.abortOwn, summary.AbortCause != nil)
 					assert.EqualValues(t, test.succeeded, summary.Succeeded)
 					assert.EqualValues(t, abandoned, summary.Abandoned)
 					assert.EqualValues(t, 3-test.succeeded-abandoned, summary.Failed)
@@ -393,6 +391,7 @@ func TestWholeBatchFailureRecords(t *testing.T) {
 	config.Handler = func(ctx context.Context, items []int) []Result {
 		results := append(fail(first)(ctx, items[:3]), fail(second)(ctx, items[3:])...)
 		results[1].Err = replaced
+		results[2], results[3] = results[3], results[2]
 		return results
 	}
 	var outcomeErrs []error
@@ -404,7 +403,7 @@ func TestWholeBatchFailureRecords(t *testing.T) {
 	run.config = config
 	run.processBatch(0, []int{1, 2, 3, 4, 5}, make([]ItemOutcome, 5))
 
-	assert.Equal(t, []error{first, replaced, first, second, second}, outcomeErrs)
+	assert.Equal(t, []error{first, replaced, second, first, second}, outcomeErrs)
 	assert.Equal(t, []FailureRecord{
 		{Boundary: BoundaryHandler, Err: first},
 		{Boundary: BoundaryHandler, Err: replaced},

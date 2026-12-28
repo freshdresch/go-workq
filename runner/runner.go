@@ -25,7 +25,7 @@ type Runner[T any] struct {
 // New validates config and starts a single-use runner. The caller must eventually join it
 // through Shutdown, StopAdmission followed by Wait, or Abort followed by Wait.
 //
-// Every error wraps ErrInvalidConfig. An invalid capacity, batch limit, wait strategy or
+// Every error wraps ErrInvalidConfig. An invalid capacity, batch limit, wait strategy, or
 // diagnostics setting also wraps the error of workq for it.
 func New[T any](config Config[T]) (*Runner[T], error) {
 	resolved, err := resolveConfig(config)

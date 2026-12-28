@@ -13,11 +13,13 @@ var errAnotherAbort = errors.New(
 // Items adapts a per-item handler. An error fails its item, unless an abort of the runner
 // interrupted it. An item is interrupted if the abort ended ctx and the error wraps ctx.Err() or
 // context.Cause(ctx). Any other error is a failure, also during an abort, such as a timeout of the
-// handler or an error that equals the reason of the abort.
+// handler or an error that equals the reason of the abort. Some calls report a cancellation with an
+// error of their own, such as "signal: killed" from os/exec. If ctx has ended, return
+// errors.Join(ctx.Err(), err) for them.
 //
 // Items continues after failures, and failure policy takes effect after the entire batch response
-// returns. After an abort, it leaves the remaining positions unattempted. If ctx ended for another
-// reason, such as a timeout around the adapter, it still calls handler for each of them.
+// returns. If an abort ended ctx, it leaves the remaining positions unattempted. If ctx ended for
+// another reason, such as a timeout around the adapter, it still calls handler for each of them.
 func Items[T any](handler func(context.Context, T) error) func(context.Context, []T) []Result {
 	if handler == nil {
 		return nil

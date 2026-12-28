@@ -52,7 +52,8 @@ type Summary struct {
 	Failed uint64
 	// Abandoned counts occurrences finalized without establishing success before abort.
 	Abandoned uint64
-	// Attempts counts handler attempts, excluding positions reported unattempted.
+	// Attempts counts invocations for each item, excluding positions that the abort of this runner
+	// left unattempted.
 	Attempts uint64
 	// Failures retains the earliest operational failures in insertion order. A failed WholeBatch
 	// call is one failure.

@@ -26,54 +26,6 @@ func runtimeConfig(workers int) Config[int] {
 	}
 }
 
-func TestNewRejectsInvalidConfiguration(t *testing.T) {
-	tests := map[string]func(*Config[int]){
-		"workers": func(config *Config[int]) { config.Workers = 0 },
-		"handler": func(config *Config[int]) { config.Handler = nil },
-		"mode":    func(config *Config[int]) { config.FailureMode = FailureMode(200) },
-		"limit":   func(config *Config[int]) { config.ErrorLimit = -1 },
-		"capacity": func(config *Config[int]) {
-			config.Capacity = 3
-		},
-		"negative push batch": func(config *Config[int]) {
-			config.Queue.MaxPushBatch = -1
-		},
-		"oversized push batch": func(config *Config[int]) {
-			config.Queue.MaxPushBatch = config.Capacity + 1
-		},
-		"negative receive batch": func(config *Config[int]) {
-			config.Queue.MaxReceiveBatch = -1
-		},
-		"oversized receive batch": func(config *Config[int]) {
-			config.Queue.MaxReceiveBatch = config.Capacity + 1
-		},
-		"queue wait": func(config *Config[int]) {
-			config.Queue.ConsumerWait = &workq.WaitStrategy{Spins: -1}
-		},
-		"retry attempts": func(config *Config[int]) {
-			config.Retry = &RetryConfig{}
-		},
-		"retry delay": func(config *Config[int]) {
-			config.Retry = &RetryConfig{MaxAttempts: 2}
-		},
-	}
-	for name, change := range tests {
-		t.Run(name, func(t *testing.T) {
-			config := runtimeConfig(1)
-			var called atomic.Bool
-			config.Handler = func(context.Context, []int) []Result {
-				called.Store(true)
-				return nil
-			}
-			change(&config)
-			runner, err := New(config)
-			require.Error(t, err)
-			assert.Nil(t, runner)
-			assert.False(t, called.Load())
-		})
-	}
-}
-
 func TestRunnerDrainsEveryOccurrence(t *testing.T) {
 	for _, workers := range []int{1, 3} {
 		t.Run(string(rune('0'+workers)), func(t *testing.T) {

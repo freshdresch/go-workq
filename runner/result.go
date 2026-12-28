@@ -15,10 +15,11 @@ const (
 	ResultSucceeded
 	// ResultFailed reports an attempted operation and requires a non-nil error.
 	ResultFailed
-	// ResultUnattempted reports no attempt and requires a nil error and runner abort.
+	// ResultUnattempted reports no attempt and requires a nil error and runner abort. If the abort of
+	// another runner made Items skip the item, it counts as a failed attempt.
 	ResultUnattempted
 	// ResultInterrupted reports an attempted operation interrupted by runner abort.
-	// Only PeerCanceled, Items and WholeBatch construct a valid one.
+	// Only PeerCanceled, Items, and WholeBatch construct a valid one.
 	ResultInterrupted
 )
 
@@ -26,7 +27,7 @@ const (
 type Result struct {
 	// State selects the validation and classification rules for this position.
 	State ResultState
-	// byAbort says that Items, WholeBatch or PeerCanceled found the abort of a runner in its
+	// byAbort says that Items, WholeBatch, or PeerCanceled found the abort of a runner in its
 	// context. If that was another runner, an interrupted or unattempted position is a failure.
 	byAbort bool
 	// Err must be non-nil only for ResultFailed and ResultInterrupted.
@@ -88,18 +89,18 @@ func validateResult(result Result, aborted bool) error {
 		}
 	case ResultFailed:
 		if result.Err == nil {
-			return fmt.Errorf("failed result has no error")
+			return errors.New("failed result has no error")
 		}
 	case ResultUnattempted:
 		if result.Err != nil {
 			return fmt.Errorf("unattempted result has an error: %w", result.Err)
 		}
 		if !aborted && !result.byAbort {
-			return fmt.Errorf("unattempted result without abort")
+			return errors.New("unattempted result without abort")
 		}
 	case ResultInterrupted:
 		if !result.byAbort || result.Err == nil {
-			return fmt.Errorf("interrupted result not from an adapter or PeerCanceled after an abort")
+			return errors.New("interrupted result not from an adapter or PeerCanceled after an abort")
 		}
 	default:
 		return fmt.Errorf("unknown result state: %d", result.State)

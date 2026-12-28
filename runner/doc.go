@@ -40,7 +40,7 @@
 //
 // Abort publishes runner cancellation and closes Aborting without joining. Its first cause is
 // preserved, and context.Cause of a handler's context wraps it. Done closes only after
-// submissions, workers and cleanup finish. A graceful run, including FailureModeContinue with
+// submissions, workers, and cleanup finish. A graceful run, including FailureModeContinue with
 // failures, leaves Aborting open. Supervisors must watch both channels, propagate abort to
 // dependent runners before joining, and remain active during ordered shutdown. FailureModeContinue
 // provides no early operational-failure notification. See the executable examples and README for
