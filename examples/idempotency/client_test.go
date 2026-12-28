@@ -44,7 +44,10 @@ func TestClientApplyAndDuplicate(t *testing.T) {
 	assert.Equal(t, int64(12), second.Quantity)
 	repeated, err := client.apply(t.Context(), request)
 	require.NoError(t, err)
-	assert.Equal(t, first, repeated)
+	assert.Equal(t, applied, first.outcome)
+	assert.Equal(t, alreadyApplied, repeated.outcome)
+	assert.Equal(t, first.AdjustmentID, repeated.AdjustmentID)
+	assert.Equal(t, int64(13), first.Quantity)
 	assert.Equal(t, int64(13), repeated.Quantity)
 	assertInventory(t, service.path, 12, 2,
 		expectedReceipt{request: request, quantity: 13},
@@ -76,7 +79,7 @@ func TestClientResolvesLostReply(t *testing.T) {
 	request := adjustmentRequest(1, 3)
 	result, err := client.apply(t.Context(), request)
 	require.NoError(t, err)
-	assert.True(t, result.Duplicate)
+	assert.Equal(t, foundByLookup, result.outcome)
 	assert.Equal(t, int64(13), result.Quantity)
 	assert.Equal(t, int64(1), posts.Load())
 	assert.GreaterOrEqual(t, lookups.Load(), int64(1))
@@ -122,9 +125,9 @@ func TestClientRejectsUnusableSuccess(t *testing.T) {
 	request := adjustmentRequest(1, 3)
 	key, err := request.Key.Encode()
 	require.NoError(t, err)
-	valid := successEnvelope{
+	valid := receiptResponse{
 		State: "succeeded", Key: key, Codec: request.Codec, Request: request.Payload,
-		Result: resultEnvelope{AdjustmentID: key, Quantity: 13},
+		Result: receiptResult{AdjustmentID: key, Quantity: 13},
 	}
 	validBody, err := json.Marshal(valid)
 	require.NoError(t, err)
@@ -167,8 +170,8 @@ func TestClientRejectsUnusableSuccess(t *testing.T) {
 			client := testAdjustmentClient(t, server.URL)
 			result, applyErr := client.apply(t.Context(), request)
 			assert.ErrorIs(t, applyErr, inventory.ErrUnresolved)
-			assert.Equal(t, inventory.Result{}, result)
-			assert.Equal(t, int64(maxApplyAttempts), posts.Load())
+			assert.Equal(t, applyResult{}, result)
+			assert.Equal(t, int64(maxApplyRounds), posts.Load())
 		})
 	}
 }
@@ -203,7 +206,7 @@ func TestClientDefinitiveRejections(t *testing.T) {
 			client := testAdjustmentClient(t, server.URL)
 			result, err := client.apply(t.Context(), adjustmentRequest(1, 3))
 			assert.ErrorIs(t, err, tc.want)
-			assert.Equal(t, inventory.Result{}, result)
+			assert.Equal(t, applyResult{}, result)
 			if tc.want != inventory.ErrUnresolved {
 				assert.Equal(t, int64(1), posts.Load())
 			}
@@ -226,7 +229,7 @@ func TestClientDoesNotFollowRedirects(t *testing.T) {
 		client := testAdjustmentClient(t, server.URL)
 		result, err := client.apply(t.Context(), adjustmentRequest(1, 3))
 		assert.ErrorIs(t, err, inventory.ErrUnresolved)
-		assert.Equal(t, inventory.Result{}, result)
+		assert.Equal(t, applyResult{}, result)
 		client.closeIdleConnections()
 		server.Close()
 	}
@@ -363,7 +366,7 @@ func TestClientMalformedReceiptLeavesQueuePending(t *testing.T) {
 	client := testAdjustmentClient(t, server.URL)
 	_, err = work(t.Context(), t.Context(), queue, client, io.Discard, false)
 	assert.ErrorIs(t, err, inventory.ErrUnresolved)
-	assert.Equal(t, int64(maxApplyAttempts), posts.Load())
+	assert.Equal(t, int64(maxApplyRounds), posts.Load())
 	record, err := queue.LookupRecord(t.Context(), entry.ID)
 	require.NoError(t, err)
 	assert.Equal(t, durable.RecordScheduled, record.State)
@@ -412,8 +415,8 @@ func TestClientRejectsWrongWireTypes(t *testing.T) {
 			client := testAdjustmentClient(t, server.URL)
 			result, err := client.apply(t.Context(), request)
 			assert.ErrorIs(t, err, inventory.ErrUnresolved)
-			assert.Equal(t, inventory.Result{}, result)
-			assert.Equal(t, int64(maxApplyAttempts), posts.Load())
+			assert.Equal(t, applyResult{}, result)
+			assert.Equal(t, int64(maxApplyRounds), posts.Load())
 		})
 	}
 }
@@ -441,7 +444,8 @@ func TestClientNormalizesOriginSuffix(t *testing.T) {
 			client := testAdjustmentClient(t, server.URL+suffix)
 			result, err := client.apply(t.Context(), request)
 			require.NoError(t, err)
-			assert.Equal(t, inventory.Result{AdjustmentID: key, Quantity: 13}, result)
+			assert.Equal(t, key, result.AdjustmentID)
+			assert.Equal(t, int64(13), result.Quantity)
 		})
 	}
 }

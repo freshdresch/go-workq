@@ -20,7 +20,7 @@ import (
 
 func runExample(t *testing.T, args []string, output io.Writer) error {
 	t.Helper()
-	err := run(t.Context(), args, nil, nil, output, io.Discard)
+	err := run(t.Context(), args, output, io.Discard)
 	if errors.Is(err, durable.ErrUnsupported) {
 		t.Skipf("queue storage unsupported: %v", err)
 	}
@@ -38,7 +38,7 @@ func TestRunAndRepeat(t *testing.T) {
 	assert.Contains(
 		t,
 		output.String(),
-		"attempts=3 post_successes=3 lookup_recoveries=0 acknowledged=3",
+		"attempts=3 applied=3 already_applied=0 found_by_lookup=0 acknowledged=3",
 	)
 	assertDestination(t, destination, 14, 3)
 	assertCompleted(t, directory)
@@ -47,7 +47,7 @@ func TestRunAndRepeat(t *testing.T) {
 	assert.Contains(
 		t,
 		output.String(),
-		"attempts=0 post_successes=0 lookup_recoveries=0 acknowledged=0",
+		"attempts=0 applied=0 already_applied=0 found_by_lookup=0 acknowledged=0",
 	)
 	assert.Contains(t, output.String(), "quantity=14 adjustments=3")
 	assertDestination(t, destination, 14, 3)
@@ -61,7 +61,8 @@ func TestStopAfterCommitAndRestart(t *testing.T) {
 	destination := filepath.Join(root, "inventory.sqlite")
 	args := []string{"idempotency", "-directory", directory, "-destination", destination}
 	var output bytes.Buffer
-	require.ErrorIs(t, runExample(t, append(args, "-stop-after-commit"), &output), errInterrupted)
+	err := runExample(t, append(args, "-stop-after-commit"), &output)
+	require.ErrorIs(t, err, errStoppedAfterCommit)
 	assertDestination(t, destination, 13, 1)
 	inspection, err := durable.Inspect(t.Context(), directory, sourceIDs())
 	require.NoError(t, err)
@@ -77,7 +78,7 @@ func TestStopAfterCommitAndRestart(t *testing.T) {
 	assert.Contains(
 		t,
 		output.String(),
-		"attempts=3 post_successes=3 lookup_recoveries=0 acknowledged=3",
+		"attempts=3 applied=2 already_applied=1 found_by_lookup=0 acknowledged=3",
 	)
 	assertDestination(t, destination, 14, 3)
 	assertCompleted(t, directory)
@@ -138,7 +139,7 @@ func assertCompleted(t *testing.T, directory string) {
 func TestRunInvalidArguments(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{nil, {"idempotency"}, {"idempotency", "-unknown"}} {
-		assert.Error(t, run(t.Context(), args, nil, nil, io.Discard, io.Discard))
+		assert.Error(t, run(t.Context(), args, io.Discard, io.Discard))
 	}
 }
 
@@ -166,7 +167,7 @@ func TestCanceledRun(t *testing.T) {
 	cancel()
 	args := []string{"idempotency", "-directory", filepath.Join(root, "queue"),
 		"-destination", filepath.Join(root, "inventory.sqlite")}
-	assert.ErrorIs(t, run(ctx, args, nil, nil, io.Discard, io.Discard), context.Canceled)
+	assert.ErrorIs(t, run(ctx, args, io.Discard, io.Discard), context.Canceled)
 }
 
 func TestAlreadyCanceledOwnerLeavesSourcePending(t *testing.T) {
@@ -192,12 +193,12 @@ func TestAlreadyCanceledOwnerLeavesSourcePending(t *testing.T) {
 	require.NoError(t, err)
 	client, err := newAdjustmentClient("http://" + listener.Addr().String())
 	require.NoError(t, err)
-	admission := newRequestAdmission(store, newServer(store))
+	gate := newRequestGate(store, newServer(store))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var output bytes.Buffer
-	err = serveAndWork(ctx, execution{
-		queue: queue, store: store, listener: listener, admission: admission,
+	err = serveAndWork(ctx, resources{
+		queue: queue, store: store, listener: listener, gate: gate,
 		client: client, output: &output,
 	})
 	require.ErrorIs(t, err, context.Canceled)
@@ -209,5 +210,5 @@ func TestAlreadyCanceledOwnerLeavesSourcePending(t *testing.T) {
 	for _, status := range inspection.Statuses {
 		assert.Equal(t, durable.StatusPending, status.Kind)
 	}
-	assert.False(t, admission.admit())
+	assert.False(t, gate.admit())
 }

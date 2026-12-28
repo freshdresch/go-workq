@@ -9,13 +9,9 @@ import (
 	"io"
 )
 
-type receiptResponse struct {
-	State   string         `json:"state"`
-	Key     string         `json:"key"`
-	Codec   string         `json:"codec"`
-	Request []byte         `json:"request"`
-	Result  resultEnvelope `json:"result"`
-}
+// This file decodes the answers of the service by hand, because encoding/json accepts repeated and
+// missing fields and names in the wrong case. A worker that took a damaged receipt for a success
+// could lose the change.
 
 func decodeReceiptResponse(body []byte) (receiptResponse, error) {
 	if len(body) > maxResponseBytes {
@@ -25,6 +21,7 @@ func decodeReceiptResponse(body []byte) (receiptResponse, error) {
 	if err := readResponseDelimiter(decoder, '{'); err != nil {
 		return receiptResponse{}, err
 	}
+
 	const (
 		stateField = 1 << iota
 		keyField
@@ -59,6 +56,7 @@ func decodeReceiptResponse(body []byte) (receiptResponse, error) {
 			return receiptResponse{}, fmt.Errorf("duplicate receipt field %q", field)
 		}
 		seen |= mask
+
 		switch field {
 		case "state":
 			receipt.State, err = readResponseString(decoder)
@@ -67,7 +65,7 @@ func decodeReceiptResponse(body []byte) (receiptResponse, error) {
 		case "codec":
 			receipt.Codec, err = readResponseString(decoder)
 		case "request":
-			receipt.Request, err = readResponseRequest(decoder)
+			receipt.Request, err = readRequestBytes(decoder)
 		case "result":
 			receipt.Result, err = readResponseResult(decoder)
 		}
@@ -75,6 +73,7 @@ func decodeReceiptResponse(body []byte) (receiptResponse, error) {
 			return receiptResponse{}, fmt.Errorf("receipt %s: %w", field, err)
 		}
 	}
+
 	if err := readResponseDelimiter(decoder, '}'); err != nil {
 		return receiptResponse{}, err
 	}
@@ -87,21 +86,22 @@ func decodeReceiptResponse(body []byte) (receiptResponse, error) {
 	return receipt, nil
 }
 
-func readResponseResult(decoder *json.Decoder) (resultEnvelope, error) {
+func readResponseResult(decoder *json.Decoder) (receiptResult, error) {
 	if err := readResponseDelimiter(decoder, '{'); err != nil {
-		return resultEnvelope{}, err
+		return receiptResult{}, err
 	}
+
 	const (
 		idField = 1 << iota
 		quantityField
 		allFields = idField | quantityField
 	)
-	var result resultEnvelope
+	var result receiptResult
 	var seen uint8
 	for decoder.More() {
 		field, err := readResponseString(decoder)
 		if err != nil {
-			return resultEnvelope{}, err
+			return receiptResult{}, err
 		}
 		var mask uint8
 		switch field {
@@ -110,12 +110,13 @@ func readResponseResult(decoder *json.Decoder) (resultEnvelope, error) {
 		case "quantity":
 			mask = quantityField
 		default:
-			return resultEnvelope{}, fmt.Errorf("unknown result field %q", field)
+			return receiptResult{}, fmt.Errorf("unknown result field %q", field)
 		}
 		if seen&mask != 0 {
-			return resultEnvelope{}, fmt.Errorf("duplicate result field %q", field)
+			return receiptResult{}, fmt.Errorf("duplicate result field %q", field)
 		}
 		seen |= mask
+
 		switch field {
 		case "adjustment_id":
 			result.AdjustmentID, err = readResponseString(decoder)
@@ -124,65 +125,66 @@ func readResponseResult(decoder *json.Decoder) (resultEnvelope, error) {
 			err = decoder.Decode(&quantity)
 			if err == nil {
 				if quantity == nil {
-					return resultEnvelope{}, errors.New("null quantity")
+					return receiptResult{}, errors.New("null quantity")
 				}
 				result.Quantity = *quantity
 			}
 		}
 		if err != nil {
-			return resultEnvelope{}, fmt.Errorf("result %s: %w", field, err)
+			return receiptResult{}, fmt.Errorf("result %s: %w", field, err)
 		}
 	}
+
 	if err := readResponseDelimiter(decoder, '}'); err != nil {
-		return resultEnvelope{}, err
+		return receiptResult{}, err
 	}
 	if seen != allFields {
-		return resultEnvelope{}, errors.New("missing result field")
+		return receiptResult{}, errors.New("missing result field")
 	}
 	return result, nil
 }
 
-func decodeStateResponse(body []byte) (stateEnvelope, error) {
+func decodeStateResponse(body []byte) (stateResponse, error) {
 	if len(body) > maxResponseBytes {
-		return stateEnvelope{}, errors.New("state response too large")
+		return stateResponse{}, errors.New("state response too large")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	if err := readResponseDelimiter(decoder, '{'); err != nil {
-		return stateEnvelope{}, err
+		return stateResponse{}, err
 	}
-	const stateField = 1
-	var seen uint8
-	var envelope stateEnvelope
+	seen := false
+	var response stateResponse
 	for decoder.More() {
 		field, err := readResponseString(decoder)
 		if err != nil {
-			return stateEnvelope{}, err
+			return stateResponse{}, err
 		}
 		if field != "state" {
-			return stateEnvelope{}, fmt.Errorf("unknown state field %q", field)
+			return stateResponse{}, fmt.Errorf("unknown state field %q", field)
 		}
-		if seen&stateField != 0 {
-			return stateEnvelope{}, errors.New("duplicate state field")
+		if seen {
+			return stateResponse{}, errors.New("duplicate state field")
 		}
-		seen |= stateField
-		envelope.State, err = readResponseString(decoder)
+		seen = true
+		response.State, err = readResponseString(decoder)
 		if err != nil {
-			return stateEnvelope{}, err
+			return stateResponse{}, err
 		}
 	}
+
 	if err := readResponseDelimiter(decoder, '}'); err != nil {
-		return stateEnvelope{}, err
+		return stateResponse{}, err
 	}
-	if seen != stateField {
-		return stateEnvelope{}, errors.New("missing state field")
+	if !seen {
+		return stateResponse{}, errors.New("missing state field")
 	}
 	if err := responseEOF(decoder); err != nil {
-		return stateEnvelope{}, err
+		return stateResponse{}, err
 	}
-	return envelope, nil
+	return response, nil
 }
 
-func readResponseRequest(decoder *json.Decoder) ([]byte, error) {
+func readRequestBytes(decoder *json.Decoder) ([]byte, error) {
 	encoded, err := readResponseString(decoder)
 	if err != nil {
 		return nil, err

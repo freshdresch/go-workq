@@ -185,7 +185,7 @@ func TestStateResponseRejectsAmbiguity(t *testing.T) {
 			t.Parallel()
 			envelope, err := decodeStateResponse([]byte(body))
 			assert.Error(t, err)
-			assert.Equal(t, stateEnvelope{}, envelope)
+			assert.Equal(t, stateResponse{}, envelope)
 			for _, status := range []int{409, 422, 507} {
 				assert.ErrorIs(t, responseError(http.MethodPost, status, []byte(body)),
 					inventory.ErrUnresolved)
@@ -217,7 +217,7 @@ func TestStateResponseValidAndBounded(t *testing.T) {
 			assert.ErrorIs(t, responseError(http.MethodPost, tc.status, []byte(body)), tc.want)
 			envelope, err = decodeStateResponse([]byte(body + " "))
 			assert.Error(t, err)
-			assert.Equal(t, stateEnvelope{}, envelope)
+			assert.Equal(t, stateResponse{}, envelope)
 			assert.ErrorIs(t, responseError(http.MethodPost, tc.status, []byte(body+" ")),
 				inventory.ErrUnresolved)
 		})

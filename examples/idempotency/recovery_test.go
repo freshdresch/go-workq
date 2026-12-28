@@ -101,7 +101,7 @@ func TestRemoteDelayedPOSTAfterClientCancellation(t *testing.T) {
 	assertInventory(t, service.path, 10, 0)
 	key, err := request.Key.Encode()
 	require.NoError(t, err)
-	_, err = client.exchange(t.Context(), http.MethodGet, key, request)
+	_, err = client.lookup(t.Context(), key, request)
 	require.ErrorIs(t, err, inventory.ErrUnresolved)
 	result, err := client.apply(t.Context(), request)
 	require.NoError(t, err)
@@ -110,7 +110,7 @@ func TestRemoteDelayedPOSTAfterClientCancellation(t *testing.T) {
 	waitRecoveryStage(t, joined)
 	oldResult, err := matchingResult(oldBody, key, request)
 	require.NoError(t, err)
-	assert.Equal(t, result, oldResult)
+	assert.Equal(t, result.Result, oldResult)
 	client.closeIdleConnections()
 	service.stop()
 	assertInventory(t, service.path, 13, 1, expectedReceipt{request: request, quantity: 13})
@@ -138,10 +138,10 @@ func startRecoveryServer(
 	handler http.Handler,
 ) (string, func()) {
 	t.Helper()
-	admission := newRequestAdmission(store, handler)
+	gate := newRequestGate(store, handler)
 	listener, err := listenLoopback(t.Context())
 	require.NoError(t, err)
-	server := newHTTPServer(admission)
+	server := newHTTPServer(gate)
 	joined := make(chan struct{})
 	var serveErr error
 	go func() {
@@ -149,7 +149,7 @@ func startRecoveryServer(
 		serveErr = server.Serve(listener)
 	}()
 	stop := sync.OnceFunc(func() {
-		admission.closeAdmission()
+		gate.close()
 		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 		defer cancel()
 		shutdownErr := server.Shutdown(ctx)
@@ -160,7 +160,7 @@ func startRecoveryServer(
 		waitRecoveryStage(t, joined)
 		assert.ErrorIs(t, serveErr, http.ErrServerClosed)
 		// Shutdown does not wait for hijacked handlers.
-		admission.waitHandlers()
+		gate.waitHandlers()
 	})
 	t.Cleanup(stop)
 	return "http://" + listener.Addr().String(), stop
@@ -210,7 +210,7 @@ func TestRemoteRecoveryAcrossIndependentRestarts(t *testing.T) {
 			key, err := request.Key.Encode()
 			require.NoError(t, err)
 			// One real POST leaves recovery to the restarted owner, before any Ack.
-			_, err = client.exchange(t.Context(), http.MethodPost, key, request)
+			_, err = client.post(t.Context(), key, request)
 			require.ErrorIs(t, err, inventory.ErrUnresolved)
 			waitRecoveryStage(t, committed)
 			waitRecoveryStage(t, dropped)
