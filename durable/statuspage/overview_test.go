@@ -142,7 +142,8 @@ func TestOverviewShowsLimits(t *testing.T) {
 	assert.Regexp(t, regexp.MustCompile(missing), strings.Join(rows, "\n"))
 	assert.Contains(t, rows, "old not configured 0 0 0 not in this session none held no backlog")
 	stopped := rowsOf(durable.Snapshot{DeliveryStopped: true}, limits...)
-	assert.Contains(t, stopped, "open unlimited 0 0 0 not in this session none held no backlog")
+	assert.Contains(t, stopped, "open unlimited 0 0 0 not in this session none held not in this session")
+	assert.Contains(t, stopped, "high not in this session", "ready records can still wait")
 }
 
 func TestShortDuration(t *testing.T) {
