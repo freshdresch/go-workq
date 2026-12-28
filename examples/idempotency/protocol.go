@@ -37,7 +37,7 @@ func writeState(w http.ResponseWriter, status int, state string) {
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	body, err := json.Marshal(value)
 	if err != nil || len(body) > maxResponseBytes {
-		// The client must not take a receipt that cannot be sent for a success.
+		// The receipt cannot be sent, so do not answer with a success.
 		writeState(w, http.StatusServiceUnavailable, "unresolved")
 		return
 	}

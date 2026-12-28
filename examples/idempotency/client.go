@@ -92,11 +92,12 @@ func (c *adjustmentClient) apply(
 		return applyResult{}, inventory.ErrRejected
 	}
 
-	var lastErr error
+	var lookupErr error
 	for range maxApplyRounds {
 		if err := ctx.Err(); err != nil {
 			return applyResult{}, fmt.Errorf("%w: %w", inventory.ErrUnresolved, err)
 		}
+
 		result, err := c.post(ctx, key, request)
 		if err == nil && result.Duplicate {
 			return applyResult{Result: result, outcome: alreadyApplied}, nil
@@ -113,12 +114,12 @@ func (c *adjustmentClient) apply(
 
 		// If the GET finds no receipt, the POST can still arrive later. The next POST has the same
 		// key, so the destination applies only one of them.
-		result, lastErr = c.lookup(ctx, key, request)
-		if lastErr == nil {
+		result, lookupErr = c.lookup(ctx, key, request)
+		if lookupErr == nil {
 			return applyResult{Result: result, outcome: foundByLookup}, nil
 		}
 	}
-	return applyResult{}, fmt.Errorf("no receipt after %d rounds: %w", maxApplyRounds, lastErr)
+	return applyResult{}, fmt.Errorf("no receipt after %d rounds: %w", maxApplyRounds, lookupErr)
 }
 
 func (c *adjustmentClient) post(
@@ -165,11 +166,11 @@ func (c *adjustmentClient) exchange(
 	}
 	defer func() { _ = response.Body.Close() }()
 
-	payload, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
 		return inventory.Result{}, fmt.Errorf("read receipt: %w: %w", inventory.ErrUnresolved, err)
 	}
-	if len(payload) > maxResponseBytes {
+	if len(body) > maxResponseBytes {
 		return inventory.Result{}, fmt.Errorf("receipt too large: %w", inventory.ErrUnresolved)
 	}
 
@@ -178,9 +179,9 @@ func (c *adjustmentClient) exchange(
 		return inventory.Result{}, fmt.Errorf("receipt content type: %w", inventory.ErrUnresolved)
 	}
 	if response.StatusCode != http.StatusOK {
-		return inventory.Result{}, responseError(req.Method, response.StatusCode, payload)
+		return inventory.Result{}, responseError(req.Method, response.StatusCode, body)
 	}
-	result, err := matchingResult(payload, key, request)
+	result, err := matchingResult(body, key, request)
 	if err != nil {
 		return inventory.Result{}, err
 	}

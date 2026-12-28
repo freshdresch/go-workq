@@ -18,7 +18,7 @@ const (
 	operationTimeout  = 5 * time.Second
 )
 
-func newServer(store *inventory.Store) http.Handler {
+func newHandler(store *inventory.Store) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST /adjustments", handleApply(store))
 	mux.Handle("GET /adjustments/{key}", handleLookup(store))
@@ -40,6 +40,7 @@ func handleApply(store *inventory.Store) http.Handler {
 
 		ctx, cancel := context.WithTimeout(r.Context(), operationTimeout)
 		defer cancel()
+
 		// Apply makes the request idempotent. It stores the change and its receipt together, once for
 		// each key, and returns the saved result for a key that it already has.
 		result, err := store.Apply(ctx, request)

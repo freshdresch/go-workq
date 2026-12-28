@@ -37,7 +37,7 @@ func submitSource(ctx context.Context, queue *durable.Queue) error {
 }
 
 // checkAcknowledged returns an error for each source record that ended in another way, such as one
-// that is dead. The queue also ignores those in a submission, and does not deliver them by itself.
+// that is dead. A repeated submission does not run it again, so the command would look successful.
 func checkAcknowledged(ctx context.Context, queue *durable.Queue) error {
 	statuses, err := queue.Lookup(ctx, sourceIDs())
 	if err != nil {

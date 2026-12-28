@@ -47,7 +47,7 @@ func startService(t *testing.T, limit int, wrap func(http.Handler) http.Handler)
 	store, err := inventory.Open(t.Context(), path, limit)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, store.Close()) })
-	handler := newServer(store)
+	handler := newHandler(store)
 	if wrap != nil {
 		handler = wrap(handler)
 	}

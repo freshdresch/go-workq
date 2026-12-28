@@ -79,6 +79,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 			)
 		}
 	}()
+
 	store, err := inventory.Open(ctx, destinationPath, maxDestinationReceipts)
 	if err != nil {
 		return errors.Join(err, queue.Close(context.WithoutCancel(ctx)))
@@ -94,6 +95,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 	if err := submitSource(ctx, queue); err != nil {
 		return err
 	}
+	// Without further submissions, Receive returns ErrDrained once no record is left.
 	queue.StopAdmission()
 
 	listener, err := listenLoopback(ctx)
@@ -110,7 +112,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 		queue:           queue,
 		store:           store,
 		listener:        listener,
-		gate:            newRequestGate(store, newServer(store)),
+		gate:            newRequestGate(store, newHandler(store)),
 		client:          client,
 		output:          stdout,
 		stopAfterCommit: *stopAfterCommit,

@@ -86,6 +86,7 @@ func serveAndWork(ctx context.Context, owned resources) error {
 	if errors.Is(serveErr, http.ErrServerClosed) {
 		serveErr = nil
 	}
+
 	// Shutdown can give up while handlers still run, and they use the store.
 	owned.gate.waitHandlers()
 	if owned.afterJoin != nil {

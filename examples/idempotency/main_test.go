@@ -214,7 +214,7 @@ func TestAlreadyCanceledOwnerLeavesSourcePending(t *testing.T) {
 	require.NoError(t, err)
 	client, err := newAdjustmentClient("http://" + listener.Addr().String())
 	require.NoError(t, err)
-	gate := newRequestGate(store, newServer(store))
+	gate := newRequestGate(store, newHandler(store))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var output bytes.Buffer

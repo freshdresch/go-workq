@@ -185,7 +185,7 @@ func TestRemoteRecoveryAcrossIndependentRestarts(t *testing.T) {
 			committed := make(chan struct{})
 			dropped := make(chan struct{})
 			var first atomic.Bool
-			handler := newServer(store)
+			handler := newHandler(store)
 			address, stop := startRecoveryServer(t, store, http.HandlerFunc(
 				func(w http.ResponseWriter, r *http.Request) {
 					if r.Method != http.MethodPost || !first.CompareAndSwap(false, true) {
@@ -226,7 +226,7 @@ func TestRemoteRecoveryAcrossIndependentRestarts(t *testing.T) {
 				require.NoError(t, store.Close())
 				store, err = inventory.Open(t.Context(), path, 64)
 				require.NoError(t, err)
-				address, stop = startRecoveryServer(t, store, newServer(store))
+				address, stop = startRecoveryServer(t, store, newHandler(store))
 				// Preserve this client while replacing only its remote endpoint.
 				client.address = address
 			} else {

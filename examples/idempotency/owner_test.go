@@ -59,7 +59,7 @@ func newOwnerFixture(t *testing.T) ownerFixture {
 	return ownerFixture{
 		resources: resources{
 			queue: queue, store: store, listener: listener,
-			gate: newRequestGate(store, newServer(store)), client: client, output: io.Discard,
+			gate: newRequestGate(store, newHandler(store)), client: client, output: io.Discard,
 		},
 		queuePath: queuePath, storePath: storePath, address: address,
 	}

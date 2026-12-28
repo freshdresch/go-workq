@@ -86,6 +86,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 	if err := submitSource(ctx, queue); err != nil {
 		return err
 	}
+	// Without further submissions, Receive returns ErrDrained once no record is left.
 	queue.StopAdmission()
 	counts, workErr := work(ctx, uncanceled, queue, store, stdout, *stopAfterCommit, nil)
 	if workErr == nil {
