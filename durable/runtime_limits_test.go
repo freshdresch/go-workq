@@ -87,7 +87,7 @@ func expandedRuntime(t *testing.T) Config {
 		Commands: 65, Operations: 513, Encoded: 4 << 20, MaxDelay: 11 * time.Millisecond,
 	}
 	config.Runtime.Delivery = DeliveryConfig{
-		Items: 513, ReceiveItems: 513, scanRows: 513, Retained: 8 << 20, readScratch: 64 << 10,
+		Items: 513, ReceiveItems: 513, scanRows: 513, Retained: 8 << 20,
 	}
 	config.Runtime.maintenance = maintenanceConfig{
 		cleanupRows: 513, cleanupEncoded: 128 << 10, maxCommandTurns: 9,

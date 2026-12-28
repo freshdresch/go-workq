@@ -19,6 +19,7 @@ func groupFixture(t *testing.T, config Config) *Queue {
 	opened, err := startStore(t.Context(), filepath.Join(t.TempDir(), "queue"), config)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, opened.close()) })
+	config = opened.config
 	queue := &Queue{opened: opened, config: config, changed: make(chan struct{}),
 		noDelivery: make(chan struct{}), snapshot: Snapshot{Store: opened.metadata.info()},
 		claims: make([]claim, config.Runtime.Delivery.Items)}

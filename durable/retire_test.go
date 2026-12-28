@@ -320,7 +320,7 @@ func TestDroppedAndExpiredReceiptsAreCleanedUp(t *testing.T) {
 			_, err = queue.RetireThrough(t.Context(), [16]byte{}, 1)
 			require.NoError(t, err)
 			// Ordered Lookups give the coordinator the turns that cleanup needs.
-			for range 3 * config.Runtime.maintenance.maxCommandTurns {
+			for range 3 * queue.config.Runtime.maintenance.maxCommandTurns {
 				_, err := queue.Lookup(t.Context(), nil)
 				require.NoError(t, err)
 			}

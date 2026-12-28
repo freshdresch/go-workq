@@ -220,6 +220,8 @@ func TestFormatWALEnvelope(t *testing.T) {
 func TestZeroRuntimeMeansDefaults(t *testing.T) {
 	runtime, err := DefaultRuntime(testPolicy())
 	require.NoError(t, err)
+	runtime, err = runtime.withInternalSettings(testPolicy())
+	require.NoError(t, err)
 	queue, _ := openTestQueue(t, Config{Policy: testPolicy()})
 	assert.Equal(t, runtime, queue.config.Runtime)
 	assert.Equal(t, runtime.SQLite.WALRefusal, queue.Snapshot().Disk.WALRefusal)

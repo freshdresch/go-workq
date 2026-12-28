@@ -375,7 +375,8 @@ type DeliveryConfig struct {
 	ReceiveItems Count
 
 	// scanRows is the most rows that one dispatch reads.
-	scanRows    Count
+	scanRows Count
+	// readScratch follows the policy of the store.
 	readScratch Bytes
 }
 

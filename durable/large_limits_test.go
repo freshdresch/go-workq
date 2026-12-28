@@ -74,7 +74,7 @@ func TestLargeLimitsRealAPI(t *testing.T) {
 	}
 	// Each producer has 60 receipts, so one cleanup turn clears its marker.
 	// Ordered Lookups provide progress through the coordinator's service quota.
-	barriers := 300 * (int(runtime.maintenance.maxCommandTurns) + 1)
+	barriers := 300 * (int(queue.config.Runtime.maintenance.maxCommandTurns) + 1)
 	for range barriers {
 		_, err := queue.Lookup(t.Context(), nil)
 		require.NoError(t, err)

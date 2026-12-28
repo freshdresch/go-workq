@@ -22,6 +22,8 @@ func openedPolicy(t *testing.T, directory string, config Config) Policy {
 	assert.Equal(t, queue.Snapshot().Store.Policy, queue.config.Policy)
 	runtime, err := DefaultRuntime(queue.config.Policy)
 	require.NoError(t, err)
+	runtime, err = runtime.withInternalSettings(queue.config.Policy)
+	require.NoError(t, err)
 	assert.Equal(t, runtime, queue.config.Runtime)
 	require.NoError(t, queue.Close(t.Context()))
 	return queue.config.Policy
@@ -86,20 +88,35 @@ func TestDeliveriesFitTheStoredPolicy(t *testing.T) {
 	}
 }
 
-func TestOpenSetsWhatARuntimeOfTheCallerCannot(t *testing.T) {
+func TestDefaultRuntimeOfALargerPolicyHasNoHiddenEffect(t *testing.T) {
 	t.Parallel()
-	complete, err := DefaultRuntime(Policy{})
+	const largePayload = 4 << 20
+	larger, err := DefaultRuntime(Policy{MaxPayload: largePayload})
 	require.NoError(t, err)
-	given := complete
-	given.Delivery = DeliveryConfig{
-		Items: 256, Retained: complete.Delivery.Retained, ReceiveItems: 32,
+	for name, clearFields := range map[string]func(*RuntimeConfig){
+		"unchanged": func(*RuntimeConfig) {},
+		"zeroed": func(runtime *RuntimeConfig) {
+			runtime.Ordinary, runtime.Progress = CommandBudget{}, CommandBudget{}
+			runtime.Batches, runtime.Group = BatchLimits{}, GroupConfig{}
+			runtime.SQLite = SQLiteConfig{}
+			runtime.Delivery.Items, runtime.Delivery.Retained = 0, 0
+			runtime.Delivery.ReceiveItems = 0
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			given := larger
+			clearFields(&given)
+			directory := filepath.Join(t.TempDir(), "queue")
+			queue, err := Open(t.Context(), directory, Config{Runtime: given})
+			require.NoError(t, err)
+			settings := queue.config.Runtime
+			assert.Equal(t, maintenanceConfig{256, 64 << 10, 8}, settings.maintenance)
+			assert.Equal(t, Count(256), settings.Delivery.scanRows)
+			assert.Less(t, settings.Delivery.readScratch, Bytes(largePayload))
+			require.NoError(t, queue.Close(t.Context()))
+		})
 	}
-	given.maintenance = maintenanceConfig{}
-	directory := filepath.Join(t.TempDir(), "queue")
-	queue, err := Open(t.Context(), directory, Config{Runtime: given})
-	require.NoError(t, err)
-	assert.Equal(t, complete, queue.config.Runtime)
-	require.NoError(t, queue.Close(t.Context()))
 }
 
 func TestZeroPolicyFieldsKeepStoredValues(t *testing.T) {

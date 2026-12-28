@@ -146,25 +146,25 @@ func defaultRuntime(policy Policy, deliveries Count) (RuntimeConfig, error) {
 	}
 	runtime.Delivery.Items = max(runtime.Delivery.Items, deliveries)
 	runtime.Delivery.Retained = max(runtime.Delivery.Retained, delivery, room)
-	runtime, err = runtime.withInternalSettings(policy)
+	complete, err := runtime.withInternalSettings(policy)
 	if err != nil {
 		return RuntimeConfig{}, err
 	}
-	if err := validateConfig(Config{Policy: policy, Runtime: runtime}); err != nil {
+	if err := validateConfig(Config{Policy: policy, Runtime: complete}); err != nil {
 		return RuntimeConfig{}, err
 	}
 	return runtime, nil
 }
 
-// withInternalSettings sets what a caller cannot. A caller can use the result of DefaultRuntime for
-// another policy, or a RuntimeConfig of its own.
+// withInternalSettings sets what a caller cannot. DefaultRuntime leaves these settings out, because
+// its result can come to be used for another policy.
 func (r RuntimeConfig) withInternalSettings(policy Policy) (RuntimeConfig, error) {
 	scratch, err := deliveryScratchCharge(policy.MaxPayload, policy.MaxCodec)
 	if err != nil {
 		return RuntimeConfig{}, err
 	}
 	r.Delivery.scanRows = cmp.Or(r.Delivery.scanRows, 256)
-	r.Delivery.readScratch = max(cmp.Or(r.Delivery.readScratch, 32<<10), scratch)
+	r.Delivery.readScratch = max(32<<10, scratch)
 	r.maintenance.cleanupRows = cmp.Or(r.maintenance.cleanupRows, 256)
 	r.maintenance.cleanupEncoded = cmp.Or(r.maintenance.cleanupEncoded, 64<<10)
 	r.maintenance.maxCommandTurns = cmp.Or(r.maintenance.maxCommandTurns, 8)

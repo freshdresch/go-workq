@@ -392,11 +392,11 @@ func TestDeliveryScratchAndDescriptors(t *testing.T) {
 	source, err := sourceBufferCharge(16384)
 	require.NoError(t, err)
 	assert.LessOrEqual(t, source, Bytes(16384))
-	config := testConfig(t)
+	config := Config{Policy: testPolicy()}
+	config.Policy.MaxPayload = 64 << 10
 	minimum, err := deliveryScratchCharge(config.Policy.MaxPayload, config.Policy.MaxCodec)
 	require.NoError(t, err)
-	assert.Equal(t, Bytes(17664), minimum)
-	config.Runtime.Delivery.readScratch = 1
+	assert.Equal(t, Bytes(66816), minimum)
 	queue, _ := openTestQueue(t, config)
 	assert.Equal(t, minimum, queue.config.Runtime.Delivery.readScratch)
 	payload := make([]byte, config.Policy.MaxPayload)
