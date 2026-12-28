@@ -45,6 +45,8 @@ type siteInfo struct {
 	base string
 	// mayChange lets the page retry, drop, and cancel records.
 	mayChange bool
+	// inMaintenance means that the application must open the queue again.
+	inMaintenance bool
 	// maintenanceStopsChanges means that the application allows changes, but the queue refuses them.
 	maintenanceStopsChanges bool
 	outcome                 outcome
@@ -54,7 +56,8 @@ type siteInfo struct {
 func (s siteInfo) forState(state durable.OperationalState) siteInfo {
 	allowed := s.mayChange
 	s.mayChange = allowed && state == durable.StateActive
-	s.maintenanceStopsChanges = allowed && state == durable.StateMaintenanceRequired
+	s.inMaintenance = state == durable.StateMaintenanceRequired
+	s.maintenanceStopsChanges = allowed && s.inMaintenance
 	return s
 }
 
@@ -87,6 +90,8 @@ func (v view) Base() string                    { return v.site.base }
 func (v view) MayChange() bool                 { return v.site.mayChange }
 func (v view) ListPath(name string) string     { return v.site.listPath(name) }
 func (v view) RecordPath(id durable.ID) string { return v.site.recordPath(id) }
+
+func (v view) InMaintenance() bool { return v.site.inMaintenance }
 
 func (v view) MaintenanceStopsChanges() bool { return v.site.maintenanceStopsChanges }
 
