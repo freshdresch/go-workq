@@ -93,6 +93,9 @@ func (p *program) notes(queue *jobs.Queue) {
 		if strings.HasPrefix(job.Args.Text, "fail") {
 			return errRefused
 		}
+		if job.Args.Text == "snooze" {
+			return jobs.Snooze(time.Minute)
+		}
 		return nil
 	})
 }

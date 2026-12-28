@@ -324,12 +324,12 @@ func (q *Queue) dispatchRun(
 		state = &nameState{}
 	}
 
-	present, err := q.startRun(state, at)
+	present, err := q.startRun(state, at, delivery.Attempt)
 	for errors.Is(err, errRestarted) {
 		if ctx.Err() != nil {
 			return contextError(ctx)
 		}
-		present, err = q.startRun(state, at)
+		present, err = q.startRun(state, at, delivery.Attempt)
 	}
 	if errors.Is(err, errSuperseded) {
 		return nil
@@ -356,12 +356,19 @@ func (q *Queue) dispatchRun(
 }
 
 // startRun counts the function of the present schedule as running, or returns why not to call it.
-func (q *Queue) startRun(state *nameState, at time.Time) (*schedule, error) {
+func (q *Queue) startRun(
+	state *nameState,
+	at time.Time,
+	attempt durable.Count,
+) (*schedule, error) {
 	asked := q.presentSchedule(state)
 	if asked == nil {
 		return nil, ErrStaleRun
 	}
-	verdict := asked.checkTimeBelongs(at)
+	var verdict error
+	if attempt == 1 { // A run that has failed before keeps its retries.
+		verdict = asked.checkTimeBelongs(at)
+	}
 
 	q.mu.Lock()
 	defer q.mu.Unlock()

@@ -60,6 +60,20 @@ func (p *program) sleepUntil(minute float64) {
 	time.Sleep(time.Until(p.began.Add(p.duration(minute))))
 }
 
+const minutesPerDay = 24 * 60
+
+// weekdays has 23:59 of each day from Monday to Friday.
+func weekdays() jobs.Times {
+	daily := jobs.Daily(23, 59, time.UTC)
+	return &rule{func(after time.Time) time.Time {
+		next := daily.Next(after)
+		for next.UTC().Weekday() == time.Saturday || next.UTC().Weekday() == time.Sunday {
+			next = daily.Next(next)
+		}
+		return next
+	}}
+}
+
 func handleLists(p *program, queue *jobs.Queue) {
 	jobs.Handle(queue, func(_ context.Context, job jobs.Job[list]) error {
 		p.note("list %v %v", p.minute(job.ScheduledAt), job.Args)
@@ -102,18 +116,33 @@ func TestSetScheduleWhileTheQueueRuns(t *testing.T) {
 			p.sleepUntil(60.5)
 			p.set(queue, hourly, list{1})
 		}, []string{"60: run 60 fail", "61: list 60 [1]", "120: list 120 [1]"}},
-		"daily to weekdays on a Monday": {1.5 * 24 * 60, 2882, func(p *program, queue *jobs.Queue) {
-			daily := jobs.Daily(23, 59, time.UTC)
-			p.set(queue, daily, note{"fail"})
+		// The clock starts on a Saturday, so Sunday's run is at minute 2879.
+		"daily to weekdays on a Monday": {1.5 * minutesPerDay, 2882, func(
+			p *program,
+			queue *jobs.Queue,
+		) {
+			p.set(queue, jobs.Daily(23, 59, time.UTC), note{"snooze"})
 			p.sleepUntil(2880.5)
-			p.set(queue, &rule{func(after time.Time) time.Time {
-				next := daily.Next(after)
-				for next.UTC().Weekday() == time.Saturday || next.UTC().Weekday() == time.Sunday {
-					next = daily.Next(next)
-				}
-				return next
-			}}, note{"new"})
-		}, []string{"2879: run 2879 fail", "2880: run 2879 fail", "2881: run 2879 new"}},
+			p.set(queue, weekdays(), note{"new"})
+		}, []string{"2879: run 2879 snooze", "2880: run 2879 snooze", "2881: run 2879 new"}},
+		// The next Sunday's run is at minute 12959.
+		"weekdays to daily and back": {2.5 * minutesPerDay, 12962, func(
+			p *program,
+			queue *jobs.Queue,
+		) {
+			p.set(queue, weekdays(), note{"x"})
+			p.set(queue, jobs.Daily(23, 59, time.UTC), note{"x"})
+			p.sleepUntil(12958)
+			p.seen()
+			p.set(queue, jobs.Daily(23, 59, time.UTC), note{"fail"})
+			p.sleepUntil(12960.5)
+			p.set(queue, weekdays(), note{"new"})
+		}, []string{"12959: run 12959 fail", "12960: run 12959 fail", "12961: run 12959 new"}},
+		"removed before a retry": {0, 62, func(p *program, queue *jobs.Queue) {
+			p.set(queue, hourly, note{"fail"})
+			p.sleepUntil(60.5)
+			queue.RemoveSchedule("report")
+		}, []string{"60: run 60 fail", `61: "report" of "note" at 60: stale run`}},
 		"a list of dates that loses one": {0, 242, func(p *program, queue *jobs.Queue) {
 			p.set(queue, p.dates(60, 120, 180), note{"x"})
 			p.sleepUntil(70)
@@ -121,12 +150,12 @@ func TestSetScheduleWhileTheQueueRuns(t *testing.T) {
 			p.sleepUntil(120.5)
 			p.set(queue, p.dates(120, 180, 240, 300, 360), note{"x"})
 			p.sleepUntil(190)
-			p.set(queue, p.dates(240, 300, 360), note{"fail"})
+			p.set(queue, p.dates(240, 300, 360), note{"snooze"})
 			p.sleepUntil(240.5)
 			p.set(queue, p.dates(300, 360), note{"x"})
 		}, []string{
 			"60: run 60 x", "120: run 120 fail", "121: run 120 x", "180: run 180 x",
-			"240: run 240 fail", `241: "report" of "note" at 240: stale run`,
+			"240: run 240 snooze", `241: "report" of "note" at 240: stale run`,
 		}},
 		"removed and set again": {0, 121, func(p *program, queue *jobs.Queue) {
 			p.set(queue, hourly, note{"x"})
