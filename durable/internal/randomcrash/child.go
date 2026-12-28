@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -98,7 +99,7 @@ func (c *child) online() error {
 
 	rng := c.rand(1)
 	c.logLimits()
-	c.logKeys()
+	c.logSnapshot("keys")
 	c.logList(rng, durable.ListRetrying) // Open has just scheduled some of them.
 	for _, ref := range c.logList(rng, durable.ListDead) {
 		c.noteDead(ref)
@@ -144,8 +145,7 @@ func (c *child) open() bool {
 		return false
 	}
 	c.queue = queue
-	snapshot := queue.Snapshot()
-	c.log(Event{Kind: "opened", Snapshot: &snapshot})
+	c.logSnapshot("opened")
 	return true
 }
 
@@ -302,14 +302,18 @@ func (c *child) drain(running *workers, rng *rand.Rand) {
 // receiveRest runs after a drain, so there is only the work that it makes itself, mostly with a
 // command that is still on its way when Receive looks for the last records.
 func (c *child) receiveRest(rng *rand.Rand) {
-	for _, ref := range c.logList(rng, durable.ListDead) {
+	dead := c.logList(rng, durable.ListDead)
+	for _, ref := range dead[:min(len(dead), 10)] {
 		func() {
 			defer c.lock(ref)()
 			ctx, cancel := hasty(rng)
 			defer cancel()
 			c.changeLocked(ctx, pick(rng, "retrynow", "retrynow", "drop"), ref)
 		}()
-		taken, _ := c.receiveFor(2*time.Second, c.some(rng)) // The log has the error.
+		taken, err := c.receiveFor(2*time.Second, c.some(rng))
+		if err != nil && !errors.Is(err, durable.ErrDrained) {
+			return
+		}
 		c.acknowledge(taken)
 	}
 	for {
@@ -325,12 +329,15 @@ func (c *child) receiveRest(rng *rand.Rand) {
 }
 
 func (c *child) acknowledge(attempts []attempt) {
-	for _, current := range attempts {
-		func() {
-			defer c.lock(current.record)()
-			c.ack(context.Background(), []attempt{current})
-		}()
-		c.isOver(current)
+	for batch := range slices.Chunk(attempts, int(c.session.Runtime.Batches.AckItems)) {
+		var refs []recordRef
+		for _, current := range batch {
+			refs = append(refs, current.record)
+			c.isOver(current)
+		}
+		unlock := c.lock(refs...)
+		c.ack(context.Background(), batch)
+		unlock()
 	}
 }
 
@@ -350,8 +357,7 @@ func (c *child) awaitQuiet(running *workers, rng *rand.Rand) {
 	for start := time.Now(); time.Since(start) < 15*time.Second; {
 		c.poll()
 		if time.Now().UnixNano()-c.lastLog.Load() > c.session.quietAfter() {
-			snapshot := c.queue.Snapshot()
-			c.log(Event{Kind: "quiet", Snapshot: &snapshot})
+			c.logSnapshot("quiet")
 			return
 		}
 	}

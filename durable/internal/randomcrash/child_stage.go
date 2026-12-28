@@ -100,7 +100,7 @@ func (c *child) snoozeLong(current attempt) {
 func (c *child) look(rng *rand.Rand) {
 	time.Sleep(40 * time.Millisecond) // The queue then has loaded what it can.
 	c.logLimits()
-	c.logKeys()
+	c.logSnapshot("keys")
 	var listed []recordRef
 	for list := durable.ListReady; list <= durable.ListBlocked; list++ {
 		listed = append(listed, c.logList(rng, list)...)
@@ -126,9 +126,9 @@ func (c *child) logLimits() {
 	c.log(Event{Kind: "limits", LimitStats: c.queue.Limits()})
 }
 
-func (c *child) logKeys() {
+func (c *child) logSnapshot(kind string) {
 	snapshot := c.queue.Snapshot()
-	c.log(Event{Kind: "keys", Snapshot: &snapshot})
+	c.log(Event{Kind: kind, Snapshot: &snapshot})
 }
 
 // logList logs a list for the model. No other goroutine may use the queue.

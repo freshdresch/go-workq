@@ -261,7 +261,8 @@ func (m *model) returned(event Event) {
 		refused := event.Decision == durable.NotApplied &&
 			slices.Contains([]string{"stopped", "canceled", "maint"}, event.Code)
 		if m.stopped > 0 && call.Time > m.stopped && !refused {
-			m.fail("%v: %+v, although the submission came after StopAdmission", call.Records, event)
+			m.fail("%v: a submission after StopAdmission returned decision=%d code=%q",
+				call.Records, event.Decision, event.Code)
 		}
 	case "cancel":
 		m.checkCancel(started, event)

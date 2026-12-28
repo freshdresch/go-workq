@@ -211,7 +211,7 @@ func newModel(r *round) *model {
 		live:    map[string]map[recordRef]struct{}{}, starts: map[int32]*limitedStart{},
 		receiving: map[int32]int64{}, moving: map[int32]certainMove{}, cancels: newCancels(),
 		usages: map[int32]*usage{}, order: newOrder(),
-		outcomes: outcomeCounts{acked: map[int32]bool{}},
+		outcomes: newOutcomeCounts(),
 	}
 }
 

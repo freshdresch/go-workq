@@ -207,6 +207,9 @@ func (c *child) submit(rng *rand.Rand) {
 		}
 		return err
 	}()
+	if errors.Is(err, durable.ErrCapacity) && rng.IntN(4) == 0 {
+		c.logSnapshot("snapshot") // The counts are now near a limit.
+	}
 	if errors.Is(err, durable.ErrCapacity) || errors.Is(err, durable.ErrStopped) {
 		time.Sleep(3 * time.Millisecond)
 	}
@@ -422,8 +425,7 @@ func (c *child) control(rng *rand.Rand) {
 		defer cancel()
 		c.lookup(ctx, ref)
 	case percent < 47:
-		snapshot := c.queue.Snapshot()
-		c.log(Event{Kind: "snapshot", Snapshot: &snapshot})
+		c.logSnapshot("snapshot")
 	case percent < 60:
 		ctx, cancel := impatient(rng)
 		defer cancel()

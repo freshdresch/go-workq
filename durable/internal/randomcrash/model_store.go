@@ -62,7 +62,7 @@ func (m *model) compare(store *storeCopy, at int64) {
 	clear(m.reports)
 	clear(m.usages)
 	m.order, m.stopping, m.stopped, m.undelivered = newOrder(), 0, 0, 0
-	m.outcomes = outcomeCounts{acked: map[int32]bool{}}
+	m.outcomes = newOutcomeCounts()
 	clear(m.watches)
 	m.batches, m.cancels = nil, newCancels()
 	m.inflight, m.receiveStop, m.started, m.staged = 0, false, false, false

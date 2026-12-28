@@ -12,36 +12,47 @@ import (
 // tally bounds a counter of Outcomes, because a result of Unknown can count or not.
 type tally struct{ sure, maybe int }
 
-func (t *tally) add(decision durable.Decision, count int) {
+func (t *tally) add(decision durable.Decision) {
 	switch decision {
 	case durable.Applied:
-		t.sure += count
+		t.sure++
 	case durable.Unknown:
-		t.maybe += count
+		t.maybe++
 	}
 }
 
 type outcomeCounts struct {
 	acks, failures, dead, skipped tally
-	acked                         map[int32]bool // by token
+	// acked and unknown have the tokens of acknowledged attempts, and of those for which an Ack
+	// returned Unknown.
+	acked   map[int32]bool
+	unknown map[int32]recordRef
+}
+
+func newOutcomeCounts() outcomeCounts {
+	return outcomeCounts{acked: map[int32]bool{}, unknown: map[int32]recordRef{}}
 }
 
 // count notes what the result of a command adds to Outcomes.
 func (m *model) count(call, result Event) {
 	switch call.Command {
 	case "ack":
-		for _, token := range call.Tokens {
-			decision := result.Decision
-			if decision == durable.Applied && m.outcomes.acked[token] {
-				decision = durable.Unknown // The documentation does not say whether a repeated Ack counts.
+		for i, token := range call.Tokens {
+			_, unknown := m.outcomes.unknown[token]
+			switch {
+			case result.Decision == durable.Unknown && !unknown:
+				m.outcomes.unknown[token] = call.Records[i]
+			case result.Decision == durable.Applied && !m.outcomes.acked[token] && !unknown:
+				m.outcomes.acked[token] = true
+				m.outcomes.acks.sure++
+			case result.Decision != durable.NotApplied:
+				m.outcomes.acks.maybe++ // The documentation does not say whether a repeated Ack counts.
 			}
-			m.outcomes.acks.add(decision, 1)
-			m.outcomes.acked[token] = m.outcomes.acked[token] || decision == durable.Applied
 		}
 	case "fail":
-		m.outcomes.failures.add(result.Decision, 1)
+		m.outcomes.failures.add(result.Decision)
 		if result.Dead || result.Decision == durable.Unknown {
-			m.outcomes.dead.add(result.Decision, 1)
+			m.outcomes.dead.add(result.Decision)
 		}
 	}
 }
@@ -94,13 +105,30 @@ func (m *model) countUnreported(call Event, confirmed bool) {
 	}
 }
 
+// ackTally counts each Ack that returned Unknown if its record shows that it was applied.
+func (m *model) ackTally() tally {
+	counts := m.outcomes.acks
+	for token, ref := range m.outcomes.unknown {
+		byToken := func(state recordState) bool { return state.kind == acked && state.token == token }
+		left := func(state recordState) bool { return state.kind == absent || state.kind == retired }
+		states := m.rec(ref).states
+		switch {
+		case every(states, byToken) && !m.outcomes.acked[token]:
+			counts.sure++
+		case some(states, byToken) || some(states, left):
+			counts.maybe++
+		}
+	}
+	return counts
+}
+
 func (m *model) checkOutcomes(shown durable.OutcomeStats) {
 	for _, each := range []struct {
 		name    string
 		counted uint64
 		bounds  tally
 	}{
-		{"Acks", shown.Acks, m.outcomes.acks},
+		{"Acks", shown.Acks, m.ackTally()},
 		{"Failures", shown.Failures, m.outcomes.failures},
 		{"Dead", shown.Dead, m.outcomes.dead},
 		{"Skipped", shown.Skipped, m.outcomes.skipped},

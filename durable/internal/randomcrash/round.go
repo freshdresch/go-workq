@@ -373,7 +373,9 @@ func (r *round) replay(
 ) {
 	m := r.model
 	opened := find(events, "opened")
-	m.pages, m.producers = before.pages-before.free, maps.Clone(before.producers)
+	m.producers = maps.Clone(before.producers)
+	// Half a page is enough for the error and the Ack of a stored record.
+	m.pages = before.pages - before.free + int64(before.pending)/2 + 50
 	for _, event := range events {
 		if event.Snapshot != nil {
 			m.checkBudgets(*event.Snapshot)

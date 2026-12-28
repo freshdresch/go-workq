@@ -29,7 +29,7 @@ At the end of a clean run, the program prints how often each thing happened that
 
 The program makes one directory `durable-crash-random-*` in the directory for temporary files, which `TMPDIR` sets, and prints its path. It must be on a [filesystem that the queue supports](../../README.md#guarantees-and-requirements). The stores and logs of a round are in `round-N` there. The program deletes them after each round without a violation, and it deletes the directory at the end of a clean run or after Ctrl-C, which also prints how many rounds were complete. After a violation, it stops and keeps the directory, so delete it when you are done. If something kills the program itself, its directory stays too.
 
-A child ends when the program does. The exception is a child that the program had stopped with SIGSTOP at that moment, to open the store beside it. `ps -ax -o pid,stat,command | grep 'child .*durable-crash-random-'` shows it with a `T` in the second column. End it with `kill -KILL` and its number.
+A child ends when the program does. Only a child that the program had stopped with SIGSTOP at that moment, to open the store beside it, can stay. `ps -ax -o pid,stat,command | grep 'child .*durable-crash-random-'` shows it with a `T` in the second column. End it with `kill -KILL` and its number.
 
 | File in `round-N` | Content |
 | --- | --- |
