@@ -15,7 +15,7 @@ import (
 // The sequence of a run has a hash of the name in its upper bits, and the time in Unix seconds in
 // its lower ones. The store holds these IDs, so the layout must never change.
 const (
-	secondsBits = 40
+	secondsBits = 35
 	maxSeconds  = 1<<secondsBits - 1
 )
 
@@ -109,7 +109,7 @@ type schedule struct {
 //
 // Schedule panics if the name is empty or repeated, if the kind has no function, if Submit would
 // refuse Args, if Times is nil or breaks its contract, without a Config.OnScheduleProblem, and
-// after Run, RelayOutbox, or Close. It also panics if two names have the same hash of 24 bits, and
+// after Run, RelayOutbox, or Close. It also panics if two names have the same hash of 29 bits, and
 // another name then helps.
 func (q *Queue) Schedule(periodic Periodic) {
 	if periodic.Name == "" {

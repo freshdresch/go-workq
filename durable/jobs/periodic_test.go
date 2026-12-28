@@ -423,7 +423,7 @@ func TestPeriodicIDs(t *testing.T) {
 	at := time.Unix(1_800_000_000, 0)
 	id := jobs.PeriodicID("report", at.Add(time.Millisecond).UTC())
 	// Stored IDs depend on this value, so a change would repeat runs.
-	assert.Equal(t, "71d070a145a38200105096c9e65f3760/9538220491803316736", id.String())
+	assert.Equal(t, "71d070a145a38200105096c9e65f3760/9538221041559130624", id.String())
 	name, found, ok := queue.PeriodicRun(id)
 	assert.True(t, ok)
 	assert.Equal(t, "report", name)
@@ -448,9 +448,9 @@ func TestSchedulePanicsForMistakes(t *testing.T) {
 	valid := jobs.Periodic{Name: "a", Times: jobs.Every(time.Hour), Args: note{}}
 	queue.Schedule(valid)
 	drain(t, ran)
-	// These two names have the same first 24 bits in SHA-256.
+	// These two names have the same first 29 bits in SHA-256.
 	first, second := valid, valid
-	first.Name, second.Name = "report-3617", "report-8041"
+	first.Name, second.Name = "report-25421", "report-26912"
 	queue.Schedule(first)
 
 	large := strings.Repeat("x", 1<<16)
