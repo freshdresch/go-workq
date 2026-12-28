@@ -4,9 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/freshdresch/go-workq/workq/wait"
-
 	"github.com/freshdresch/go-workq/workq/diagnostics"
+	"github.com/freshdresch/go-workq/workq/wait"
 )
 
 var (

@@ -4,9 +4,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	internaldiagnostics "github.com/freshdresch/go-workq/workq/internal/diagnostics"
-
 	"github.com/freshdresch/go-workq/workq/diagnostics"
+	internaldiagnostics "github.com/freshdresch/go-workq/workq/internal/diagnostics"
 )
 
 // sideWord is one side's state word: pollers in bits 0-30, parked in bits 32-62, and closed in

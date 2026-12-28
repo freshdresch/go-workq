@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	"github.com/freshdresch/go-workq/workq"
-
 	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 

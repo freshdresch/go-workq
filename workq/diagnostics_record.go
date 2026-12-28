@@ -5,9 +5,8 @@ import (
 	"math/rand/v2"
 	"time"
 
-	internaldiagnostics "github.com/freshdresch/go-workq/workq/internal/diagnostics"
-
 	"github.com/freshdresch/go-workq/workq/diagnostics"
+	internaldiagnostics "github.com/freshdresch/go-workq/workq/internal/diagnostics"
 )
 
 type diagnosticsStorage internaldiagnostics.Storage

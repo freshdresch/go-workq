@@ -4,9 +4,8 @@ import (
 	"github.com/freshdresch/go-data-structures/ring/dpdk"
 	"github.com/freshdresch/go-data-structures/ring/frontier"
 
-	internaldiagnostics "github.com/freshdresch/go-workq/workq/internal/diagnostics"
-
 	"github.com/freshdresch/go-workq/workq/diagnostics"
+	internaldiagnostics "github.com/freshdresch/go-workq/workq/internal/diagnostics"
 )
 
 // Diagnostics returns a detached cumulative snapshot without calling the engine.

@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/freshdresch/go-workq/workq"
-
 	"github.com/freshdresch/go-workq/workq/diagnostics"
 )
 
