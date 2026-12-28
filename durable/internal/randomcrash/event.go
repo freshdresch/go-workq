@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"time"
@@ -63,6 +65,7 @@ type Event struct {
 	Variants []int            `json:",omitempty"`
 	Maximums []int            `json:",omitempty"`
 	RunAt    []int64          `json:",omitempty"`
+	Sizes    []int64          `json:",omitempty"` // of the payloads of a submission
 	Delay    int64            `json:",omitempty"`
 	Final    bool             `json:",omitempty"`
 	Decision durable.Decision `json:",omitempty"`
@@ -97,20 +100,28 @@ type Event struct {
 	watched []durable.Delivery
 }
 
-// readLog returns the events of a session. A kill can cut the last line, which is then left out.
-func readLog(path string) []Event {
+// readLog returns the events of a session. A kill can cut the last line, which is then left out, or
+// come before the child made the file.
+func readLog(path string) ([]Event, error) {
 	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var events []Event
 	for line := range bytes.Lines(raw) {
-		var event Event
-		if json.Unmarshal(line, &event) == nil {
-			events = append(events, event)
+		if !bytes.HasSuffix(line, []byte("\n")) {
+			break
 		}
+		var event Event
+		if err := json.Unmarshal(line, &event); err != nil {
+			return nil, fmt.Errorf("line %d of %s: %w", len(events)+1, path, err)
+		}
+		events = append(events, event)
 	}
-	return events
+	return events, nil
 }
 
 func find(events []Event, kind string) *Event {

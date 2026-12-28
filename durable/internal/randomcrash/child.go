@@ -252,6 +252,11 @@ func (c *child) cutOff(running *workers, rng *rand.Rand) {
 	case "cancel":
 		running.stopConsumers()
 		running.consumers.Wait()
+	case "stopdelivery":
+		c.queue.StopDelivery()
+		c.log(Event{Kind: "deliverystopped"})
+		running.consumers.Wait()
+		_, _ = c.receiveFor(time.Millisecond, 1) // The model refuses every record that it returns.
 	}
 }
 
@@ -265,9 +270,18 @@ func (c *child) settle(running *workers, rng *rand.Rand) {
 }
 
 func (c *child) drain(running *workers, rng *rand.Rand) {
-	c.settle(running, rng)
+	settlesFirst := rng.IntN(2) == 0
+	if settlesFirst {
+		c.settle(running, rng)
+		c.submit(rng)
+	}
 	c.log(Event{Kind: "stopadmission"})
 	c.queue.StopAdmission()
+	c.log(Event{Kind: "admissionstopped"})
+	if !settlesFirst {
+		time.Sleep(time.Duration(rng.IntN(60)) * time.Millisecond)
+		c.settle(running, rng)
+	}
 	done := make(chan struct{})
 	go func() {
 		running.consumers.Wait()
@@ -276,12 +290,48 @@ func (c *child) drain(running *workers, rng *rand.Rand) {
 	for start := time.Now(); time.Since(start) < 12*time.Second; c.poll() {
 		select {
 		case <-done:
-			c.log(Event{Kind: "drained"})
+			c.log(Event{Kind: "stage"})
+			c.receiveRest(rng)
 			return
 		default:
 		}
 	}
 	c.log(Event{Kind: "nodrain"})
+}
+
+// receiveRest runs after a drain, so there is only the work that it makes itself, mostly with a
+// command that is still on its way when Receive looks for the last records.
+func (c *child) receiveRest(rng *rand.Rand) {
+	for _, ref := range c.logList(rng, durable.ListDead) {
+		func() {
+			defer c.lock(ref)()
+			ctx, cancel := hasty(rng)
+			defer cancel()
+			c.changeLocked(ctx, pick(rng, "retrynow", "retrynow", "drop"), ref)
+		}()
+		taken, _ := c.receiveFor(2*time.Second, c.some(rng)) // The log has the error.
+		c.acknowledge(taken)
+	}
+	for {
+		taken, err := c.receiveFor(2*time.Second, c.some(rng))
+		if errors.Is(err, durable.ErrDrained) {
+			c.log(Event{Kind: "drained"})
+		}
+		if err != nil {
+			return
+		}
+		c.acknowledge(taken)
+	}
+}
+
+func (c *child) acknowledge(attempts []attempt) {
+	for _, current := range attempts {
+		func() {
+			defer c.lock(current.record)()
+			c.ack(context.Background(), []attempt{current})
+		}()
+		c.isOver(current)
+	}
 }
 
 // poll waits for a moment and then for an answer of the queue, which answers in order. After a slow

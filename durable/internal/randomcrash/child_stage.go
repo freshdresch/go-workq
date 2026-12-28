@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 func (c *child) stage(rng *rand.Rand) {
 	c.log(Event{Kind: "stage"})
 	if c.session.Submitters > 0 {
+		c.receiveInOrder(rng)
 		c.budgets = c.session.newBudgets()
 		for range 4 {
 			c.submit(rng)
@@ -25,7 +27,7 @@ func (c *child) stage(rng *rand.Rand) {
 	}
 	var kept []attempt
 	for range 1 + rng.IntN(5) {
-		taken, err := c.receiveFor(60*time.Millisecond, rng)
+		taken, err := c.receiveFor(60*time.Millisecond, c.some(rng))
 		kept = append(kept, taken...)
 		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 			break
@@ -45,10 +47,10 @@ func (c *child) stage(rng *rand.Rand) {
 	c.look(rng)
 }
 
-func (c *child) receiveFor(limit time.Duration, rng *rand.Rand) ([]attempt, error) {
+func (c *child) receiveFor(limit time.Duration, most int) ([]attempt, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	return c.receive(ctx, rng)
+	return c.receive(ctx, most)
 }
 
 // shuffleHeads makes held records dead or scheduled, and retries dead ones behind the new heads. It
@@ -67,7 +69,7 @@ func (c *child) shuffleHeads(rng *rand.Rand, kept []attempt) []attempt {
 			}
 		}
 		// A timeout only means that nothing else can start.
-		taken, _ := c.receiveFor(40*time.Millisecond, rng)
+		taken, _ := c.receiveFor(40*time.Millisecond, c.some(rng))
 		kept = append(still, taken...)
 		for range 6 {
 			if ref, ok := c.takeDead(rng); ok {
@@ -142,30 +144,23 @@ func (c *child) logList(rng *rand.Rand, list durable.RecordList) []recordRef {
 func (c *child) list(rng *rand.Rand, list durable.RecordList) (Event, error) {
 	event := Event{Kind: "listed", Command: list.String(), Began: time.Now().UnixNano()}
 	query := durable.RecordQuery{List: list, Limit: pick(rng, 2, 7, 60)}
-	for {
-		page, err := c.queue.ListRecords(context.Background(), query)
+	for found, err := range c.queue.Records(context.Background(), query) {
 		if err != nil {
 			return Event{}, err
 		}
-		for _, found := range page.Records {
-			event.Records = append(event.Records, refOf(found.ID))
-			event.Limits = append(event.Limits, int(limitNamed(found.LimitName)))
-			event.Leave = append(event.Leave, found.LeaveKeyWhenDead)
-			event.Stops = append(event.Stops, found.StopsKey)
-			event.Canceled = append(event.Canceled, found.Canceled)
-			since := found.HeldSince
-			switch list {
-			case durable.ListDead:
-				since = found.DeadAt
-			case durable.ListScheduled, durable.ListRetrying:
-				since = found.DueAt
-			}
-			event.Since = append(event.Since, nanos(since))
+		event.Records = append(event.Records, refOf(found.ID))
+		event.Limits = append(event.Limits, int(limitNamed(found.LimitName)))
+		event.Leave = append(event.Leave, found.LeaveKeyWhenDead)
+		event.Stops = append(event.Stops, found.StopsKey)
+		event.Canceled = append(event.Canceled, found.Canceled)
+		since := found.HeldSince
+		switch list {
+		case durable.ListDead:
+			since = found.DeadAt
+		case durable.ListScheduled, durable.ListRetrying:
+			since = found.DueAt
 		}
-		if page.Next == "" {
-			break
-		}
-		query.After = page.Next
+		event.Since = append(event.Since, nanos(since))
 	}
 	return event, nil
 }
@@ -176,21 +171,22 @@ type Explained struct {
 	Cause   durable.LimitCause
 	Next    int64      // 0 for none
 	Longest *recordRef // nil for none
-	Loaded  int
-	Head    *recordRef // of a blocked record
+	// Delivery is of the moment of the Explanation.
+	Delivery durable.DeliveryStats
+	Head     *recordRef // of a blocked record
 	// Canceled is Record.Canceled, and Unnamed means that the text does not say so.
 	Canceled, Unnamed bool
 }
 
-func (c *child) explain(ref recordRef) {
+func (c *child) explain(ref recordRef) durable.Reason {
 	began := time.Now().UnixNano()
 	found, err := c.queue.Explain(context.Background(), ref.durableID())
 	if err != nil && !errors.Is(err, durable.ErrNotFound) {
-		return
+		return durable.ReasonUnknown
 	}
 	explained := &Explained{
 		Reason: found.Reason, Cause: found.LimitCause, Next: nanos(found.NextStart),
-		Loaded: int(found.Delivery.Loaded), Canceled: found.Record.Canceled,
+		Delivery: found.Delivery, Canceled: found.Record.Canceled,
 		Unnamed: found.Record.Canceled && !strings.Contains(found.String(), "canceled"),
 	}
 	if found.LongestHeld.State != durable.RecordUnknown {
@@ -205,4 +201,72 @@ func (c *child) explain(ref recordRef) {
 		Kind: "explain", Records: []recordRef{ref}, Began: began, Code: code(err),
 		Explained: explained,
 	})
+	return found.Reason
+}
+
+// receiveInOrder submits records without a key or a limit, mostly urgent ones, and receives them
+// one by one. Before each call, it logs whether the next record of each priority is loaded.
+func (c *child) receiveInOrder(rng *rand.Rand) {
+	waiting := map[durable.Priority][]recordRef{}
+	for range 20 {
+		event, entries := c.plainBatch(rng)
+		if len(entries) == 0 {
+			continue
+		}
+		err := func() error {
+			defer c.lock(event.Records...)()
+			_, err := c.send(context.Background(), event, entries)
+			return err
+		}()
+		if errors.Is(err, durable.ErrCapacity) { // What was there before then makes room.
+			taken, _ := c.receiveFor(10*time.Millisecond, c.some(rng)) // The log has the error.
+			c.acknowledge(taken)
+		}
+		if err != nil {
+			continue
+		}
+		for i, ref := range event.Records {
+			waiting[entries[i].Priority] = append(waiting[entries[i].Priority], ref)
+		}
+	}
+
+	for {
+		for _, line := range waiting {
+			for try := 0; len(line) > 0 && try < 5 && c.explain(line[0]) != durable.ReasonLoaded; try++ {
+				time.Sleep(time.Millisecond)
+			}
+		}
+		taken, err := c.receiveFor(40*time.Millisecond, 1)
+		if err != nil {
+			return // Nothing is left, or the session ended.
+		}
+		c.acknowledge(taken)
+		for priority := range waiting {
+			waiting[priority] = slices.DeleteFunc(waiting[priority], func(ref recordRef) bool {
+				return ref == taken[0].record
+			})
+		}
+	}
+}
+
+// plainBatch returns a batch of new records whose order nothing but their priority decides.
+func (c *child) plainBatch(rng *rand.Rand) (event Event, entries []durable.Entry) {
+	event.Command = "submit"
+	size := 0
+	for range min(c.session.Runtime.Batches.SubmitItems, 8) {
+		producer := rng.IntN(len(c.newest))
+		ref := recordRef{producer, c.newest[producer].Add(1)}
+		entry := c.usualEntry(ref, 0)
+		rare := entry.Priority != durable.PriorityHigh && c.session.Priorities && rng.IntN(3) > 0
+		if entry.SerialKey != "" || entry.SkipIfWaiting || rare {
+			continue
+		}
+		size += entryOverhead + len(entry.Codec) + len(entry.Payload)
+		if size > int(c.session.Runtime.Batches.SubmitEncoded) {
+			break
+		}
+		event.addEntry(ref, 0, noLimit, entry)
+		entries = append(entries, entry)
+	}
+	return event, entries
 }

@@ -8,12 +8,20 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"github.com/freshdresch/go-workq/durable"
 )
 
 // compare requires that every record in the store is in one of its states. The model then goes on
 // with what the store holds.
 func (m *model) compare(store *storeCopy, at int64) {
 	m.compareCounts(store)
+	m.checkPolicy(durable.StoreCounts{
+		PendingItems:   durable.Count(store.pending),
+		PendingPayload: durable.Bytes(store.bytes),
+		Receipts:       durable.Count(len(store.records)),
+		Producers:      durable.Count(len(store.producers)),
+	})
 	for ref := range store.records {
 		if m.records[ref] == nil {
 			m.fail("%v is in the store, but was never submitted", ref)
@@ -46,11 +54,14 @@ func (m *model) compare(store *storeCopy, at int64) {
 			actual = m.stateOf(ref, stored)
 		}
 		rec.states, rec.commands = map[recordState]struct{}{actual: {}}, nil
+		rec.size = stored.size
 	}
 
 	clear(m.running)
 	clear(m.taken)
 	clear(m.reports)
+	clear(m.usages)
+	m.order, m.stopping, m.stopped, m.undelivered = newOrder(), 0, 0, 0
 	m.outcomes = outcomeCounts{acked: map[int32]bool{}}
 	clear(m.watches)
 	m.batches, m.cancels = nil, newCancels()

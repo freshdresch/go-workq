@@ -17,13 +17,21 @@ import (
 	"github.com/freshdresch/go-workq/durable/worker"
 )
 
-func (c *child) receive(ctx context.Context, rng *rand.Rand) ([]attempt, error) {
+// some returns how many records to ask for, which can be more than one Receive returns.
+func (c *child) some(rng *rand.Rand) int {
+	return 1 + rng.IntN(int(c.session.Runtime.Delivery.ReceiveItems)+1)
+}
+
+func (c *child) receive(ctx context.Context, most int) ([]attempt, error) {
 	serial := c.serial.Add(1)
 	began := time.Now()
 	c.log(Event{Kind: "recv", Serial: serial, Began: began.UnixNano()})
-	most := 1 + rng.IntN(int(c.session.Runtime.Delivery.ReceiveItems)+1)
 	deliveries, err := c.queue.Receive(ctx, most)
 	returned := time.Now()
+	if allowed := int(c.session.Runtime.Delivery.ReceiveItems); len(deliveries) > min(most, allowed) {
+		c.wrong(refOf(deliveries[0].ID), "a Receive of %d returned %d with ReceiveItems of %d",
+			most, len(deliveries), allowed)
+	}
 	var taken []attempt
 	for _, delivery := range deliveries {
 		taken = append(taken, c.got(delivery, began, returned))
@@ -129,9 +137,9 @@ func (c *child) receiveSome(ctx context.Context, rng *rand.Rand) ([]attempt, err
 		limit := time.Duration(rng.IntN(20)) * time.Millisecond
 		limited, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
-		return c.receive(limited, rng)
+		return c.receive(limited, c.some(rng))
 	}
-	return c.receive(ctx, rng)
+	return c.receive(ctx, c.some(rng))
 }
 
 // useTime sometimes holds a record for longer, so that equal work arrives meanwhile.

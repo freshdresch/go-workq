@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -121,11 +122,11 @@ func (c *child) delayOfOthers() int64 {
 	return int64(otherDelay)
 }
 
-// probe submits one small record alone, which must fit if the store has room.
+// probe submits one small record alone, which must fit if the store certainly has room.
 func (c *child) probe() {
 	ref := recordRef{0, c.newest[0].Add(1)}
 	entry := c.usualEntry(ref, 0)
-	event := Event{Command: "submit", Final: true}
+	event := Event{Command: "submit"}
 	event.addEntry(ref, 0, noLimit, entry)
 	defer c.lock(ref)()
 	_, _ = c.send(context.Background(), event, []durable.Entry{entry}) // The log has the result.
@@ -149,6 +150,7 @@ func (e *Event) addEntry(ref recordRef, variant int, limit limitID, entry durabl
 	e.Leave = append(e.Leave, entry.LeaveKeyWhenDead && entry.SerialKey != "")
 	e.Maximums = append(e.Maximums, int(entry.MaxAttempts))
 	e.RunAt = append(e.RunAt, nanos(entry.RunAt))
+	e.Sizes = append(e.Sizes, int64(len(entry.Payload)))
 }
 
 // chooseRecord returns a new record, or sometimes an old one, with the same content or another one.
@@ -194,6 +196,10 @@ func (c *child) submit(rng *rand.Rand) {
 	err := func() error {
 		defer c.lock(event.Records...)()
 		ctx, cancel := impatient(rng)
+		if c.tidy.Load() { // The drain that follows then finds a submission on its way.
+			cancel()
+			ctx, cancel = hasty(rng)
+		}
 		defer cancel()
 		skipped, err := c.send(ctx, event, entries)
 		if len(skipped) > 0 && rng.IntN(3) == 0 {
@@ -201,7 +207,7 @@ func (c *child) submit(rng *rand.Rand) {
 		}
 		return err
 	}()
-	if errors.Is(err, durable.ErrCapacity) {
+	if errors.Is(err, durable.ErrCapacity) || errors.Is(err, durable.ErrStopped) {
 		time.Sleep(3 * time.Millisecond)
 	}
 	if err != nil {
@@ -415,9 +421,13 @@ func (c *child) control(rng *rand.Rand) {
 		ctx, cancel := impatient(rng)
 		defer cancel()
 		c.lookup(ctx, ref)
+	case percent < 47:
+		snapshot := c.queue.Snapshot()
+		c.log(Event{Kind: "snapshot", Snapshot: &snapshot})
 	case percent < 60:
 		ctx, cancel := impatient(rng)
 		defer cancel()
+		c.readPayload(ctx, rng, ref)
 		c.lookupRecord(ctx, ref)
 	case percent < 82:
 		c.change(rng, "retrynow", ref)
@@ -492,6 +502,29 @@ func (c *child) lookupRecord(ctx context.Context, ref recordRef) {
 		result.Limits = []int{int(limitNamed(found.LimitName))}
 		result.Times = [][2]int64{{millis(found.AcceptedAt), millis(found.FailedAt)}}
 		result.Since = []int64{millis(found.ReadyAt), millis(found.DueAt), millis(found.DeadAt)}
+		return durable.Applied, nil
+	})
+}
+
+func (c *child) readPayload(ctx context.Context, rng *rand.Rand, ref recordRef) {
+	defer c.lock(ref)()
+	event := Event{Command: "payload", Records: []recordRef{ref}}
+	c.do(event, func(result *Event) (durable.Decision, error) {
+		most := pick(rng, 1, 50, c.session.MaxPayload)
+		found, err := c.queue.ReadPayload(ctx, ref.durableID(), durable.Bytes(most))
+		if errors.Is(err, durable.ErrNotFound) {
+			return durable.NotApplied, err
+		}
+		if err != nil {
+			return durable.Unknown, err
+		}
+		for variant := range 2 {
+			entry := c.usualEntry(ref, variant)
+			begins := bytes.Equal(found.Data, entry.Payload[:min(most, len(entry.Payload))])
+			if begins && found.Codec == entry.Codec && int(found.Size) == len(entry.Payload) {
+				result.Variants = append(result.Variants, variant)
+			}
+		}
 		return durable.Applied, nil
 	})
 }

@@ -54,16 +54,21 @@ func (r *round) launch(
 	}
 
 	killed, err = await(ctx, child, killAfter)
+	text := output.String()
+	broken := strings.Contains(text, "DATA RACE") || strings.Contains(text, "panic:")
 	switch {
 	case ctx.Err() != nil:
 	case errors.Is(err, errHangs):
-		r.model.fail("the session did not end:\n%s", output.String())
-	case err != nil:
-		text := output.String()
+		r.model.fail("the session did not end:\n%s", text)
+	case err != nil || broken:
 		r.model.fail("the child failed: %v\n%s", err, text[:min(len(text), 6000)])
 	}
 	r.removeOldLogs()
-	return readLog(session.Log), killed
+	events, err = readLog(session.Log)
+	if err != nil {
+		r.model.fail("this program cannot read a log: %v", err)
+	}
+	return events, killed
 }
 
 var errHangs = errors.New("the child did not end")

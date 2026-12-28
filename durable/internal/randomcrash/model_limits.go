@@ -374,6 +374,32 @@ func (m *model) checkExplain(event Event) {
 	m.round.saw(fmt.Sprintf("Explain says %v, cause %v", why.Reason, why.Cause))
 	seen := fmt.Sprintf("Explain says %v, cause %v: %+v", why.Reason, why.Cause, *why)
 	m.keep(ref, rec, seen, func(state *recordState) bool { return m.explains(event, *state) })
+	inLine := slices.Contains(m.order.lines[priorityOf(m.session.Priorities, ref)], ref)
+	if inLine && why.Reason == durable.ReasonLoaded {
+		m.order.loaded[ref] = true
+	}
+}
+
+// loads reports whether the counts allow what Explain says about the loading of a ready record.
+func (m *model) loads(why *Explained) bool {
+	delivery := why.Delivery
+	if why.Reason == durable.ReasonLoaded {
+		return delivery.Loaded > 0
+	}
+	free := delivery.RetainedLimit - delivery.Retained
+	if why.Reason == durable.ReasonMemory && free >= largestDelivery(m.session.Policy) {
+		return false
+	}
+	if !m.staged {
+		return true
+	}
+	waiting := 0
+	for _, rec := range m.records {
+		if some(rec.states, func(state recordState) bool { return state.kind == ready }) {
+			waiting++
+		}
+	}
+	return int(delivery.Loaded) < waiting
 }
 
 func (m *model) explains(event Event, state recordState) bool {
@@ -402,7 +428,7 @@ func (m *model) explains(event Event, state recordState) bool {
 	full := limit.MaxRunning > 0 && len(certain) >= int(limit.MaxRunning)
 	switch why.Reason {
 	case durable.ReasonLoaded, durable.ReasonReady, durable.ReasonMemory:
-		return m.session.starts(state.limit) && !full
+		return m.session.starts(state.limit) && !full && m.loads(why)
 	case durable.ReasonLimited:
 	default:
 		return false
@@ -424,7 +450,7 @@ func (m *model) explains(event Event, state recordState) bool {
 			return each.ref == *why.Longest && (!known || each.from == first.from)
 		})
 	case durable.LimitCauseLoaded:
-		if !configured || full || why.Loaded == 0 {
+		if !configured || full || why.Delivery.Loaded == 0 {
 			return false
 		}
 		return limit.Starts == 0 || m.leastNextStart(state.limit, limit) <= event.Time

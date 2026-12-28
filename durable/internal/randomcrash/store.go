@@ -104,8 +104,8 @@ func (s *storeCopy) durability() durable.Durability {
 }
 
 // reserve returns the pages that the queue keeps free to end pending records.
-func (s *storeCopy) reserve(pending int) int64 {
-	return 32 + int64(256*pending+64*len(s.producers)+pageBytes-1)/pageBytes
+func reserve(pending, producers int) int64 {
+	return 32 + int64(448*pending+64*producers+pageBytes-1)/pageBytes
 }
 
 func copyFile(from, to string) error {

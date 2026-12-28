@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -35,8 +36,6 @@ type round struct {
 
 	model        *model
 	maybeFloor   map[int][]int64
-	roomy        bool
-	room         string
 	rivalWon     bool
 	accepted     map[uint64]int64     // acceptance times by acceptance order, in ms
 	orders       map[recordRef]uint64 // of records whose order did not change during the session
@@ -102,7 +101,7 @@ func (r *round) run(ctx context.Context) {
 	go r.clock.watch(watching)
 
 	start := time.Now()
-	store := &storeCopy{}
+	store := &storeCopy{producers: map[int]bool{}}
 	for !r.settling {
 		r.settling = time.Since(start) >= roundTime
 		r.sessions++
@@ -143,6 +142,11 @@ func (r *round) randomPolicy() durable.Policy {
 }
 
 func roundUp8(size durable.Bytes) durable.Bytes { return (size + 7) &^ 7 }
+
+// largestDelivery is what one record can need of Delivery.Retained.
+func largestDelivery(policy durable.Policy) durable.Bytes {
+	return 2*roundUp8(policy.MaxPayload) + 2*roundUp8(policy.MaxCodec) + 512
+}
 
 func (r *round) randomRuntime() durable.RuntimeConfig {
 	rng := r.rng
@@ -205,10 +209,9 @@ func (r *round) setSmallBudgets(runtime *durable.RuntimeConfig) {
 	group.MaxDelay = pick(rng, 0, 0, 1, time.Millisecond)
 
 	delivery := &runtime.Delivery
-	delivery.Items = pick[durable.Count](rng, 1, 2, 5, 64)
+	delivery.Items = pick[durable.Count](rng, 1, 2, 5, 20, 64)
 	delivery.ReceiveItems = min(delivery.Items, pick[durable.Count](rng, 1, 3, 32))
-	largest := 2*roundUp8(r.policy.MaxPayload) + 2*roundUp8(r.policy.MaxCodec) + 512
-	delivery.Retained = largest * pick[durable.Bytes](rng, 1, 2, 10)
+	delivery.Retained = largestDelivery(r.policy) * pick[durable.Bytes](rng, 1, 2, 10)
 	delivery.ScanRows = pick[durable.Count](rng, 1, 3, 256)
 
 	runtime.Maintenance.CleanupRows = pick[durable.Count](rng, 1, 10, 256)
@@ -227,7 +230,7 @@ func (r *round) newSession(offline string) *Session {
 		Run:  time.Duration(20+rng.IntN(500)) * time.Millisecond,
 		End: pick(
 			rng, "kill", "kill", "kill", "kill",
-			"abort", "close", "closecanceled", "cancel", "drain", "quiet",
+			"abort", "close", "closecanceled", "cancel", "stopdelivery", "drain", "drain", "quiet",
 		),
 		Submitters: pick(rng, 1, 2, 4), Consumers: pick(rng, 1, 2, 4),
 		Worker: rng.IntN(3) == 0, Peek: rng.IntN(4) > 0, Cancels: pick(rng, 0, 5, 15, 40),
@@ -293,7 +296,6 @@ func (r *round) killTime(session *Session) time.Duration {
 func (r *round) online(ctx context.Context, before *storeCopy) *storeCopy {
 	session := r.newSession("")
 	session.Limits = r.sessionLimits()
-	r.findRoom(before)
 	periods := r.choosePeriods(session)
 	r.model.session = session
 	r.rivalWon = false
@@ -371,7 +373,11 @@ func (r *round) replay(
 ) {
 	m := r.model
 	opened := find(events, "opened")
+	m.pages, m.producers = before.pages-before.free, maps.Clone(before.producers)
 	for _, event := range events {
+		if event.Snapshot != nil {
+			m.checkBudgets(*event.Snapshot)
+		}
 		for _, ref := range event.Records {
 			r.newest[ref.Producer] = max(r.newest[ref.Producer], ref.Sequence)
 		}
@@ -420,7 +426,7 @@ func (r *round) offline(ctx context.Context, before *storeCopy) *storeCopy {
 	next.MaxPayload = pick(rng, r.policy.MaxPayload, durable.Bytes(r.maxPayload))
 	next.MaxPendingPayload = max(next.MaxPendingPayload, next.MaxPayload)
 	// Leave the reserve, because the documentation promises nothing without it.
-	least := before.pages - before.free + before.reserve(before.pending) + 24
+	least := before.pages - before.free + reserve(before.pending, len(before.producers)) + 24
 	next.DatabaseLimit = max(next.DatabaseLimit, durable.Bytes(least)*pageBytes)
 	session.NextPolicy = next
 	r.choosePeriods(session)

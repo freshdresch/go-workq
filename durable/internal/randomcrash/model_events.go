@@ -29,6 +29,14 @@ func (m *model) event(event Event) {
 		m.poolReturned(event)
 	case "stage":
 		m.staged = true
+	case "stopadmission":
+		m.stopping = event.Time
+	case "admissionstopped":
+		m.stopped = event.Time
+	case "deliverystopped":
+		m.undelivered = event.Time
+	case "quiet", "settle", "slow", "drained", "nodrain", "abort", "snapshot":
+		// Other checks look for them.
 	case "since":
 		m.noteSince(event)
 	case "limits":
@@ -43,11 +51,16 @@ func (m *model) event(event Event) {
 		m.checkChannels(event, event.Tokens)
 	case "wrong":
 		m.fail("%v: %s%s", event.Records[0], event.Text, m.history(event.Records[0]))
+	default:
+		m.fail("the model does not know the event %+v", event)
 	}
 }
 
 func (m *model) receiveReturned(event Event) {
 	m.inflight--
+	if event.Code == "drained" {
+		m.checkDrained(max(m.receiving[event.Serial], m.stopping), event.Time)
+	}
 	delete(m.receiving, event.Serial)
 	switch event.Code {
 	case "stopped", "maint", "other":
@@ -70,6 +83,12 @@ func (m *model) receiveReturned(event Event) {
 func (m *model) delivered(event Event) {
 	m.round.deliveries++
 	ref := event.Records[0]
+	if m.undelivered > 0 && event.Began > m.undelivered {
+		m.fail("%v was delivered by a Receive after StopDelivery", ref)
+	}
+	if m.staged {
+		m.checkOrder(event)
+	}
 	m.checkSerial(ref, event.Time)
 	rec := m.rec(ref)
 	m.closure(ref, rec, event.Time)
@@ -110,6 +129,9 @@ func (m *model) called(event Event) {
 	m.round.calls++
 	m.round.saw("calls of " + event.Command)
 	m.noteEnd(event)
+	if event.Command == "submit" {
+		m.startUsage(event)
+	}
 	targets := m.targets(event)
 	// The store must show such a batch completely or not at all, also after a kill.
 	whole := len(targets) > 1 && (event.Command == "submit" || event.Command == "ack")
@@ -133,6 +155,10 @@ func (m *model) called(event Event) {
 			})
 		case "retrynow":
 			m.startMove(event, rec)
+		}
+		m.producers[ref.Producer] = true
+		if m.staged && !onlyReads(event.Command) {
+			m.leaveLine(ref)
 		}
 		rec.forgetOld()
 		run := &command{
@@ -230,6 +256,13 @@ func (m *model) returned(event Event) {
 	switch call.Command {
 	case "submit":
 		m.checkSubmit(event)
+		m.checkRefusal(event)
+		m.lineUp(call, event)
+		refused := event.Decision == durable.NotApplied &&
+			slices.Contains([]string{"stopped", "canceled", "maint"}, event.Code)
+		if m.stopped > 0 && call.Time > m.stopped && !refused {
+			m.fail("%v: %+v, although the submission came after StopAdmission", call.Records, event)
+		}
 	case "cancel":
 		m.checkCancel(started, event)
 	}
@@ -238,6 +271,9 @@ func (m *model) returned(event Event) {
 	m.finishMove(event)
 	delete(m.running, event.Serial)
 
+	if event.Code == "maint" && !m.mayRefuse() {
+		m.fail("%v: %s needed maintenance: %s", call.Records, call.Command, event.Text)
+	}
 	why := fmt.Sprintf("%s returned decision=%d code=%q", call.Command, event.Decision, event.Code)
 	switch event.Code {
 	case "storage", "other", "invalid", "unsupported":
@@ -268,11 +304,6 @@ func (m *model) returned(event Event) {
 		seen := event
 		seen.Records = call.Records
 		m.checkChannels(seen, event.Tokens)
-	}
-	isProbe := call.Command == "submit" && call.Final
-	if isProbe && event.Code == "capacity" && m.round.roomy {
-		m.fail("%v: a small submission did not fit, although the store has room: %s",
-			call.Records, m.round.room)
 	}
 }
 
@@ -307,8 +338,10 @@ func (m *model) settle(ref recordRef, call, result Event, why string) (explains 
 	refusal, refused := refusals[result.Code]
 	switch {
 	case result.Decision == durable.Unknown: // The command stays open, unless it changes nothing.
-		if call.Command == "lookup" || call.Command == "record" {
+		if onlyReads(call.Command) {
 			rec.remove(only)
+		} else {
+			rec.commands[index].unknownAt = result.Time
 		}
 	case result.Decision == durable.Applied:
 		skipped := slices.ContainsFunc(result.Skips, func(skip Skip) bool { return skip.Record == ref })
@@ -339,6 +372,40 @@ func (m *model) settle(ref recordRef, call, result Event, why string) (explains 
 		rec.remove(only)
 	}
 	return explains
+}
+
+func onlyReads(command string) bool {
+	return command == "lookup" || command == "record" || command == "payload"
+}
+
+// checkDrained requires that nothing was left to run when a Receive returned ErrDrained, which it
+// decided between two times. A command that returned Unknown before has taken effect by then, or
+// never will.
+func (m *model) checkDrained(from, to int64) {
+	m.round.saw("calls of Receive that returned ErrDrained")
+	runs := func(state recordState) bool {
+		switch state.kind {
+		case held:
+			return true
+		case ready, taken:
+			return state.cancel == notCanceled && m.session.starts(state.limit)
+		case scheduled:
+			return m.session.starts(state.limit) &&
+				(state.failed > 0 || state.due.exact && state.due.at < from/1e6)
+		}
+		return false
+	}
+	for ref, rec := range m.records {
+		m.closure(ref, rec, to)
+		rec.remove(func(_ int, run *command) bool {
+			return run.unknownAt != 0 && run.unknownAt < from
+		})
+		if rec.touched < from && len(rec.commands) == 0 {
+			m.keep(ref, rec, "Receive returned ErrDrained", func(state *recordState) bool {
+				return !runs(*state)
+			})
+		}
+	}
 }
 
 func (rec *recordModel) forgetOutcomes() {
@@ -382,6 +449,8 @@ func (m *model) confirms(run *command, result Event, state *recordState) bool {
 	case "lookup":
 		return state.seen.kind.status() == durable.StatusKind(result.Statuses[0]) &&
 			m.confirmsTimes(call.Records[0], result, state.seen)
+	case "payload":
+		return slices.Contains(result.Variants, int(state.seen.variant))
 	case "record":
 		return m.confirmsRecord(call.Records[0], result, state.seen)
 	}

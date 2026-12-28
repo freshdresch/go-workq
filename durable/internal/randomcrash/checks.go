@@ -12,23 +12,6 @@ import (
 	"github.com/freshdresch/go-workq/durable"
 )
 
-// findRoom decides whether the first small submission of the next session must fit.
-func (r *round) findRoom(store *storeCopy) {
-	limit := int64(r.policy.DatabaseLimit / pageBytes)
-	free := limit - store.pages + store.free
-	need := store.reserve(store.pending+1) + limit/16 + 100
-	if !store.exists {
-		free, need = limit, 150
-	}
-	r.room = fmt.Sprintf("%d of %d pages free, pending %d (%d bytes), %d receipts, %d producers, %+v",
-		free, limit, store.pending, store.bytes, len(store.records), len(store.producers), r.policy)
-	newProducer := !store.producers[0]
-	r.roomy = free >= need && store.pending < int(r.policy.MaxPendingItems) &&
-		store.bytes+int64(r.maxPayload) <= int64(r.policy.MaxPendingPayload) &&
-		len(store.records) < int(r.policy.MaxReceipts) &&
-		(!newProducer || len(store.producers) < int(r.policy.MaxProducers))
-}
-
 // checkPeriods compares what StoreInfo reports with the stored periods.
 func (r *round) checkPeriods(info durable.StoreInfo, stored [2]time.Duration) {
 	want := [2]time.Duration{cmp.Or(stored[0], week), cmp.Or(stored[1], week)}
@@ -99,13 +82,13 @@ func (r *round) checkEnding(store *storeCopy, session *Session, events []Event) 
 	}
 	if end != nil && end.Snapshot.Cause.Maintenance {
 		r.saw("sessions that came to need maintenance")
+		if !r.model.mayRefuse() {
+			r.model.fail("the session needed maintenance: %+v", end.Snapshot.Maintenance)
+		}
 		return
 	}
 	if quiet != nil {
 		r.checkQuiet(store, session, find(events, "opened").Time, quiet)
-	}
-	if find(events, "drained") != nil {
-		r.checkDrained(store, session, events)
 	}
 	if stuck := find(events, "nodrain"); stuck != nil {
 		r.checkUndrained(store, session, events, stuck.Time)
@@ -188,27 +171,6 @@ func (r *round) checkQuiet(store *storeCopy, session *Session, openedAt int64, q
 		!snapshot.BacklogSince.IsZero() || ordinary.Commands != 0 || ordinary.Retained != 0 {
 		r.model.fail("a quiet queue has claims %+v, a backlog since %v, and commands %+v",
 			delivery, snapshot.BacklogSince, ordinary)
-	}
-}
-
-// checkDrained requires that ErrDrained came only once nothing was left to run. A record that never
-// failed can come due after that.
-func (r *round) checkDrained(store *storeCopy, session *Session, events []Event) {
-	drained := find(events, "drained").Time
-	for _, event := range events {
-		received := event.Kind == "recvd" && event.Code == "drained"
-		if received || event.Kind == "ran" && event.Code == "" {
-			drained = min(drained, event.Time)
-		}
-	}
-	for ref, stored := range store.records {
-		toRun := stored.state == storedReady || stored.state == storedScheduled
-		if !toRun || session.heldBack(stored) {
-			continue
-		}
-		if stored.failed > 0 || stored.stateAt < drained/1e6-300 {
-			r.model.fail("%v: %+v remains after ErrDrained", ref, stored)
-		}
 	}
 }
 

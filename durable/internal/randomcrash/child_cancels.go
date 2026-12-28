@@ -163,7 +163,7 @@ func (c *child) leaveCanceled(rng *rand.Rand) {
 	}
 	if !c.session.Worker {
 		// A timeout or a stop only means that there is less to keep.
-		kept, _ := c.receiveFor(20*time.Millisecond, rng)
+		kept, _ := c.receiveFor(20*time.Millisecond, c.some(rng))
 		for _, current := range kept[:min(len(kept), 3)] {
 			c.change(rng, "cancel", current.record)
 		}

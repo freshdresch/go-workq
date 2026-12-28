@@ -24,8 +24,8 @@ func (m *model) apply(run *command, state recordState, now int64) []recordState 
 			floored := recordState{kind: retired, token: state.token, done: state.done}
 			nexts = []recordState{floored.returns(applied)}
 		}
-	case "lookup", "record":
-		if run.Command == "record" && !state.kind.pending() {
+	case "lookup", "record", "payload":
+		if run.Command != "lookup" && !state.kind.pending() {
 			return []recordState{state.returns(refusedNotFound)}
 		}
 		state.seen = observation{

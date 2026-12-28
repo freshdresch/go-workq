@@ -145,7 +145,8 @@ type command struct {
 	index     int  // of the record in the command
 	unordered bool // The report of a handler, which worker.Run sends at any later time.
 	batch     bool
-	alone     bool // a Cancel of a held record that no other one can have canceled
+	unknownAt int64 // when it returned Unknown, or 0
+	alone     bool  // a Cancel of a held record that no other one can have canceled
 }
 
 type recordModel struct {
@@ -153,7 +154,9 @@ type recordModel struct {
 	commands []*command
 	history  []Event
 	groups   []string
-	canceled bool // There was a Cancel.
+	canceled bool  // There was a Cancel.
+	size     int64 // of the payload
+	touched  int64 // the time of the last event about it
 }
 
 // model holds every state that each record can be in. It learns from the log of a session and then
@@ -175,7 +178,15 @@ type model struct {
 	taken       map[int32]Event // of kind "got", by token
 	reports     map[int32]Event // the results of handlers that worker.Run has not confirmed yet
 	outcomes    outcomeCounts
-	batches     []Event // that must be applied to all of their records or to none
+	usages      map[int32]*usage // of the submissions that run
+	producers   map[int]bool     // that can have a receipt or a floor
+	pages       int64            // that the database can use, without the reserve
+	order       order
+
+	// stopping and undelivered are when the session called StopAdmission and had called StopDelivery,
+	// or 0, and stopped is when it had called StopAdmission.
+	stopping, stopped, undelivered int64
+	batches                        []Event // that must be applied to all of their records or to none
 
 	watches   map[int32]*watch
 	live      map[string]map[recordRef]struct{} // records that can be pending, by group
@@ -199,6 +210,7 @@ func newModel(r *round) *model {
 		watches: map[int32]*watch{},
 		live:    map[string]map[recordRef]struct{}{}, starts: map[int32]*limitedStart{},
 		receiving: map[int32]int64{}, moving: map[int32]certainMove{}, cancels: newCancels(),
+		usages: map[int32]*usage{}, order: newOrder(),
 		outcomes: outcomeCounts{acked: map[int32]bool{}},
 	}
 }
@@ -491,6 +503,7 @@ func (rec *recordModel) remove(gone func(i int, run *command) bool) {
 
 func (rec *recordModel) note(event Event) {
 	const most = 12
+	rec.touched = event.Time
 	rec.history = append(rec.history, event)
 	if len(rec.history) > most {
 		rec.history = slices.Delete(rec.history, 0, 1)
