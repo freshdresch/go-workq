@@ -69,7 +69,7 @@ func openOrderStore(ctx context.Context, path string) (*orderStore, error) {
 	}, nil
 }
 
-// PlaceOrder stores an order and the job that ships it in one transaction.
+// PlaceOrder stores an order and the record that ships it in one transaction.
 func (s *orderStore) PlaceOrder(ctx context.Context, customer, item string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

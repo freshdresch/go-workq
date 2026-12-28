@@ -119,10 +119,10 @@ func (m *model) applyEnd(run *command, state recordState) []recordState {
 		return []recordState{state}
 	}
 	if state.cancel != notCanceled {
-		nexts := []recordState{state.ended(dropped, from).returns(appliedDropped)}
+		nexts := []recordState{state.ended(dropped, from).returns(appliedCanceled)}
 		if run.Command == "release" && m.mayRefuse() {
 			state.kind, state.token = ready, 0 // Maintenance only gives up the attempt.
-			nexts = append(nexts, state.returns(appliedDropped))
+			nexts = append(nexts, state.returns(appliedCanceled))
 		}
 		return nexts
 	}

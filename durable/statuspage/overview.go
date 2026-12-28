@@ -108,7 +108,7 @@ func handleOverview(queue *durable.Queue, pages site) http.Handler {
 func newOverview(snapshot durable.Snapshot, limits []durable.LimitStats) overview {
 	store, since := snapshot.Store, snapshot.BacklogByPriority
 	counts, policy := store.Counts, store.Policy
-	scheduled := store.Delayed + store.Retries.Scheduled
+	scheduled := store.Scheduled + store.Retries.Scheduled
 	others := scheduled + store.Retries.Dead + store.Blocked + snapshot.Delivery.Held
 
 	usedPages := durable.Bytes(store.PageCount-store.FreePages) * pageSize

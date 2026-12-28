@@ -137,12 +137,12 @@ func (r *round) checkCounts(store *storeCopy, info durable.StoreInfo) {
 		int(info.Counts.PendingItems), int(info.Counts.PendingPayload), int(info.Counts.Receipts),
 		int(info.Counts.Producers), int(info.Counts.RetiredProducers),
 		int(info.Retries.Scheduled), int(info.Retries.Dead),
-		int(info.Delayed), int(info.Blocked), int(info.StoppedKeys),
+		int(info.Scheduled), int(info.Blocked), int(info.StoppedKeys),
 	}
 	held := [10]int{
 		store.pending, int(store.bytes), len(store.records),
 		len(store.producers), len(store.floors),
-		store.retrying, store.dead, store.delayed, store.blocked, store.stoppedKeys,
+		store.retrying, store.dead, store.scheduled, store.blocked, store.stoppedKeys,
 	}
 	if shown != held {
 		r.model.fail("StoreInfo counts %v, but the store holds %v", shown, held)

@@ -79,9 +79,9 @@ const (
 	OutcomeSnoozed
 	// OutcomeReleased means that a stop interrupted the attempt, so it does not count.
 	OutcomeReleased
-	// OutcomeDropped means that the attempt ended a canceled record without success, also by a snooze
+	// OutcomeCanceled means that the attempt ended a canceled record without success, also by a snooze
 	// or after a stop.
-	OutcomeDropped
+	OutcomeCanceled
 )
 
 // String returns the outcome name, or Outcome(n) for an undeclared value n.
@@ -99,8 +99,8 @@ func (o Outcome) String() string {
 		return "snoozed"
 	case OutcomeReleased:
 		return "released"
-	case OutcomeDropped:
-		return "dropped"
+	case OutcomeCanceled:
+		return "canceled"
 	default:
 		return "Outcome(" + strconv.Itoa(int(o)) + ")"
 	}
@@ -128,9 +128,9 @@ type Failure struct {
 	Err error
 	// Released reports that a stop interrupted the attempt, so it does not count.
 	Released bool
-	// Dropped reports that the attempt ended a canceled record, so it does not run again. Check it
+	// Canceled reports that the attempt ended a canceled record, so it does not run again. Check it
 	// first, because Released can be true too.
-	Dropped bool
+	Canceled bool
 	// Result says whether the record is dead or when it is retried. It is zero unless the queue
 	// stored a failure.
 	Result durable.FailResult
@@ -177,7 +177,7 @@ func Run(ctx context.Context, queue *durable.Queue, config Config) error {
 	workers.Wait()
 	cancelHandlers(nil)
 	watcher.Wait()
-	return errors.Join(p.queueError(), receiveErr, errors.Join(p.errs...))
+	return errors.Join(queue.Err(), receiveErr, errors.Join(p.errs...))
 }
 
 func validate(ctx context.Context, queue *durable.Queue, config Config) error {

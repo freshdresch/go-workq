@@ -42,8 +42,8 @@ func TestOverviewShowsEachValueInItsRow(t *testing.T) {
 			Counts: durable.StoreCounts{
 				PendingItems: 850, PendingPayload: 512 << 10, Receipts: 1200, Producers: 30,
 			},
-			Retries: durable.RetryCounts{Scheduled: 21, Dead: 22},
-			Delayed: 23, Blocked: 24, StoppedKeys: 25, PageCount: 110, FreePages: 10, WALBytes: 7 << 20,
+			Retries:   durable.RetryCounts{Scheduled: 21, Dead: 22},
+			Scheduled: 23, Blocked: 24, StoppedKeys: 25, PageCount: 110, FreePages: 10, WALBytes: 7 << 20,
 			RecordLimit: 400 * 4096,
 		},
 		Delivery: durable.DeliveryStats{

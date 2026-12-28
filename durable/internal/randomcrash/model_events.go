@@ -479,7 +479,7 @@ func (m *model) confirms(run *command, result Event, state *recordState) bool {
 		return state.outcome == repeated &&
 			state.seen.kind.status() == durable.StatusKind(result.Statuses[index])
 	case "fail", "snooze", "release":
-		if result.Dropped != (state.outcome == appliedDropped) ||
+		if result.WasCanceled != (state.outcome == appliedCanceled) ||
 			result.Dead != (state.outcome == appliedDead) {
 			return false
 		}
@@ -509,7 +509,7 @@ func (m *model) confirms(run *command, result Event, state *recordState) bool {
 
 // attemptFits compares the number of the attempt that Fail reports.
 func (m *model) attemptFits(call, result Event) bool {
-	if call.Command != "fail" || result.Dropped && result.Attempt == 0 {
+	if call.Command != "fail" || result.WasCanceled && result.Attempt == 0 {
 		return true
 	}
 	return result.Attempt == m.taken[call.Tokens[0]].Attempt

@@ -59,7 +59,7 @@ func TestCancelBeforeTheHandler(t *testing.T) {
 			require.NoError(t, pass(t, canceled, deliveries))
 			require.Len(t, failures, 1)
 			assert.ErrorIs(t, failures[0].Err, ErrCanceled)
-			assert.True(t, failures[0].Dropped)
+			assert.True(t, failures[0].Canceled)
 			assert.Equal(t, uint64(1), queue.Snapshot().Outcomes.Canceled)
 			require.NoError(t, queue.Close(t.Context()))
 		})

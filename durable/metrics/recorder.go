@@ -25,18 +25,18 @@ var upperBounds = [...]float64{
 // Its zero value is ready to use. It must not be copied. It is safe for concurrent use, and it can
 // outlive the queue, such as if the program opens it again.
 //
-// Each expected kind has its own series, and so do 100 others. Further ones count as _other.
+// Each kind of AddKinds has its own series, and so do 100 others. Further ones count as _other.
 type Recorder struct {
 	mu    sync.Mutex
 	kinds map[string]*kindStats
-	// others counts the kinds in the map that are neither expected nor otherKind.
+	// others counts the kinds in the map that are neither from AddKinds nor otherKind.
 	others int
 }
 
 type kindStats struct {
 	name           string
-	expected       bool
-	outcomes       [worker.OutcomeDropped + 1]uint64
+	fromAddKinds   bool
+	outcomes       [worker.OutcomeCanceled + 1]uint64
 	duration, wait histogram
 }
 
@@ -68,7 +68,7 @@ func (r *Recorder) Record(_ context.Context, attempt worker.Attempt) {
 	// A step of the wall clock can make the wait negative.
 	wait := max(attempt.Started.Sub(attempt.Delivery.ReadyAt), 0)
 	outcome := attempt.Outcome
-	if outcome > worker.OutcomeDropped {
+	if outcome > worker.OutcomeCanceled {
 		outcome = worker.OutcomeUnknown
 	}
 
@@ -80,10 +80,10 @@ func (r *Recorder) Record(_ context.Context, attempt worker.Attempt) {
 	kind.wait.add(wait)
 }
 
-// Expect exports the kinds with zeros before their first attempt, such as those of
+// AddKinds makes the page show the kinds with zeros before their first attempt, such as those of
 // jobs.Queue.Kinds. Without that, Prometheus cannot see the first failure of a kind, because
 // increase needs a value from before it.
-func (r *Recorder) Expect(kinds ...string) {
+func (r *Recorder) AddKinds(kinds ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, name := range kinds {
@@ -91,10 +91,10 @@ func (r *Recorder) Expect(kinds ...string) {
 		switch {
 		case found == nil:
 			found = r.addLocked(name)
-		case !found.expected && name != otherKind:
+		case !found.fromAddKinds && name != otherKind:
 			r.others--
 		}
-		found.expected = true
+		found.fromAddKinds = true
 	}
 }
 

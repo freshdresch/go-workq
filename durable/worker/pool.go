@@ -31,16 +31,6 @@ func (p *pool) stopWith(err error) {
 	p.stopReceiving()
 }
 
-// queueError returns why the queue stopped, or nil while it runs.
-func (p *pool) queueError() error {
-	if !isClosed(p.queue.Stopping()) {
-		return nil
-	}
-	// Once Stopping is closed, Receive takes no record and returns the queue's error at once.
-	_, err := p.queue.Receive(context.Background(), 1)
-	return err
-}
-
 func isClosed(signal <-chan struct{}) bool {
 	select {
 	case <-signal:
@@ -65,7 +55,7 @@ func (p *pool) watch(receiving, handling context.Context) {
 	select {
 	case <-handling.Done():
 	case <-p.queue.Stopping():
-		p.cancelHandlers(p.queueError())
+		p.cancelHandlers(p.queue.Err())
 	case <-timeout:
 		p.cancelHandlers(ErrStopping)
 	}
@@ -115,11 +105,11 @@ func (p *pool) receive(ctx context.Context) error {
 
 // release gives back records that no handler has seen.
 func (p *pool) release(ctx context.Context, deliveries []durable.Delivery) error {
-	var dropped []durable.Delivery
+	var canceled []durable.Delivery
 	// OnFailure can be slow, so it runs when none of the records is held anymore.
 	defer func() {
-		for _, delivery := range dropped {
-			p.notify(ctx, delivery, answer{released: true, dropped: true})
+		for _, delivery := range canceled {
+			p.notify(ctx, delivery, answer{released: true, canceled: true})
 		}
 	}()
 	for _, delivery := range deliveries {
@@ -127,8 +117,8 @@ func (p *pool) release(ctx context.Context, deliveries []durable.Delivery) error
 		if err != nil {
 			return err
 		}
-		if released.Dropped {
-			dropped = append(dropped, delivery)
+		if released.Canceled {
+			canceled = append(canceled, delivery)
 		}
 	}
 	return nil
@@ -234,17 +224,17 @@ type answer struct {
 	reported error
 	decision durable.Decision
 	released bool
-	// dropped means that the attempt ended a canceled record.
-	dropped bool
-	failed  durable.FailResult
-	err     error
+	// canceled means that the attempt ended a canceled record.
+	canceled bool
+	failed   durable.FailResult
+	err      error
 }
 
 // outcome requires an answer without an err.
 func (a answer) outcome() Outcome {
 	switch {
-	case a.dropped:
-		return OutcomeDropped
+	case a.canceled:
+		return OutcomeCanceled
 	case a.released:
 		return OutcomeReleased
 	case a.failed.Dead:
@@ -271,7 +261,7 @@ func (p *pool) settle(
 			// In maintenance, the queue still accepts a release, which keeps the attempt from
 			// counting. If it refuses one, it has stopped, and Run returns that error.
 			released, _ := p.queue.Release(ctx, delivery.Token)
-			result.dropped = released.Dropped
+			result.canceled = released.Canceled
 		}
 		p.stopWith(&ResultError{
 			ID:         delivery.ID,
@@ -279,14 +269,14 @@ func (p *pool) settle(
 			HandlerErr: result.reported,
 			Err:        result.err,
 		})
-		if result.dropped {
+		if result.canceled {
 			p.notify(ctx, delivery, result)
 		}
 		return
 	}
 
 	failed := result.released || result.failed.Decision == durable.Applied
-	if failed || result.dropped {
+	if failed || result.canceled {
 		p.notify(ctx, delivery, result)
 	}
 	called := !call.started.IsZero()
@@ -306,7 +296,7 @@ func (p *pool) notify(ctx context.Context, delivery durable.Delivery, result ans
 		Delivery: delivery,
 		Err:      result.reported,
 		Released: result.released,
-		Dropped:  result.dropped,
+		Canceled: result.canceled,
 		Result:   result.failed,
 	}
 	if failure.Err == nil {
@@ -340,14 +330,14 @@ func (p *pool) send(ctx context.Context, token durable.Token, handled ending) an
 		request := durable.SnoozeRequest{Token: token, Delay: snooze.delay}
 		snoozed, err := p.queue.Snooze(ctx, request)
 		return answer{
-			reported: handled.err, decision: snoozed.Decision, dropped: snoozed.Dropped, err: err,
+			reported: handled.err, decision: snoozed.Decision, canceled: snoozed.Canceled, err: err,
 		}
 	}
 	if handled.stopped {
 		released, err := p.queue.Release(ctx, token)
 		return answer{
 			reported: handled.err, decision: released.Decision, released: true,
-			dropped: released.Dropped, err: err,
+			canceled: released.Canceled, err: err,
 		}
 	}
 	return p.fail(ctx, token, handled.err, false)
@@ -357,6 +347,6 @@ func (p *pool) fail(ctx context.Context, token durable.Token, err error, final b
 	request := durable.FailRequest{Token: token, Err: err, Final: final}
 	failed, failErr := p.queue.Fail(ctx, request)
 	return answer{
-		reported: err, decision: failed.Decision, dropped: failed.Dropped, failed: failed, err: failErr,
+		reported: err, decision: failed.Decision, canceled: failed.Canceled, failed: failed, err: failErr,
 	}
 }

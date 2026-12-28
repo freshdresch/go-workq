@@ -396,7 +396,7 @@ type StoreCounts struct {
 }
 
 // RetryCounts counts failed records that remain pending. StoreCounts.PendingItems includes them.
-// StoreInfo.Delayed counts the scheduled records that never failed.
+// StoreInfo.Scheduled counts the scheduled records that never failed.
 type RetryCounts struct {
 	Scheduled Count
 	Dead      Count
@@ -467,8 +467,8 @@ type SkippedEntry struct {
 // ReleaseResult says whether this call gave the attempt back. With an error, only Decision is set.
 type ReleaseResult struct {
 	Decision Decision
-	// Dropped means that the record was canceled, so it does not run again.
-	Dropped bool
+	// Canceled means that a Cancel came before the attempt ended, so the record does not run again.
+	Canceled bool
 }
 
 // CancelResult says what one Cancel did. With an error, only Decision is set.
@@ -493,10 +493,11 @@ type FailResult struct {
 	Decision Decision
 	Attempt  Count
 	Dead     bool
-	// RetryAt is zero when Dead or Dropped is set.
+	// RetryAt is zero when Dead or Canceled is set.
 	RetryAt time.Time
-	// Dropped means that the record was canceled, so it does not run again. Dead is then false.
-	Dropped bool
+	// Canceled means that a Cancel came before the attempt ended, so the record does not run again.
+	// Dead is then false.
+	Canceled bool
 }
 
 // SnoozeRequest puts off one current attempt.
@@ -509,10 +510,10 @@ type SnoozeRequest struct {
 // SnoozeResult describes a snooze that the store recorded. With an error, only Decision is set.
 type SnoozeResult struct {
 	Decision Decision
-	// DueAt is zero when Dropped is set.
+	// DueAt is zero when Canceled is set.
 	DueAt time.Time
-	// Dropped means that the record was canceled, so it does not run again.
-	Dropped bool
+	// Canceled means that a Cancel came before the attempt ended, so the record does not run again.
+	Canceled bool
 }
 
 // RecordState describes a pending record.

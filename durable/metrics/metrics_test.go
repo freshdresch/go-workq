@@ -366,7 +366,7 @@ func TestHostileNamesStayDifferentAndValid(t *testing.T) {
 	}
 	queue := open(t, filepath.Join(t.TempDir(), "queue"), durable.Config{Limits: limits})
 	var recorder metrics.Recorder
-	recorder.Expect(names...)
+	recorder.AddKinds(names...)
 	page := scrape(t, metrics.Source{Queue: queue, Recorder: &recorder})
 
 	for metric, want := range map[string]int{
@@ -400,8 +400,8 @@ func TestSourcesThatCannotBeToldApart(t *testing.T) {
 		assert.Panics(t, func() { metrics.NewHandler(sources...) }, name)
 		assert.Panics(t, func() { metrics.Collect(sources...) }, name)
 	}
-	first.Expect("mail")
-	second.Expect("mail")
+	first.AddKinds("mail")
+	second.AddKinds("mail")
 	page := scrape(t,
 		metrics.Source{Name: "a", Recorder: &first}, metrics.Source{Name: "b", Recorder: &second})
 	assert.Contains(t, page, `workq_attempts_total{queue="a",kind="mail",outcome="dead"}`)

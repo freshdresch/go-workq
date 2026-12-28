@@ -37,12 +37,12 @@ type Result struct {
 	// Skipped is set if the queue left out the entry because of durable.Entry.SkipIfWaiting. The row
 	// is done, because the waiting record will do its work.
 	Skipped *durable.SkippedEntry
-	// Refused is nil if the queue has the job or skipped it. Otherwise, it says why this submission
+	// Refused is nil if the queue has the record or skipped it. Otherwise, it says why this submission
 	// stored nothing. After [durable.ErrInvalidInput], remove the cause, such as a low MaxPayload, and
-	// make the row unsettled again. After [durable.ErrConflict], the queue has or had a job with this
-	// ID and other content, so find out which one before you use a new ID, or the work can run twice.
-	// After [durable.ErrRetired], the queue never accepts the ID again. If the work is still owed, add
-	// a row with a new ID whose payload carries the original effect key.
+	// make the row unsettled again. After [durable.ErrConflict], the queue has or had a record with
+	// this ID and other content, so find out which one before you use a new ID, or the work can run
+	// twice. After [durable.ErrRetired], the queue never accepts the ID again. If the work is still
+	// owed, add a row with a new ID whose payload carries the original effect key.
 	Refused error
 }
 
@@ -60,8 +60,8 @@ type Config struct {
 	// means 1 second. A refused row is a problem too, so a table with a bad row in every batch moves
 	// at most BatchItems rows for each PollInterval.
 	PollInterval time.Duration
-	// Wake, if set, ends the wait after a pass without a problem, so that a job starts soon after its
-	// transaction commits. Make a channel with room for one value, and after each commit, send
+	// Wake, if set, ends the wait after a pass without a problem, so that a record starts soon after
+	// its transaction commits. Make a channel with room for one value, and after each commit, send
 	// without blocking, in a select with an empty default.
 	Wake <-chan struct{}
 }
@@ -133,7 +133,7 @@ type Problem struct {
 // more.
 //
 // Run does not close the queue. It returns [durable.ErrInvalidInput] for an invalid argument and
-// for a queue with [durable.ProcessCrash], because a power loss could remove a job whose row is
+// for a queue with [durable.ProcessCrash], because a power loss could remove a record whose row is
 // already settled.
 func Run(ctx context.Context, queue *durable.Queue, config Config) error {
 	if err := validate(ctx, queue, config); err != nil {

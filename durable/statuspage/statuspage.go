@@ -140,7 +140,7 @@ func addRoutes(
 		mux.Handle(method+" "+path, handler)
 	}
 	change(http.MethodGet, record+"/drop", handleQuestion(line, ActionDrop, "Drop this record?"))
-	change(http.MethodGet, record+"/cancel", handleQuestion(line, ActionCancel, "Cancel this job?"))
+	change(http.MethodGet, record+"/cancel", handleQuestion(line, ActionCancel, "Cancel this record?"))
 	report := config.OnChange
 	if report == nil {
 		report = func(context.Context, Change) {}

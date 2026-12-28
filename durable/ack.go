@@ -154,7 +154,7 @@ func (q *Queue) releaseCanceled(
 	slot *command,
 	index int,
 ) (CommitResult, error) {
-	slot.released.Dropped = true
+	slot.released.Canceled = true
 	result, err := q.commitChange(
 		ctx,
 		q.config.Durability,

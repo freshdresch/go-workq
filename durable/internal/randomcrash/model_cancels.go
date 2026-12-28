@@ -149,7 +149,7 @@ func (m *model) noteEnding(call, event Event) {
 		switch {
 		case event.Decision == durable.Unknown && m.cancels.possible[token]:
 			m.cancels.unsure[token] = true
-		case event.Dropped:
+		case event.WasCanceled:
 			m.round.saw("canceled attempts that ended with " + call.Command)
 			m.cancels.ended[token] = !m.mayRefuse()
 		case event.Decision == durable.Applied && m.cancels.certain[token]:
@@ -168,20 +168,20 @@ func (m *model) checkFailure(event Event) {
 		m.outcomes.failures.maybe++
 		m.cancels.partial = m.cancels.partial || m.mayRefuse()
 		gone := func(state recordState) bool { return !state.kind.pending() }
-		if !event.Dropped || event.Cause != "canceled" || !some(rec.states, gone) {
-			m.fail("%v: OnFailure without a handler, dropped=%t cause=%q, but the model allows %s",
-				ref, event.Dropped, event.Cause, rec.describe())
+		if !event.WasCanceled || event.Cause != "canceled" || !some(rec.states, gone) {
+			m.fail("%v: OnFailure without a handler, canceled=%t cause=%q, but the model allows %s",
+				ref, event.WasCanceled, event.Cause, rec.describe())
 		}
 		return
 	}
 	token := event.Tokens[0]
 	possible, certain := m.cancels.possible[token], m.cancels.certain[token]
-	if event.Dropped && !possible || !event.Dropped && certain {
-		m.fail("%v: Failure.Dropped is %t, but a Cancel is possible %t and certain %t"+
-			"%s", ref, event.Dropped, possible, certain, m.history(ref))
+	if event.WasCanceled && !possible || !event.WasCanceled && certain {
+		m.fail("%v: Failure.Canceled is %t, but a Cancel is possible %t and certain %t"+
+			"%s", ref, event.WasCanceled, possible, certain, m.history(ref))
 	}
 	delete(m.cancels.unsure, token)
-	if event.Dropped {
+	if event.WasCanceled {
 		m.round.saw("canceled attempts that a handler ended")
 		m.cancels.ended[token] = !m.mayRefuse()
 	}

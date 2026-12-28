@@ -104,11 +104,11 @@ const (
 	noOutcome outcome = iota
 	applied
 	appliedDead
-	appliedHeld    // a Cancel that left the record to its holder
-	appliedDropped // the end of an attempt whose record was canceled
-	repeated       // a submission of a record that the queue had, or a Drop of one that had ended
-	absorbed       // skipped, because equal work waits
-	refusedByOther // because of another record of the command
+	appliedHeld     // a Cancel that left the record to its holder
+	appliedCanceled // the end of an attempt whose record was canceled
+	repeated        // a submission of a record that the queue had, or a Drop of one that had ended
+	absorbed        // skipped, because equal work waits
+	refusedByOther  // because of another record of the command
 	refusedConflict
 	refusedStale
 	refusedRetired

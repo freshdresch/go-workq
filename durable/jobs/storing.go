@@ -166,7 +166,7 @@ func (s *runStorer) takeStartsAndRestarts() (
 	return startedRuns, restarted
 }
 
-// run ends with ctx, or once the queue accepts no more records.
+// run ends with ctx, or once the queue accepts no more jobs.
 func (s *runStorer) run(ctx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()

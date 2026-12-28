@@ -17,9 +17,9 @@ type StoreInfo struct {
 	Durability Durability
 	Counts     StoreCounts
 	Retries    RetryCounts
-	// Delayed counts the scheduled records without a failed attempt. Counts.PendingItems includes
-	// them.
-	Delayed Count
+	// Scheduled counts the scheduled records that never failed, and Retries.Scheduled the others.
+	// Counts.PendingItems includes both.
+	Scheduled Count
 	// Blocked counts the records that wait for an earlier one with the same Entry.SerialKey.
 	// Counts.PendingItems includes them.
 	Blocked Count
@@ -413,7 +413,7 @@ func (q *Queue) cacheCountsLocked() {
 	metadata := q.opened.metadata
 	q.snapshot.Store.Counts = metadata.counts
 	q.snapshot.Store.Retries = metadata.retries
-	q.snapshot.Store.Delayed = metadata.delayed
+	q.snapshot.Store.Scheduled = metadata.scheduled
 	q.snapshot.Store.Blocked = metadata.blocked
 	q.snapshot.Store.StoppedKeys = metadata.stoppedKeys
 	q.snapshot.Store.RecordLimit = metadata.recordLimit()

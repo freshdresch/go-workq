@@ -305,7 +305,7 @@ func (p *pool) onFailure(_ context.Context, reported worker.Failure) {
 	ref := refOf(reported.Delivery.ID)
 	event := Event{
 		Kind: "onfail", Records: []recordRef{ref}, Final: reported.Released,
-		Dropped: reported.Dropped, Attempt: int(reported.Result.Attempt),
+		WasCanceled: reported.Canceled, Attempt: int(reported.Result.Attempt),
 		Dead: reported.Result.Dead, At: millis(reported.Result.RetryAt),
 	}
 	if errors.Is(reported.Err, worker.ErrCanceled) {
@@ -317,9 +317,9 @@ func (p *pool) onFailure(_ context.Context, reported worker.Failure) {
 		p.outcomes.Store(reported.Delivery.Canceled(), poolOutcome{
 			reported.Delivery.ID, failureOutcome(reported),
 		})
-		if known.canceled && (reported.Released || !reported.Dropped) {
-			p.wrong(ref, "a handler with ErrCanceled ended with Released %t and Dropped %t",
-				reported.Released, reported.Dropped)
+		if known.canceled && (reported.Released || !reported.Canceled) {
+			p.wrong(ref, "a handler with ErrCanceled ended with Released %t and Canceled %t",
+				reported.Released, reported.Canceled)
 		}
 	}
 	p.log(event)
@@ -330,8 +330,8 @@ func (p *pool) onFailure(_ context.Context, reported worker.Failure) {
 
 func failureOutcome(failed worker.Failure) worker.Outcome {
 	switch {
-	case failed.Dropped:
-		return worker.OutcomeDropped
+	case failed.Canceled:
+		return worker.OutcomeCanceled
 	case failed.Released:
 		return worker.OutcomeReleased
 	case failed.Result.Dead:
