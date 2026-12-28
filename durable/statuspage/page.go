@@ -39,26 +39,28 @@ func styleHash() string {
 	return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
 }
 
-// site is what all pages share.
-type site struct {
+// siteInfo is what all pages share.
+type siteInfo struct {
 	// base is the escaped prefix, and every link starts with it.
-	base    string
-	changes bool
-	// maintenance means that only the state of the queue rules out changes.
-	maintenance bool
-	outcome     outcome
+	base string
+	// mayChange lets the page retry, drop, and cancel records.
+	mayChange bool
+	// maintenanceStopsChanges means that the application allows changes, but the queue refuses them.
+	maintenanceStopsChanges bool
+	outcome                 outcome
 }
 
-// inState takes back the changes that the queue would refuse.
-func (s site) inState(state durable.OperationalState) site {
-	s.maintenance = s.changes && state == durable.StateMaintenanceRequired
-	s.changes = s.changes && state == durable.StateActive
+// forState turns changes off if the queue would refuse them in this state.
+func (s siteInfo) forState(state durable.OperationalState) siteInfo {
+	allowed := s.mayChange
+	s.mayChange = allowed && state == durable.StateActive
+	s.maintenanceStopsChanges = allowed && state == durable.StateMaintenanceRequired
 	return s
 }
 
-func (s site) listPath(name string) string     { return s.base + "/lists/" + name }
-func (s site) retryPath() string               { return s.listPath(names.Dead) + "/retry" }
-func (s site) recordPath(id durable.ID) string { return s.base + "/records/" + id.String() }
+func (s siteInfo) listPath(name string) string     { return s.base + "/lists/" + name }
+func (s siteInfo) retryPath() string               { return s.listPath(names.Dead) + "/retry" }
+func (s siteInfo) recordPath(id durable.ID) string { return s.base + "/records/" + id.String() }
 
 func withQuery(path string, query url.Values) string {
 	if len(query) == 0 {
@@ -67,13 +69,13 @@ func withQuery(path string, query url.Values) string {
 	return path + "?" + query.Encode()
 }
 
-func redirect(path string, query url.Values) http.Handler {
-	return http.RedirectHandler(withQuery(path, query), http.StatusSeeOther)
+func redirect(path string, query url.Values) answer {
+	return http.RedirectHandler(withQuery(path, query), http.StatusSeeOther).ServeHTTP
 }
 
 // view is the data of one page. Its methods are for the template.
 type view struct {
-	site  site
+	site  siteInfo
 	Title string
 	Now   time.Time
 	Body  any
@@ -82,10 +84,11 @@ type view struct {
 func (view) Style() template.CSS               { return template.CSS(style) }
 func (view) Lists() []list                     { return lists }
 func (v view) Base() string                    { return v.site.base }
-func (v view) Changes() bool                   { return v.site.changes }
-func (v view) Maintenance() bool               { return v.site.maintenance }
+func (v view) MayChange() bool                 { return v.site.mayChange }
 func (v view) ListPath(name string) string     { return v.site.listPath(name) }
 func (v view) RecordPath(id durable.ID) string { return v.site.recordPath(id) }
+
+func (v view) MaintenanceStopsChanges() bool { return v.site.maintenanceStopsChanges }
 
 // Outcome leaves out a drop or a cancellation if the page shows the record in another state.
 func (v view) Outcome() outcome {
@@ -137,19 +140,20 @@ func (v view) Link(id durable.ID) recordLink {
 	}
 }
 
-func (s site) page(status int, name, title string, body any) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		var page bytes.Buffer
+func (s siteInfo) page(status int, name, title string, body any) answer {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		var rendered bytes.Buffer
 		data := view{site: s, Title: title, Now: time.Now(), Body: body}
-		if err := pageTemplate.ExecuteTemplate(&page, name, data); err != nil {
+		if err := pageTemplate.ExecuteTemplate(&rendered, name, data); err != nil {
 			http.Error(w, "render page: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
 		// An error means that the client has gone.
-		_, _ = w.Write(page.Bytes())
-	})
+		_, _ = w.Write(rendered.Bytes())
+	}
 }
 
 // problem is a page in place of the one that was asked for.
@@ -164,12 +168,12 @@ func (p problem) withoutChange() problem {
 }
 
 var (
-	otherSite = problem{
+	changeFromOtherSite = problem{
 		http.StatusForbidden, "Request from another site",
 		"The browser sent this change from another site, so nothing was changed. Behind a proxy that " +
 			"changes the host name, the application must set Config.TrustedOrigins.",
 	}
-	embedded = problem{
+	embeddedInOtherSite = problem{
 		http.StatusForbidden, "Request from another site",
 		"A page of another site asked for this one. Open it with a link or its address.",
 	}
@@ -216,7 +220,7 @@ func problemOf(err error) problem {
 	}
 }
 
-func (s site) problem(found problem) http.Handler {
+func (s siteInfo) problem(found problem) answer {
 	return s.page(found.status, "problem", found.Title, found)
 }
 

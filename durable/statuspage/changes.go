@@ -175,15 +175,15 @@ func asConflict(err error) error {
 	return err
 }
 
-// reported calls report for each change and then answers. It runs after the turn, because report
-// can take long. A client that has left does not end the context, because the changes happened.
-func reported(report changeFunc, answer http.Handler, changes ...Change) http.Handler {
-	return answering(func(r *http.Request) http.Handler {
+// reportThen puts the reports into the answer, because report can take long. A client that has left
+// does not end the context, because the changes happened.
+func reportThen(report changeFunc, changes []Change, next answer) answer {
+	return func(w http.ResponseWriter, r *http.Request) {
 		for _, change := range changes {
 			report(context.WithoutCancel(r.Context()), change)
 		}
-		return answer
-	})
+		next(w, r)
+	}
 }
 
 // movedOn reports whether the queue refused a change because of the state of the record.
@@ -193,7 +193,7 @@ func movedOn(err error) bool {
 }
 
 // withForm reads the form first, so that a slow client does not use up the time for the queue.
-func withForm(pages site, next http.Handler) http.Handler {
+func withForm(site siteInfo, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 		err := r.ParseForm()
@@ -206,30 +206,31 @@ func withForm(pages site, next http.Handler) http.Handler {
 		if errors.As(err, &tooLarge) {
 			found.status = http.StatusRequestEntityTooLarge
 		}
-		pages.problem(found).ServeHTTP(w, r)
+		site.problem(found)(w, r)
 	})
 }
 
-func refuseInMaintenance(line gate, next http.Handler) http.Handler {
-	return answering(func(*http.Request) http.Handler {
-		pages := line.currentPages()
-		if pages.maintenance {
-			return pages.problem(needsMaintenance)
+func refuseInMaintenance(turns queueTurns, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		site := turns.currentSite()
+		if site.maintenanceStopsChanges {
+			site.problem(needsMaintenance)(w, r)
+			return
 		}
-		return next
+		next.ServeHTTP(w, r)
 	})
 }
 
-func handleChange(line gate, action Action, report changeFunc) http.Handler {
-	return answering(func(r *http.Request) http.Handler {
-		pages := line.currentPages()
+func handleChange(turns queueTurns, action Action, report changeFunc) http.Handler {
+	return answerWith(func(r *http.Request) answer {
+		site := turns.currentSite()
 		id, err := pathID(r)
 		if err != nil {
-			return pages.problem(noSuchPage)
+			return site.problem(noSuchPage)
 		}
-		return line.ask(r, pages, func(ctx context.Context) http.Handler {
+		return turns.take(r, site, func(ctx context.Context, queue *durable.Queue) answer {
 			record := selected{id: id, shown: r.PostForm.Get("shown")}
-			change := changeShown(ctx, line.queue, action, record)
+			change := changeShown(ctx, queue, action, record)
 			var result outcome
 			switch {
 			case change.Decision == durable.Applied && action == ActionDrop:
@@ -243,33 +244,33 @@ func handleChange(line gate, action Action, report changeFunc) http.Handler {
 			case movedOn(change.Err):
 				result.Changed = 1
 			default:
-				failed := pages.problem(problemOf(change.Err).withoutChange())
-				return reported(report, failed, change)
+				failed := site.problem(problemOf(change.Err).withoutChange())
+				return reportThen(report, []Change{change}, failed)
 			}
-			return reported(report, redirect(pages.recordPath(id), result.query()), change)
+			return reportThen(report, []Change{change}, redirect(site.recordPath(id), result.query()))
 		})
 	})
 }
 
-// handleQuestion asks for a confirmation, because the queue cannot undo a Drop or a Cancel. The
+// handleConfirmation asks for a confirmation, because the queue cannot undo a Drop or a Cancel. The
 // page offers a Cancel only for a held record, and a Drop only for any other.
-func handleQuestion(line gate, action Action, title string) http.Handler {
-	return answering(func(r *http.Request) http.Handler {
-		pages := line.currentPages()
+func handleConfirmation(turns queueTurns, action Action, title string) http.Handler {
+	return answerWith(func(r *http.Request) answer {
+		site := turns.currentSite()
 		id, err := pathID(r)
 		if err != nil {
-			return pages.problem(noSuchPage)
+			return site.problem(noSuchPage)
 		}
-		return line.ask(r, pages, func(ctx context.Context) http.Handler {
-			record, err := line.queue.LookupRecord(ctx, id)
+		return turns.take(r, site, func(ctx context.Context, queue *durable.Queue) answer {
+			record, err := queue.LookupRecord(ctx, id)
 			offered := record.Held == (action == ActionCancel) && !record.Canceled
 			if movedOn(err) || (err == nil && !offered) {
-				return redirect(pages.recordPath(id), outcome{Changed: 1}.query())
+				return redirect(site.recordPath(id), outcome{Changed: 1}.query())
 			}
 			if err != nil {
-				return pages.problem(problemOf(err))
+				return site.problem(problemOf(err))
 			}
-			return pages.page(http.StatusOK, action.String(), title, record)
+			return site.page(http.StatusOK, action.String(), title, record)
 		})
 	})
 }
@@ -295,22 +296,22 @@ func parseSelected(values []string) ([]selected, bool) {
 	return records, true
 }
 
-func handleRetrySelected(line gate, report changeFunc) http.Handler {
-	return answering(func(r *http.Request) http.Handler {
-		pages := line.currentPages()
+func handleRetrySelected(turns queueTurns, report changeFunc) http.Handler {
+	return answerWith(func(r *http.Request) answer {
+		site := turns.currentSite()
 		chosen := r.PostForm["record"]
 		if r.PostForm.Get("scope") == "page" {
 			chosen = r.PostForm["listed"]
 		}
 		records, ok := parseSelected(chosen)
 		if !ok {
-			return pages.problem(problem{
+			return site.problem(problem{
 				http.StatusBadRequest, "The form cannot be read",
 				fmt.Sprintf("It must name at most %d records. Nothing was changed.", pageRecords),
 			})
 		}
-		return line.ask(r, pages, func(ctx context.Context) http.Handler {
-			result, changes := retrySelected(ctx, line.queue, records)
+		return turns.take(r, site, func(ctx context.Context, queue *durable.Queue) answer {
+			result, changes := retrySelected(ctx, queue, records)
 			query := result.query()
 			// A form would change a kind that is not valid UTF-8 or that has a line break.
 			for _, name := range []string{"kind", "after"} {
@@ -318,7 +319,7 @@ func handleRetrySelected(line gate, report changeFunc) http.Handler {
 					query.Set(name, given)
 				}
 			}
-			return reported(report, redirect(pages.listPath(names.Dead), query), changes...)
+			return reportThen(report, changes, redirect(site.listPath(names.Dead), query))
 		})
 	})
 }

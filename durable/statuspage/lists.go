@@ -113,27 +113,27 @@ func listQuery(kind string, after durable.Cursor) url.Values {
 	return query
 }
 
-func handleList(line gate) http.Handler {
-	return answering(func(r *http.Request) http.Handler {
-		pages := line.currentPages()
-		pages.outcome = listOutcome(r)
+func handleList(turns queueTurns) http.Handler {
+	return answerWith(func(r *http.Request) answer {
+		site := turns.currentSite()
+		site.outcome = listOutcome(r)
 		index := slices.IndexFunc(lists, func(each list) bool { return each.Name == r.PathValue("list") })
 		if index < 0 {
-			return pages.problem(noSuchPage)
+			return site.problem(noSuchPage)
 		}
 		given := r.URL.Query()
 		page := listPage{
 			list: lists[index], Kind: given.Get("kind"), After: durable.Cursor(given.Get("after")),
 		}
-		longest := line.queue.Snapshot().Store.Policy.MaxCodec
+		longest := turns.queue.Snapshot().Store.Policy.MaxCodec
 		if durable.Bytes(len(page.Kind)) > longest {
-			return pages.problem(problem{
+			return site.problem(problem{
 				http.StatusBadRequest, "No such kind",
 				fmt.Sprintf("This kind is too long. The queue allows at most %d bytes.", longest),
 			})
 		}
-		return line.ask(r, pages, func(ctx context.Context) http.Handler {
-			return readList(ctx, r.Context(), line.queue, pages, page)
+		return turns.take(r, site, func(ctx context.Context, queue *durable.Queue) answer {
+			return readList(ctx, r.Context(), queue, site, page)
 		})
 	})
 }
@@ -143,24 +143,24 @@ func handleList(line gate) http.Handler {
 func readList(
 	ctx, client context.Context,
 	queue *durable.Queue,
-	pages site,
+	site siteInfo,
 	page listPage,
-) http.Handler {
+) answer {
 	query := page.query
 	query.Codec, query.After = page.Kind, page.After
 	// A page of the queue can be short, or empty, although more records follow.
 	for range pageCalls {
 		if client.Err() != nil {
-			return pages.problem(busy)
+			return site.problem(busy)
 		}
 		query.Limit = pageRecords - len(page.Rows)
 		found, err := queue.ListRecords(ctx, query)
 		// Only the first call has a cursor from outside.
 		if page.After != "" && page.Next == "" && errors.Is(err, durable.ErrInvalidInput) {
-			return pages.problem(badCursor)
+			return site.problem(badCursor)
 		}
 		if err != nil {
-			return pages.problem(problemOf(err))
+			return site.problem(problemOf(err))
 		}
 		for _, record := range found.Records {
 			page.Rows = append(page.Rows, row{Record: record, Time: page.timeOf(record)})
@@ -170,5 +170,5 @@ func readList(
 			break
 		}
 	}
-	return pages.page(http.StatusOK, "list", page.Title, page)
+	return site.page(http.StatusOK, "list", page.Title, page)
 }

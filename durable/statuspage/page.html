@@ -90,7 +90,7 @@
 <li><a href="{{$.ListPath names.Held}}"><span>Held</span><strong>{{count .Delivery.Held}}</strong></a><small>workers have them</small></li>
 <li><a href="{{$.ListPath names.Scheduled}}"><span>Scheduled</span><strong>{{count .Scheduled}}</strong></a><small><a href="{{$.ListPath names.Retries}}">Retries: {{count .Store.Retries.Scheduled}}</a></small></li>
 <li><a href="{{$.ListPath names.Blocked}}"><span>Blocked</span><strong>{{count .Store.Blocked}}</strong></a><small>wait for their serial key</small></li>
-<li{{if .Store.Retries.Dead}} class="alert"{{end}}><a href="{{$.ListPath names.Dead}}"><span>Dead</span><strong>{{count .Store.Retries.Dead}}</strong></a><small>{{if not .Store.Retries.Dead}}nothing to do{{else if $.Changes}}retry or drop them{{else}}run only if they are retried{{end}}{{if .Store.StoppedKeys}}. Stopped keys: {{count .Store.StoppedKeys}}{{end}}</small></li>
+<li{{if .Store.Retries.Dead}} class="alert"{{end}}><a href="{{$.ListPath names.Dead}}"><span>Dead</span><strong>{{count .Store.Retries.Dead}}</strong></a><small>{{if not .Store.Retries.Dead}}nothing to do{{else if $.MayChange}}retry or drop them{{else}}run only if they are retried{{end}}{{if .Store.StoppedKeys}}. Stopped keys: {{count .Store.StoppedKeys}}{{end}}</small></li>
 </ul>
 {{end}}
 {{template "find" $}}
@@ -182,8 +182,8 @@
 <div class="field"><input id="kind" name="kind" spellcheck="false" autocomplete="off" autocapitalize="off" value="{{display .Kind}}"><button>Filter</button>{{if .Kind}}<a href="{{$.ListPath .Name}}">Show all</a>{{end}}</div>
 </form>
 
-{{$select := and .MayRetry $.Changes}}
-{{if and .MayRetry $.Maintenance}}{{template "maintenance"}}{{end}}
+{{$select := and .MayRetry $.MayChange}}
+{{if and .MayRetry $.MaintenanceStopsChanges}}{{template "maintenance"}}{{end}}
 {{if $select}}
 <form action="{{$.RetryPath .Kind .After}}" method="post">
 <p class="actions"><button>Retry selected</button> <button name="scope" value="page">Retry all on this page</button> <span class="quiet">They run again when their turn comes.</span></p>
@@ -198,7 +198,7 @@
 {{- range .Rows}}
 <tr role="row">
 {{- if $select}}<td role="cell" data-label="Select"><label class="check"><input type="checkbox" name="record" value="{{.ID}} {{shown .Record}}" aria-label="Select record {{.ID}}"></label><input type="hidden" name="listed" value="{{.ID}} {{shown .Record}}"></td>{{end -}}
-<td role="cell" data-label="ID">{{template "id" ($.Link .ID)}}</td><td role="cell" data-label="Kind"><span>{{template "kind" .Codec}}{{if .StopsKey}}, <strong>stops its serial key</strong>{{end}}{{if .Canceled}}, <strong>{{template "canceled" (and .Held (not $.Maintenance))}}</strong>{{end}}</span></td><td role="cell" data-label="Priority">{{.Priority}}</td><td role="cell" data-label="Failed attempts" class="number">{{.FailedAttempts}} of {{.MaxAttempts}}</td><td role="cell" data-label="{{$timeName}}">{{template "when" (when $.Now .Time)}}</td></tr>
+<td role="cell" data-label="ID">{{template "id" ($.Link .ID)}}</td><td role="cell" data-label="Kind"><span>{{template "kind" .Codec}}{{if .StopsKey}}, <strong>stops its serial key</strong>{{end}}{{if .Canceled}}, <strong>{{template "canceled" (and .Held (not $.MaintenanceStopsChanges))}}</strong>{{end}}</span></td><td role="cell" data-label="Priority">{{.Priority}}</td><td role="cell" data-label="Failed attempts" class="number">{{.FailedAttempts}} of {{.MaxAttempts}}</td><td role="cell" data-label="{{$timeName}}">{{template "when" (when $.Now .Time)}}</td></tr>
 {{- end}}
 </tbody>
 </table>
@@ -227,8 +227,8 @@
 {{- else if .Record.StopsKey}}<p>It stops its serial key. No other record with the key runs until this one is retried and acknowledged, is dropped, or expires.</p>
 {{- else if .Record.Blocking}}<p>Other records with the same serial key wait for this one.</p>{{end}}
 </section>
-{{if $.Maintenance}}{{template "maintenance"}}{{end}}
-{{if and $.Changes (not .Record.Canceled)}}
+{{if $.MaintenanceStopsChanges}}{{template "maintenance"}}{{end}}
+{{if and $.MayChange (not .Record.Canceled)}}
 <div class="actions">
 {{- if .Record.Held}}
 <a class="button" href="{{$.RecordPath .Record.ID}}/cancel" aria-label="Cancel this record: {{.Record.ID}}">Cancel this record…</a>
@@ -248,7 +248,7 @@
 {{with .Record}}
 <dl>
 <div><dt>Kind</dt><dd>{{template "kind" .Codec}}</dd></div>
-<div><dt>State</dt><dd>{{if .Canceled}}{{template "canceled" (and .Held (not $.Maintenance))}}{{else if .Held}}held{{else}}{{.State}}{{end}}</dd></div>
+<div><dt>State</dt><dd>{{if .Canceled}}{{template "canceled" (and .Held (not $.MaintenanceStopsChanges))}}{{else if .Held}}held{{else}}{{.State}}{{end}}</dd></div>
 <div><dt>Priority</dt><dd>{{.Priority}}</dd></div>
 {{- if .LimitName}}<div><dt>Limit</dt><dd><bdi>{{display .LimitName}}</bdi></dd></div>{{end}}
 <div><dt>Failed attempts</dt><dd>{{.FailedAttempts}} of {{.MaxAttempts}}</dd></div>

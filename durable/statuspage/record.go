@@ -47,16 +47,17 @@ func pathID(r *http.Request) (durable.ID, error) {
 	return durable.ParseID(r.PathValue("producer") + "/" + r.PathValue("sequence"))
 }
 
-func handleRecord(line gate, format formatFunc) http.Handler {
-	return answering(func(r *http.Request) http.Handler {
-		pages := line.currentPages()
+func handleRecord(turns queueTurns, format formatFunc) http.Handler {
+	return answerWith(func(r *http.Request) answer {
+		site := turns.currentSite()
 		id, err := pathID(r)
 		if err != nil {
-			return pages.problem(noSuchPage)
+			return site.problem(noSuchPage)
 		}
-		pages.outcome = recordOutcome(r, id)
-		return line.ask(r, pages, func(ctx context.Context) http.Handler {
-			return readRecord(ctx, line.queue, pages, id, format)
+		site.outcome = recordOutcome(r, id)
+
+		return turns.take(r, site, func(ctx context.Context, queue *durable.Queue) answer {
+			return readRecord(ctx, queue, site, id, format)
 		})
 	})
 }
@@ -64,47 +65,47 @@ func handleRecord(line gate, format formatFunc) http.Handler {
 func readRecord(
 	ctx context.Context,
 	queue *durable.Queue,
-	pages site,
+	site siteInfo,
 	id durable.ID,
 	format formatFunc,
-) http.Handler {
+) answer {
 	explanation, err := queue.Explain(ctx, id)
 	if errors.Is(err, durable.ErrNotFound) {
-		return readStatus(ctx, queue, pages, id)
+		return readStatus(ctx, queue, site, id)
 	}
 	if err != nil {
-		return pages.problem(problemOf(err))
+		return site.problem(problemOf(err))
 	}
 	page := recordPage{Explanation: explanation, Payload: payloadText{Hidden: true}}
 	if format == nil {
-		return pages.page(http.StatusOK, "record", "Record", page)
+		return site.page(http.StatusOK, "record", "Record", page)
 	}
 
 	payload, err := queue.ReadPayload(ctx, id, readPayloadBytes)
 	if errors.Is(err, durable.ErrNotFound) {
 		page.Payload = payloadText{Problem: "The record finished while this page was read."}
-		return pages.page(http.StatusOK, "record", "Record", page)
+		return site.page(http.StatusOK, "record", "Record", page)
 	}
 	if err != nil {
-		return pages.problem(problemOf(err))
+		return site.problem(problemOf(err))
 	}
-	return answering(func(r *http.Request) http.Handler {
+	return func(w http.ResponseWriter, r *http.Request) {
 		// The function of the application can take long, so it runs after the turn.
 		page.Payload = newPayloadText(r.Context(), payload, format)
-		return pages.page(http.StatusOK, "record", "Record", page)
-	})
+		site.page(http.StatusOK, "record", "Record", page)(w, r)
+	}
 }
 
 // readStatus says what became of a record that is not pending.
-func readStatus(ctx context.Context, queue *durable.Queue, pages site, id durable.ID) http.Handler {
+func readStatus(ctx context.Context, queue *durable.Queue, site siteInfo, id durable.ID) answer {
 	statuses, err := queue.Lookup(ctx, []durable.ID{id})
 	if err != nil {
-		return pages.problem(problemOf(err))
+		return site.problem(problemOf(err))
 	}
 	page := statusPage{statuses[0]}
 	code := http.StatusOK
 	if page.Absent() {
 		code = http.StatusNotFound
 	}
-	return pages.page(code, "status", "Record", page)
+	return site.page(code, "status", "Record", page)
 }

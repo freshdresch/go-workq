@@ -95,13 +95,12 @@ func shortDuration(duration time.Duration) string {
 	return text
 }
 
-// handleOverview reads only cached values, which never wait for the queue.
-func handleOverview(queue *durable.Queue, pages site) http.Handler {
+// handleOverview needs no turn, because it reads only cached values.
+func handleOverview(queue *durable.Queue, site siteInfo) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		snapshot := queue.Snapshot()
-		page := pages.inState(snapshot.State)
-		page.page(http.StatusOK, "overview", "Overview", newOverview(snapshot, queue.Limits())).
-			ServeHTTP(w, r)
+		body := newOverview(snapshot, queue.Limits())
+		site.forState(snapshot.State).page(http.StatusOK, "overview", "Overview", body)(w, r)
 	})
 }
 
@@ -209,17 +208,15 @@ func stateText(snapshot durable.Snapshot) string {
 // refusedID is a text that is not an ID. The form shows it again.
 type refusedID string
 
-func handleLookup(pages site) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func handleLookup(site siteInfo) http.Handler {
+	return answerWith(func(r *http.Request) answer {
 		text := strings.TrimSpace(r.URL.Query().Get("id"))
 		id, err := durable.ParseID(text)
 		if err != nil {
-			form := pages.page(
+			return site.page(
 				http.StatusBadRequest, "lookup", "Look up a record", refusedID(text),
 			)
-			form.ServeHTTP(w, r)
-			return
 		}
-		redirect(pages.recordPath(id), nil).ServeHTTP(w, r)
+		return redirect(site.recordPath(id), nil)
 	})
 }
