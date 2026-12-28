@@ -227,8 +227,8 @@ var ErrRunning = errors.New("another call of Run is active")
 // another one returns [ErrRunning].
 //
 // Run also stores the runs of the schedules from [Queue.Schedule] and [Queue.SetSchedule], until
-// the queue accepts no more records. Set those that are not in the source code before Run, because
-// a stored run that comes due without its schedule finishes without a call. With schedules, it
+// the queue accepts no more jobs. Set those that are not in the source code before Run, because a
+// stored run that comes due without its schedule finishes without a call. With schedules, it
 // returns [durable.ErrInvalidInput] for a store with a MaxProducers below 3 or a ReceiptRetention
 // below 1 hour, and [durable.ErrRetired] if RetireThrough gave the producer of the runs a floor. At
 // its end, it can wait up to 10 seconds for a run that is being stored.

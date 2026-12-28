@@ -28,7 +28,7 @@ import (
 // After an error, nothing has changed. The errors are [durable.ErrInvalidInput] for what Schedule
 // panics for and for a store that [Queue.Run] would refuse, [ErrUnknownKind] for a kind without a
 // function, [durable.ErrRetired] as for Run, [durable.ErrStopped] if the queue accepts no more
-// records, and that of ctx. A name keeps its hash and a small state until the queue is closed, also
+// jobs, and that of ctx. A name keeps its hash and a small state until the queue is closed, also
 // after a removal, so do not generate names without end.
 func (q *Queue) SetSchedule(ctx context.Context, periodic Periodic) error {
 	if ctx == nil {

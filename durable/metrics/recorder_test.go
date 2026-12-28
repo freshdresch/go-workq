@@ -80,7 +80,7 @@ func TestRecorderBoundsTheKinds(t *testing.T) {
 		})
 	}
 	workers.Wait()
-	// A job really named _other counts with the others.
+	// A kind really named _other counts with the others.
 	recorder.Record(t.Context(), attemptOf("_other", worker.OutcomeDead, 0, 0))
 
 	dead := func() samples {
