@@ -320,6 +320,8 @@ var (
 	errRestarted = errors.New("the schedule has restarted or was removed")
 	// errSuperseded says that a later run has started, which needs no report.
 	errSuperseded = errors.New("a later run has started")
+	// errNoAnswer says that the rule failed, so it is not known whether the run is stale.
+	errNoAnswer = errors.New("the run waits, because the schedule gave no answer about its time")
 )
 
 // dispatchRun handles an attempt of a run. The schedule decides what to call, whatever the stored
@@ -342,20 +344,23 @@ func (q *Queue) dispatchRun(
 	}
 
 	present, err := q.admitRun(ctx, state, at, delivery.Attempt)
-	if errors.Is(err, errSuperseded) {
-		return nil
+	problem := ScheduleProblem{
+		ID: delivery.ID, Name: state.name, ScheduledAt: at, Kind: delivery.Codec, Err: err,
 	}
-	if errors.Is(err, ErrStaleRun) || errors.Is(err, ErrSkippedRun) {
-		kind := delivery.Codec
-		if present != nil {
-			kind = present.entry.Codec
-		}
-		q.reportRefusedRun(ctx, ScheduleProblem{
-			ID: delivery.ID, Name: state.name, ScheduledAt: at, Kind: kind, Err: err,
-		})
-		return nil
+	if present != nil {
+		problem.Kind = present.entry.Codec
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, errNoAnswer):
+		q.reportRunProblem(ctx, problem)
+		// A failed attempt would count, and the next one would then not ask the rule.
+		return Snooze(longestPause)
+	case errors.Is(err, errSuperseded):
+		return nil
+	case errors.Is(err, ErrStaleRun), errors.Is(err, ErrSkippedRun):
+		q.reportRunProblem(ctx, problem)
+		return nil
+	case err != nil:
 		return err
 	}
 	defer q.endRun(state)
@@ -365,8 +370,8 @@ func (q *Queue) dispatchRun(
 	return present.run(ctx, delivery)
 }
 
-// reportRefusedRun does nothing without a callback, which a queue without schedules can lack.
-func (q *Queue) reportRefusedRun(ctx context.Context, problem ScheduleProblem) {
+// reportRunProblem does nothing without a callback, which a queue without schedules can lack.
+func (q *Queue) reportRunProblem(ctx context.Context, problem ScheduleProblem) {
 	if q.onScheduleProblem != nil {
 		q.onScheduleProblem(ctx, problem)
 	}
@@ -436,7 +441,7 @@ func (q *Queue) tryToAdmitRun(
 	return present, nil
 }
 
-// checkTimeBelongs returns ErrStaleRun, or an error of the rule, or nil if the run is to start.
+// checkTimeBelongs returns ErrStaleRun, or errNoAnswer, or nil if the run is to start.
 func (s *schedule) checkTimeBelongs(at time.Time) error {
 	if !at.After(s.epoch.beganAt) {
 		return nil
@@ -447,10 +452,13 @@ func (s *schedule) checkTimeBelongs(at time.Time) error {
 		// The time had passed when the present rule took its place, so the old one also counts.
 		found, err = hasTime(s.epoch.rule, at)
 	}
-	if err == nil && !found {
+	if err != nil {
+		return fmt.Errorf("%w: %w", errNoAnswer, err)
+	}
+	if !found {
 		return ErrStaleRun
 	}
-	return err
+	return nil
 }
 
 func (q *Queue) endRun(state *nameState) {

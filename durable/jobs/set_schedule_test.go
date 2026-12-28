@@ -293,6 +293,40 @@ func TestSettingTheSameScheduleAgainAndAgainChangesNothing(t *testing.T) {
 	}
 }
 
+func TestARunWaitsWhileItsRuleFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		times jobs.Times
+		want  string
+	}{
+		"stale":     {jobs.Every(3 * time.Hour), `61: "report" of "note" at 60: stale run`},
+		"not stale": {jobs.Every(time.Hour), "61: run 60 new"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newProgram(t)
+				queue, stop := p.start(p.notes)
+				p.set(queue, jobs.Every(time.Hour), note{"old"})
+				p.sleepUntil(10)
+				p.set(queue, &rule{func(after time.Time) time.Time {
+					isAskedAboutTheRun := after.Equal(p.began.Add(time.Hour - time.Second))
+					if isAskedAboutTheRun && p.minute(time.Now()) >= 60 && p.minute(time.Now()) < 60.5 {
+						panic("broken")
+					}
+					return tc.times.Next(after)
+				}}, note{"new"})
+				p.sleepUntil(62)
+				stop()
+
+				lines := p.seen()
+				require.Len(t, lines, 2)
+				assert.Contains(t, lines[0], `60: "report" of "note" at 60: `)
+				assert.Contains(t, lines[0], "panic: broken")
+				assert.Equal(t, tc.want, lines[1])
+			})
+		})
+	}
+}
+
 func TestAStartDuringACallbackThatChangesTheTimes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const callbackEnds = 4200 * time.Millisecond

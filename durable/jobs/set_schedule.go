@@ -106,9 +106,9 @@ func (q *Queue) swapSchedule(old, next *schedule) (swapped bool, err error) {
 
 // RemoveSchedule removes a schedule and reports whether there was one. After it has returned, no
 // further run starts, and one that is just starting counts as running. Functions that are running
-// go on. Stored runs, also failed ones, finish without a call when they come due, and
-// Config.OnScheduleProblem gets [ErrStaleRun]. To replace a schedule, call only
-// [Queue.SetSchedule], or a run that comes due in between is lost.
+// go on. Stored runs, also failed ones, finish without a call when they come due, unless the name
+// is set again before, and Config.OnScheduleProblem gets [ErrStaleRun]. To replace a schedule, call
+// only [Queue.SetSchedule], or a run that comes due in between is lost.
 func (q *Queue) RemoveSchedule(name string) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
