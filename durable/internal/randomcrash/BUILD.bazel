@@ -29,6 +29,7 @@ go_library(
         "store.go",
         "work.go",
     ],
+    embedsrcs = ["covered.txt"],
     importpath = "github.com/freshdresch/go-workq/durable/internal/randomcrash",
     visibility = ["//visibility:private"],
     deps = [

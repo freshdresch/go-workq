@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -104,12 +106,31 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		err := fmt.Errorf("no round could be judged, because the wall clock moved in all %d", unjudged)
 		return errors.Join(err, os.RemoveAll(dir))
 	}
-	report := fmt.Sprintf(
-		"no violation in %d rounds, %d not judged, and this is what happened:", judged, unjudged,
-	)
-	for _, what := range slices.Sorted(maps.Keys(covered)) {
-		report += fmt.Sprintf("\n%8d %s", covered[what], what)
-	}
-	logger.Print(report)
+	logger.Printf("no violation in %d rounds, %d not judged, and this is what happened:%s",
+		judged, unjudged, describeCovered(covered))
 	return os.RemoveAll(dir)
+}
+
+// everyCovered has a line for each name that a round can count.
+//
+//go:embed covered.txt
+var everyCovered string
+
+// describeCovered also shows the names that the run did not count, and marks those that covered.txt
+// lacks.
+func describeCovered(covered map[string]int) string {
+	var known, missing, unknown string
+	for what := range strings.Lines(everyCovered) {
+		what = strings.TrimSpace(what)
+		if covered[what] > 0 {
+			known += fmt.Sprintf("\n%8d %s", covered[what], what)
+		} else {
+			missing += "\n       0 " + what
+		}
+		delete(covered, what)
+	}
+	for _, what := range slices.Sorted(maps.Keys(covered)) {
+		unknown += fmt.Sprintf("\n%8d %s (add it to covered.txt)", covered[what], what)
+	}
+	return known + missing + unknown
 }

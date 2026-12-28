@@ -1,0 +1,140 @@
+Cancel Applied, held false
+Cancel Applied, held true
+Cancel Unknown
+Cancel refused with canceled
+Cancel refused with conflict
+Cancel refused with maint
+Cancel refused with notfound
+Cancel refused with retired
+Cancel refused with stopped
+Explain says blocked, cause none
+Explain says dead, cause none
+Explain says held, cause none
+Explain says limited, cause loaded
+Explain says limited, cause missing
+Explain says limited, cause rate
+Explain says limited, cause running
+Explain says loaded, cause none
+Explain says memory, cause none
+Explain says ready, cause none
+Explain says scheduled, cause none
+NextStart certainly ahead
+Outcomes.Acks checked, exact false
+Outcomes.Acks checked, exact true
+Outcomes.Canceled checked, exact false
+Outcomes.Canceled checked, exact true
+Outcomes.Dead checked, exact false
+Outcomes.Dead checked, exact true
+Outcomes.Failures checked, exact false
+Outcomes.Failures checked, exact true
+Outcomes.Skipped checked, exact false
+Outcomes.Skipped checked, exact true
+Queue.Limits compared
+Record.Blocking compared, false
+Record.Blocking compared, true
+RetryNow after leaving, with a head that is dead
+RetryNow after leaving, with a head that is held
+RetryNow after leaving, with a head that is scheduled
+RetryNow after leaving, with an empty line
+RetryNow after leaving, with no certain head
+StoreInfo compared with a stopped key
+StoreInfo compared with the keys
+batches without a result
+busy sessions checked for a stalled limit
+calls of Receive that returned ErrDrained
+calls of ack
+calls of cancel
+calls of drop
+calls of fail
+calls of handled
+calls of lookup
+calls of payload
+calls of record
+calls of release
+calls of retire
+calls of retrynow
+calls of snooze
+calls of submit
+canceled attempts that a handler ended
+canceled attempts that ended with ack
+canceled attempts that ended with fail
+canceled attempts that ended with release
+canceled attempts that ended with snooze
+channels compared, closed false
+channels compared, closed true
+deliveries beside a loaded record of another priority
+deliveries in the order of acceptance
+deliveries that arrived with a closed channel
+deliveries that were alone
+deliveries whose order was checked
+entries stored with the flag
+handlers whose context ended with ErrCanceled
+handlers whose record can be canceled
+kills after Open
+kills during Open
+kills of an offline operation
+lists of blocked records compared
+lists of dead records compared
+lists of held records compared
+lists of ready records compared
+lists of retrying records compared
+lists of scheduled records compared
+offline durability
+offline inspect
+offline maintain
+offline resize
+rates checked across sessions
+records canceled before the handler was called
+refusals because of DatabaseLimit
+refusals because of MaxPendingItems
+refusals because of MaxPendingPayload
+refusals because of MaxProducers
+refusals because of MaxReceipts
+retried records whose new place was checked
+sessions
+sessions that came to need maintenance
+sessions that ended with abort
+sessions that ended with cancel
+sessions that ended with close
+sessions that ended with closecanceled
+sessions that ended with drain
+sessions that ended with kill
+sessions that ended with quiet
+sessions that ended with stage
+sessions that ended with stopdelivery
+sessions that waited for quiet and reached it: false
+sessions that waited for quiet and reached it: true
+sessions whose Open dropped canceled records
+sessions with a second process
+sessions with shifty kept
+sessions with shifty left out
+sessions with shifty lifted
+sessions with shifty renamed
+sessions with shifty with both names
+sessions with shifty with both names, one lifted
+sessions with worker.Run
+skips
+skips with a key
+skips within a batch
+starts that only the store shows
+starts with a limit
+starts with a reported time
+starts with an unclear limit
+stored beside a record that was dead
+stored beside a record that was held
+stored beside a record that was less urgent
+stored beside a record that was with another choice to leave the key
+stored beside a record that was with another limit
+stored beside a record that was with another maximum
+stored beside a record that was without the flag after a failure
+submissions with code=""
+submissions with code="canceled"
+submissions with code="capacity"
+submissions with code="conflict"
+submissions with code="maint"
+submissions with code="retired"
+submissions with code="stopped"
+submissions with code="unknownlimit"
+times that a session reached MaxRunning
+times that a session reached a rate
+unknown limits without equal waiting work

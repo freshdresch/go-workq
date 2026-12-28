@@ -74,7 +74,7 @@ func (r *round) launch(
 var errHangs = errors.New("the child did not end")
 
 func await(ctx context.Context, child *exec.Cmd, killAfter time.Duration) (killed bool, err error) {
-	limit := time.Minute
+	limit := 3 * time.Minute
 	if killAfter >= 0 {
 		limit = killAfter
 	}

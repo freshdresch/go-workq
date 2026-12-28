@@ -104,6 +104,7 @@ func (m *model) checkOutcomes(shown durable.OutcomeStats) {
 		{"Failures", shown.Failures, m.outcomes.failures},
 		{"Dead", shown.Dead, m.outcomes.dead},
 		{"Skipped", shown.Skipped, m.outcomes.skipped},
+		{"Canceled", shown.Canceled, m.canceledTally()},
 	} {
 		least, most := each.bounds.sure, each.bounds.sure+each.bounds.maybe
 		if int(each.counted) < least || int(each.counted) > most {

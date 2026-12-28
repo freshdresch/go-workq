@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -187,8 +188,8 @@ func (m *model) checkFailure(event Event) {
 	}
 }
 
-// checkCanceledCount compares Outcomes.Canceled of a session with its results.
-func (m *model) checkCanceledCount(counted int) {
+// canceledTally bounds Outcomes.Canceled of a session by its results.
+func (m *model) canceledTally() tally {
 	least, most := m.cancels.opened, m.cancels.opened+m.cancels.unseen+len(m.cancels.ended)
 	if !m.cancels.partial {
 		least += m.cancels.unseen
@@ -203,10 +204,8 @@ func (m *model) checkCanceledCount(counted int) {
 			most++
 		}
 	}
-	// A pool that stopped early can have ended attempts without a call of OnFailure.
-	if counted < least || counted > most && !m.cancels.partial {
-		m.fail("Outcomes.Canceled is %d, but the results show %d to %d", counted, least, most)
+	if m.cancels.partial { // Such a pool can have ended attempts without a call of OnFailure.
+		most = math.MaxInt32
 	}
-	exact := least == most && !m.cancels.partial
-	m.round.saw(fmt.Sprintf("sessions with a checked count of canceled records, exact %t", exact))
+	return tally{sure: least, maybe: most - least}
 }

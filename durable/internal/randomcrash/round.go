@@ -402,7 +402,6 @@ func (r *round) replay(
 			}
 		case "end":
 			m.checkOutcomes(event.Snapshot.Outcomes)
-			m.checkCanceledCount(int(event.Snapshot.Outcomes.Canceled))
 			if event.Code == "storage" || event.Code == "other" && session.End != "abort" {
 				m.fail("Close returned %s", event.Text)
 			}

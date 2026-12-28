@@ -15,13 +15,21 @@ go run ./durable/internal/randomcrash -seed 1 -for 1m
 | `-seed` | Chooses the kinds of rounds and sessions. The default is 1. |
 | `-for` | How long to start new rounds. The default is one minute. The last round can take about half a minute more. |
 
-GitHub runs one minute with a fixed seed for each push. After a change of the queue's rules, run about 10 minutes with several seeds, and once with `go run -race`. Two processes with different seeds can run at the same time.
+GitHub runs one minute for each push, on Linux amd64 and arm64, with the number of the run as the seed. After a change of the queue's rules, run about 10 minutes with several seeds, and once with `go run -race`. Two processes with different seeds can run at the same time.
 
 A seed does not repeat a failure, because the timing of goroutines, the disk, and the kills differ in each run. Keep the files of a failure, and expect to need several runs to see it again.
 
+At the end of a clean run, the program prints how often each thing happened that a check depends on. What never happened is at the end of that list, with a count of zero. After a long run, a zero can mean that a check no longer runs.
+
+**The wall clock must not be set during a run.** The queue stores times of that clock, so the program does not judge a round in which it moved by more than 1 ms against the monotonic clock. It says by how much the clock moved, and goes on with a new round. If no round could be judged, it ends with an error. A virtual machine that corrects its clock every few seconds cannot run this program.
+
+**A slow disk or a busy computer hides mistakes, but it must not cause a violation.** A record that waits is a violation only if the queue answered other calls quickly meanwhile. A run with few rounds or with many zeros says little. A session that does not end within 3 minutes counts as a violation, and only an extremely slow disk can cause that without a mistake of the queue.
+
 ## Files
 
-The program makes one directory `durable-crash-random-*` in the directory for temporary files, which `TMPDIR` sets, and prints its path. It must be on a [filesystem that the queue supports](../../README.md#guarantees-and-requirements). The stores and logs of a round are in `round-N` there. The program deletes them after each round without a violation, and it deletes the directory at the end of a clean run or after Ctrl-C. After a violation, it stops and keeps the directory, so delete it when you are done. If something kills the program itself, its directory stays too.
+The program makes one directory `durable-crash-random-*` in the directory for temporary files, which `TMPDIR` sets, and prints its path. It must be on a [filesystem that the queue supports](../../README.md#guarantees-and-requirements). The stores and logs of a round are in `round-N` there. The program deletes them after each round without a violation, and it deletes the directory at the end of a clean run or after Ctrl-C, which also prints how many rounds were complete. After a violation, it stops and keeps the directory, so delete it when you are done. If something kills the program itself, its directory stays too.
+
+A child ends when the program does. The exception is a child that the program had stopped with SIGSTOP at that moment, to open the store beside it. `ps -ax -o pid,stat,command | grep 'child .*durable-crash-random-'` shows it with a `T` in the second column. End it with `kill -KILL` and its number.
 
 | File in `round-N` | Content |
 | --- | --- |
@@ -40,11 +48,13 @@ The child writes a line before each call (`op`) and after it (`res`), and for ea
 
 After each session, the parent reads the log and then a copy of the store. For each record, the **model** holds the set of all states that the record can be in. A record needs several when a call ended without a result, or when the queue can do something at any time, such as start a scheduled record that is due. Each result drops the states that do not fit it. When none is left, the queue did something that its rules do not allow, and this is a violation. After the comparison with the store, each record has one state again.
 
-Some rules are about several records, and separate checks cover them: the order of a serial key, skipped equal work, and the bounds of a limit.
+Some rules are about several records, and separate checks cover them, such as the order of a serial key, skipped equal work, the bounds of a limit, and the shares of the priorities. Some of them need a moment at which only one goroutine uses the queue. Many sessions end with such a **stage**.
 
 | File | Content |
 | --- | --- |
 | `main.go`, `round.go`, `launch.go` | The flags, the random choices, and the child processes |
+| `clock.go` | The comparison of the two clocks |
+| `covered.txt` | The names of everything that a run counts |
 | `work.go` | What each record contains, which depends only on its ID and the round |
 | `child*.go` | What a child does |
 | `event.go` | A session and a line of the log |
@@ -53,6 +63,9 @@ Some rules are about several records, and separate checks cover them: the order 
 | `model_events.go` | How a line of the log changes the model |
 | `model_store.go`, `store.go` | The comparison with the store |
 | `model_keys.go`, `model_skips.go`, `model_limits.go`, `model_cancels.go`, `model_lists.go` | The checks for these features |
+| `model_order.go` | The order of deliveries and the shares of the priorities |
+| `model_budgets.go` | The limits of the policy, and whether a refusal has a reason |
+| `model_outcomes.go` | The counters of a session, and what `OnFailure` gets |
 | `checks.go` | Checks of a whole session, such as counters and offline operations |
 
 ## Read a violation
@@ -91,7 +104,7 @@ Change the model in the same commit as the rule.
 1. If a command does something new, change `apply` in `model_commands.go`. If the queue does something by itself, change `background` in `model.go`.
 2. If a record remembers something new, add a field to `recordState`, and to `storedRecord` in `store.go`. Compare the two in `matches`, and set the field in `stateOf`, both in `model_store.go`. If an operation reports it, compare it in `confirms`.
 3. If an entry or a call has a new option, let the child use it, in `varyEntry` or `control` in `child_commands.go`, and log it in an `Event`.
-4. Call `saw` where the new rule decides something. At the end of a clean run, the program prints these counts. Make sure that the new one is not small.
+4. Call `saw` where the new rule decides something, and add the name to `covered.txt`. Make sure that the count at the end of a run is not small.
 5. Check that the model finds a mistake. Break the rule in the queue, run the program until it reports a violation, and undo the change.
 
 If a state is possible only sometimes, add it. A missing state blames a correct queue, and an extra one can hide a mistake, so prefer a check of its own for a rule about several records.
@@ -100,7 +113,9 @@ If a state is possible only sometimes, add it. A missing state blames a correct 
 
 - A loss of power or a crash of the system. The kernel keeps what a killed process wrote, so a missing sync goes unnoticed. The [fault tests](../sqlitefault) cover sync errors.
 - Errors of the disk, and a disk without free space. The limit of the store itself is covered.
-- Jumps of the clock.
+- Jumps of the wall clock, because it does not judge such a round.
+- The order of deliveries while several goroutines receive, and the turns of records that were released, retried, or limited.
+- A record that starts later than it could, unless it waits for about a second in a queue that has nothing else to do.
 - The packages `jobs`, `outbox`, and `statuspage`, and periods of days, such as the default retention.
 - Mistakes that need many records, because a round has some thousands.
-- Slowness. It reports only a record that waits for about a second or more in a queue that has nothing else to do.
+- Wrong values that the documentation does not define exactly, such as whether a repeated Ack counts in `Outcomes.Acks`.
