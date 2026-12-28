@@ -232,7 +232,7 @@ func (c *child) varyEntry(rng *rand.Rand, entry *durable.Entry, ref recordRef, v
 	if c.session.Keys > 0 { // More records then die, and free their key or stop it.
 		entry.MaxAttempts = pick[durable.Count](rng, 0, 1, 1, 1, 2, 3)
 	}
-	freesKey := c.session.usualFreesKey(ref, variant)
+	freesKey := c.session.usuallyFreesKey(ref, variant)
 	if c.session.Keys > 0 && rng.IntN(10) == 0 {
 		freesKey = !freesKey
 	}
@@ -587,7 +587,7 @@ func (c *child) takeDead(rng *rand.Rand) (ref recordRef, ok bool) {
 // afterDeath does what an operator or OnFailure can do. The caller must not hold the lock of ref.
 func (c *child) afterDeath(rng *rand.Rand, ref recordRef) {
 	c.noteDead(ref)
-	if c.session.usualFreesKey(ref, 0) {
+	if c.session.usuallyFreesKey(ref, 0) {
 		if command := pick(rng, "retrynow", "retrynow", "drop", "", "", ""); command != "" {
 			c.change(rng, command, ref)
 		}

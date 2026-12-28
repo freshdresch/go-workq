@@ -298,7 +298,7 @@ func (c *child) chooseLimit(rng *rand.Rand, ref recordRef, variant int, mayMiss 
 	return id
 }
 
-func (s *Session) usualFreesKey(ref recordRef, variant int) bool {
+func (s *Session) usuallyFreesKey(ref recordRef, variant int) bool {
 	return s.Keys > 0 && s.usual(4, ref, variant, 10) < 6
 }
 
