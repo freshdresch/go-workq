@@ -379,7 +379,7 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			}
 		case snoozeCommand:
 			q.clearAttemptLocked(command.slot.token)
-			if command.slot.snooze.dropped {
+			if command.slot.snooze.canceled {
 				q.addCounterLocked(&q.snapshot.Outcomes.Canceled, 1)
 			}
 		case failCommand:
@@ -391,7 +391,7 @@ func (q *Queue) executeGroup(ctx context.Context, group *commandGroup) error {
 			if result.Dead {
 				q.addCounterLocked(&q.snapshot.Outcomes.Dead, 1)
 			}
-			if result.Dropped {
+			if result.Canceled {
 				q.addCounterLocked(&q.snapshot.Outcomes.Canceled, 1)
 			}
 		case retryNowCommand:

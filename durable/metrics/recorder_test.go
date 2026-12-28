@@ -43,7 +43,7 @@ func TestRecorderCountsByKindAndOutcome(t *testing.T) {
 	want := samples{}
 	for _, kind := range []string{"mail", "report"} {
 		for _, outcome := range []string{
-			"acknowledged", "retried", "dead", "snoozed", "released", "dropped",
+			"acknowledged", "retried", "dead", "snoozed", "released", "canceled",
 		} {
 			want[fmt.Sprintf(`kind="%s",outcome="%s"`, kind, outcome)] = 0
 		}

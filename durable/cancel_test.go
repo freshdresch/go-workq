@@ -66,13 +66,13 @@ func TestEachEndOfACanceledAttempt(t *testing.T) {
 		return func(t *testing.T, queue *Queue, token Token) {
 			result, err := queue.Fail(t.Context(), FailRequest{Token: token, Err: errWork, Final: final})
 			require.NoError(t, err)
-			assert.Equal(t, FailResult{Decision: Applied, Attempt: 2, Dropped: true}, result)
+			assert.Equal(t, FailResult{Decision: Applied, Attempt: 2, Canceled: true}, result)
 		}
 	}
 	release := func(t *testing.T, queue *Queue, token Token) {
 		result, err := queue.Release(t.Context(), token)
 		require.NoError(t, err)
-		assert.Equal(t, ReleaseResult{Decision: Applied, Dropped: true}, result)
+		assert.Equal(t, ReleaseResult{Decision: Applied, Canceled: true}, result)
 	}
 	for _, test := range []struct {
 		name string
@@ -89,7 +89,7 @@ func TestEachEndOfACanceledAttempt(t *testing.T) {
 		{"snooze", func(t *testing.T, queue *Queue, token Token) {
 			result, err := queue.Snooze(t.Context(), SnoozeRequest{Token: token, Delay: time.Hour})
 			require.NoError(t, err)
-			assert.Equal(t, SnoozeResult{Decision: Applied, Dropped: true}, result)
+			assert.Equal(t, SnoozeResult{Decision: Applied, Canceled: true}, result)
 		}, StatusDropped, false},
 		{"release", release, StatusDropped, false},
 		{"release in maintenance", func(t *testing.T, queue *Queue, token Token) {
@@ -302,7 +302,7 @@ func TestCancelBesideTheStartOfAnAttempt(t *testing.T) {
 			assert.True(t, isCanceled(held), "it arrives with the channel closed")
 			result, err := queue.Fail(t.Context(), FailRequest{Token: held.Token, Err: errWork})
 			require.NoError(t, err)
-			assert.True(t, result.Dropped, "the start keeps the request")
+			assert.True(t, result.Canceled, "the start keeps the request")
 			reopened(t, queue, directory, largeConfig(t, Synchronized))
 		})
 	}
@@ -318,7 +318,7 @@ func TestConcurrentCancelAndReportsHaveOneWinner(t *testing.T) {
 	queue.StopAdmission()
 
 	var gone, canceled [records]atomic.Bool
-	var acked, dropped, droppedByHolder atomic.Int32
+	var acked, dropped, canceledByHolder atomic.Int32
 	var callers sync.WaitGroup
 	for first := range 4 {
 		callers.Go(func() {
@@ -351,30 +351,30 @@ func TestConcurrentCancelAndReportsHaveOneWinner(t *testing.T) {
 				case 0:
 					result, err := queue.Fail(t.Context(), FailRequest{Token: held.Token, Err: errWork})
 					assert.NoError(t, err)
-					ended = result.Dropped
+					ended = result.Canceled
 				case 1:
 					result, err := queue.Snooze(t.Context(), SnoozeRequest{Token: held.Token})
 					assert.NoError(t, err)
-					ended = result.Dropped
+					ended = result.Canceled
 				case 2:
 					result, err := queue.Release(t.Context(), held.Token)
 					assert.NoError(t, err)
-					ended = result.Dropped
+					ended = result.Canceled
 				default:
 					assert.NoError(t, errorOf(queue.AckBatch(t.Context(), []Token{held.Token})))
 					acked.Add(1)
 				}
 				if ended {
-					droppedByHolder.Add(1)
+					canceledByHolder.Add(1)
 				}
 			}
 		})
 	}
 	callers.Wait()
 
-	total := acked.Load() + dropped.Load() + droppedByHolder.Load()
+	total := acked.Load() + dropped.Load() + canceledByHolder.Load()
 	assert.Equal(t, int32(records), total, "each record ends once")
-	assert.Equal(t, uint64(droppedByHolder.Load()), queue.Snapshot().Outcomes.Canceled)
+	assert.Equal(t, uint64(canceledByHolder.Load()), queue.Snapshot().Outcomes.Canceled)
 	assert.Zero(t, queue.Snapshot().Store.Counts.PendingItems)
 	reopened(t, queue, directory, config)
 }

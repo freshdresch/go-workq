@@ -83,7 +83,7 @@ func process(
 }
 ```
 
-Then resolve the attempt as usual. `AckBatch` acknowledges the record if its work is done. `Fail`, `Snooze`, and `Release` drop it, and `Dropped` in their results is true. **A loop that ignores the channel still has to resolve the attempt**, because the record keeps its `SerialKey` and its place in `MaxRunning` until then. For a batch, stop only the canceled records, because the others are still wanted. On v1, the channel is nil, so the `select` waits only for the context.
+Then resolve the attempt as usual. `AckBatch` acknowledges the record if its work is done. `Fail`, `Snooze`, and `Release` drop it, and `Canceled` in their results is true. **A loop that ignores the channel still has to resolve the attempt**, because the record keeps its `SerialKey` and its place in `MaxRunning` until then. For a batch, stop only the canceled records, because the others are still wanted. On v1, the channel is nil, so the `select` waits only for the context.
 
 ## Stop your loop
 

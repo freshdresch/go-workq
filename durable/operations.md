@@ -182,7 +182,7 @@ Each metric has the label `queue`. Times are in seconds, and sizes in bytes.
 | `workq_limit_records` | gauge | `limit`, `state`: ready, held, other | Pending records of each [limit](README.md#limit-how-often-records-start) |
 | `workq_limit_running_max`, `workq_limit_configured` | gauge | `limit` | `MaxRunning`, and 1 if the session has the limit |
 | `workq_limit_held_since_timestamp_seconds`, `workq_limit_ready_since_timestamp_seconds` | gauge | `limit` | As for all records |
-| `workq_attempts_total` | counter | `kind`, `outcome`: acknowledged, retried, dead, snoozed, released, dropped | Attempts, over all sessions of the process |
+| `workq_attempts_total` | counter | `kind`, `outcome`: acknowledged, retried, dead, snoozed, released, canceled | Attempts, over all sessions of the process |
 | `workq_attempt_duration_seconds` | histogram | `kind` | Time in the function, whatever the outcome |
 | `workq_attempt_wait_seconds` | histogram | `kind` | From the moment at which the record was ready to the call of the function |
 

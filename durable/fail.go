@@ -130,7 +130,7 @@ func (q *Queue) applyFail(
 
 	reported := slot.failure
 	if attempt.canceled {
-		reported.result = FailResult{Attempt: attempt.Attempt, Dropped: true}
+		reported.result = FailResult{Attempt: attempt.Attempt, Canceled: true}
 		return q.dropCanceled(ctx, slot, attempt, metadata)
 	}
 	now := time.Now()

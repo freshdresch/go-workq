@@ -67,6 +67,6 @@ func Example() {
 	// workq_attempts_total{queue="shop",kind="welcome_email",outcome="dead"} 0
 	// workq_attempts_total{queue="shop",kind="welcome_email",outcome="snoozed"} 0
 	// workq_attempts_total{queue="shop",kind="welcome_email",outcome="released"} 0
-	// workq_attempts_total{queue="shop",kind="welcome_email",outcome="dropped"} 0
+	// workq_attempts_total{queue="shop",kind="welcome_email",outcome="canceled"} 0
 	// <nil>
 }

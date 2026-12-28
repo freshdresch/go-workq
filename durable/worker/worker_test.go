@@ -462,7 +462,7 @@ func testMaintenanceRelease(t *testing.T, canceled bool) {
 		return
 	}
 	require.Len(t, failures, 1)
-	assert.True(t, failures[0].Dropped)
+	assert.True(t, failures[0].Canceled)
 	assert.ErrorIs(t, failures[0].Err, worker.ErrCanceled)
 }
 

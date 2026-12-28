@@ -313,7 +313,7 @@ func LogFailures(logger *slog.Logger) func(context.Context, worker.Failure) {
 			attributes = append(attributes, "stack", string(panicked.Stack))
 		}
 		switch {
-		case failure.Dropped:
+		case failure.Canceled:
 			logger.InfoContext(ctx, "job canceled", attributes...)
 		case failure.Released:
 			logger.InfoContext(ctx, "job interrupted by a stop", attributes...)

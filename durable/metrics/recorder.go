@@ -36,7 +36,7 @@ type Recorder struct {
 type kindStats struct {
 	name           string
 	expected       bool
-	outcomes       [worker.OutcomeDropped + 1]uint64
+	outcomes       [worker.OutcomeCanceled + 1]uint64
 	duration, wait histogram
 }
 
@@ -68,7 +68,7 @@ func (r *Recorder) Record(_ context.Context, attempt worker.Attempt) {
 	// A step of the wall clock can make the wait negative.
 	wait := max(attempt.Started.Sub(attempt.Delivery.ReadyAt), 0)
 	outcome := attempt.Outcome
-	if outcome > worker.OutcomeDropped {
+	if outcome > worker.OutcomeCanceled {
 		outcome = worker.OutcomeUnknown
 	}
 

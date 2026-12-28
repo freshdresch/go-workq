@@ -9,9 +9,9 @@ import (
 // snooze is the part of a command that only Snooze uses. The coordinator owns it from the
 // handoff until the command finishes.
 type snooze struct {
-	delay   time.Duration
-	dueAt   time.Time
-	dropped bool
+	delay    time.Duration
+	dueAt    time.Time
+	canceled bool
 }
 
 // Snooze ends a current attempt and makes the record due again after request.Delay. The attempt
@@ -41,7 +41,7 @@ func (q *Queue) Snooze(ctx context.Context, request SnoozeRequest) (SnoozeResult
 		return SnoozeResult{Decision: result.Decision}, err
 	}
 	return SnoozeResult{
-		Decision: result.Decision, DueAt: requested.dueAt, Dropped: requested.dropped,
+		Decision: result.Decision, DueAt: requested.dueAt, Canceled: requested.canceled,
 	}, nil
 }
 
@@ -55,7 +55,7 @@ func (q *Queue) applySnooze(
 		return storeMetadata{}, err
 	}
 	if attempt.canceled {
-		slot.snooze.dropped = true
+		slot.snooze.canceled = true
 		return q.dropCanceled(ctx, slot, attempt, metadata)
 	}
 	dueAt := time.Now().Add(slot.snooze.delay)
