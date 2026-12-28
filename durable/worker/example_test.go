@@ -33,6 +33,7 @@ func sendInvoices(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
 	for sequence := uint64(1); sequence <= 3; sequence++ {
 		entry := durable.Entry{
 			ID: durable.ID{Sequence: sequence}, Payload: fmt.Appendf(nil, "invoice %d", sequence),
@@ -41,7 +42,9 @@ func sendInvoices(ctx context.Context) error {
 			return errors.Join(err, queue.Close(ctx))
 		}
 	}
-	// Run returns once the submitted records are done. A service calls this when it stops.
+
+	// This makes Run return once the submitted records are done. To stop, a service cancels ctx
+	// instead, because a record that waits for a retry can take days.
 	queue.StopAdmission()
 
 	err = worker.Run(ctx, queue, worker.Config{
