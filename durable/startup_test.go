@@ -891,7 +891,7 @@ func TestDirectoryInputLimitRejectsBeforeArtifacts(t *testing.T) {
 			case "Maintain":
 				_, err = Maintain(t.Context(), directory)
 			case "ChangeDurability":
-				_, err = ChangeDurability(t.Context(), directory, Synchronized, ProcessCrash)
+				_, err = ChangeDurability(t.Context(), directory, DurabilityRequest{Next: ProcessCrash})
 			}
 			assert.ErrorIs(t, err, ErrInvalidInput)
 			entries, readErr := os.ReadDir(parent)

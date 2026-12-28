@@ -94,7 +94,7 @@ func TestOfflineExcludesLiveOwner(t *testing.T) {
 	maintenance, err := Maintain(t.Context(), directory)
 	assert.ErrorIs(t, err, ErrInUse)
 	assert.False(t, maintenance.HasStore)
-	changed, err := ChangeDurability(t.Context(), directory, Synchronized, ProcessCrash)
+	changed, err := ChangeDurability(t.Context(), directory, DurabilityRequest{Next: ProcessCrash})
 	assert.ErrorIs(t, err, ErrInUse)
 	assert.Equal(t, NotApplied, changed.Decision)
 	require.NoError(t, queue.Close(t.Context()))
@@ -174,13 +174,26 @@ func TestChangeDurabilityDirectionsAndIdempotency(t *testing.T) {
 			before, err := Inspect(t.Context(), directory, ids)
 			require.NoError(t, err)
 			next := Durability(1 - initial)
-			result, err := ChangeDurability(t.Context(), directory, next, next)
+			request := durabilityRequest(t, directory, next)
+			wrong := request
+			wrong.Expected = next
+			result, err := ChangeDurability(t.Context(), directory, wrong)
 			assert.ErrorIs(t, err, ErrConfigMismatch)
 			assert.Equal(t, NotApplied, result.Decision)
-			result, err = ChangeDurability(t.Context(), directory, initial, next)
+			// An already stored Next does not excuse the UUID of another store.
+			for _, stored := range []Durability{initial, next} {
+				wrong = request
+				wrong.UUID[0]++
+				wrong.Next = stored
+				result, err = ChangeDurability(t.Context(), directory, wrong)
+				assert.ErrorIs(t, err, ErrConfigMismatch)
+				assert.ErrorContains(t, err, "UUID")
+				assert.Equal(t, NotApplied, result.Decision)
+			}
+			result, err = ChangeDurability(t.Context(), directory, request)
 			require.NoError(t, err)
 			assert.Equal(t, Applied, result.Decision)
-			result, err = ChangeDurability(t.Context(), directory, initial, next)
+			result, err = ChangeDurability(t.Context(), directory, request)
 			require.NoError(t, err)
 			assert.Equal(t, Applied, result.Decision)
 			after, err := Inspect(t.Context(), directory, ids)
@@ -220,7 +233,8 @@ func TestChangeDurabilityCancellationBoundaryAndClose(t *testing.T) {
 				cancel()
 				return nil
 			}}
-			result, err := changeDurabilityObserved(ctx, directory, Synchronized, ProcessCrash, observer)
+			request := durabilityRequest(t, directory, ProcessCrash)
+			result, err := changeDurabilityObserved(ctx, directory, request, observer)
 			switch stage {
 			case "before-mutation":
 				assert.ErrorIs(t, err, context.Canceled)
@@ -241,6 +255,14 @@ func TestChangeDurabilityCancellationBoundaryAndClose(t *testing.T) {
 			assert.Equal(t, expected, inspection.Store.Durability)
 		})
 	}
+}
+
+func durabilityRequest(t *testing.T, directory string, next Durability) DurabilityRequest {
+	t.Helper()
+	inspection, err := Inspect(t.Context(), directory, nil)
+	require.NoError(t, err)
+	store := inspection.Store
+	return DurabilityRequest{UUID: store.UUID, Expected: store.Durability, Next: next}
 }
 
 func logicalOfflineSnapshot(t *testing.T, directory string) []string {
@@ -537,7 +559,7 @@ func TestOpenAndOfflineRejectInvalidStoredState(t *testing.T) {
 			maintenance, err := Maintain(t.Context(), directory)
 			assert.ErrorIs(t, err, test.category)
 			assert.False(t, maintenance.HasStore)
-			changed, err := ChangeDurability(t.Context(), directory, Synchronized, ProcessCrash)
+			changed, err := ChangeDurability(t.Context(), directory, DurabilityRequest{Next: ProcessCrash})
 			assert.ErrorIs(t, err, test.category)
 			assert.Equal(t, NotApplied, changed.Decision)
 		})
@@ -558,7 +580,7 @@ func TestOfflineDoesNotCreateArtifacts(t *testing.T) {
 			return err
 		}},
 		{"change", func(ctx context.Context, path string) error {
-			_, err := ChangeDurability(ctx, path, Synchronized, ProcessCrash)
+			_, err := ChangeDurability(ctx, path, DurabilityRequest{Next: ProcessCrash})
 			return err
 		}},
 	}

@@ -7,8 +7,9 @@ import (
 )
 
 // ChangeDurability changes the stored durability while no session owns the directory.
-// It synchronizes recovered state first. An already stored next durability is Applied
-// after that barrier, even if expected differs. Cancellation before mutation is
+// Another UUID returns NotApplied with ErrConfigMismatch. Otherwise, it synchronizes recovered
+// state first. An already stored Next is Applied after that barrier, even if Expected differs.
+// Any other mismatch returns NotApplied with ErrConfigMismatch. Cancellation before mutation is
 // NotApplied. Once commit begins, it finishes safely and returns Applied or Unknown.
 // Observable closure errors after commit return Unknown and require Inspect.
 // Directory input and its absolute form must each fit 4095 bytes, and its resolved form 490.
@@ -16,25 +17,25 @@ import (
 func ChangeDurability(
 	ctx context.Context,
 	directory string,
-	expected Durability,
-	next Durability,
+	request DurabilityRequest,
 ) (CommitResult, error) {
-	return changeDurabilityObserved(ctx, directory, expected, next, nil)
+	return changeDurabilityObserved(ctx, directory, request, nil)
 }
 
 func changeDurabilityObserved(
 	ctx context.Context,
 	directory string,
-	expected Durability,
-	next Durability,
+	request DurabilityRequest,
 	observer offlineObserver,
 ) (result CommitResult, err error) {
 	result.Decision = NotApplied
 	if err := checkOfflineInput(ctx, directory); err != nil {
 		return result, err
 	}
-	if expected > ProcessCrash || next > ProcessCrash {
-		return result, fmt.Errorf("change from %v to %v: %w", expected, next, ErrInvalidInput)
+	if request.Expected > ProcessCrash || request.Next > ProcessCrash {
+		return result, fmt.Errorf(
+			"change from %v to %v: %w", request.Expected, request.Next, ErrInvalidInput,
+		)
 	}
 	opened, err := openOffline(ctx, directory)
 	if err != nil {
@@ -52,6 +53,9 @@ func changeDurabilityObserved(
 			result.Decision = Unknown
 		}
 	}()
+	if err = opened.checkUUID(request.UUID); err != nil {
+		return result, err
+	}
 	if err = observeOffline(observer, "before-barrier", opened); err != nil {
 		return result, err
 	}
@@ -64,13 +68,13 @@ func changeDurabilityObserved(
 	if err = ctx.Err(); err != nil {
 		return result, err
 	}
-	if opened.metadata.durability == next {
+	if opened.metadata.durability == request.Next {
 		result.Decision = Applied
 		entered = true
 		return result, nil
 	}
-	if opened.metadata.durability != expected {
-		return result, mismatch([]string{difference("Durability", opened.metadata.durability, expected)})
+	if stored := opened.metadata.durability; stored != request.Expected {
+		return result, mismatch([]string{difference("Durability", stored, request.Expected)})
 	}
 	if err = observeOffline(observer, "before-mutation", opened); err != nil {
 		return result, err
@@ -84,7 +88,7 @@ func changeDurabilityObserved(
 		return result, errors.Join(ErrStorage, err)
 	}
 	if _, err = opened.storage.conn.ExecContext(boundary,
-		"UPDATE meta SET value=? WHERE key=?", []byte{byte(next)}, metaDurability); err != nil {
+		"UPDATE meta SET value=? WHERE key=?", []byte{byte(request.Next)}, metaDurability); err != nil {
 		rollbackErr := opened.storage.rollbackBeforeCommit(boundary)
 		if rollbackErr != nil {
 			result.Decision = Unknown
@@ -109,7 +113,7 @@ func changeDurabilityObserved(
 	if err != nil {
 		return result, err
 	}
-	if metadata.durability != next {
+	if metadata.durability != request.Next {
 		return result, ErrStorage
 	}
 	if err = opened.storage.selectDurability(boundary, Synchronized); err != nil {

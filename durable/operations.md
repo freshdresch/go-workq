@@ -398,7 +398,7 @@ In this release, no call changes the format of a store. A store that a developme
 
 If a `MaintenanceError` comes back, read `WALBytes` only if `WALValid` is set, and the checkpoint fields only if `Checkpoint.Valid` is set. A zero in any other case means unknown.
 
-`ChangeDurability(ctx, directory, expected, next)` syncs the store, checks that `expected` is the stored durability, and commits the change with a sync, whatever the setting. Opening with a different durability returns `ErrConfigMismatch` and never changes it. A change to `Synchronized` protects what the store still has, not operations that were already lost. A change to `ProcessCrash` affects only later operations. After `Unknown`, call `Inspect`.
+`ChangeDurability(ctx, directory, request)` checks that `request.UUID` is that of the store, syncs the store, checks that `Expected` is the stored durability, and commits the change with a sync, whatever the setting. Opening with a different durability returns `ErrConfigMismatch` and never changes it. A change to `Synchronized` protects what the store still has, not operations that were already lost. A change to `ProcessCrash` affects only later operations. A `Next` that is already stored returns `Applied`, whatever `Expected` says, so a repeat is safe. Take `UUID` from the `Store` that `Inspect` returns, and call `Inspect` again after `Unknown`.
 
 ## Change the limits
 

@@ -68,10 +68,8 @@ func resizeObserved(
 			result.Decision = Unknown
 		}
 	}()
-	if opened.metadata.uuid != request.UUID {
-		return result, fmt.Errorf(
-			"UUID (stored %x, given %x): %w", opened.metadata.uuid, request.UUID, ErrConfigMismatch,
-		)
+	if err = opened.checkUUID(request.UUID); err != nil {
+		return result, err
 	}
 	if err = observeOffline(observer, "before-barrier", opened); err != nil {
 		return result, err
@@ -172,6 +170,13 @@ func resizeObserved(
 	}
 	result.Decision = Applied
 	return result, nil
+}
+
+func (s *validatedStore) checkUUID(given UUID) error {
+	if stored := s.metadata.uuid; stored != given {
+		return fmt.Errorf("UUID (stored %x, given %x): %w", stored, given, ErrConfigMismatch)
+	}
+	return nil
 }
 
 func (s *validatedStore) checkResizeUsage(ctx context.Context, next Policy) error {

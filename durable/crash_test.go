@@ -168,7 +168,7 @@ func TestCrashChild(t *testing.T) {
 			next = Synchronized
 		}
 		result, err := changeDurabilityObserved(
-			t.Context(), request.Directory, request.Durability, next, observer,
+			t.Context(), request.Directory, durabilityRequest(t, request.Directory, next), observer,
 		)
 		require.NoError(t, err)
 		require.Equal(t, Applied, result.Decision)

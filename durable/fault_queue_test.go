@@ -364,7 +364,9 @@ func queueImageChild(t *testing.T, mode string) {
 			if operation == "downgrade" {
 				next = ProcessCrash
 			}
-			result, err := ChangeDurability(t.Context(), root, config.Durability, next)
+			result, err := ChangeDurability(t.Context(), root, DurabilityRequest{
+				UUID: uuid, Expected: config.Durability, Next: next,
+			})
 			require.NoError(t, err)
 			require.Equal(t, Applied, result.Decision)
 		}

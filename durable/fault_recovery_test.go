@@ -239,7 +239,9 @@ func recoveryImageChild(t *testing.T, mode string, boundary recoveryImageBoundar
 		boundary.Metadata[metaEpoch] = epoch[:]
 		submitRecoveryLoss(t, queue)
 	case "upgrade":
-		result, err := ChangeDurability(t.Context(), root, ProcessCrash, Synchronized)
+		result, err := ChangeDurability(t.Context(), root, DurabilityRequest{
+			UUID: UUID(boundary.Metadata[metaUUID]), Expected: ProcessCrash, Next: Synchronized,
+		})
 		require.NoError(t, err)
 		require.Equal(t, Applied, result.Decision)
 		boundary.Metadata[metaDurability] = []byte{byte(Synchronized)}

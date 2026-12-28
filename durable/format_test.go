@@ -213,7 +213,9 @@ func TestStreamingAndOfflineOperations(t *testing.T) {
 					if durability == Synchronized {
 						next = ProcessCrash
 					}
-					changed, err := ChangeDurability(t.Context(), directory, durability, next)
+					changed, err := ChangeDurability(
+						t.Context(), directory, durabilityRequest(t, directory, next),
+					)
 					require.NoError(t, err)
 					assert.Equal(t, Applied, changed.Decision)
 					config.Durability = next

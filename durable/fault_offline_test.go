@@ -87,6 +87,7 @@ func TestFaultChangeDurabilityBoundaries(t *testing.T) {
 			config := testConfig(t)
 			config.Durability = ProcessCrash
 			root := offlineFixture(t, config)
+			request := durabilityRequest(t, root, Synchronized)
 			_, controller, err := sqlitefault.Attach(root, sqlitefault.Limits{Events: 8192})
 			require.NoError(t, err)
 			faultController.Store(controller)
@@ -108,7 +109,7 @@ func TestFaultChangeDurabilityBoundaries(t *testing.T) {
 				}
 				return nil
 			}}
-			result, err := changeDurabilityObserved(ctx, root, ProcessCrash, Synchronized, observer)
+			result, err := changeDurabilityObserved(ctx, root, request, observer)
 			require.Error(t, err)
 			wantDecision, wantPolicy := NotApplied, ProcessCrash
 			if mode == "post-commit-close" {

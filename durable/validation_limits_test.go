@@ -290,7 +290,7 @@ func TestUnsupportedStoreInWALIsRefusedUnchanged(t *testing.T) {
 			_, inspectErr := Inspect(t.Context(), directory, nil)
 			_, maintainErr := Maintain(t.Context(), directory)
 			_, resizeErr := Resize(t.Context(), directory, request)
-			_, changeErr := ChangeDurability(t.Context(), directory, Synchronized, ProcessCrash)
+			_, changeErr := ChangeDurability(t.Context(), directory, DurabilityRequest{Next: ProcessCrash})
 			for _, err := range []error{openErr, inspectErr, maintainErr, resizeErr, changeErr} {
 				assert.ErrorIs(t, err, ErrUnsupported)
 				assert.ErrorContains(t, err, text)

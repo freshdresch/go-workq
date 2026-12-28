@@ -229,6 +229,15 @@ type ResizeRequest struct {
 	Next     Policy
 }
 
+// DurabilityRequest identifies the store and its expected and requested durability.
+// Obtain UUID and Expected from [Inspect]. Every UUID, including zero, is valid.
+// If Next is already stored, Expected need not match.
+type DurabilityRequest struct {
+	UUID     UUID
+	Expected Durability
+	Next     Durability
+}
+
 // Config separates persistent policy from per-session resources.
 // The zero Config opens any store with [Synchronized] durability, and creates one with the defaults
 // of Policy. Durability and each field of Policy that is set must match the store. The other fields
