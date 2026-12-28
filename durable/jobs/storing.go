@@ -42,7 +42,7 @@ type namePlan struct {
 	followed *schedule
 	// lookAt has the monotonic clock, so a change of the wall clock does not move it.
 	lookAt time.Time
-	// quietUntil is the earliest moment for a look after a problem was reported.
+	// quietUntil is the earliest moment for a look after a problem was reported, unless a run starts.
 	quietUntil time.Time
 }
 
@@ -207,7 +207,7 @@ func (s *runStorer) applyStartsAndRestarts() {
 		hash, at, _ := splitPeriodicID(id)
 		if each := s.plans[hash]; each != nil {
 			each.plan.removeWaiting(at)
-			each.lookFrom(time.Time{})
+			each.lookAt = time.Time{}
 		}
 	}
 

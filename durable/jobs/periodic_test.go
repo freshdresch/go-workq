@@ -256,6 +256,24 @@ func TestSkippedTimes(t *testing.T) {
 	})
 }
 
+func TestATimeRightAfterASkippedOneRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newProgram(t)
+		p.config.Workers = 1
+		queue, stop := p.start(p.each(time.Second, note{"x"}, false))
+		_, err := queue.Submit(t.Context(), note{"3.5s"})
+		require.NoError(t, err)
+		time.Sleep(4*time.Second + time.Millisecond)
+		stop()
+
+		lines := strings.Join(p.seen(), "\n") + "\n"
+		third := p.minute(p.began.Add(3 * time.Second))
+		fourth := p.minute(p.began.Add(4 * time.Second))
+		assert.Contains(t, lines, fmt.Sprintf(" at %v: skipped run\n", third))
+		assert.Contains(t, lines, fmt.Sprintf(": run %v x\n", fourth))
+	})
+}
+
 func TestADroppedRunDoesNotStopItsSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newProgram(t)
