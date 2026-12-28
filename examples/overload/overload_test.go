@@ -63,7 +63,7 @@ func TestOverloadWaitBudget(t *testing.T) {
 					workq.WithProducerWait(workq.WaitStrategy{}),
 				)
 				require.NoError(t, err)
-				abortCtx, cancelAbort := context.WithCancel(context.Background())
+				abortCtx, abort := context.WithCancel(context.Background())
 				submitCtx, cancelSubmit := context.WithTimeout(abortCtx, time.Second)
 				count, err := queue.TryPushBatch([]int{1, 2})
 				require.NoError(t, err)
@@ -77,7 +77,7 @@ func TestOverloadWaitBudget(t *testing.T) {
 				}()
 				defer func() {
 					cancelSubmit()
-					cancelAbort()
+					abort()
 					<-done
 					queue.Close()
 				}()
@@ -99,7 +99,7 @@ func TestOverloadWaitBudget(t *testing.T) {
 					synctest.Wait()
 					require.NoError(t, submitCtx.Err())
 				case "parent canceled":
-					cancelAbort()
+					abort()
 				}
 				<-done
 				accepted, unaccepted := []int{1, 2}, []int{3}

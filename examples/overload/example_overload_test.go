@@ -4,29 +4,30 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/freshdresch/go-workq/workq"
 )
 
+// A producer that does not wait for a full queue. It pushes what fits and keeps the rest, which it
+// can reject, such as with an error for its client.
 func Example_overloadReject() {
 	queue, err := workq.New[int](2)
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
+
 	items := []int{1, 2, 3}
 	count, pushErr := queue.TryPushBatch(items)
-	accepted := slices.Clone(items[:count])
-	unaccepted := slices.Clone(items[count:])
+	accepted := items[:count]
+	rejected := items[count:]
 	queue.Close()
 	if pushErr != nil && !errors.Is(pushErr, workq.ErrFull) {
-		fmt.Println("accepted:", accepted, "unaccepted:", unaccepted, "failure:", pushErr)
+		fmt.Println("accepted:", accepted, "rejected:", rejected, "failure:", pushErr)
 		return
 	}
-	// The caller retains the suffix instead of discarding it or replaying the accepted prefix.
-	rejected := unaccepted
+
 	var completed []int
 	err = queue.Consume(context.Background(), func(_ context.Context, batch []int) error {
 		completed = append(completed, batch...)
@@ -36,6 +37,7 @@ func Example_overloadReject() {
 		fmt.Println("consume:", err)
 		return
 	}
+
 	fmt.Println("accepted:", accepted)
 	fmt.Println("rejected:", rejected)
 	fmt.Println("completed:", completed)
@@ -45,35 +47,38 @@ func Example_overloadReject() {
 	// completed: [1 2]
 }
 
+// A producer that waits for room only for a limited time. The timeout ends its push, but not the
+// work that the queue has already accepted.
 func Example_overloadWaitBudget() {
 	queue, err := workq.New[int](2)
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-	abortCtx, cancelAbort := context.WithCancel(context.Background())
-	defer cancelAbort()
-	items := []int{1, 2}
-	count, pushErr := queue.TryPushBatch(items)
-	accepted := slices.Clone(items[:count])
-	if pushErr != nil {
+	abortCtx, abort := context.WithCancel(context.Background())
+	defer abort()
+
+	accepted := []int{1, 2}
+	if count, err := queue.TryPushBatch(accepted); err != nil {
 		queue.Close()
-		fmt.Println("accepted:", accepted, "unaccepted:", items[count:], "failure:", pushErr)
+		fmt.Println("accepted:", accepted[:count], "unaccepted:", accepted[count:], "failure:", err)
 		return
 	}
 
-	// Holding the queue full isolates expiry. Normal consumers keep running during a push.
+	// The queue stays full here, so that the timeout always ends the push. In a real program, the
+	// consumers run during a push.
 	submitCtx, cancelSubmit := context.WithTimeout(abortCtx, time.Millisecond)
 	defer cancelSubmit()
-	pushErr = queue.Push(submitCtx, 3)
+	lateItem := 3
+	pushErr := queue.Push(submitCtx, lateItem)
 	queue.Close()
 	if !errors.Is(pushErr, context.DeadlineExceeded) {
 		fmt.Println("unexpected submission outcome:", pushErr)
 		return
 	}
-	unaccepted := []int{3}
+
+	// The consumer uses abortCtx, because submitCtx has ended.
 	var completed []int
-	// The submission budget does not govern completion of previously accepted work.
 	err = queue.Consume(abortCtx, func(_ context.Context, batch []int) error {
 		completed = append(completed, batch...)
 		return nil
@@ -82,8 +87,9 @@ func Example_overloadWaitBudget() {
 		fmt.Println("consume:", err)
 		return
 	}
+
 	fmt.Println("accepted:", accepted)
-	fmt.Println("unaccepted:", unaccepted)
+	fmt.Println("unaccepted:", []int{lateItem})
 	fmt.Println("submission:", pushErr)
 	fmt.Println("work context:", abortCtx.Err())
 	fmt.Println("completed:", completed)
