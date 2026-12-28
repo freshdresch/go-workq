@@ -25,8 +25,9 @@ func childrenOf(node int) []int {
 	return children
 }
 
-// outstandingWork counts the work that may still lead to a push into its queue. Whoever brings
-// the count to zero closes the queue, because at zero no push can be in flight.
+// outstandingWork counts what may still lead to a push into its queue: each item, each seeder that
+// runs, and the example itself while it starts the seeders. Whoever brings the count to zero closes
+// the queue, because at zero no push can be in flight.
 type outstandingWork struct {
 	count atomic.Int64
 	queue *workq.Queue[int]
@@ -36,7 +37,7 @@ func (work *outstandingWork) add(n int) {
 	work.count.Add(int64(n))
 }
 
-func (work *outstandingWork) finish() {
+func (work *outstandingWork) finishOne() {
 	if work.count.Add(-1) == 0 {
 		work.queue.Close()
 	}
@@ -53,18 +54,17 @@ func Example_selfFeeding() {
 		fmt.Println(err)
 		return
 	}
-	_, stopSources := context.WithCancel(context.Background())
-	defer stopSources()
-	abortCtx, cancelAbort := context.WithCancel(context.Background())
-	defer cancelAbort()
-	outcome := &recipeOutcome{stopSources: stopSources, cancelAbort: cancelAbort}
+	abortCtx, abort := context.WithCancel(context.Background())
+	defer abort()
+	supervisor := &runSupervisor{abort: abort}
 
-	// The owner's token prevents zero before every seeder has registered its lifetime.
+	// The example counts itself, so that the count cannot reach zero before all seeders have started.
 	work := &outstandingWork{queue: queue}
 	work.add(1)
+
 	var visitedSum atomic.Int64
 	handler := func(ctx context.Context, batch []int) error {
-		return visitTree(ctx, queue, work, batch, func(_ context.Context, node int) error {
+		return visitAndPushChildren(ctx, queue, work, batch, func(_ context.Context, node int) error {
 			visitedSum.Add(int64(node))
 			return nil
 		})
@@ -74,35 +74,37 @@ func Example_selfFeeding() {
 	var consumers sync.WaitGroup
 	for range consumerCount {
 		consumers.Go(func() {
-			// The outcome owns failure recording and cancellation.
-			_ = consumeAndAbort(abortCtx, queue, "tree consumer", handler, outcome)
+			supervisor.consumeOrAbort(abortCtx, queue, "tree consumer", handler)
 		})
 	}
 
 	roots := []int{2, 3}
-	accepted, unaccepted := make([][]int, len(roots)), make([][]int, len(roots))
+	accepted := make([][]int, len(roots))
+	unaccepted := make([][]int, len(roots))
 	var seeders sync.WaitGroup
 	for i, root := range roots {
 		work.add(1)
 		seeders.Go(func() {
-			defer work.finish()
+			defer work.finishOne()
+
 			items := []int{root}
 			work.add(len(items))
 			count, err := queue.PushBatch(abortCtx, items)
-			accepted[i], unaccepted[i] = slices.Clone(items[:count]), slices.Clone(items[count:])
-			// Only seeds proved unaccepted can give back their item counts.
+			accepted[i] = items[:count]
+			unaccepted[i] = items[count:]
+			// The handler gives back the count of an accepted seed.
 			for range unaccepted[i] {
-				work.finish()
+				work.finishOne()
 			}
-			if failure := queueFailure(abortCtx, err); failure != nil {
-				outcome.failAndAbort("seeder", failure)
+			if failure := ignoreAbort(abortCtx, err); failure != nil {
+				supervisor.failAndAbort("seeder", failure)
 			}
 		})
 	}
-	work.finish()
 
+	work.finishOne()
 	joinSelfFeeding(queue, &seeders, &consumers)
-	if err := outcome.err(); err != nil {
+	if err := supervisor.err(); err != nil {
 		fmt.Println("accepted:", accepted, "unaccepted:", unaccepted, "failure:", err)
 		return
 	}
@@ -124,11 +126,9 @@ func Example_pipeline() {
 		fmt.Println(err)
 		return
 	}
-	_, stopSources := context.WithCancel(context.Background())
-	defer stopSources()
-	abortCtx, cancelAbort := context.WithCancel(context.Background())
-	defer cancelAbort()
-	outcome := &recipeOutcome{stopSources: stopSources, cancelAbort: cancelAbort}
+	abortCtx, abort := context.WithCancel(context.Background())
+	defer abort()
+	supervisor := &runSupervisor{abort: abort}
 
 	var total atomic.Int64
 	sumHandler := func(_ context.Context, batch []int) error {
@@ -148,12 +148,10 @@ func Example_pipeline() {
 				reports[i] = append(reports[i], progress)
 				return err
 			}
-			// The outcome owns failure recording and cancellation.
-			_ = consumeAndAbort(abortCtx, stage1, "stage 1", handler, outcome)
+			supervisor.consumeOrAbort(abortCtx, stage1, "stage 1", handler)
 		})
 		stage2Consumers.Go(func() {
-			// The outcome owns failure recording and cancellation.
-			_ = consumeAndAbort(abortCtx, stage2, "stage 2", sumHandler, outcome)
+			supervisor.consumeOrAbort(abortCtx, stage2, "stage 2", sumHandler)
 		})
 	}
 
@@ -164,14 +162,17 @@ func Example_pipeline() {
 		for i := range items {
 			items[i] = i + 1
 		}
+
 		count, err := stage1.PushBatch(abortCtx, items)
-		accepted, unaccepted = slices.Clone(items[:count]), slices.Clone(items[count:])
-		if failure := queueFailure(abortCtx, err); failure != nil {
-			outcome.failAndAbort("producer", failure)
+		accepted = items[:count]
+		unaccepted = items[count:]
+		if failure := ignoreAbort(abortCtx, err); failure != nil {
+			supervisor.failAndAbort("producer", failure)
 		}
 	})
+
 	closePipeline(stage1, stage2, &producers, &stage1Consumers, &stage2Consumers)
-	if err := outcome.err(); err != nil {
+	if err := supervisor.err(); err != nil {
 		fmt.Println("accepted:", accepted, "unaccepted:", unaccepted, "failure:", err)
 		fmt.Println("forwarding:", reports)
 		return
@@ -180,7 +181,10 @@ func Example_pipeline() {
 	// Output: total: 10100
 }
 
-func visitTree(
+// visitAndPushChildren visits the nodes of a batch and pushes the children of each. If some do not
+// fit into the queue, it visits them in the same call. After an error, unvisited nodes stay in the
+// count, because the run is aborted then.
+func visitAndPushChildren(
 	ctx context.Context,
 	queue *workq.Queue[int],
 	work *outstandingWork,
@@ -190,21 +194,24 @@ func visitTree(
 	stack := slices.Clone(batch)
 	for len(stack) > 0 {
 		if err := ctx.Err(); err != nil {
-			return peerAbort{reason: err}
+			return abortedError{reason: err}
 		}
+
 		node := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		if err := visit(ctx, node); err != nil {
 			return err
 		}
+
 		children := childrenOf(node)
+		// Count the children first, because another consumer can finish them right after the push.
 		work.add(len(children))
 		pushed, err := queue.TryPushBatch(children)
 		if err != nil && !errors.Is(err, workq.ErrFull) {
 			return fmt.Errorf("push children of %d: %w", node, err)
 		}
 		stack = append(stack, children[pushed:]...)
-		work.finish()
+		work.finishOne()
 	}
 	return nil
 }
@@ -216,7 +223,7 @@ func joinSelfFeeding(
 ) {
 	seeders.Wait()
 	consumers.Wait()
-	// After abort, unfinished items may still count, but no caller can publish again.
+	// After an abort, the count can stay above zero, but nobody can push anymore.
 	queue.Close()
 }
 
@@ -235,17 +242,14 @@ func forwardDoubled(
 		doubled[i] = 2 * item
 	}
 	count, err := downstream.PushBatch(ctx, doubled)
-	progress := forwardProgress{
-		forwarded:   slices.Clone(doubled[:count]),
-		unforwarded: slices.Clone(doubled[count:]),
-	}
+	progress := forwardProgress{forwarded: doubled[:count], unforwarded: doubled[count:]}
 	if err == nil {
 		return progress, nil
 	}
-	if failure := queueFailure(ctx, err); failure != nil {
+	if failure := ignoreAbort(ctx, err); failure != nil {
 		return progress, fmt.Errorf("push to stage 2: %w", failure)
 	}
-	return progress, peerAbort{reason: err}
+	return progress, abortedError{reason: err}
 }
 
 func closePipeline(
@@ -258,7 +262,7 @@ func closePipeline(
 	producers.Wait()
 	stage1.Close()
 	stage1Consumers.Wait()
-	// Stage 1 handlers are stage 2 producers, including while an abort is in progress.
+	// The handlers of stage 1 are the producers of stage 2, also during an abort.
 	stage2.Close()
 	stage2Consumers.Wait()
 }

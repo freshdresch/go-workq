@@ -6,7 +6,7 @@ The [observability recipes](observability.md) add counts and latency measurement
 
 ## Stop sources, drain, or abort
 
-Use two independent contexts. `sourceCtx` requests that sources stop admitting new work. `abortCtx` controls queue operations and handlers. Create each from `context.Background()`. A signal that requests graceful shutdown cancels `sourceCtx`. It must not also cancel `abortCtx`.
+Use two contexts. `abortCtx` controls queue operations and handlers. Create it from `context.Background()`. `sourceCtx` requests that sources stop admitting new work. Derive it from `abortCtx`, so that an abort also stops the sources. A signal that requests graceful shutdown cancels only `sourceCtx`.
 
 A producer checks source cancellation before acquiring another batch. Blocking source reads must cooperate with cancellation or return when an owned resource closes. Requested cancellation at that source-read boundary is expected. An independent source failure triggers abort.
 
@@ -20,7 +20,7 @@ After admission, a producer finishes its finite batch using `PushBatch(abortCtx,
 4. Join consumers and the deadline watcher.
 5. Return the recorded outcome.
 
-Finite source exhaustion follows the same join, close, and drain path without a shutdown error. On an operational failure or explicit abort, record the reason, stop sources, and cancel `abortCtx` immediately. Then follow the same join and close sequence. Do not close under a producer to release its wait.
+Finite source exhaustion follows the same join, close, and drain path without a shutdown error. On an operational failure or explicit abort, record the reason and cancel `abortCtx` immediately, which also stops the sources. Then follow the same join and close sequence. Do not close under a producer to release its wait.
 
 Accepted, acquired, and completed describe different points. A push accepts an item into the queue. A receive acquires it and removes it from the queue. The application completes its work. These recipes interpret a nil handler result as completed application work. A handler that starts asynchronous work must join it or explicitly transfer ownership before returning. The queue cannot verify an external side effect from a nil result.
 
@@ -67,9 +67,9 @@ The owner calls `stop`, then `wait`, then closes the queue and joins consumers. 
 
 Start `context.WithTimeout` immediately before requesting source stop. The grace period must cover both producer joins and consumer drain. A producer parked on a full queue needs coverage before consumers can finish.
 
-The private `drainQueue` in [example_lifecycle_test.go](../examples/lifecycle/example_lifecycle_test.go) derives a cancelable supervision context from the grace context. Its watcher requests abort only when that child's error is `context.DeadlineExceeded`. After both worker joins, `drainQueue` cancels the child and joins the watcher. The caller also cancels the parent grace context to release its timer.
+The private `drainQueue` in [abort_test.go](../examples/lifecycle/abort_test.go) registers a watcher with `context.AfterFunc` on the grace context. The watcher requests abort only when the error of that context is `context.DeadlineExceeded`. After both worker joins, `drainQueue` stops the watcher. If the watcher has already started, `drainQueue` waits for it. The caller also cancels the grace context to release its timer.
 
-Canceling the child after successful drain records `context.Canceled`, even if the watcher first runs after the parent's deadline. The watcher checks its own context, so that later expiration cannot turn completed drain into an abort. If expiration wins the cancellation race, the child retains `context.DeadlineExceeded`. Genuine overlap can resolve either way. `TestLifecycleCompletedDrainStopsSupervision` exercises delayed watcher observation in the [lifecycle tests](../examples/lifecycle/lifecycle_test.go).
+A watcher that was stopped after a successful drain never runs, so later expiration cannot turn completed drain into an abort. If expiration comes first, the watcher runs and the abort is recorded. Genuine overlap can resolve either way. `TestLifecycleCompletedDrainStopsSupervision` lets the deadline pass after a drain in the [lifecycle tests](../examples/lifecycle/lifecycle_test.go).
 
 The deadline bounds when the owner requests abort. It does not bound when the owner returns. Sources, handlers, engine operations, and resource cleanup must return before their joins finish. Context cancellation cannot kill a goroutine. The owner continues joining after expiry, including any watcher it started. A hard process deadline belongs to an external supervisor. `TestLifecycleWaitsForHandlerAfterAbort` demonstrates this limit with a held handler that the test explicitly releases. It never leaves that handler behind.
 
@@ -77,15 +77,15 @@ Cancellation also permits fast-path progress. `Push` checks cancellation when it
 
 ## Failure attribution and outcomes
 
-The private `recipeOutcome` records attributed operational failures under a mutex before broadcasting cancellation. It also retains the first explicit abort or grace-expiration reason. After all joins, `err()` returns `errors.Join` of operational failures, if any. Otherwise it returns the abort reason, or nil if neither exists.
+The private `runSupervisor` in [abort_test.go](../examples/lifecycle/abort_test.go) records attributed operational failures under a mutex before broadcasting cancellation. It also retains the first explicit abort or grace-expiration reason. After all joins, `err()` returns `errors.Join` of operational failures, if any. Otherwise it returns the abort reason, or nil if neither exists.
 
 The first recorded operational failure is primary. This means mutex insertion order, not wall-clock causality. Concurrent independent failures have no stable order, and all remain matchable with `errors.Is`. An independent handler failure remains visible even if grace expired first. Queue calls return context errors, which alone do not identify the originating stage or preserve an application's abort cause.
 
-`queueFailure` classifies errors only at known queue-operation boundaries. Shared context cancellation there is secondary. It checks `ErrClosedDuringPush` before `ErrClosed`, because the former wraps the latter. Both remain failures for an admitted producer.
+`ignoreAbort` classifies errors only at known queue-operation boundaries. Shared context cancellation there is secondary, so `ignoreAbort` returns nil for it. It returns every other error. `ErrClosed` and `ErrClosedDuringPush` therefore remain failures for an admitted producer.
 
-`consumeAndAbort` wraps the handler locally. It records an independent handler failure before returning it to `Consume`, then avoids recording `Consume`'s wrapped copy a second time. A handler uses the private `peerAbort` wrapper only after actually observing the shared abort context, or after classifying a downstream queue cancellation as secondary. An independent request timeout is still a failure, even if it matches `context.DeadlineExceeded`. Preserve an error when its origin is uncertain. Do not suppress arbitrary handler errors merely because they match a context sentinel.
+`consumeOrAbort` wraps the handler locally. It records an independent handler failure before returning it to `Consume`, then avoids recording `Consume`'s wrapped copy a second time. A handler uses the private `abortedError` wrapper only after actually observing the shared abort context, or after classifying a downstream queue cancellation as secondary. An independent request timeout is still a failure, even if it matches `context.DeadlineExceeded`. Preserve an error when its origin is uncertain. Do not suppress arbitrary handler errors merely because they match a context sentinel.
 
-In the table, abort includes recording the reason, stopping sources, and canceling workers. Operational failures take precedence over an explicit abort cause or deadline.
+In the table, abort includes recording the reason and canceling sources and workers. Operational failures take precedence over an explicit abort cause or deadline.
 
 | Event | Owner action | Outcome after joins |
 |---|---|---|
@@ -121,13 +121,13 @@ Queue elements are copied values. Producers can reuse their input slices after a
 
 [Example_pipeline](../examples/lifecycle/example_test.go) shares `abortCtx` across both stages and its outside producer. Only outside sources observe graceful source stop. A stage 1 handler is a stage 2 producer. The private `closePipeline` therefore joins outside producers, closes stage 1, joins stage 1 consumers, closes stage 2, and joins stage 2 consumers. Use that order on success and abort. Do not close every queue together while upstream handlers can still publish.
 
-The private `forwardDoubled` allocates new doubled values and returns copied forwarded and unforwarded partitions. Its handler saves that report before returning an error. The forwarded prefix belongs to stage 2. The unforwarded suffix is already acquired upstream work. Replaying the entire upstream batch could duplicate downstream effects. Forwarding is not an atomic transfer between queues.
+The private `forwardDoubled` allocates new doubled values and returns their forwarded and unforwarded partitions. Its handler saves that report before returning an error. The forwarded prefix belongs to stage 2. The unforwarded suffix is already acquired upstream work. Replaying the entire upstream batch could duplicate downstream effects. Forwarding is not an atomic transfer between queues.
 
 `TestLifecyclePipelineFailure` in [lifecycle_test.go](../examples/lifecycle/lifecycle_test.go) holds a failing stage 2 handler while stage 1 forwards `[4]` and parks on `[6]`. The downstream failure is recorded before cancellation releases the upstream push. Shared cancellation adds no duplicate failure. The test joins both stages through the same closure function and reconciles the prefix and suffix.
 
 ## Self-feeding queues
 
-[Example_selfFeeding](../examples/lifecycle/example_test.go) counts each item before publication, including children that overflow onto a handler's local stack. The private `visitTree` offers children once with `TryPushBatch`, then processes its unaccepted suffix locally on `ErrFull`. It never blocks or loops retrying publication into its own full queue. It checks abort between local items and finishes an item's count only after its processing and publication step succeeds.
+[Example_selfFeeding](../examples/lifecycle/example_test.go) counts each item before publication, including children that overflow onto a handler's local stack. The private `visitAndPushChildren` offers children once with `TryPushBatch`, then processes its unaccepted suffix locally on `ErrFull`. It never blocks or loops retrying publication into its own full queue. It checks abort between local items and finishes an item's count only after its processing and publication step succeeds.
 
 The owner starts with a lifetime token. Each seeder receives its own token before it starts and retains it until its final queue call returns. The owner releases its token after registering all seeders. A seeder rolls back counts only for provably unaccepted seeds. On success, zero means there are no queued, acquired, or local items and no producer can publish again. Whoever reaches zero closes the queue.
 

@@ -10,6 +10,7 @@ go_library(
 go_test(
     name = "lifecycle_test",
     srcs = [
+        "abort_test.go",
         "example_lifecycle_test.go",
         "example_test.go",
         "lifecycle_test.go",
