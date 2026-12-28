@@ -28,7 +28,7 @@ func TestFirstRunWaitsForRunAt(t *testing.T) {
 		assert.Equal(t, uint64(1), receiveOne(t, queue).ID.Sequence, "a past time means now")
 		submitAt(t, queue, 0, time.Time{})
 		checkRecord(t, queue, Record{
-			State: RecordScheduled, MaxAttempts: 25, DueAt: ceilMillis(near),
+			State: RecordScheduled, MaxAttempts: 25, DueAt: ceilMillis(near), RunAt: ceilMillis(near),
 		})
 		assert.Equal(t, Count(1), queue.Snapshot().Store.Delayed)
 
@@ -53,6 +53,86 @@ func TestFirstRunWaitsForRunAt(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, uint64(2), receiveOne(t, queue).ID.Sequence)
 		assert.True(t, later.Equal(time.Now()))
+		require.NoError(t, queue.Close(t.Context()))
+	})
+}
+
+func checkRunAt(t *testing.T, queue *Queue, id ID, want time.Time, when string) {
+	t.Helper()
+	record, err := queue.LookupRecord(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, want, record.RunAt, when)
+}
+
+func TestRunAtIsKeptToTheMillisecond(t *testing.T) {
+	queue, _ := openTestQueue(t, retryConfig(t, 0, time.Hour))
+	passed := time.UnixMilli(time.Now().Add(-time.Hour).UnixMilli())
+	for sequence, test := range []struct {
+		runAt time.Time
+		want  time.Time
+	}{
+		{time.Time{}, time.Time{}},
+		{passed, passed},
+		{passed.Add(1), passed.Add(time.Millisecond)},
+		{time.Unix(-3600, 0), time.UnixMilli(1)},
+	} {
+		submitAt(t, queue, uint64(sequence), test.runAt)
+		delivery := receiveSequence(t, queue, uint64(sequence))
+		assert.Equal(t, test.want, delivery.RunAt, "%v", test.runAt)
+		checkRunAt(t, queue, delivery.ID, test.want, test.runAt.String())
+	}
+}
+
+func TestRunAtStaysTheSame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := retryConfig(t, 0, time.Hour)
+		queue, directory := openTestQueue(t, config)
+		first, second := keyed(0, "a"), keyed(1, "a")
+		second.RunAt = time.Now().Add(time.Hour)
+		want := ceilMillis(second.RunAt)
+		submitEntries(t, queue, first, second)
+		second.RunAt = second.RunAt.Add(day)
+		submitEntries(t, queue, second)
+		time.Sleep(2 * time.Hour)
+		ackOne(t, queue, receiveSequence(t, queue, 0))
+		receive := func(after string) Delivery {
+			t.Helper()
+			delivery := receiveSequence(t, queue, 1)
+			assert.Equal(t, want, delivery.RunAt, after)
+			checkRunAt(t, queue, second.ID, want, "held after "+after)
+			return delivery
+		}
+		retryNow := func(after string) {
+			t.Helper()
+			checkRunAt(t, queue, second.ID, want, after)
+			require.NoError(t, errorOf(queue.RetryNow(t.Context(), second.ID)))
+		}
+
+		releaseHeld(t, queue, receive("a wait for the serial key").Token)
+		request := SnoozeRequest{Token: receive("a release").Token, Delay: time.Hour}
+		require.NoError(t, errorOf(queue.Snooze(t.Context(), request)))
+		retryNow("a snooze")
+		failed := FailRequest{Token: receive("RetryNow of a scheduled record").Token, Err: errWork}
+		require.NoError(t, errorOf(queue.Fail(t.Context(), failed)))
+		checkRunAt(t, queue, second.ID, want, "a failure")
+		failed = FailRequest{Token: receive("a retry").Token, Err: errWork, Final: true}
+		require.NoError(t, errorOf(queue.Fail(t.Context(), failed)))
+		retryNow("a death")
+
+		queue = reopened(t, queue, directory, config)
+		releaseHeld(t, queue, receive("RetryNow of a dead record and a restart").Token)
+		require.NoError(t, queue.Close(t.Context()))
+		resize := resizeRequest(t, directory)
+		resize.Next.MaxPendingItems++
+		require.NoError(t, errorOf(Resize(t.Context(), directory, resize)))
+		config.Policy = resize.Next
+		queue = reopened(t, queue, directory, config)
+		receive("Resize")
+
+		// The record is still held, so Open settles its attempt as after a crash.
+		queue = reopened(t, queue, directory, config)
+		require.Equal(t, RecoveryStats{Retried: 1}, queue.Snapshot().Recovered)
+		receive("an interrupted attempt")
 		require.NoError(t, queue.Close(t.Context()))
 	})
 }

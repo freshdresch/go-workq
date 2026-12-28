@@ -316,3 +316,29 @@ func TestFullDatabaseRetriesRecordsThatFreedTheirKeys(t *testing.T) {
 	}
 	assert.Zero(t, queue.Snapshot().Store.Counts.PendingItems)
 }
+
+func TestRetriedRecordDoesNotWaitForItsRunAtAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := retryConfig(t, 0, time.Hour)
+		queue, directory := openTestQueue(t, config)
+		planned := freeing(0, "a")
+		planned.RunAt = ceilMillis(time.Now().Add(day))
+		submitEntries(t, queue, planned)
+		require.NoError(t, errorOf(queue.RetryNow(t.Context(), planned.ID)))
+		failOne(t, queue, FailRequest{Final: true})
+		submitEntries(t, queue, keyed(1, "a"))
+		require.NoError(t, errorOf(queue.RetryNow(t.Context(), planned.ID)))
+		require.Equal(t, RecordBlocked, recordState(t, queue, 0))
+		checkCounts(t, queue, directory)
+
+		queue, err := Open(t.Context(), directory, config)
+		require.NoError(t, err)
+		freed := time.Now()
+		ackOne(t, queue, receiveSequence(t, queue, 1))
+		delivery := receiveSequence(t, queue, 0)
+		assert.Zero(t, time.Since(freed))
+		assert.Equal(t, planned.RunAt, delivery.RunAt)
+		releaseHeld(t, queue, delivery.Token)
+		checkCounts(t, queue, directory)
+	})
+}

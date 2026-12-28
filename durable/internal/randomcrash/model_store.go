@@ -159,6 +159,7 @@ func (m *model) matches(
 	same := state.failed == stored.failed && state.maximum == stored.maximum &&
 		sameFailure(state.failure, stored.failure) &&
 		state.limit == stored.limit && state.freesKey == stored.freesKey &&
+		state.runAt == stored.runAt &&
 		absorbs == stored.absorbs && (state.cancel != notCanceled) == stored.canceled
 	if !same {
 		return false
@@ -189,6 +190,7 @@ func (m *model) stateOf(ref recordRef, stored storedRecord) recordState {
 	state := recordState{
 		variant: uint8(max(stored.variant, 0)), failed: stored.failed, maximum: stored.maximum,
 		failure: stored.failure, limit: stored.limit, freesKey: stored.freesKey,
+		runAt: stored.runAt,
 	}
 	flagged := m.session.job(ref, stored.variant).flagged
 	state.spent = stored.pending() && flagged && !stored.absorbs

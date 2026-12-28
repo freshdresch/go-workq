@@ -18,7 +18,7 @@ const recordCharge Bytes = 2048
 const interruptedText = "attempt interrupted"
 
 const recordColumns = `SELECT r.id,r.state,r.failed_attempts,r.max_attempts,r.failed_at,
- r.state_at,r.accepted_at,r.priority,f.error,
+ r.state_at,r.accepted_at,r.run_at,r.priority,f.error,
  (SELECT CAST(name AS TEXT) FROM limits l WHERE l.number=r.limit_number),
  (SELECT codec FROM payloads p WHERE p.id=r.id),
  r.state<>6 AND (r.state<>3 OR r.frees_serial_key=0) AND EXISTS(SELECT 1 FROM receipts b
@@ -279,6 +279,7 @@ func (s *store) readRecord(
 
 func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 	var id, failed, maximum, failedAt, stateAt, acceptedAt []byte
+	var runAt []byte
 	var codec sql.RawBytes
 	var state int
 	var blocking, freesKey, stops, canceled bool
@@ -292,6 +293,7 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 		&failedAt,
 		&stateAt,
 		&acceptedAt,
+		&runAt,
 		&priority,
 		&text,
 		&limit,
@@ -340,6 +342,10 @@ func scanRecord(rows *sql.Rows, sessionMaximum Count) (Record, error) {
 		return Record{}, err
 	}
 	record.AcceptedAt, err = decodeTime(acceptedAt)
+	if err != nil {
+		return Record{}, err
+	}
+	record.RunAt, err = decodeRunAt(runAt)
 	if err != nil {
 		return Record{}, err
 	}

@@ -102,18 +102,24 @@ func (m *model) delivered(event Event) {
 	m.closure(ref, rec, event.Time)
 	rec.note(event)
 	readyAt := event.Since[0]
-	why := fmt.Sprintf("delivered as attempt %d of %d, ready at %d",
-		event.Attempt, event.Maximums[0], readyAt)
+	why := fmt.Sprintf("delivered as attempt %d of %d, ready at %d, planned for %d",
+		event.Attempt, event.Maximums[0], readyAt, event.RunAt[0])
 	m.keep(ref, rec, why, func(state *recordState) bool {
 		fits := (state.kind == ready || state.kind == taken) &&
 			int(state.variant) == event.Variants[0] && m.session.starts(state.limit) &&
 			state.failed+1 == event.Attempt && m.maximum(*state) == event.Maximums[0] &&
-			state.ready.fits(readyAt, event.At/1e6+1)
+			state.runAt == event.RunAt[0] && state.ready.fits(readyAt, event.At/1e6+1)
 		state.kind, state.token, state.ready = held, event.Serial, exactly(readyAt)
 		return fits && state.channelFits(event.Closed[0])
 	})
 	if event.Closed[0] {
 		m.round.saw("deliveries that arrived with a closed channel")
+	}
+	if event.RunAt[0] != 0 && event.Attempt > 1 {
+		m.round.saw("deliveries after a failure with a planned time")
+	}
+	if event.RunAt[0] > event.At/1e6 {
+		m.round.saw("deliveries before the planned time")
 	}
 	if m.staged {
 		m.checkOrder(event)
@@ -562,6 +568,7 @@ func (m *model) confirmsRecord(ref recordRef, result Event, seen observation) bo
 		result.FreesKey[0] == seen.freesKey && result.Stops[0] == state.stops(key) &&
 		result.Canceled[0] == (seen.cancel != notCanceled) &&
 		(!result.Blocking || key != "" && leads(state)) &&
+		result.RunAt[0] == seen.runAt &&
 		result.Limits[0] == int(seen.limit) && m.confirmsRecordTimes(ref, result, seen)
 	return fits && (seen.kind == taken || result.Held == (seen.kind == held))
 }

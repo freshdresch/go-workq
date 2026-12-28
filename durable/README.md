@@ -643,7 +643,31 @@ The reserve does not set aside disk space, so a full disk stops the session. If 
 
 `Entry.RunAt` sets the earliest time of the first delivery. Until then, the record is scheduled, also across restarts. Zero, or a time that has passed, means now. A repeated submission keeps the first accepted time. To change the time, drop the record and submit it under a new ID. `RetryNow` runs it at once.
 
+`Delivery.RunAt` and `Record.RunAt` keep the accepted time, rounded up to a millisecond, in every attempt and also after a retry, a snooze, `RetryNow`, or a restart. They keep a time that had passed too, and they are zero without one.
+
 A due record that is older than the ones of its priority that are now being delivered shares one load in ten of that priority with released and retried records. While a backlog never empties, delayed work above that share falls behind. Many records that become due at the same moment are made ready in the order of their due times, whatever their [priority](#set-priorities).
+
+### Skip a job that comes too late
+
+A job can run long after its time, such as after a downtime or a failure. With typed jobs, `job.ScheduledAt` is the time for which the job was planned, so the function can compare it with the clock:
+
+```go
+jobs.Handle(queue, func(ctx context.Context, job jobs.Job[MorningNews]) error {
+    planned := job.ScheduledAt
+    if !planned.IsZero() && time.Since(planned) > 2*time.Hour {
+        return nil // The morning is over.
+    }
+    return sendNews(ctx, job.Args.UserID)
+})
+
+_, err := queue.SubmitWith(ctx, MorningNews{UserID: user.ID}, jobs.Options{
+    RunAt: user.NextMorning(),
+})
+```
+
+- It is `Options.RunAt`, the `RunAt` of an [outbox row](#submit-jobs-with-a-database-transaction), or the time of a run of a [schedule](#run-a-periodic-job), in `time.Local`. It is zero for a job without one. A time that is not zero therefore does not mean a run of a schedule. `queue.PeriodicRun(job.ID)` recognizes one.
+- After `RetryNow`, the planned time can still be ahead.
+- **For something that can move, such as a meeting, read its present time from your own data.** A repeated submission with the same `Options.Key` keeps the first time.
 
 ### Run a periodic job
 
@@ -1124,7 +1148,7 @@ CREATE TABLE IF NOT EXISTS outbox(
 CREATE INDEX IF NOT EXISTS outbox_unsettled ON outbox(sequence) WHERE settled_at IS NULL;
 ```
 
-If you use `Priority`, `RunAt`, `MaxAttempts`, `LimitName`, `SkipIfWaiting`, or `FreeSerialKeyWhenDead`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the job gets the default, or with [typed jobs](#relay-typed-jobs) the option of its kind.
+If you use `Priority`, `RunAt`, `MaxAttempts`, `LimitName`, `SkipIfWaiting`, or `FreeSerialKeyWhenDead`, add a column for each, and fill in the field of the entry in `Unsettled`. Otherwise, the job gets the default, or with [typed jobs](#relay-typed-jobs) the option of its kind. Store the time of `RunAt` in the row, and do not compute it from the clock in `Unsettled`.
 
 **Set `synchronous=FULL`, or a power loss can keep the job and lose the change.** The driver `mattn/go-sqlite3` selects `NORMAL` by default. In its data source name, use `?_journal_mode=WAL&_synchronous=FULL&_txlock=immediate`. With `_txlock=immediate`, a transaction waits for the write lock at its start. Without it, one that reads first and then writes fails if the relay or another writer commits in between. On macOS, also run `PRAGMA fullfsync=1` on each connection, as the example does.
 
@@ -1270,6 +1294,7 @@ The relay cannot check these rules. Breaking one can lose, repeat, or reorder jo
 - **Never use an ID twice** for the life of the queue. The queue takes a second job with an old ID for a repeat and drops it. `AUTOINCREMENT` keeps SQLite from using the number of a deleted row again. **Give each table a producer of its own**, because two tables number their rows alike. If the ID is also the idempotency key at a service, this includes the tables of other installations that share the account there. After a restored backup, a recreated table, a reset sequence, or a failover to a replica that lagged, use a new producer for new rows.
 - **Never change a row after its commit**, except for its mark, and return the stored codec, payload, and serial key from `Unsettled`. If a new release encoded them differently, the queue would refuse a row whose job it already has.
 - **Relay each row to one queue only, with one relay at a time for each table.** Two queues would both run a job, because each has its own receipts, and two relays can reorder rows. Only one process can open a queue, so processes that share a table have different queues, and the table needs a column that names the queue. A lock in the database does not replace the column. A process that takes over the lock has another queue and would run the unsettled rows again.
+- **With a `RunAt`, return the same time for a row each time.** The queue keeps the first one that it gets, so a time from the clock can differ after a crash.
 - **With a `SerialKey`, return the rows of each key in the right order.** In SQLite, the numbers follow the commits, because there is only one writer. [Postgres needs a lock](#use-postgres).
 - **Select the rows by their mark**, never by a number above the last one, because a row with a lower number can commit later.
 - **Keep refused rows, and raise an alert.** What to do depends on the [reason](#refused-rows). A refused row does not stop the later rows of its serial key. To stop there instead, return an error from `Settle` for it, which stops the whole relay.

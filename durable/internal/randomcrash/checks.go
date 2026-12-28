@@ -205,12 +205,17 @@ func (r *round) checkQuiet(store *storeCopy, session *Session, openedAt int64, q
 	}
 
 	snapshot := quiet.Snapshot
-	delivery, ordinary := snapshot.Delivery, snapshot.Ordinary
-	if delivery.Held+delivery.Loaded != 0 || delivery.Retained != 0 ||
-		!snapshot.BacklogSince.IsZero() || ordinary.Commands != 0 || ordinary.Retained != 0 {
+	if hasWork(*snapshot) {
 		r.model.fail("a quiet queue has claims %+v, a backlog since %v, and commands %+v",
-			delivery, snapshot.BacklogSince, ordinary)
+			snapshot.Delivery, snapshot.BacklogSince, snapshot.Ordinary)
 	}
+}
+
+// hasWork reports whether a queue has claims, ready records, or commands.
+func hasWork(snapshot durable.Snapshot) bool {
+	delivery, ordinary := snapshot.Delivery, snapshot.Ordinary
+	return delivery.Held+delivery.Loaded != 0 || delivery.Retained != 0 ||
+		!snapshot.BacklogSince.IsZero() || ordinary.Commands != 0 || ordinary.Retained != 0
 }
 
 // checkUndrained requires that a drain that did not end left something to wait for, but nothing

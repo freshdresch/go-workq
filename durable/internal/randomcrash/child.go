@@ -363,13 +363,25 @@ func (c *child) poll() {
 }
 
 func (c *child) awaitQuiet(running *workers, rng *rand.Rand) {
+	const mostLooks = 5
 	c.settle(running, rng)
+	looks := 0
 	for start := time.Now(); time.Since(start) < 15*time.Second; {
 		c.poll()
-		if time.Now().UnixNano()-c.lastLog.Load() > c.session.quietAfter() {
-			c.logSnapshot("quiet")
-			return
+		if time.Now().UnixNano()-c.lastLog.Load() <= c.session.quietAfter() {
+			looks = 0
+			continue
 		}
+
+		snapshot := c.queue.Snapshot()
+		looks++
+		// A record can come due just now, before the log has its delivery. Work that stays is a
+		// mistake of the queue.
+		if hasWork(snapshot) && looks < mostLooks {
+			continue
+		}
+		c.log(Event{Kind: "quiet", Snapshot: &snapshot})
+		return
 	}
 }
 

@@ -370,9 +370,10 @@ func TestLayoutStartupValidationScratch(t *testing.T) {
 	logicalSizes := []int{
 		24, 32, 8, 56, 8, 24, 32, 8, 56, 8, // receipt and producer source/Scan copies
 		4, 4, 8, 8, 4, 4, 8, 8, // attempt column source/Scan copies
+		8, 8, // planned time source/Scan copies
 		int(reflect.TypeOf(sha256.New()).Elem().Size()), 32, 32, 8, 8,
 		136, 32, 48, // metadata, counts, decoded policy integers
-		11 * 16, 11 * 16, 2 * 16, 11 * 8, 8 * 24, 2 * 24, 2 * 16, // scan arguments and headers
+		18 * 16, 18 * 16, 2 * 16, 18 * 8, 8 * 24, 2 * 24, 2 * 16, // scan arguments and headers
 	}
 	for _, size := range logicalSizes {
 		logical += expectedAllocation(size)
@@ -395,7 +396,7 @@ func TestLayoutStartupValidationScratch(t *testing.T) {
 		}
 		metadata += expectedAllocation(size)
 	}
-	assert.LessOrEqual(t, schema, Bytes(116<<10))
+	assert.LessOrEqual(t, schema, Bytes(120<<10))
 	assert.LessOrEqual(t, logical, Bytes(96<<10))
 	assert.LessOrEqual(t, metadata, Bytes(64<<10))
 	t.Logf("startup separate phase bounds: schema=%d metadata=%d logical=%d logical-budget=%d",

@@ -503,6 +503,7 @@ func (c *child) lookupRecord(ctx context.Context, ref recordRef) {
 		result.Canceled = []bool{found.Canceled}
 		result.Limits = []int{int(limitNamed(found.LimitName))}
 		result.Times = [][2]int64{{millis(found.AcceptedAt), millis(found.FailedAt)}}
+		result.RunAt = []int64{millis(found.RunAt)}
 		result.Since = []int64{millis(found.ReadyAt), millis(found.DueAt), millis(found.DeadAt)}
 		return durable.Applied, nil
 	})

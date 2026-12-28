@@ -64,7 +64,7 @@ type Event struct {
 	Tokens   []int32          `json:",omitempty"`
 	Variants []int            `json:",omitempty"`
 	Maximums []int            `json:",omitempty"`
-	RunAt    []int64          `json:",omitempty"`
+	RunAt    []int64          `json:",omitempty"` // of each entry, or in ms of each record
 	Sizes    []int64          `json:",omitempty"` // of the payloads of a submission
 	Delay    int64            `json:",omitempty"`
 	Final    bool             `json:",omitempty"`

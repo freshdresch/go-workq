@@ -35,7 +35,7 @@ func (m *model) apply(run *command, state recordState, now int64) []recordState 
 		state.seen = observation{
 			kind: state.kind, variant: state.variant, failed: state.failed, maximum: state.maximum,
 			due: state.due, ready: state.ready, endedAt: state.endedAt, failure: state.failure,
-			limit: state.limit, freesKey: state.freesKey, cancel: state.cancel,
+			limit: state.limit, freesKey: state.freesKey, runAt: state.runAt, cancel: state.cancel,
 		}
 		return []recordState{state.returns(applied)}
 	}
@@ -80,6 +80,7 @@ func (m *model) applySubmit(run *command, state recordState, now int64) []record
 	}
 	runAt := run.RunAt[run.index]
 	due := exactly((runAt + 999_999) / 1e6)
+	stored.runAt = due.at // Nothing but the end of the record changes it.
 	if runAt <= now*1e6 {
 		stored.kind, stored.ready.at = ready, run.from()
 		nexts = append(nexts, stored)

@@ -27,9 +27,10 @@ func TestOutboxJobWithWrappedDispatch(t *testing.T) {
 	kind, payload, err := jobs.Encode(&note{"from a row"})
 	require.NoError(t, err)
 	id := durable.ID{Producer: durable.ProducerID("orders"), Sequence: 7}
+	planned := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
 	// The relay of durable/outbox submits its rows like this.
 	_, err = queue.Durable().SubmitBatch(t.Context(), []durable.Entry{
-		{ID: id, Codec: kind, Payload: payload},
+		{ID: id, Codec: kind, Payload: payload, RunAt: planned.UTC()},
 	})
 	require.NoError(t, err)
 
@@ -44,7 +45,9 @@ func TestOutboxJobWithWrappedDispatch(t *testing.T) {
 	}))
 	assert.Equal(t, 1, wrapped)
 	job, _ := ran.Load(id)
-	want := jobs.Job[note]{ID: id, Attempt: 1, MaxAttempts: 25, Args: note{"from a row"}}
+	want := jobs.Job[note]{
+		ID: id, Attempt: 1, MaxAttempts: 25, ScheduledAt: planned, Args: note{"from a row"},
+	}
 	assert.Equal(t, want, job)
 }
 

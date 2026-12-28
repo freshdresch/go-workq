@@ -167,7 +167,7 @@ func TestConfigExactRelationBoundaries(t *testing.T) {
 			cfg.Runtime.Batches.SubmitEncoded = 88 + 16384 + 64
 		}, func(cfg *Config) { cfg.Runtime.Batches.SubmitEncoded-- }},
 		{"delivery record", func(cfg *Config) {
-			cfg.Runtime.Delivery.Retained = 33472
+			cfg.Runtime.Delivery.Retained = 33488
 		}, func(cfg *Config) { cfg.Runtime.Delivery.Retained-- }},
 		{"read scratch", func(cfg *Config) {
 			cfg.Runtime.Delivery.ReadScratch = 17664

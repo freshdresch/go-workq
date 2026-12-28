@@ -529,7 +529,7 @@ type newRecord struct {
 }
 
 const insertReceiptQuery = `INSERT INTO receipts
- VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0,?7,?8,?9,?10,?11,?12)`
+ VALUES(?1,?2,?5,?3,NULL,zeroblob(4),?4,zeroblob(8),?6,0,?7,?8,?9,?10,?11,?12,?13)`
 
 func (s *store) insertRecord(ctx context.Context, record newRecord) error {
 	entry := record.entry
@@ -559,6 +559,7 @@ func (s *store) insertRecord(ctx context.Context, record newRecord) error {
 		entry.SkipIfWaiting,
 		record.limit,
 		entry.FreeSerialKeyWhenDead,
+		encodeRunAt(entry.RunAt),
 	)
 	if err != nil {
 		return err

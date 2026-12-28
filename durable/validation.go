@@ -417,7 +417,7 @@ func (s *store) validateRecordsObserved(
 		if err := rows.Scan(&key, &digest, &state, &order, &token, &attempts.failed,
 			&attempts.maximum, &attempts.failedAt, &attempts.stateAt, &attempts.started,
 			&attempts.acceptedAt, &attempts.key, &attempts.priority, &attempts.absorbsEqual,
-			&attempts.limit, &attempts.freesKey, &attempts.errorLength); err != nil {
+			&attempts.limit, &attempts.freesKey, &attempts.runAt, &attempts.errorLength); err != nil {
 			return counts, records, err
 		}
 		validState := state >= 0 && state <= receiptBlocked
@@ -589,13 +589,14 @@ func (m storeMetadata) validateStoredToken(stored []byte) error {
 // attemptColumns holds the columns of a receipt after ack_token, and the length of its error row.
 type attemptColumns struct {
 	failed, maximum, failedAt, stateAt, acceptedAt, key []byte
+	runAt                                               []byte
 	started, errorLength                                sql.NullInt64
 	priority, absorbsEqual, limit, freesKey             int64
 }
 
 func (a attemptColumns) scanDestinations() int {
 	return cap(a.failed) + cap(a.maximum) + cap(a.failedAt) + cap(a.stateAt) + cap(a.acceptedAt) +
-		cap(a.key)
+		cap(a.key) + cap(a.runAt)
 }
 
 // anyFailed requires a pending record's validated columns.
@@ -603,25 +604,30 @@ func (a attemptColumns) anyFailed() bool {
 	return binary.BigEndian.Uint32(a.failed) != 0
 }
 
+func validMillis(stored []byte, name string) (uint64, error) {
+	if len(stored) != 8 {
+		return 0, corrupt(name + " shape")
+	}
+	millis := binary.BigEndian.Uint64(stored)
+	if millis == 0 || millis > math.MaxInt64 {
+		return 0, corrupt(name)
+	}
+	return millis, nil
+}
+
 func (a attemptColumns) validate(state int, pending bool) error {
-	if len(a.stateAt) != 8 {
-		return corrupt("state time shape")
+	stateAt, err := validMillis(a.stateAt, "state time")
+	if err != nil {
+		return err
 	}
-	stateAt := binary.BigEndian.Uint64(a.stateAt)
-	if stateAt == 0 || stateAt > math.MaxInt64 {
-		return corrupt("state time")
-	}
-	if len(a.acceptedAt) != 8 {
-		return corrupt("acceptance time shape")
-	}
-	acceptedAt := binary.BigEndian.Uint64(a.acceptedAt)
-	if acceptedAt == 0 || acceptedAt > math.MaxInt64 {
-		return corrupt("acceptance time")
+	acceptedAt, err := validMillis(a.acceptedAt, "acceptance time")
+	if err != nil {
+		return err
 	}
 	if !pending {
 		empty := a.failed == nil && a.maximum == nil && a.failedAt == nil &&
 			!a.started.Valid && !a.errorLength.Valid && a.key == nil && a.priority == 0 &&
-			a.absorbsEqual == 0 && a.limit == 0 && a.freesKey == 0
+			a.absorbsEqual == 0 && a.limit == 0 && a.freesKey == 0 && a.runAt == nil
 		if !empty {
 			return corrupt("attempts of a finished record")
 		}
@@ -652,6 +658,11 @@ func (a attemptColumns) validate(state int, pending bool) error {
 	}
 	if _, err := decodeSerialKey(a.key); err != nil {
 		return err
+	}
+	if a.runAt != nil {
+		if _, err := validMillis(a.runAt, "planned time"); err != nil {
+			return err
+		}
 	}
 	if a.priority < int64(PriorityLow) || a.priority > int64(PriorityHigh) {
 		return corrupt("priority")
@@ -850,5 +861,7 @@ const validationReceiptsQuery = `SELECT
  CASE WHEN typeof(absorbs_equal)='integer' THEN absorbs_equal ELSE -1 END,
  CASE WHEN typeof(limit_number)='integer' THEN limit_number ELSE -1 END,
  CASE WHEN typeof(frees_serial_key)='integer' THEN frees_serial_key ELSE -1 END,
+ CASE WHEN run_at IS NULL THEN NULL
+ WHEN typeof(run_at)='blob' AND length(run_at)=8 THEN run_at ELSE x'00' END,
  (SELECT CASE WHEN typeof(error)='blob' THEN length(error) ELSE -1 END
  FROM failures WHERE failures.id=receipts.id) FROM receipts ORDER BY id`

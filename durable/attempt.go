@@ -138,6 +138,23 @@ func decodeTime(stored []byte) (time.Time, error) {
 	return time.UnixMilli(int64(millis)), nil
 }
 
+// encodeRunAt returns nil, which binds SQL NULL, for an entry without a planned time.
+func encodeRunAt(at time.Time) []byte {
+	if at.IsZero() {
+		return nil
+	}
+	stored := storedMillis(ceilMillis(at))
+	return stored[:]
+}
+
+// decodeRunAt returns the zero time for a stored NULL.
+func decodeRunAt(stored []byte) (time.Time, error) {
+	if stored == nil {
+		return time.Time{}, nil
+	}
+	return decodeTime(stored)
+}
+
 // failAttempt counts an attempt that started. A zero dueAt makes the record dead at failedAt. With
 // one attempt left, the record absorbs no equal entry anymore, because that one gets more attempts.
 func (s *store) failAttempt(
