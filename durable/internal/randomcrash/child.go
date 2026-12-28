@@ -27,7 +27,6 @@ type attempt struct {
 type child struct {
 	session Session
 	queue   *durable.Queue
-	source  *versions
 	serial  atomic.Int32
 	newest  []atomic.Uint64
 	tidy    atomic.Bool // The session ends soon, and nothing may stay held.
@@ -87,13 +86,6 @@ func runChild(path string) error {
 
 func (c *child) online() error {
 	session := &c.session
-	if session.Jobs > 0 {
-		source, err := openVersions(session.Versions)
-		if err != nil {
-			return err
-		}
-		c.source = source
-	}
 	c.newest = make([]atomic.Uint64, len(session.Newest))
 	c.producers = make([]sync.RWMutex, len(session.Newest))
 	for i, sequence := range session.Newest {

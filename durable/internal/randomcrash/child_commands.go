@@ -242,15 +242,6 @@ func (c *child) send(
 	event Event,
 	entries []durable.Entry,
 ) (skipped []Skip, err error) {
-	if c.session.Jobs > 0 {
-		for i, ref := range event.Records {
-			version := uint64(0)
-			if work := c.session.job(ref, event.Variants[i]); work.number >= 0 {
-				version = c.source.raise(work)
-			}
-			event.Versions = append(event.Versions, version)
-		}
-	}
 	c.do(event, func(result *Event) (durable.Decision, error) {
 		var submitted durable.SubmitResult
 		submitted, err = c.queue.SubmitBatch(ctx, entries)

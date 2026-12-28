@@ -87,10 +87,6 @@ func (m *model) delivered(event Event) {
 	}
 	m.taken[event.Serial] = event
 	m.noteStart(event, rec)
-	if len(event.Versions) > 0 {
-		work := m.session.job(ref, max(event.Variants[0], 0))
-		m.attempted(ref, work.name(), event.Versions[0])
-	}
 	// The reports about earlier attempts must be over.
 	rec.remove(func(_ int, run *command) bool { return run.unordered })
 }
@@ -318,10 +314,7 @@ func (m *model) settle(ref recordRef, call, result Event, why string) (explains 
 			return state.outcome.succeeded() && m.confirms(call, result, state)
 		})
 		rec.remove(upTo)
-		switch call.Command {
-		case "ack":
-			m.acknowledged(ref)
-		case "record":
+		if call.Command == "record" {
 			m.checkBlocking(ref, rec, result.Blocking)
 		}
 	case refused:

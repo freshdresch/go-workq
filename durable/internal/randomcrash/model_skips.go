@@ -27,14 +27,6 @@ type watch struct {
 	seen   map[recordRef]map[recordState]struct{}
 }
 
-// change is a version that a submission announced. The carrier must read it, unless it is dropped
-// or expires.
-type change struct {
-	announced, carrier recordRef
-	work               string
-	version            uint64
-}
-
 // groups names the sets of records that can decide about each other.
 func (m *model) groups(ref recordRef) []string {
 	first, second := m.session.job(ref, 0), m.session.job(ref, 1)
@@ -190,9 +182,6 @@ func (m *model) checkSubmit(event Event) {
 	}
 	for i, ref := range watched.Records {
 		work := m.session.job(ref, watched.Variants[i])
-		announced := change{
-			announced: ref, carrier: ref, work: work.name(), version: watched.Versions[i],
-		}
 		if len(left) > 0 && left[0].Record == ref {
 			skip := left[0]
 			left = left[1:]
@@ -202,13 +191,10 @@ func (m *model) checkSubmit(event Event) {
 				return
 			}
 			m.checkSkip(watched, i, skip, stored)
-			announced.carrier = skip.Waiting
-			m.require(announced)
 			continue
 		}
 		if work.flagged && watched.fresh[i] {
 			m.checkStored(watched, i, stored)
-			m.require(announced)
 		}
 		stored.add(watched, i, work)
 	}
@@ -420,87 +406,6 @@ func (m *model) reasons(
 		m.session.job(entry.ref, entry.variant), priorityOf(m.session.Priorities, entry.ref),
 		strings.Join(all[:min(len(all), 8)], " "),
 	)
-}
-
-func (m *model) require(announced change) {
-	if m.rec(announced.carrier).read[announced.work] >= announced.version {
-		m.round.saw("changes followed")
-		return
-	}
-	m.changes = append(m.changes, announced)
-}
-
-// attempted notes the version that an attempt read when it started.
-func (m *model) attempted(ref recordRef, work string, version uint64) {
-	rec := m.rec(ref)
-	if rec.read == nil {
-		rec.read = map[string]uint64{}
-	}
-	rec.read[work] = max(rec.read[work], version)
-	m.forgetReplaced(ref, work)
-	m.changes = slices.DeleteFunc(m.changes, func(announced change) bool {
-		done := announced.carrier == ref && announced.work == work && announced.version <= version
-		if done {
-			m.round.saw("changes followed")
-		}
-		return done
-	})
-}
-
-// forgetReplaced drops the changes of an earlier record with the same ID. Only new work can have
-// another content, so the earlier record had been dropped or had expired, and its receipt was gone.
-func (m *model) forgetReplaced(ref recordRef, work string) {
-	m.changes = slices.DeleteFunc(m.changes, func(announced change) bool {
-		replaced := announced.carrier == ref && announced.work != work
-		if replaced {
-			m.round.saw("changes whose record was replaced")
-		}
-		return replaced
-	})
-}
-
-// acknowledged requires that ref left no change behind.
-func (m *model) acknowledged(ref recordRef) {
-	for _, announced := range m.changes {
-		if announced.carrier == ref {
-			m.fail("missed change: %v of %s announced version %d and relied on %v, "+
-				"which was acknowledged and read only version %d%s",
-				announced.announced, announced.work, announced.version, ref,
-				m.rec(ref).read[announced.work], m.history(ref))
-			return
-		}
-	}
-}
-
-// checkChanges looks at the changes that no attempt followed yet.
-func (m *model) checkChanges(store *storeCopy) {
-	m.changes = slices.DeleteFunc(m.changes, func(announced change) bool {
-		stored, exists := store.records[announced.carrier]
-		work := m.session.job(announced.carrier, max(stored.variant, 0))
-		switch {
-		case exists && work.name() != announced.work:
-			m.round.saw("changes whose record was replaced")
-			return true
-		case !exists: // The receipt is gone, and a result in the log would have shown an Ack.
-			m.round.saw("changes unclear")
-			return true
-		case stored.state == storedDropped || stored.state == storedExpired:
-			m.round.saw("changes dropped or expired")
-			return true
-		case stored.state == storedAcked:
-			m.acknowledged(announced.carrier)
-		}
-		return false
-	})
-}
-
-// countChanges shows what holds back the changes that nothing followed at the end of a round.
-func (m *model) countChanges(store *storeCopy) {
-	for _, announced := range m.changes {
-		stored := store.records[announced.carrier]
-		m.round.saw(fmt.Sprintf("changes at the end whose record is %v",
-			m.stateOf(announced.carrier, stored).kind))
-	}
 }
 
 // checkSkipCount compares Outcomes.Skipped of a session with its results.

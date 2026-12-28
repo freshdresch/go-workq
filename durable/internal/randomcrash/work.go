@@ -4,14 +4,10 @@ package main
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
-	"io"
 	"math/rand/v2"
-	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/freshdresch/go-workq/durable"
@@ -84,7 +80,7 @@ func (s *Session) job(ref recordRef, variant int) job {
 	return jobOf(s.Content, s.Jobs, s.Keys, ref, variant)
 }
 
-// name identifies the work whose versions the source counts.
+// name identifies a piece of work.
 func (j job) name() string { return fmt.Sprintf("%d/%s", j.number, j.key) }
 
 // content is fixed for a record and a variant. Variant 1 is a conflicting retry.
@@ -251,13 +247,18 @@ func (s *Session) newBudgets() map[limitID]int64 {
 	return budgets
 }
 
-// usualLimit is mostly the same for equal work, so that entries are still skipped.
-func (s *Session) usualLimit(ref recordRef, variant int) limitID {
-	source := rand.NewPCG(s.Content+3, uint64(ref.Producer)<<40|ref.Sequence)
+// usual makes a choice below limit that is the same for equal work, so that entries are still
+// skipped. Each purpose needs a number of its own.
+func (s *Session) usual(purpose uint64, ref recordRef, variant, limit int) int {
+	source := rand.NewPCG(s.Content+purpose, uint64(ref.Producer)<<40|ref.Sequence)
 	if work := s.job(ref, variant); work.number >= 0 {
-		source = rand.NewPCG(s.Content+4, uint64(work.number))
+		source = rand.NewPCG(s.Content-purpose, uint64(work.number))
 	}
-	share := rand.New(source).IntN(100)
+	return rand.New(source).IntN(limit)
+}
+
+func (s *Session) usualLimit(ref recordRef, variant int) limitID {
+	share := s.usual(3, ref, variant, 100)
 	switch {
 	case share < 50:
 		return noLimit
@@ -297,68 +298,8 @@ func (c *child) chooseLimit(rng *rand.Rand, ref recordRef, variant int, mayMiss 
 	return id
 }
 
-// usualLeave is mostly the same for equal work, so that entries are still skipped.
 func (s *Session) usualLeave(ref recordRef, variant int) bool {
-	if s.Keys == 0 {
-		return false
-	}
-	source := rand.NewPCG(s.Content+5, uint64(ref.Producer)<<40|ref.Sequence)
-	if work := s.job(ref, variant); work.number >= 0 {
-		source = rand.NewPCG(s.Content+6, uint64(work.number))
-	}
-	return rand.New(source).IntN(10) < 6
-}
-
-// versions is the source of truth that the handlers read. A write to a file survives a kill of the
-// process, because the kernel has it.
-type versions struct {
-	mu     sync.Mutex
-	file   *os.File
-	values [256]uint64
-}
-
-func openVersions(path string) (*versions, error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	source := &versions{file: file}
-	raw := make([]byte, 8*len(source.values))
-	if _, err := file.ReadAt(raw, 0); err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
-	}
-	for i := range source.values {
-		source.values[i] = binary.BigEndian.Uint64(raw[8*i:])
-	}
-	return source, nil
-}
-
-func (j job) slot() int {
-	line := 0
-	if j.key != "" {
-		_, err := fmt.Sscanf(j.key, "key-%d", &line)
-		must(err) // jobOf made the key.
-		line++
-	}
-	return j.number*8 + line
-}
-
-func (v *versions) raise(work job) uint64 {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	slot := work.slot()
-	v.values[slot]++
-	var raw [8]byte
-	binary.BigEndian.PutUint64(raw[:], v.values[slot])
-	_, err := v.file.WriteAt(raw[:], int64(8*slot))
-	must(err)
-	return v.values[slot]
-}
-
-func (v *versions) read(work job) uint64 {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.values[work.slot()]
+	return s.Keys > 0 && s.usual(4, ref, variant, 10) < 6
 }
 
 // heldBack reports whether the session never starts a stored record because of its limit.

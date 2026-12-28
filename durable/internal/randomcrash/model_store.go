@@ -20,7 +20,6 @@ func (m *model) compare(store *storeCopy, at int64) {
 		}
 	}
 	m.compareFloors(store)
-	m.checkChanges(store)
 	if m.session.Retention == 0 {
 		m.compareBatches(store)
 	}

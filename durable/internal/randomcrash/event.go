@@ -33,8 +33,7 @@ type Session struct {
 	MaxPayload int
 	Keys       int // number of serial keys, 0 for none
 	Priorities bool
-	Jobs       int    // number of payloads that records share, 0 for none
-	Versions   string // file with the version of each piece of work
+	Jobs       int // number of payloads that records share, 0 for none
 
 	Run         time.Duration
 	End         string // kill, abort, close, closecanceled, cancel, drain, quiet, or stage
@@ -77,7 +76,6 @@ type Event struct {
 	Times    [][2]int64       `json:",omitempty"` // in ms, 0 for none, accepted and finished or failed
 	At       int64            `json:",omitempty"` // in ms for the due time of a result
 	Statuses []int            `json:",omitempty"`
-	Versions []uint64         `json:",omitempty"` // raised by a submission, or read
 	Skips    []Skip           `json:",omitempty"`
 	Limits   []int            `json:",omitempty"` // limitID of each entry or record
 	Began    int64            `json:",omitempty"` // when the call began

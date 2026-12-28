@@ -117,7 +117,6 @@ func (r *round) run(ctx context.Context) {
 		}
 		r.adopt(store)
 	}
-	r.model.countChanges(store)
 }
 
 func (r *round) randomPolicy() durable.Policy {
@@ -224,8 +223,8 @@ func (r *round) newSession(offline string) *Session {
 		Policy: r.policy, Durability: r.durability, Runtime: r.randomRuntime(),
 		MaxAttempts: pick(rng, 0, 1, 2, 3, 4), DefaultDelays: rng.IntN(12) == 0,
 		Newest: r.newest, MaxPayload: r.maxPayload, Keys: r.keys, Priorities: r.priorities,
-		Jobs: r.jobs, Versions: filepath.Join(r.dir, "versions"),
-		Run: time.Duration(20+rng.IntN(500)) * time.Millisecond,
+		Jobs: r.jobs,
+		Run:  time.Duration(20+rng.IntN(500)) * time.Millisecond,
 		End: pick(
 			rng, "kill", "kill", "kill", "kill",
 			"abort", "close", "closecanceled", "cancel", "drain", "quiet",

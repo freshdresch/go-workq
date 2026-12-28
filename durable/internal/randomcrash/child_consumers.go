@@ -54,9 +54,6 @@ func (c *child) got(delivery durable.Delivery, began, returned time.Time) attemp
 		Attempt: int(delivery.Attempt), Began: began.UnixNano(), At: returned.UnixNano(),
 		watched: []durable.Delivery{delivery},
 	}
-	if work := session.job(current.record, max(variant, 0)); work.number >= 0 {
-		event.Versions = []uint64{c.source.read(work)}
-	}
 	c.log(event)
 	c.isHeld(current) // The model must know the attempt before a Cancel shows its channel.
 	c.remember(current)

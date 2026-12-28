@@ -152,8 +152,7 @@ type recordModel struct {
 	commands []*command
 	history  []Event
 	groups   []string
-	canceled bool              // There was a Cancel.
-	read     map[string]uint64 // the newest version of each piece of work that an attempt read
+	canceled bool // There was a Cancel.
 }
 
 // model holds every state that each record can be in. It learns from the log of a session and then
@@ -177,7 +176,6 @@ type model struct {
 
 	watches           map[int32]*watch
 	live              map[string]map[recordRef]struct{} // records that can be pending, by group
-	changes           []change                          // not read by an attempt yet
 	submitted         map[recordRef]int                 // by this session, or stored before it
 	skips, maybeSkips int
 
