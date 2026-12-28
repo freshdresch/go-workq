@@ -88,8 +88,8 @@ type schedule struct {
 	since time.Time
 }
 
-// start is the last start of Run or the last change of the times, whichever came later. Its
-// address says whether a schedule has restarted.
+// start is the last start of Run or the last change of the times, whichever came later. A set that
+// does not change the times keeps the same one.
 type start struct {
 	at    time.Time
 	times Times
@@ -132,14 +132,14 @@ func (q *Queue) Schedule(periodic Periodic) {
 	if err != nil {
 		panic("jobs: " + err.Error())
 	}
-	added.restart(wallClock())
+	added.setStart(wallClock())
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.sealed != "" {
 		panic(fmt.Sprintf("jobs: Schedule %q after %s", added.name, q.sealed))
 	}
-	state, err := q.stateOf(added)
+	state, err := q.findOrCreateState(added)
 	if err != nil {
 		panic("jobs: " + err.Error())
 	}
@@ -163,12 +163,14 @@ func (q *Queue) newSchedule(periodic Periodic) (*schedule, error) {
 	if err != nil {
 		return nil, fmt.Errorf("Args of schedule %q: %w", name, err)
 	}
-	size, limit := durable.Bytes(len(entry.Payload)), q.durable.Snapshot().Store.Policy.MaxPayload
+	size := durable.Bytes(len(entry.Payload))
+	limit := q.durable.Snapshot().Store.Policy.MaxPayload
 	if size > limit {
 		return nil, fmt.Errorf(
 			"Args of schedule %q have %d bytes, above MaxPayload of %d", name, size, limit,
 		)
 	}
+
 	if periodic.Times == nil {
 		return nil, fmt.Errorf("schedule %q without Times", name)
 	}
@@ -180,6 +182,7 @@ func (q *Queue) newSchedule(periodic Periodic) (*schedule, error) {
 			return nil, fmt.Errorf("Times of schedule %q: %w", name, err)
 		}
 	}
+
 	found, err := q.registered(entry.Codec)
 	if err != nil {
 		return nil, fmt.Errorf("schedule %q: %w", name, err)
@@ -194,13 +197,19 @@ func (q *Queue) newSchedule(periodic Periodic) (*schedule, error) {
 	}, nil
 }
 
-// restart is for a schedule that no other goroutine has yet.
-func (s *schedule) restart(now time.Time) {
-	s.start, s.since = &start{at: now, times: s.times}, now
+// setStart is for a schedule that no other goroutine has yet.
+func (s *schedule) setStart(now time.Time) {
+	s.start = &start{at: now, times: s.times}
+	s.since = now
 }
 
-// stateOf returns the state of the name, and creates it if needed. The caller holds the mutex.
-func (q *Queue) stateOf(added *schedule) (*nameState, error) {
+// restartedSince also reports a removal, for which s is nil.
+func (s *schedule) restartedSince(earlier *schedule) bool {
+	return s == nil || earlier == nil || s.start != earlier.start
+}
+
+// findOrCreateState needs the mutex of the queue.
+func (q *Queue) findOrCreateState(added *schedule) (*nameState, error) {
 	state := q.names[added.hash]
 	if state == nil {
 		state = &nameState{name: added.name}
@@ -335,22 +344,23 @@ func (q *Queue) dispatchRun(
 // startRun counts the function of the present schedule as running, or returns why not to call it.
 func (q *Queue) startRun(state *nameState, at time.Time) (*schedule, error) {
 	q.mu.Lock()
-	judged := state.present
+	asked := state.present
 	q.mu.Unlock()
-	if judged == nil {
+	if asked == nil {
 		return nil, ErrStaleRun
 	}
-	verdict := judged.judge(at)
+	verdict := asked.checkTimeBelongs(at)
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	present := state.present
-	if present == nil || present.start != judged.start {
+	if present.restartedSince(asked) {
 		return nil, errRestarted
 	}
 	if verdict != nil {
 		return present, verdict
 	}
+
 	if state.latest.After(wallClock()) {
 		state.latest = time.Time{}
 	}
@@ -360,6 +370,7 @@ func (q *Queue) startRun(state *nameState, at time.Time) (*schedule, error) {
 	if present.latestOnly && state.running > 0 {
 		return present, fmt.Errorf("another run is still running: %w", ErrSkippedRun)
 	}
+
 	state.running++
 	if at.After(state.latest) {
 		state.latest = at
@@ -367,8 +378,8 @@ func (q *Queue) startRun(state *nameState, at time.Time) (*schedule, error) {
 	return present, nil
 }
 
-// judge returns ErrStaleRun, or an error of the rule, or nil if the time belongs to the schedule.
-func (s *schedule) judge(at time.Time) error {
+// checkTimeBelongs returns ErrStaleRun, or an error of the rule, or nil if the run is to start.
+func (s *schedule) checkTimeBelongs(at time.Time) error {
 	if !at.After(s.start.at) {
 		return nil
 	}

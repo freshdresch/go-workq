@@ -22,19 +22,24 @@ const (
 // storing stores the runs of all schedules during one call of Run, in one goroutine.
 type storing struct {
 	queue *Queue
-	// planned belongs to the storing goroutine, except what the mutex of the queue guards.
-	planned []*planned
-	// wake has a value after a run started.
+	// planned belongs to the storing goroutine, and has the hash of the name as its key.
+	planned map[uint64]*planned
+	// wake has a value after a run started or a schedule changed.
 	wake chan struct{}
 
 	mu sync.Mutex
 	// started has the runs that Dispatch got since the storing goroutine last took them.
 	started []durable.ID
+	// changed has the names whose schedules started since then.
+	changed []*nameState
 }
 
+// planned is the plan for a name. It stays after a removal, because its runs still wait.
 type planned struct {
-	*schedule
-	plan plan
+	state *nameState
+	// schedule is the one that the plan follows.
+	schedule *schedule
+	plan     plan
 	// lookAt has the monotonic clock, so a change of the wall clock does not move it.
 	lookAt time.Time
 }
@@ -48,14 +53,16 @@ func (q *Queue) runWithSchedules(ctx context.Context) error {
 		}
 	}
 
+	if q.onProblem == nil {
+		return worker.Run(ctx, q.durable, q.worker)
+	}
+
 	storing := q.beginStoring()
 	defer q.endStoring()
 	storingCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	var goroutine sync.WaitGroup
-	if scheduled {
-		goroutine.Go(func() { storing.run(storingCtx) })
-	}
+	goroutine.Go(func() { storing.run(storingCtx) })
 	err := worker.Run(ctx, q.durable, q.worker)
 	stop()
 	goroutine.Wait()
@@ -84,23 +91,20 @@ func (q *Queue) beginStoring() *storing {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	now := wallClock()
-	added := &storing{queue: q, wake: make(chan struct{}, 1)}
+	q.storing = &storing{
+		queue: q, planned: make(map[uint64]*planned), wake: make(chan struct{}, 1),
+	}
 	for _, state := range q.names {
 		state.latest = time.Time{}
 		if state.present == nil {
 			continue
 		}
 		restarted := *state.present
-		restarted.restart(now)
+		restarted.setStart(now)
 		state.present = &restarted
-		added.planned = append(
-			added.planned, &planned{schedule: &restarted, plan: plan{times: restarted.times}},
-		)
+		q.storing.changed = append(q.storing.changed, state)
 	}
-	if len(added.planned) > 0 {
-		q.storing = added
-	}
-	return added
+	return q.storing
 }
 
 func (q *Queue) endStoring() {
@@ -114,18 +118,24 @@ func (s *storing) noteStart(id durable.ID) {
 	s.mu.Lock()
 	s.started = append(s.started, id)
 	s.mu.Unlock()
+	s.wakeUp()
+}
+
+func (s *storing) wakeUp() {
 	select {
 	case s.wake <- struct{}{}:
 	default:
 	}
 }
 
-func (s *storing) takeStarted() []durable.ID {
+func (s *storing) takeStartsAndChanges() (started []durable.ID, changed []*nameState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	started := s.started
+	started = s.started
+	changed = s.changed
 	s.started = nil
-	return started
+	s.changed = nil
+	return started, changed
 }
 
 // run ends with ctx, or once the queue accepts no more records.
@@ -139,7 +149,7 @@ func (s *storing) run(ctx context.Context) {
 		case <-s.wake:
 		case <-timer.C:
 		}
-		s.applyStarted()
+		s.applyStartsAndChanges()
 		for _, each := range s.planned {
 			if time.Until(each.lookAt) > 0 {
 				continue
@@ -150,7 +160,9 @@ func (s *storing) run(ctx context.Context) {
 			wait := s.look(ctx, each)
 			each.lookAt = time.Now().Add(wait)
 		}
-		timer.Reset(s.untilNextLook())
+		if len(s.planned) > 0 {
+			timer.Reset(s.untilNextLook())
+		}
 	}
 }
 
@@ -158,16 +170,22 @@ func (s *storing) ended(ctx context.Context) bool {
 	return ctx.Err() != nil || s.queue.durable.Snapshot().AdmissionStopped
 }
 
-// applyStarted passes the starts to the plans, and lets it look at those schedules at once.
-func (s *storing) applyStarted() {
-	for _, id := range s.takeStarted() {
+// applyStartsAndChanges lets run look at once at each schedule that has one.
+func (s *storing) applyStartsAndChanges() {
+	started, changed := s.takeStartsAndChanges()
+	for _, id := range started {
 		hash, at, _ := splitPeriodicID(id)
-		for _, each := range s.planned {
-			if each.hash == hash {
-				each.plan.remove(at)
-				each.lookAt = time.Time{}
-			}
+		if each := s.planned[hash]; each != nil {
+			each.plan.remove(at)
+			each.lookAt = time.Time{}
 		}
+	}
+	for _, state := range changed {
+		hash := hashName(state.name)
+		if s.planned[hash] == nil {
+			s.planned[hash] = &planned{state: state}
+		}
+		s.planned[hash].lookAt = time.Time{}
 	}
 }
 
@@ -179,13 +197,38 @@ func (s *storing) untilNextLook() time.Duration {
 	return wait
 }
 
-// look does what the plan of a schedule wants now, and returns how long to wait.
+// updatePlan reports whether there is a schedule.
+func (s *storing) updatePlan(each *planned) bool {
+	s.queue.mu.Lock()
+	present := each.state.present
+	s.queue.mu.Unlock()
+	if present == nil {
+		return false
+	}
+	switch {
+	case present.restartedSince(each.schedule):
+		each.plan.restartWith(present.times, present.start.at)
+	case each.schedule != present:
+		each.plan.replaceRule(present.times, wallClock())
+	}
+	each.schedule = present
+	return true
+}
+
+// look does what the plan of a schedule wants now, and returns how long to wait. The schedule can
+// change during each step.
 func (s *storing) look(ctx context.Context, each *planned) time.Duration {
+	if !s.updatePlan(each) {
+		return longestLook
+	}
 	s.removeEnded(ctx, each)
 	for range mostSteps {
+		if !s.updatePlan(each) {
+			return longestLook
+		}
 		next := each.plan.look(wallClock())
 		if next.problem != nil {
-			s.report(ctx, each.problem(next.at, next.problem))
+			s.report(ctx, each.schedule.problem(next.at, next.problem))
 			continue
 		}
 		if next.store.IsZero() {
@@ -197,7 +240,7 @@ func (s *storing) look(ctx context.Context, each *planned) time.Duration {
 			continue
 		}
 		each.plan.addFailure(next.store, wallClock())
-		s.report(ctx, each.problem(next.store, err))
+		s.report(ctx, each.schedule.problem(next.store, err))
 	}
 	return firstPause
 }
@@ -225,24 +268,23 @@ func (s *storing) store(
 	return len(result.Existing) == 0, err
 }
 
-// removeEnded looks up the overdue runs, because one can end without a start, such as by a Drop.
+// removeEnded looks up the oldest overdue run, because it can end without a start, such as by a
+// Drop. The others do not matter before, and there can be more of them than a lookup takes.
 func (s *storing) removeEnded(ctx context.Context, each *planned) {
-	overdue := each.plan.overdue(wallClock())
-	if len(overdue) == 0 {
-		return
-	}
-	ids := make([]durable.ID, len(overdue))
-	for index, at := range overdue {
-		ids[index] = PeriodicID(each.name, at)
-	}
-	statuses, err := s.queue.durable.Lookup(ctx, ids)
-	if err != nil {
-		s.report(ctx, each.problem(overdue[0], err))
-		return
-	}
-	for index, status := range statuses {
-		if status.Kind != durable.StatusPending {
-			each.plan.remove(overdue[index])
+	for {
+		oldest := each.plan.oldestOverdue(wallClock())
+		if oldest == nil {
+			return
 		}
+		id := PeriodicID(each.state.name, oldest.at)
+		statuses, err := s.queue.durable.Lookup(ctx, []durable.ID{id})
+		if err != nil {
+			s.report(ctx, each.schedule.problem(oldest.at, err))
+			return
+		}
+		if statuses[0].Kind == durable.StatusPending {
+			return
+		}
+		each.plan.remove(oldest.at)
 	}
 }

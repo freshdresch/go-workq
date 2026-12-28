@@ -22,7 +22,10 @@ var errNoTimes = errors.New(
 // what happened, and has no lock, no store, and no goroutine. The storing goroutine owns it.
 type plan struct {
 	times Times
-	// waiting has the runs that this call stored anew and that have neither started nor ended.
+	// start is when the schedule started, or an earlier moment to which the clock moved back since.
+	start time.Time
+	// waiting has the runs that this call stored anew and that have neither started nor ended. Some
+	// can be from before the start.
 	waiting []waitingRun
 	// stored has the times that need no submission. It forgets those that no decision needs.
 	stored []time.Time
@@ -74,6 +77,26 @@ func (p *pause) left(now time.Time) time.Duration {
 	return max(p.length-elapsed, 0)
 }
 
+// restartWith begins anew with a rule. The waiting runs stay, because they can still hold up the
+// schedule.
+func (p *plan) restartWith(times Times, start time.Time) {
+	*p = plan{times: times, start: start, waiting: p.waiting}
+}
+
+// replaceRule goes on with a rule that has the same next times. It forgets the stored times ahead
+// that the rule does not have, or they would look like a fault of the rule.
+func (p *plan) replaceRule(times Times, now time.Time) {
+	p.times = times
+	p.stored = slices.DeleteFunc(p.stored, func(at time.Time) bool {
+		if !at.After(now) {
+			return false
+		}
+		// After an error, the time counts as unknown, and storing it again changes nothing.
+		found, _ := hasTime(times, at)
+		return !found
+	})
+}
+
 // addStored notes that the queue has the run. It counts as waiting only if this call stored it.
 func (p *plan) addStored(at time.Time, anew bool, now time.Time) {
 	p.stored = append(p.stored, at)
@@ -99,18 +122,12 @@ func (p *plan) remove(at time.Time) {
 	p.waiting = slices.DeleteFunc(p.waiting, func(run waitingRun) bool { return run.at.Equal(at) })
 }
 
-func (p *plan) overdue(now time.Time) []time.Time {
-	var overdue []time.Time
-	for _, run := range p.waiting {
-		if !run.at.After(now) {
-			overdue = append(overdue, run.at)
-		}
-	}
-	return overdue
-}
-
 func (p *plan) isStored(at time.Time) bool {
 	return slices.ContainsFunc(p.stored, at.Equal)
+}
+
+func (p *plan) isWaiting(at time.Time) bool {
+	return slices.ContainsFunc(p.waiting, func(run waitingRun) bool { return run.at.Equal(at) })
 }
 
 func (p *plan) storedBetween(after, before time.Time) time.Time {
@@ -126,7 +143,7 @@ func (p *plan) look(now time.Time) decision {
 	if left := p.rulePause.left(now); left > 0 {
 		return decision{wait: min(left, longestLook)}
 	}
-	next, err := p.decide(now)
+	next, err := p.nextDecision(now)
 	if err != nil {
 		p.rulePause.extend(now)
 		return decision{problem: err}
@@ -137,17 +154,28 @@ func (p *plan) look(now time.Time) decision {
 	return next
 }
 
-func (p *plan) decide(now time.Time) (decision, error) {
-	first, err := nextTime(p.times, now)
+func (p *plan) nextDecision(now time.Time) (decision, error) {
+	if p.start.After(now) {
+		p.start = now
+	}
+
+	from := now
+	if !p.asked {
+		// A time that passed since the start is stored late.
+		from = p.start
+	}
+	first, err := nextTime(p.times, from)
 	if err != nil {
 		return decision{}, err
 	}
+
 	if !p.asked {
 		p.asked = true
 		if first.IsZero() {
 			return decision{problem: errNoTimes}, nil
 		}
 	}
+
 	p.forget(now)
 	if between := p.storedBetween(now, first); !between.IsZero() {
 		return decision{}, fmt.Errorf(
@@ -209,6 +237,9 @@ func (p *plan) skipTimes(overdue *waitingRun, first, now time.Time) (decision, e
 	}
 	if !overdue.reported {
 		missed := overdue.blocks
+		if p.start.After(missed) {
+			missed = p.start
+		}
 		if p.skipped.After(missed) && !p.skipped.After(now) {
 			missed = p.skipped
 		}
@@ -217,7 +248,7 @@ func (p *plan) skipTimes(overdue *waitingRun, first, now time.Time) (decision, e
 			if missed, err = nextTime(p.times, missed); err != nil {
 				return decision{}, err
 			}
-			if !p.isStored(missed) {
+			if !p.isStored(missed) && !p.isWaiting(missed) {
 				break
 			}
 		}
