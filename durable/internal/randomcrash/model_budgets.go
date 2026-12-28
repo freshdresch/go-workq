@@ -18,9 +18,13 @@ type usage struct {
 
 func (u *usage) add(call Event, records map[recordRef]*recordModel) {
 	for i, ref := range call.Records {
-		if rec := records[ref]; rec == nil || !some(rec.states, isPending) {
+		rec := records[ref]
+		if rec == nil || !some(rec.states, isPending) {
 			u.items, u.receipts, u.bytes = u.items+1, u.receipts+1, u.bytes+call.Sizes[i]
+			continue
 		}
+		// It can have ended, and then come back with a larger payload.
+		u.bytes += max(0, call.Sizes[i]-rec.size)
 	}
 }
 

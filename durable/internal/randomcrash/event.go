@@ -100,6 +100,10 @@ type Event struct {
 	watched []durable.Delivery
 }
 
+// from returns the earliest time in ms that the queue can store after the event. It rounds some
+// down, and a step of the wall clock below clockStep can have set them back.
+func (e Event) from() int64 { return (e.Time - int64(clockStep)) / 1e6 }
+
 // readLog returns the events of a session. A kill can cut the last line, which is then left out, or
 // come before the child made the file.
 func readLog(path string) ([]Event, error) {

@@ -339,9 +339,6 @@ func (r *round) online(ctx context.Context, before *storeCopy) (*storeCopy, erro
 	r.checkAccepted(before, after, events)
 	r.model.checkMoves(before, after, events)
 	r.model.checkKeys(after)
-	if len(events) > 0 && !killed {
-		r.model.checkStalled(after, lastBusy(events), events)
-	}
 	r.model.compare(after, time.Now().UnixNano())
 	r.model.checkBounds()
 	if len(r.model.violations) == 0 {

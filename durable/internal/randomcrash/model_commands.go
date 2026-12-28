@@ -81,7 +81,7 @@ func (m *model) applySubmit(run *command, state recordState, now int64) []record
 	runAt := run.RunAt[run.index]
 	due := exactly((runAt + 999_999) / 1e6)
 	if runAt <= now*1e6 {
-		stored.kind, stored.ready.at = ready, run.Time/1e6
+		stored.kind, stored.ready.at = ready, run.from()
 		nexts = append(nexts, stored)
 		if work.key != "" {
 			stored.kind = blocked
@@ -92,7 +92,7 @@ func (m *model) applySubmit(run *command, state recordState, now int64) []record
 		stored.kind, stored.due, stored.ready = scheduled, due, dueTime{}
 		nexts = append(nexts, stored)
 		if work.key != "" {
-			stored.kind, stored.ready.at = blocked, run.Time/1e6
+			stored.kind, stored.ready.at = blocked, run.from()
 			nexts = append(nexts, stored)
 		}
 	}
@@ -179,7 +179,7 @@ func applyRetryNow(run *command, state recordState) []recordState {
 	case scheduled, dead:
 		left := state.left()
 		state.kind, state.due, state.endedAt = ready, dueTime{}, 0
-		state.ready.at = run.Time / 1e6
+		state.ready.at = run.from()
 		nexts := []recordState{state.returns(applied)}
 		if left { // checkKeys and checkAlone require that the right one of the two happened.
 			state.kind = blocked

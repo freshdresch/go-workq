@@ -212,7 +212,7 @@ func (m *model) stateOf(ref recordRef, stored storedRecord) recordState {
 	case storedExpired:
 		state.kind, state.endedAt = expired, stored.stateAt
 	case storedBlocked:
-		state.kind, state.ready.at = blocked, stored.acceptedAt-1 // It is rounded up.
+		state.kind, state.ready.at = blocked, stored.acceptedAt-1 // The clock can step.
 		if stored.stateAt > stored.acceptedAt {
 			state.due.at = stored.stateAt
 		}

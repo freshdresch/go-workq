@@ -27,7 +27,7 @@ At the end of a clean run, the program prints how often each thing happened that
 
 ## Files
 
-The program makes one directory `durable-crash-random-*` in the directory for temporary files, which `TMPDIR` sets, and prints its path. It must be on a [filesystem that the queue supports](../../README.md#guarantees-and-requirements). The stores and logs of a round are in `round-N` there. The program deletes them after each round without a violation, and it deletes the directory at the end of a clean run or after Ctrl-C, which also prints how many rounds were complete. If a session had run for more than a minute at Ctrl-C, the program keeps the directory, because the session perhaps hung. If the program itself has a problem, such as a full disk when it copies a store, it prints the error and deletes the directory. After a violation, it stops and keeps the directory, so delete it when you are done. If something kills the program itself, its directory stays too.
+The program makes one directory `durable-crash-random-*` in the directory for temporary files, which `TMPDIR` sets, and prints its path. It must be on a [filesystem that the queue supports](../../README.md#guarantees-and-requirements). The stores and logs of a round are in `round-N` there. The program deletes them after each round without a violation, and it deletes the directory at the end of a clean run or after Ctrl-C, which also prints how many rounds were complete. If a session had run for more than a minute at Ctrl-C, the program keeps the directory, because the session perhaps hung. If the program itself has a problem, such as a full disk when it copies a store, it prints the error and deletes the directory. A full disk that the queue meets counts as a violation. After a violation, it stops and keeps the directory, so delete it when you are done. If something kills the program itself, its directory stays too.
 
 A child ends when the program does. Only a child that the program had stopped with SIGSTOP at that moment, to open the store beside it, can stay. `ps -ax -o pid,stat,command | grep 'child .*durable-crash-random-'` shows it with a `T` in the second column. End it with `kill -KILL` and its number.
 
@@ -120,5 +120,5 @@ If a state is possible only sometimes, add it. A missing state blames a correct 
 - Small mistakes in `Outcomes.Expired` and `Outcomes.ReceiptsRemoved` in some sessions, because it often has only a lower and an upper bound for them.
 - An `ErrStopped` or another error of a list or of `Explain`, which the program ignores.
 - Mistakes that need many records, because a round has some thousands.
-- A wrong age of the backlog, because `BacklogSince` leaves out some records and can be old. The program only checks when it must be zero and when it must not.
+- A wrong age of the backlog, because `BacklogSince` leaves out some records and can be old. The program only checks when it must be zero, when it must not, and that it is the oldest time of `BacklogByPriority`.
 - Wrong values that the documentation does not define exactly.
