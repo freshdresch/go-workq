@@ -486,31 +486,3 @@ func (r *round) waitsForRate(session *Session, stored storedRecord, openedAt, at
 	}
 	return last+limitInterval(limit) >= at
 }
-
-// checkStalled finds a limit that stands still while other records keep a session busy that got no
-// new ones. Its ready records must start within the last seconds before at.
-func (m *model) checkStalled(store *storeCopy, at int64, events []Event) {
-	const window = 6 * time.Second
-	settling := find(events, "settle")
-	if settling == nil || at-settling.Time < int64(window) {
-		return
-	}
-	if slowDuring(events, at-int64(window), at) {
-		return
-	}
-	last := map[limitID]int64{}
-	for _, each := range m.starts {
-		last[each.limit] = max(last[each.limit], each.to)
-	}
-	from := at - int64(window)
-	for ref, stored := range store.records {
-		waited := stored.state == storedReady && !stored.started && stored.stateAt < from/1e6
-		stalled := waited && stored.limit != noLimit && last[stored.limit] < from
-		if stalled && m.session.starts(stored.limit) {
-			m.fail("%v: %+v waited, but no record of the limit %v started for %v",
-				ref, stored, stored.limit, window)
-			return
-		}
-	}
-	m.round.saw("busy sessions checked for a stalled limit")
-}

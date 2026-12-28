@@ -564,7 +564,7 @@ func (m *model) confirmsRecordTimes(ref recordRef, result Event, seen observatio
 	fits := m.acceptedFits(ref, accepted) &&
 		(readyAt != 0) == isReady && (dueAt != 0) == (seen.kind == scheduled) &&
 		(deadAt != 0) == (seen.kind == dead) && (failed != 0) == (seen.failed > 0)
-	// AcceptedAt is rounded up.
+	// A step of the wall clock below clockStep can make the later time the smaller one.
 	failedFits := failed == 0 || accepted-1 <= failed && failed <= now
 	readyFits := readyAt == 0 || accepted-1 <= readyAt && readyAt <= now
 	switch seen.kind {

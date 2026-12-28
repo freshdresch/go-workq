@@ -31,7 +31,7 @@ func (r *round) checkAccepted(before, after *storeCopy, events []Event) {
 			acceptedAt, known = was.acceptedAt, true // RetryNow gave it a new place.
 		}
 		during := slices.ContainsFunc(calls[ref], func(call [2]int64) bool {
-			return call[0] <= stored.acceptedAt && stored.acceptedAt <= call[1]+1 // It is rounded up.
+			return call[0] <= stored.acceptedAt && stored.acceptedAt <= call[1]+1
 		})
 		switch {
 		case known && acceptedAt != stored.acceptedAt:
@@ -45,7 +45,7 @@ func (r *round) checkAccepted(before, after *storeCopy, events []Event) {
 	}
 }
 
-// submissionTimes returns when the submissions of each record began and ended at the latest, in ms.
+// submissionTimes returns the earliest begin and the latest end of each submission, in ms.
 func submissionTimes(events []Event) map[recordRef][][2]int64 {
 	ends := map[int32]int64{}
 	for _, event := range events {
@@ -63,7 +63,7 @@ func submissionTimes(events []Event) map[recordRef][][2]int64 {
 			until = time.Now().UnixMilli()
 		}
 		for _, ref := range event.Records {
-			calls[ref] = append(calls[ref], [2]int64{event.Time / 1e6, until})
+			calls[ref] = append(calls[ref], [2]int64{event.from(), until})
 		}
 	}
 	return calls
@@ -213,14 +213,6 @@ func (r *round) checkQuiet(store *storeCopy, session *Session, openedAt int64, q
 	}
 }
 
-// slowDuring reports whether the queue answered slowly in a time, such as on a busy disk. What it
-// did not do then proves nothing.
-func slowDuring(events []Event, from, to int64) bool {
-	return slices.ContainsFunc(events, func(event Event) bool {
-		return event.Kind == "slow" && from <= event.Time && event.Time <= to
-	})
-}
-
 // checkUndrained requires that a drain that did not end left something to wait for, but nothing
 // that was due long before. A slow disk can keep a drain busy for longer than the child waits.
 func (r *round) checkUndrained(store *storeCopy, session *Session, events []Event, at int64) {
@@ -246,20 +238,6 @@ func (r *round) checkUndrained(store *storeCopy, session *Session, events []Even
 	if !awaited {
 		r.model.fail("a drain did not end, although no record was left to run")
 	}
-}
-
-// lastBusy is when a session without new records stopped waiting for the others.
-func lastBusy(events []Event) int64 {
-	last := events[0].Time
-	for _, event := range events {
-		switch event.Kind {
-		case "quiet", "stage", "drained":
-			return last
-		case "got", "nodrain":
-			last = event.Time
-		}
-	}
-	return last
 }
 
 // checkSettings requires that an offline operation changed only what it is for.

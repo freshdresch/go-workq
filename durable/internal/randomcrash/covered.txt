@@ -44,7 +44,6 @@ RetryNow after leaving, with no certain head
 StoreInfo compared with a stopped key
 StoreInfo compared with the keys
 batches without a result
-busy sessions checked for a stalled limit
 calls of Receive that returned ErrDrained
 calls of ack
 calls of cancel
